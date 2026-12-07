@@ -1,0 +1,11 @@
+[package]
+name = "gamebar-core"
+description = "Pure render core of claude-game-bar: inputs in, frame bytes and state writes out, no I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
