@@ -283,6 +283,28 @@
 </article>
 </section>
 
+<section id="language-comparison">
+<h2>Language Comparison: Rust vs C++</h2>
+<p>The owner asked to weigh C++ as the rewrite language. Both remove Node and the bash client; the question is which one serves this project better. The comparison is about this codebase's needs, not the languages in general. Library names are cited from general knowledge, not fetched for this document.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Concern</th><th>Rust</th><th>C++</th><th>Edge</th></tr></thead>
+  <tbody>
+    <tr><td>Start-up per tick, per hook</td><td>Native exe, milliseconds</td><td>Native exe, milliseconds</td><td>Even. The Git Bash spawn cost (idea 2) is the same for both.</td></tr>
+    <tr><td>Embedding Luau</td><td>Through mlua (mature, used by Lune) with the C++ sources compiled in; or a young pure-Rust port</td><td>Luau is C++: link it directly, full access to its API, no bridge</td><td>C++, but mlua covers what the script trait (idea 6) needs</td></tr>
+    <tr><td>Builds for win-x64, linux-x64, linux-arm64 (Pi), macOS</td><td>One <code>cargo</code> workflow with targets; cross or zig-based linkers for arm64. Official Luau still brings a C++ toolchain into the build</td><td>CMake per toolchain, cross toolchains per target, more CI wiring</td><td>Rust, smaller if a pure-Rust Luau is chosen</td></tr>
+    <tr><td>Dependencies</td><td>Cargo: TOML, JSON/serde, PNG, Unicode width, terminal, pipes and sockets, file watching are one line each</td><td>vcpkg or Conan plus CMake; good libraries exist (toml++, nlohmann/json, stb_image, FTXUI) but integration is manual</td><td>Rust</td></tr>
+    <tr><td>Untrusted input</td><td>Memory safety by default while parsing session JSON, journals, npm game packages, TOML skins and PNG assets, and while hosting third-party scripts</td><td>Safe only by discipline and sanitiser runs; a crash in the hook path runs on every tool call</td><td>Rust</td></tr>
+    <tr><td>Tests and the conformance corpus (idea 1)</td><td><code>cargo test</code> built in; snapshot crates (insta) fit the byte oracle</td><td>GoogleTest or Catch2 with CTest; snapshot testing needs more glue</td><td>Rust</td></tr>
+    <tr><td>Native overlay window (idea 5 backend)</td><td>egui/winit, younger</td><td>Dear ImGui with GLFW or SDL, the standard for game overlays</td><td>C++</td></tr>
+    <tr><td>Code written largely with AI help</td><td>The compiler rejects whole classes of mistakes (ownership, data races) before they run</td><td>The same mistakes compile and surface at run time</td><td>Rust</td></tr>
+    <tr><td>Contributors</td><td>Neither is the owner's daily language; Rust has the steeper first weeks</td><td>Familiar syntax to many, but build and tooling setup is a recurring tax</td><td>Even</td></tr>
+  </tbody>
+</table>
+</div>
+<p><strong>Reading.</strong> C++ wins on two points that are central to only part of the project: direct Luau embedding and a mature overlay GUI. Rust wins on the points that span all of it: one build for five targets, dependencies, memory safety with untrusted input and third-party scripts, and test tooling for the corpus. Embedding the official C++ Luau through mlua keeps most of C++'s Luau advantage inside a Rust project. C++ becomes the better choice only if deep Luau VM customisation or an ImGui overlay turns out to be the core of the product rather than an option.</p>
+</section>
+
 <section id="rejection-summary">
 <h2>Rejection Summary</h2>
 <div class="table-wrap">
