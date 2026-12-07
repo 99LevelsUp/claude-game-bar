@@ -396,9 +396,9 @@ The cutover PR rewrites `README.md` (install paths, settings, runtime files), `d
 | U13 | Hook mode | `crates/gamebar/src/hook.rs` | U10, U11 |
 | U14 | Asset store library without npm | `crates/gamebar/src/assets/` | U6 |
 | U15 | CLI, install, uninstall, forwarder contract | `crates/gamebar/src/{cli,install}/` | U12, U13 |
-| U16 | Platform npm packages and promotion | `npm/`, `.github/workflows/publish-platform.yml`, `crates/gamebar/src/install/promote.rs` | U15, U17 |
+| U16 | Platform npm packages and promotion | `npm/`, `.github/workflows/{publish-platform,publish}.yml`, `crates/gamebar/src/install/promote.rs` | U15, U17 |
 | U17 | Standalone installers and signed releases | `scripts/installers/`, `.github/workflows/release.yml`, `crates/gamebar/src/update/verify.rs` | U15 |
-| U18 | Shadow run and cutover | `crates/gamebar/src/replay.rs`, `package.json`, docs, CI, removal of `src/`, `bin/`, retired tests | U16, U17, U21 |
+| U18 | Shadow run and cutover | `crates/gamebar/src/replay.rs`, `package.json`, docs, CI, removal of `src/`, `bin/`, retired tests | U3, U16, U17, U21 |
 | U19 | Background auto-update | `crates/gamebar/src/update/` | U17 |
 | U20 | Display mode and HUD pane | `crates/gamebar/src/hud/`, `crates/gamebar/src/split.rs` | U12, U13, U15, U5 |
 | U21 | Asset package pins | `src/games/doom/game.toml`, `src/games/minecraft/game.toml` | U9 |
@@ -605,7 +605,7 @@ Waits on: PR1 (merge order only; its corpus runner reads U2's cases).
 - Two sessions of one account update the shared pool so that both see the newer reading.
 - Each ported metrics test case yields the same formatted string.
 
-**Verification:** every corpus case's state-after files match byte for byte.
+**Verification:** every script-free corpus case's state-after files match byte for byte.
 
 ### U8. Drawing and the corpus runner
 
@@ -637,7 +637,7 @@ Waits on: PR1 (merge order only; its corpus runner reads U2's cases).
 - Every corpus case without a script tag matches on all three CI targets.
 - A case harvested on a Windows box in CET with a clock element matches on the UTC Linux runners.
 
-**Verification:** the corpus and ledger tests are green on Windows, Linux x64 and Linux arm64.
+**Verification:** the corpus test (script-free cases, with the skipped count reported) and the ledger test are green on Windows, Linux x64 and Linux arm64.
 
 ### PR5: Scripts as data
 
@@ -732,7 +732,7 @@ Waits on: PR2 (needed before this group can start: the gate result decides wheth
 **Dependencies:** U9, U10, U14.
 
 **Files:**
-- `crates/gamebar/src/daemon/{mod,sessions,render,shared}.rs`, `crates/gamebar/src/reap/{mod,windows}.rs`
+- `crates/gamebar/src/daemon/{mod,sessions,render,shared}.rs` (runs U4's `reap/` module unchanged)
 - `crates/gamebar/tests/daemon.rs`; cases ported from `test/platform/{daemon,msys-event}.test.mjs`
 
 **Approach:**
@@ -867,7 +867,7 @@ Waits on: PR6 (merge order only).
 - `uninstall` after `install` restores the user's other hooks and keys in their original order and leaves another install's directory alone.
 - `theme` and `--preset` are rejected as unknown arguments.
 
-**Verification:** a fresh machine wired by `install` draws on the next tick, and `uninstall` leaves no process or file of that install behind.
+**Verification:** a fresh machine wired by `install` draws on the next tick, and `uninstall` leaves no process, wiring or record of that install behind and no folder except those it printed as kept.
 
 ### PR9: Distribution
 
@@ -909,21 +909,23 @@ Waits on: PR8 (merge order only). Owner gates before merge: the platform package
 **Files:**
 - `npm/{win32-x64,linux-x64,linux-arm64}/package.json` (`os`, `cpu`, `libc` where relevant; each package carries the binary and its detached signature)
 - `.github/workflows/publish-platform.yml` (runs only for `v4.*` tags, after `release.yml` signs)
+- `.github/workflows/publish.yml` (tag filter narrowed to `v3.*.*`)
 - `crates/gamebar/src/install/promote.rs`, `crates/gamebar/tests/promote.rs`
 
-**Approach:** the daemon of an npm install verifies the packaged signature with its own keys before copying or running the packaged binary, then promotes it through KTD3's switch (KTD13). The root manifest change that makes `npm i -g` pull these packages lands at cutover (U18).
+**Approach:** `publish.yml` keeps publishing 3.x patches but stops matching v4 tags, so the root package is never published from master by a v4 tag before cutover. The daemon of an npm install verifies the packaged signature with its own keys before copying or running the packaged binary, then promotes it through KTD3's switch (KTD13). The root manifest change that makes `npm i -g` pull these packages lands at cutover (U18).
 
 **Test scenarios:**
 - A newer, validly signed packaged binary is promoted and the following tick runs it.
 - An unsigned or altered binary in the package folder is never run or switched to.
 - A binary replaced in the package folder after it was staged has no effect: only the verified staged copy is promoted.
 - A packaged binary whose signed version is not higher than the current one is ignored.
+- A `v4.*` tag does not trigger `publish.yml`; a `v3.*.*` tag still does.
 
 **Verification:** a dry-run of the platform workflow produces three packages, each holding a binary whose signature verifies.
 
 ### PR10: Shadow run and cutover
 
-Waits on: PR13 (merge order only) and PR9 (needed before this group can start: the shadow run replays captures that U2's capture mode recorded on the owner's machines with the released binaries). It stays a separate PR because its replay needs that real-world capture period to have run.
+Waits on: PR13 and PR14 (merge order only; PR14's ledger must be approved in its final state) and PR9 (needed before this group can start: the shadow run replays U2's captures from the owner's machines against binaries built and signed by PR9's release workflow). It stays a separate PR because its replay needs that real-world capture period to have run.
 
 ### U18. Shadow run and cutover
 
@@ -931,19 +933,19 @@ Waits on: PR13 (merge order only) and PR9 (needed before this group can start: t
 
 **Requirements:** R3, R14, R26, R28, R33, R34, KTD15, KTD18, KTD19, KTD20.
 
-**Dependencies:** U16, U17, U21.
+**Dependencies:** U3, U16, U17, U21.
 
 **Files:**
 - `crates/gamebar/src/replay.rs`, `docs/measurements/shadow-run.md`
 - `src/gamebar-client.sh`, `src/hook.js` (become one-release forwarders per KTD20)
-- `package.json` (optionalDependencies pinned to exact versions, root `os`/`cpu` refusing other platforms, a small `bin` shim that only starts the CLI a user types), `.github/workflows/publish.yml`, `test/install/package-files.test.mjs` (becomes a check of the published package set)
+- `package.json` (optionalDependencies pinned to exact versions, root `os`/`cpu` refusing other platforms, a small `bin` shim that only starts the CLI a user types), `.github/workflows/publish-platform.yml` (root publish job), `test/install/package-files.test.mjs` (becomes a check of the published package set)
 - removal of the rest of `src/` (the game data moves to `games/`), `bin/cli.js`, the Node test files the ledger retires, `scripts/run-tests.mjs`
 - `README.md`, `docs/architecture.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `RELEASING.md`, `.github/workflows/test.yml`, `.github/workflows/oneshot-cost.yml`
 
 **Approach:**
-1. Capture mode is switched on in the owner's checkout bars on Windows and the Pi only after PR13's pins are live there, so every capture names asset versions that carry the data forms; it needs no 3.x release, because those bars run from their checkouts. The replay rejects a capture naming an asset version without data forms.
+1. Capture mode is switched on only in the owner's bars that are wired to a checkout (on Windows the repository's own project settings, on the Pi the global settings pointing at its clone), and only after those checkouts carry PR13's pins, so every capture names asset versions that carry the data forms. A bar running the npm 3.x install is not captured, so no 3.x release is needed. The replay rejects a capture naming an asset version without data forms.
 2. Replay the sanitised captures with the inert switch and redirected runtime, user and config dirs; every difference is fixed or recorded.
-3. Turn the 3.x client and hook paths into forwarders (R28); switch the root manifest to the platform packages, and make the root publish a job that runs only after the platform workflow has published all three packages for the same tag; remove what the ledger retires; move game data to `games/`; switch CI to the Rust jobs plus the surviving black-box tests.
+3. Turn the 3.x client and hook paths into forwarders (R28); switch the root manifest to the platform packages, and add the root publish as the last job of `publish-platform.yml`, running only after its three platform packages for the same tag are on npm (`publish.yml` stays for `v3.*.*` patches until 3.x is retired); remove what the ledger retires; move game data to `games/`; switch CI to the Rust jobs plus the surviving black-box tests.
 4. Align the Cargo version, the root `package.json` version and the tag (KTD19), then release 4.0 through the release PR flow in `RELEASING.md`.
 
 **Test scenarios:**
