@@ -1059,3 +1059,21 @@ Waits on: PR8 (merge order only) and PR3 (needed before this group can start: th
 - The exact data syntax for scripts and conversation lines, settled while U9 converts the three programs.
 - The HUD frame rate, settled in U20 against the prototype's results.
 - Whether the emoji-font installer and LLMLingua forwarding survive, decided line by line in U3's ledger.
+
+**From the plan review (open, 07.12.2026)**
+
+Owner decisions:
+- 3.x patch window. Between PR5 (skins read scripts as data) and PR13 (asset pins carrying the data forms) a 3.x patch that touches game assets cannot ship, because an installed 3.x bar fetches assets only by pin. Recommendation: accept this short window as an exception to R34 and merge PR13 right after PR5. If unchanged: a 3.x asset fix found in that window waits for PR13.
+- npm command shim. The npm package's `bin` entry is a small JS file, so typing `claude-game-bar ...` after an npm install still starts Node once; the bar, hooks and daemon never do. Recommendation: accept, and say in R26 that "without Node" covers what Claude Code runs, not the npm channel's command shim. If unchanged: R26 reads stricter than the npm channel delivers.
+
+Proposed fixes (one reviewer only, not applied):
+- U11: retire a daemon only when the daemon itself is no longer the current version, not when any newer install exists.
+- U12/U18: measure the p95 tick again with the finished tick before cutover, not only U4's prototype numbers.
+- U20: the next tick checks the HUD heartbeat's process is alive before trusting it, so R23's recovery does not wait on a stale heartbeat.
+
+Notes:
+- The signing environment's deployment rule should allow only `v4.*` tags.
+- The install id needs a per-user salt, and an empty step-aside marker must count as absent.
+- A 3.x render change after harvest means the corpus is harvested again before PR10.
+- The capture size cap means "every frame" in U2 holds only until the cap.
+- Residual risk: rustls with the platform verifier may still fail on networks that inspect TLS with a private root; U14 and U19 report it as a fetch failure, not as corruption.
