@@ -38,14 +38,11 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            exe: claude-game-bar.exe
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
-            exe: claude-game-bar
           # Native arm64, the Raspberry Pi 5's architecture.
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
-            exe: claude-game-bar
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -55,22 +52,18 @@ jobs:
       - name: Add target
         run: rustup target add ${{ matrix.target }}
 
+      # The tests run the built binary on the runner itself.
       - name: Test
         run: cargo test --workspace --target ${{ matrix.target }}
 
       - name: Build release binary
         run: cargo build --release --target ${{ matrix.target }} --bin claude-game-bar
 
-      - name: Run the binary
-        shell: bash
-        run: |
-          out="$(target/${{ matrix.target }}/release/${{ matrix.exe }} --version)"
-          echo "$out"
-          case "$out" in "claude-game-bar "*) ;; *) echo "unexpected --version output" >&2; exit 1 ;; esac
-
       - name: Upload binary
         uses: actions/upload-artifact@v4
         with:
           name: claude-game-bar-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/${{ matrix.exe }}
+          path: |
+            target/${{ matrix.target }}/release/claude-game-bar
+            target/${{ matrix.target }}/release/claude-game-bar.exe
           if-no-files-found: error
