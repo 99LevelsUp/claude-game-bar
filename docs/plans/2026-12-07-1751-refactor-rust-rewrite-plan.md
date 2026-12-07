@@ -16,7 +16,7 @@ deepened: 2026-12-07
 - **Objective:** On Windows Terminal and Linux, the game bar draws exactly what 3.x draws, starts none of its own Node.js or bash processes at run time, installs without Node.js, and no longer goes offline after a quiet spell. Git Bash failures inside Claude Code's own statusLine wrapper stay outside its control; the reaper keeps mitigating them. A continuously animated HUD pane becomes possible where a terminal split works.
 - **Means:** one rewrite of the whole project in Rust, released as 4.0, planned as one plan and delivered as many small branches (KTD1).
 - **Product authority:** the owner's decisions recorded in Key Decisions win over everything else; the KTDs win on mechanism within them; units override neither. The second contributor reviews the drop ledger (R33) before cutover.
-- **Execution profile:** thirteen pull requests on the protected master branch, grouped in Implementation Units; 3.x keeps shipping patch releases from master until the cutover PR (R34).
+- **Execution profile:** fourteen pull requests on the protected master branch, grouped in Implementation Units; 3.x keeps shipping patch releases from master until the cutover PR (R34).
 - **Stop conditions:** stop and return to the owner when the measurement gate fails as R12 describes, when any of the three scripts cannot become data (R17 then pulls Luau into 4.0), when endpoint protection blocks a behaviour R13 checks, or when the shadow run (R14) shows a difference nobody can explain.
 - **Who finishes:** an implementing agent builds and reviews each PR; the owner performs the one-time release setup listed in Open Questions and approves each signed release (R30).
 - **Open blockers:** none for planning.
@@ -212,22 +212,22 @@ Product Contract preservation: restructured, no scope change. R7, R8, R13, R26, 
 ### Key Technical Decisions
 
 - KTD1. **One Cargo workspace at the repository root with two crates.** `crates/gamebar-core` is pure: given a snapshot of every external read it returns the frame bytes and the state writes, with no I/O of its own. `crates/gamebar` is the one binary with the `tick`, `hook`, `daemon`, `hud` and CLI modes and owns all I/O. A pure core is what lets the corpus (R2) and the shadow run (R14) replay 3.x inputs exactly. Node code stays in `src/` until the cutover PR.
-- KTD2. **Each install has its own directory and record; the wired settings are the ground truth.** An install lives in `<user dir>/installs/<install-id>/`, holding `install.json` and the `bin/` version folders. The install root is the installer's target (standalone), the package root (npm, as 3.x) or the repository root (checkout); the install id is its hash as 10 lowercase hex characters, the shape of 3.x's `rootHash`, so an update keeps one id and a binary derives the id from its own folder path without a lookup. The record holds the channel, the current version, the settings file(s) `install` wrote and the exact commands it wrote there; it is a cache the daemon reconciles at start against the command the settings actually name. A switch marks the record pending, writes the settings, then marks the record current, and one lock file in the install directory serialises every writer (`install`, the updater, npm promotion), following 3.x's `claimRestart` claim pattern. Only the current version serves: a non-current daemon retires, a non-current tick renders read-only and never starts a daemon, a non-current hook still appends (R7). The endpoint carries a `gamebar4-` prefix so a 4.0 tick never reaches a 3.x Node daemon. One record per user directory was rejected because a checkout, an npm install and a standalone install on one machine would overwrite each other's record and could delete each other's hook target.
-- KTD3. **Versions live in folders that are never overwritten; a version change is one settings write.** A version folder is named `<version>-<short hash of the binary>`, so a rebuilt checkout gets a new folder instead of colliding with the old one; the statusLine and hooks name that path. Folders are created owner-only and checked before use (R7). Moving to a new version follows KTD2's write order and writes the settings only when they still hold the commands the record says this install wrote; otherwise the switch stands down silently because another install owns the wiring. A folder is deleted only when it is neither current nor previous and no session seen within `GAMEBAR_JOURNAL_TTL` ran that version, and garbage collection never looks outside its own install directory. Windows offers no gap-free way to replace an exe that starts every second, which is why the running binary is never replaced (R26, R29).
+- KTD2. **Each install has its own directory and record; the wired settings are the ground truth.** An install lives in `<user dir>/installs/<install-id>/`, holding `install.json` and the `bin/` version folders. The install root is the installer's target (standalone), the package root (npm, as 3.x) or the repository root (checkout); the install id is its hash as 10 lowercase hex characters, the shape of 3.x's `rootHash`, so an update keeps one id and a binary derives the id from its own folder path without a lookup. The record holds the channel, the current version, the settings file(s) `install` wrote and the exact commands it wrote there; it is a cache the daemon reconciles at start against the command the settings actually name. A switch marks the record pending, writes the settings, then marks the record current, and one lock file in the install directory serialises every writer (`install`, the updater, npm promotion), following 3.x's `claimRestart` claim pattern. Only the current version serves: a non-current daemon retires; a non-current tick hands its payload to the current daemon, starting the current version's daemon named in the record when none answers, and renders read-only only when that fails; a non-current hook still appends (R7). Sessions that keep their startup commands after a switch therefore never leave the machine without a daemon or, on Windows, without the reaper. The endpoint carries a `gamebar4-` prefix so a 4.0 tick never reaches a 3.x Node daemon. One record per user directory was rejected because a checkout, an npm install and a standalone install on one machine would overwrite each other's record and could delete each other's hook target.
+- KTD3. **Versions live in folders that are never overwritten; a version change is one settings write.** A version folder is named `<version>-<short hash of the binary>`, so a rebuilt checkout gets a new folder instead of colliding with the old one; the statusLine and hooks name that path. Folders are created owner-only and checked before use (R7). Moving to a new version follows KTD2's write order and writes the settings only when they still hold the commands the record says this install wrote; otherwise the switch stands down silently because another install owns the wiring. Every tick and hook run refreshes a last-used stamp in its own version folder; a folder is deleted only when it is neither current nor previous and its stamp is older than 30 days, so a long-lived session whose hooks still name an old folder keeps it, and garbage collection never looks outside its own install directory. Windows offers no gap-free way to replace an exe that starts every second, which is why the running binary is never replaced (R26, R29).
 - KTD4. **Owner-only local IPC.** Windows: a named pipe created with first-instance, reject-remote and an owner-only access list built from individual rights; the tick opens it with identification-level impersonation and checks that the server process runs as its own user. Linux: a Unix socket in the private runtime directory, probed with a connect before a stale file is removed, with a peer-credential uid check on both ends. The pipe name derives from the install id plus the runtime directory, so a redirected test or replay never reaches the live daemon (R6).
 - KTD5. **Detached start without inherited handles.** On Windows the daemon starts through the native process API with handle inheritance off, a detached new process group and breakaway from the parent's job (retried without breakaway when the job forbids it); on Linux through `setsid` with stdin, stdout and stderr set to null. An inherited stdout would keep Claude Code waiting for the tick forever. Starts are throttled by a claim file as 3.x's `claimRestart` does, and the daemon lowers itself to below-normal priority as 3.x does (R6, R13).
-- KTD6. **The tick renders on its own in three cases.** With no daemon it renders with full state writes and starts one; with a daemon that accepted but missed the deadline, or when the tick itself is not the current version (KTD2), it renders read-only and starts nothing, so it never races the current daemon's writes. Both render the scripts-as-data output, which differs from 3.x's one-shot render (idle face, no conversation library): that difference is recorded as an intentional divergence in the corpus (R1, R6).
-- KTD7. **State files keep their 3.x names and JSON shapes.** The checkpoint, rate-limit pool, rate-health, savings, advisor cache, CPU sample, `models.json`, face cache, warning store and asset usage file stay as 3.x writes them, so a corpus case compares state after the tick byte for byte; only the install record is new. Binary serialisation buys nothing here and would make every state comparison a translation.
-- KTD8. **The corpus is harvested by instrumenting 3.x, not derived from the snapshots.** A recorder in 3.x wraps `renderSessionWith` and logs the effective environment, `now` with its `tick`, the payload, every external read and every state file before and after; the same recorder is the capture mode R14 needs. Harvest from `v3.1.0` or later. The 43 snapshot files stay as a draw-layer check: five of them were drawn at tick 0 and do not match production bytes.
+- KTD6. **The tick renders on its own in two cases.** With no daemon it renders with full state writes and starts one (for a non-current tick, the current version's daemon, per KTD2); with a daemon that accepted but missed the deadline it renders read-only and starts nothing, so it never races the daemon's writes. Both render the scripts-as-data output, which differs from 3.x's one-shot render (idle face, no conversation library): that difference is recorded as an intentional divergence in the corpus (R1, R6).
+- KTD7. **State files keep their 3.x names and JSON shapes.** The checkpoint, rate-limit pool, rate-health, savings, advisor cache, CPU sample, `models.json`, face cache, warning store and asset usage file stay as 3.x writes them, so a corpus case compares state after the tick byte for byte. The files 4.0 adds are the install record and its lock (KTD2), the version folders' last-used stamps (KTD3), the start claim file (KTD5), the drawn marker in 3.x's payload form (KTD17) and the HUD heartbeat (U20); none of them is part of a 3.x render, so the corpus does not cover them and their units' black-box tests do. Binary serialisation buys nothing here and would make every state comparison a translation.
+- KTD8. **The corpus is harvested by instrumenting 3.x, not derived from the snapshots.** A recorder in 3.x wraps `renderSessionWith` and logs the env keys the render actually reads (the forwarded set plus the `GAMEBAR_*` names `envGet` resolves, never the whole environment), `now` with its `tick`, the UTC offset in effect at `now`, the platform, the payload, every external read and every state file before and after. Reads of files outside the bar's own runtime and user directories (the transcript tail, `.claude.json`) are recorded as the values the render derives from them, never as raw bytes. The same recorder is the capture mode R14 needs, and every case, harvested or captured, passes one fail-closed sanitiser before it enters `corpus/` (U2). The core uses the recorded offset and platform instead of the host's, so a case harvested on a CET Windows box matches on UTC Linux runners. Harvest from `v3.1.0` or later. The 43 snapshot files stay as a draw-layer check: five of them were drawn at tick 0 and do not match production bytes.
 - KTD9. **Byte parity comes from porting 3.x's own primitives, not from Rust equivalents.** Port the custom width table (`vlen`), JavaScript `toFixed` and banker's rounding, the 32-bit wrapping hashes and UTF-16 slicing where 3.x slices; parse TOML with key order preserved. Golden files are raw bytes marked binary in git; snapshot libraries that normalise line endings are not used (R1).
 - KTD10. **Scripts become data in the skin format, behind one trait.** Frame tables keyed by reaction, a `hash(bucket)` primitive and per-node state cover `mugshot.js` and `hotbar-highlight.js`; the conversation library becomes keyed line lists with `when` predicates in the existing expression grammar. The engine sits behind a `SkinScript` trait whose only 4.0 implementation reads data; a Luau implementation is added only if R17's conversion fails. The platform's own chat metrics library is ported as Rust code (R17, R18).
 - KTD11. **The reaper and process checks use native APIs.** Process enumeration with command lines, counting and termination go through native Windows calls, never `powershell.exe`, `tasklist` or `taskkill`, which R4 covers as well. The new selector matches Git Bash wrappers whose command line names the 4.0 binary in tick mode, plus 3.x's patterns during the forwarder release (R4, R9).
 - KTD12. **Static musl builds on Linux, MSVC on Windows.** Targets are `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` built on a native arm64 runner. musl sidesteps the glibc difference between Raspberry Pi OS releases; HTTPS uses rustls with bundled roots; the system allocator stays because the Pi 5 kernel uses 16K pages. A Luau fallback (KTD10) reopens this, since it needs a C++ toolchain per target.
-- KTD13. **npm upgrades are promoted, not self-updated, and only when signed.** An npm install's daemon notices a newer binary inside the installed package. Before copying or running it, the running binary verifies the release's detached signature shipped in the platform package with its own embedded keys, under KTD14's version and target rule; only then does it copy the binary into a new version folder, self-check it and switch (KTD3). Platform packages are pinned to exact versions. Promotion downloads nothing, so R31's "npm installs never update themselves" holds; without it, `npm i -g` would change nothing because the settings name a user-dir folder. Trusting whatever sits in the npm package folder was rejected: any global package's install script could then plant a binary on every tool call's path.
+- KTD13. **npm upgrades are promoted, not self-updated, and only when signed.** An npm install's daemon notices a newer binary inside the installed package. It copies the binary and its detached signature into a staging folder inside its owner-only install directory, verifies the staged copy with its own embedded keys under KTD14's version and target rule, and only then renames the staged copy into a new version folder, self-checks it and switches (KTD3); nothing is verified in the package folder and copied afterwards. Platform packages are pinned to exact versions. Promotion downloads nothing, so R31's "npm installs never update themselves" holds; without it, `npm i -g` would change nothing because the settings name a user-dir folder. Trusting whatever sits in the npm package folder was rejected: any global package's install script could then plant a binary on every tool call's path.
 - KTD14. **Signing is minisign in an owner-gated release job, and signatures bind version and target.** The release job runs in an environment that requires the owner's approval, only for tags created by the owner under a repository ruleset that restricts tag creation on all tags; every other workflow gets read-only access to repository contents, and releases are immutable. The signature's trusted comment names the version and the target; the updater and npm promotion accept only their own target and a version strictly higher than the highest one recorded, and they name the version folder from that signed version only. The binary embeds the current and the next public key; the next key's secret is kept offline, never in GitHub, and a binary never accepts keys older than its own pair. Install scripts are generated per release with that release's SHA-256 sums pinned inside them and are published only by the same job, at version-pinned URLs, because stock Windows and Debian have no minisign to verify with; a fresh install therefore trusts the owner-gated release itself (R25, R30).
 - KTD19. **One version source.** From cutover the Cargo version, the root `package.json` version and the release tag are the same value, asserted in CI; before cutover the Rust crates carry a 4.0 pre-release version and release workflows run only for `v4.*` tags, so a 3.x patch tag never builds or publishes Rust artifacts.
-- KTD20. **The forwarder contract is defined before the forwarders exist.** A forwarder execs the in-package binary with an explicit forwarder argument, only to run the one-time install path (R28); that install finds the settings file(s) to rewire from where the 3.x statusLine and hook entries live, and afterwards the settings name the user-dir folder, so the in-package exe is never kept busy by ticks and the next `npm i -g` can replace it.
-- KTD15. **One inert switch for tests, replay and shadow runs.** `GAMEBAR_INERT=1` turns off reaping, updates, promotion, detached starts, settings writes and network access. Every black-box test, the corpus runner and the replay set it, closing the #124 class of accidents (R14).
+- KTD20. **The forwarder contract is defined before the forwarders exist.** While no install record exists for its package root, a forwarder execs the in-package binary with an explicit forwarder argument to run the one-time install path (R28); that install finds the settings file(s) to rewire from where the 3.x statusLine and hook entries live. Once the record exists, a forwarder execs the record's current version-folder binary in hook or tick mode, so sessions still wired to 3.x paths keep drawing and recording, and the in-package exe is never kept busy and the next `npm i -g` can replace it.
+- KTD15. **Redirected directories always, one inert switch by default.** Every black-box test, the corpus runner and the replay redirect the runtime, user and Claude config directories, as `test/_sandbox-env.mjs` does for 3.x. `GAMEBAR_INERT=1` turns off reaping, updates, promotion, detached starts, settings writes and network access; the corpus runner and the replay always set it, and a black-box test sets it unless it exercises one of those behaviours. Together they close the #124 class of accidents (R14).
 - KTD16. **Settings are rewritten in place, in order.** Read, change only the keys this install owns, keep key order, write a temp file next to the real target (following a symlink to it) and rename it over; keep the first `.bak` as the pre-install copy (R27).
 - KTD17. **Two installs side by side stay distinguishable, across 3.x and 4.0.** Every tick refreshes a marker in 3.x's payload form, `gamebar_payload_<install-id>_<sidKey>.json`, which 3.x hooks already recognise; hooks of any other install, 3.x or 4.0, step aside when they find a fresh marker that is not theirs. The `gamebar4-` prefix is used only for the endpoint and for files 3.x must not see. A `gamebar4-` marker was rejected because a 3.x checkout next to a 4.0 install would never step aside and every event would land in the journal twice (R10, R28).
 - KTD18. **Tests move with the code.** Black-box tests take the engine as a parameter, so the same file checks `node src/hook.js` and `claude-game-bar hook` until cutover; in-process JavaScript tests become Rust unit tests with the same cases; tests of deleted plumbing retire with it (R34).
@@ -324,6 +324,7 @@ flowchart TB
   PR7 --> PR6
   PR6 --> PR8[PR8 CLI and install]
   PR8 --> PR9[PR9 distribution]
+  PR14[PR14 drop ledger] --> PR10
   PR13 --> PR10
   PR9 --> PR10[PR10 cutover]
   PR9 --> PR11[PR11 auto-update]
@@ -338,14 +339,15 @@ Cargo.toml
 rust-toolchain.toml
 crates/
   gamebar-core/
-    src/  (settings, dirs, games, skin, expr, layout, nodes, text, raster, metrics, reaction, journal, script)
-    tests/  (corpus.rs, ledger.rs, width.rs)
+    src/  (settings, dirs, games, theme, select, skin/, expr, layout/, nodes/, text, ansi, raster/, metrics/, reaction, journal, state, script/)
+    tests/  (corpus.rs, ledger.rs, width.rs, scripts.rs)
   gamebar/
-    src/  (main, tick, hook, daemon/, hud/, ipc/, spawn/, reap/, record, assets/, install/, cli/, update/)
+    src/  (main, identity, probe, tick, hook, sweep, split, replay, daemon/, hud/, ipc/, spawn/, reap/, assets/, install/, cli/, update/)
     tests/  (black-box mode tests)
-corpus/  (harvested cases, raw byte goldens)
+corpus/  (harvested cases, raw byte goldens, divergences.md)
 npm/  (per-platform package manifests)
-scripts/installers/  (install.ps1 and install.sh templates)
+scripts/  (harvest-corpus.mjs, sanitize-capture.mjs, export-widths.mjs, measure-native.mjs, installers/)
+docs/4.0-drop-ledger.md
 docs/measurements/  (gate, prototype and shadow-run results)
 ```
 
@@ -353,7 +355,8 @@ docs/measurements/  (gate, prototype and shadow-run results)
 
 | Risk | Mitigation |
 |---|---|
-| Claude Code re-reads hook paths after a settings switch and asks every session to review the change | U4 measures it before KTD3 is built on; if it prompts, the switch moves to session start of new sessions only and the owner hears about it |
+| Claude Code re-reads hook paths after a settings switch and asks every session to review the change | U4 measures it before KTD3 is built on; if changed hooks prompt, updates and npm promotion rewrite only the statusLine and hooks stay on the folder the last explicit `install` wrote, and the owner hears about it |
+| The corpus leaks private data into the public repository | KTD8 records only read keys and derived values; U2's fail-closed sanitiser runs on every case before it enters `corpus/` |
 | Endpoint protection or Smart App Control blocks unsigned binaries from the user directory | U4 checks it; a block stops the work (Goal Capsule) and pulls Authenticode signing through SignPath Foundation into scope |
 | Daemon killed with the terminal's systemd unit on Linux | The next tick starts a new one (R6); documented, no workaround built |
 | A corpus case cannot match because 3.x behaviour depends on JavaScript number formatting | KTD9 ports the primitive; a residual case is recorded as an intentional divergence with its reason (R1) |
@@ -364,7 +367,7 @@ docs/measurements/  (gate, prototype and shadow-run results)
 
 - **User settings files:** 4.0 writes `settings.json` (or `--project` / `--local`) on install, on every update and on every npm promotion; KTD3 and KTD16 bound those writes.
 - **User directory:** gains one owner-only `installs/<install-id>/` directory per install (record, lock, version folders) next to the existing skins, assets and `skin.json`.
-- **Runtime directory:** keeps 3.x's state file names (KTD7); loses the payload, frame, heartbeat and claim files of the 3.x client protocol.
+- **Runtime directory:** keeps 3.x's state file names and the start claim file (KTD5, KTD7); the payload file name survives only as the drawn marker (KTD17); the frame file and the 3.x daemon heartbeat go; the HUD heartbeat is new (U20).
 - **npm scope `@claude-game-bar`:** gains three platform packages beside the game asset packages.
 - **CI and release:** new Rust jobs on three targets, a protected signing environment and a tag ruleset; `oneshot-cost.yml`'s macOS leg and the script-host Node matrix retire.
 
@@ -381,14 +384,14 @@ The cutover PR rewrites `README.md` (install paths, settings, runtime files), `d
 | U1 | Workspace, toolchain and CI | `Cargo.toml`, `crates/*`, `.github/workflows/rust.yml` | none |
 | U2 | 3.x recorder: corpus harvest and capture mode | `src/platform/record.js`, `scripts/harvest-corpus.mjs`, `corpus/` | none |
 | U3 | Drop ledger | `docs/4.0-drop-ledger.md` | none |
-| U4 | Measurement gate with native IPC and spawn | `crates/gamebar/src/{ipc,spawn}/`, `scripts/measure-native.mjs`, `docs/measurements/` | U1 |
+| U4 | Measurement gate with native IPC and spawn | `crates/gamebar/src/{ipc,spawn,reap}/`, `scripts/measure-native.mjs`, `docs/measurements/` | U1 |
 | U5 | Throwaway pane prototype | `lab/hud-pane/`, `docs/measurements/hud-pane-prototype.md` | none |
 | U6 | Core foundations: settings, dirs, games, skins, expressions | `crates/gamebar-core/src/{settings,dirs,games,skin,expr}` | U1, U2 |
 | U7 | Metrics, reaction, journal fold, state files | `crates/gamebar-core/src/{metrics,reaction,journal,state}` | U6 |
 | U8 | Drawing and the corpus runner | `crates/gamebar-core/src/{layout,nodes,text,raster}`, `crates/gamebar-core/tests/corpus.rs` | U7 |
 | U9 | Scripts as data | `crates/gamebar-core/src/script/`, `packages/*/` | U8 |
 | U10 | Install record, identity and lock | `crates/gamebar/src/install/record.rs`, `crates/gamebar/src/identity.rs` | U4 |
-| U11 | Daemon mode | `crates/gamebar/src/daemon/`, `crates/gamebar/src/reap/` | U9, U10, U14 |
+| U11 | Daemon mode | `crates/gamebar/src/daemon/` (reuses U4's `reap/`) | U9, U10, U14 |
 | U12 | Tick mode | `crates/gamebar/src/tick.rs` | U11 |
 | U13 | Hook mode | `crates/gamebar/src/hook.rs` | U10, U11 |
 | U14 | Asset store library without npm | `crates/gamebar/src/assets/` | U6 |
@@ -442,10 +445,11 @@ Waits on: nothing.
 - `corpus/` (harvested cases), `test/platform/record.test.mjs`
 
 **Approach:**
-1. Off unless `GAMEBAR_CAPTURE=<dir>` is set; when on, each render writes one case directory: effective env (not only the forwarded keys), `now` and `tick`, payload, every external read, and every state file before and after, then the output bytes.
+1. Off unless `GAMEBAR_CAPTURE=<dir>` is set; when on, each render writes one case directory holding exactly what KTD8 lists (read env keys, `now`, `tick`, UTC offset, platform, payload, external reads or their derived values, state files before and after), then the output bytes.
 2. The harvester drives `renderSessionWith` over the bundled skins, the snapshot widths and reactions, generated payloads and folded journals; base the branch on `v3.1.0` or later.
-3. The sanitiser replaces paths, project and branch names and session ids before a capture may enter `corpus/`; a capture is bounded by a size cap.
-4. `export-widths.mjs` freezes `vlen` for every glyph the skins draw, as the width corpus KTD9 needs.
+3. Each case is tagged when its skin runs a script or a conversation library, so the corpus gate can stage those cases (U8, U9).
+4. Every case, harvested or captured, passes `sanitize-capture.mjs` before it enters `corpus/`: it replaces paths, project and branch names and session ids, and fails closed, rejecting the case, when any value still matches the host's user name, computer name, domain or home path or looks like a token. A capture is bounded by a size cap.
+5. `export-widths.mjs` freezes `vlen` for every glyph the skins draw, as the width corpus KTD9 needs.
 
 **Execution note:** characterization first: a harvested case must reproduce the 3.x output when fed back into 3.x before it enters the corpus.
 
@@ -456,9 +460,16 @@ Waits on: nothing.
 - With capture on, a render of the DOOM skin at width 100 produces a case whose replay through 3.x yields the same bytes and the same state files.
 - A case records `tick` equal to `floor(now)`, not 0.
 - The sanitiser removes a home path, a branch name and a session id from a capture.
+- A harvested case and a captured case both pass through the sanitiser; one still holding the host's user name is rejected.
+- A case for a session with an advisor transcript records the derived advisor model and timestamp and none of the transcript text.
+- An environment variable the render never reads (for example `COMPUTERNAME` or a token) never appears in a case.
 - A capture over its size cap stops writing and leaves earlier cases intact.
 
 **Verification:** the corpus holds at least every snapshot case plus generated and journal-folded cases, and every case replays byte-for-byte through 3.x.
+
+### PR14: Drop ledger
+
+Waits on: nothing. It opens with PR1 as R35 requires but is its own PR because its gate, the second contributor's review, must not hold the critical path; it merges as a first version, later units append to it, and the review that counts is of its final state before PR10.
 
 ### U3. Drop ledger
 
@@ -470,11 +481,11 @@ Waits on: nothing.
 
 **Files:** `docs/4.0-drop-ledger.md`.
 
-**Approach:** list R32's items; the bash client, payload and frame files, slot/deadline/grey protocol, claim lock, heartbeat, idle exit and hook supervision; the one-shot statusline and its scripts-off render (KTD6); the script worker and its Node matrix; the published per-session stream; the macOS leg of `oneshot-cost.yml`; `tools/fix-msys.cmd`; the `GAMEBAR_*` settings tied to deleted plumbing (frame window, payload wait, daemon idle, npm path, collect interval); the tests that retire; a decision line each for the emoji-font installer and LLMLingua forwarding; the 4.0 owner of every 3.x hook job (R10).
+**Approach:** list R32's items; the bash client, payload and frame files, slot/deadline/grey protocol, the 3.x heartbeat, idle exit and hook supervision (the start claim file survives, KTD5); the one-shot statusline and its scripts-off render (KTD6); the script worker and its Node matrix; the published per-session stream; the macOS leg of `oneshot-cost.yml`; `tools/fix-msys.cmd`; the `GAMEBAR_*` settings tied to deleted plumbing (frame window, payload wait, daemon idle, npm path, collect interval); the tests that retire; a decision line each for the emoji-font installer and LLMLingua forwarding; the 4.0 owner of every 3.x hook job (R10).
 
-**Test expectation:** none -- documentation; the second contributor's review is the gate.
+**Test expectation:** none -- documentation; the second contributor's review of its final state is the gate.
 
-**Verification:** the second contributor has approved the PR.
+**Verification:** the second contributor has approved the ledger's final state before PR10 merges.
 
 ### PR2: Measurement gate
 
@@ -489,17 +500,17 @@ Waits on: PR1 (needed before this group can start: it measures the binaries U1's
 **Dependencies:** U1.
 
 **Files:**
-- `crates/gamebar/src/ipc/{mod,windows,unix}.rs`, `crates/gamebar/src/spawn/{mod,windows,unix}.rs`, `crates/gamebar/src/probe.rs` (probe tick and probe daemon that echo a fixed frame over the real IPC)
+- `crates/gamebar/src/ipc/{mod,windows,unix}.rs`, `crates/gamebar/src/spawn/{mod,windows,unix}.rs`, `crates/gamebar/src/reap/{mod,windows}.rs` (native process enumeration, count and termination with the new selector, KTD11), `crates/gamebar/src/probe.rs` (probe tick and probe daemon that echo a fixed frame over the real IPC; the probe daemon runs the reaper)
 - `scripts/measure-native.mjs` (soak driver beside `scripts/measure-client.mjs`)
 - `docs/measurements/2026-12-measurement-gate.md` (thresholds committed first, results after)
 - `crates/gamebar/tests/ipc.rs`
 
 **Approach:**
 1. Commit the thresholds for p95 tick time and the pass rule of R12 before the first soak.
-2. Run the 3.x client and the probe tick side by side for several hours with at least three sessions on Windows, then on the Pi; record p95, MSYS count and fork errors.
+2. Run the 3.x arm and the native arm in alternating windows of equal length on the same Windows machine, never at the same time, with the same session count (at least three) and the reaper on in both; then on the Pi. Fork errors come from one machine-wide MSYS section, so concurrent arms could not be told apart. Record p95, MSYS count and fork errors per window.
 3. Verify R13: the detached daemon survives Claude Code ending the tick's tree without holding its stdout; a spawn loop every 10 ms during a settings switch never fails; the binary runs from a user-dir version folder under Defender (and Smart App Control where available).
-4. Verify how a running Claude Code session reacts to a changed hook command in the settings: re-read silently, re-read with a review prompt, or keep the old one.
-5. The IPC and spawn modules built here are the ones U11 and U12 use.
+4. Verify how a running Claude Code session reacts to a changed hook command and to a changed statusLine command in the settings: re-read silently, re-read with a review prompt, or keep the old one.
+5. The IPC, spawn and reap modules built here are the ones U11 and U12 use.
 
 **Execution note:** the thresholds commit precedes any measurement commit.
 
@@ -511,6 +522,7 @@ Waits on: PR1 (needed before this group can start: it measures the binaries U1's
 - The tick refuses a server whose process runs as another user.
 - A daemon that accepts but never replies leaves the tick exiting before its deadline.
 - A detached daemon started by a tick that is then killed keeps running, and the tick's caller sees end of output immediately.
+- The reaper selects a stale Git Bash wrapper running the probe tick and leaves a fresh one and unrelated bash processes alone.
 
 **Verification:** the results document states pass or fail against the pre-written thresholds; on fail, work stops per the Goal Capsule.
 
@@ -554,7 +566,7 @@ Waits on: PR1 (merge order only; its corpus runner reads U2's cases).
 1. Settings read only `GAMEBAR_*` names (R32); the ledger names the dropped ones.
 2. Bundled games embed `src/games/*/` at build time until U18 moves the data.
 3. The runtime-directory check ports `existingPrivateDir`; the stricter owner-only check for install directories, which also runs on Windows, belongs to U10 (R7).
-4. Skin TOML keeps insertion order; parse-error text matches what the warning line shows in 3.x.
+4. Skin TOML keeps insertion order; a parse error keeps 3.x's warning key, its `does not parse: ` prefix, the fallback to the default skin and the warning-line layout, while the parser's own message after the prefix is recorded as an intentional divergence (R1).
 
 **Patterns to follow:** `src/kit/layout/load.js`, `src/kit/layout/expr.js`, `src/games/index.js`.
 
@@ -562,7 +574,7 @@ Waits on: PR1 (merge order only; its corpus runner reads U2's cases).
 - The registry lists the bundled skins in 3.x order.
 - A user skin directory overrides a bundled skin of the same name.
 - An expression over metric variables evaluates to the same value as 3.x for each case in `test/layout/expr.test.mjs`.
-- A broken skin file yields the same warning text as 3.x and falls back to the default skin.
+- A broken skin file yields a warning with 3.x's key and `does not parse: ` prefix and falls back to the default skin.
 - A `DOOMBAR_SKIN` variable is ignored (Covers AE7).
 
 **Verification:** the ported cases pass; the corpus runner (U8) can load every case's skin.
@@ -610,7 +622,7 @@ Waits on: PR1 (merge order only; its corpus runner reads U2's cases).
 
 **Approach:**
 1. Port `vlen`, `toFixed`, banker's rounding and the wrapping hash in `chat.js` first, each against the width corpus and targeted cases.
-2. The corpus runner feeds each case's inputs to the core with `GAMEBAR_INERT=1` and compares bytes and state; a divergence needs an entry in `corpus/divergences.md` with its reason.
+2. The corpus runner feeds each case's inputs to the core with `GAMEBAR_INERT=1` and compares bytes and state; a divergence needs an entry in `corpus/divergences.md` with its reason. Until U9 lands, the runner skips the cases U2 tagged as running a script or a conversation library and reports how many it skipped.
 3. The ledger signatures from `test/ledger/*.json` run as a second oracle for the fit engine.
 
 **Execution note:** start from a failing corpus run and port until it is green; do not edit a golden.
@@ -622,7 +634,8 @@ Waits on: PR1 (merge order only; its corpus runner reads U2's cases).
 - `toFixed(2.675, 2)`-style binary-tie cases format as JavaScript does.
 - A marquee at tick N shows the same offset as 3.x.
 - Every ledger signature for widths 40-250 and row budgets 1-8 matches.
-- Every corpus case matches on all three CI targets.
+- Every corpus case without a script tag matches on all three CI targets.
+- A case harvested on a Windows box in CET with a clock element matches on the UTC Linux runners.
 
 **Verification:** the corpus and ledger tests are green on Windows, Linux x64 and Linux arm64.
 
@@ -657,7 +670,7 @@ Waits on: PR4 (merge order only).
 - The Minecraft conversation library yields the same keyed lines as `minecraft.js` for day and night, known and unknown facts, and a three-member family cast.
 - A script entry exceeding its time budget is skipped with the same warning as 3.x.
 
-**Verification:** every corpus case involving scripts matches with the data engine and no VM linked.
+**Verification:** the corpus runner no longer skips script-tagged cases, and every one of them matches with the data engine and no VM linked.
 
 ### PR13: Asset package pins
 
@@ -702,6 +715,7 @@ Waits on: PR2 (needed before this group can start: the gate result decides wheth
 - The install id stays the same across two versions of one install.
 - A checkout, an npm install and a standalone install of the same version on one machine get different ids, endpoints and folders.
 - Garbage collection or uninstall of one install never touches another install's folders.
+- A folder two versions back whose last-used stamp a still-running session refreshed today survives garbage collection; one unused for over 30 days is deleted.
 - A crash after the settings write and before the record update is reconciled at the next daemon start, with the settings' version becoming current.
 - `install` and npm promotion running at the same moment produce one consistent record and one settings write.
 - A version folder writable by another user fails the check: no switch and no daemon start, but the tick still draws and the hook still appends.
@@ -804,7 +818,7 @@ Waits on: PR4 (merge order only).
 **Files:** `crates/gamebar/src/assets/{mod,fetch,store,unpack}.rs`, `crates/gamebar/tests/assets.rs` (local HTTP fixture); `CONTRIBUTING.md` (Assets); `CHANGELOG.md`.
 
 **Approach:**
-1. The pins are compiled into the binary from the game manifests, including after U18 moves the game data.
+1. The pins are compiled into the binary from the game manifests, including after U18 moves the game data. For a checkout install, a game's assets come first from `<install root>/packages/<game>/`, as 3.x's checkout rule does, and a `0.0.0` pin means the checkout only; the pinned fetch is the fallback.
 2. The tarball comes from the npm registry over HTTPS; the whole downloaded file must hash to the pinned sha512 before anything is decompressed.
 3. It is unpacked into a temporary folder that rejects absolute paths, `..` segments, links, hard links and device entries, then renamed into the 3.x store layout under a lock.
 4. Usage records and the 30-day cleanup follow 3.x.
@@ -817,6 +831,7 @@ Waits on: PR4 (merge order only).
 - A stale lock older than ten minutes is taken over.
 - A package unused for 30 days is removed.
 - A tarball with a `../` entry or a link entry writes nothing outside its temporary folder and is discarded.
+- A checkout install with a `0.0.0` pin draws from its `packages/` folder and fetches nothing.
 - With `GAMEBAR_INERT=1` nothing is fetched.
 
 **Verification:** the library stores a pinned package from the local fixture registry; the end-to-end check runs in U11.
@@ -840,7 +855,7 @@ Waits on: PR6 (merge order only).
 **Approach:**
 1. `install` copies the running binary into its install directory's version folder (KTD2, KTD3), test-runs it, writes the statusLine command (absolute path plus mode, 8.3 short form when the path has a space) and 11 exec-form hooks under the lock and write order of KTD2, records what it wrote, and keeps the first `.bak` (R27).
 2. The forwarder argument runs the same install path once, locating the settings file(s) from the 3.x entries (KTD20).
-3. `uninstall` stops the daemon, removes its wiring where the record says it owns it, and deletes only its own install directory.
+3. `uninstall` stops the daemon, removes its wiring and its record where the record says it owns them, deletes the version folders whose last-used stamp is older than 30 days (KTD3), and prints the path of any folder it kept because a session may still run it.
 4. Arguments keep 3.x's forms (`--x=value`, `-h`) minus `--preset`, `--keep-old` and `theme` (R32); `--version` is new.
 
 **Test scenarios:**
@@ -856,7 +871,7 @@ Waits on: PR6 (merge order only).
 
 ### PR9: Distribution
 
-Waits on: PR8 (merge order only). Owner gates before merge: the platform packages' one-time bootstrap publish and trusted-publisher setup, the signing keys, the protected environment and the tag ruleset (Open Questions). Nothing in this PR touches the root `package.json`, `publish.yml` or `npm test`, and its workflows run only for `v4.*` tags (KTD19), so master stays releasable as 3.x.
+Waits on: PR8 (merge order only). Owner gates before merge: the platform packages' one-time bootstrap publish and trusted-publisher setup, the signing keys, the protected environment and the tag ruleset (Open Questions). Its only change to existing release wiring narrows `publish.yml`'s tag filter to `v3.*.*`, so a v4 tag never publishes the root package from master; it leaves the root `package.json` and `npm test` untouched, and its new workflows run only for `v4.*` tags (KTD19), so master stays releasable as 3.x.
 
 ### U17. Standalone installers and signed releases
 
@@ -900,7 +915,8 @@ Waits on: PR8 (merge order only). Owner gates before merge: the platform package
 
 **Test scenarios:**
 - A newer, validly signed packaged binary is promoted and the following tick runs it.
-- An unsigned or altered binary in the package folder is never copied, run or switched to.
+- An unsigned or altered binary in the package folder is never run or switched to.
+- A binary replaced in the package folder after it was staged has no effect: only the verified staged copy is promoted.
 - A packaged binary whose signed version is not higher than the current one is ignored.
 
 **Verification:** a dry-run of the platform workflow produces three packages, each holding a binary whose signature verifies.
@@ -925,13 +941,16 @@ Waits on: PR13 (merge order only) and PR9 (needed before this group can start: t
 - `README.md`, `docs/architecture.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `RELEASING.md`, `.github/workflows/test.yml`, `.github/workflows/oneshot-cost.yml`
 
 **Approach:**
-1. Replay the sanitised captures from the owner's Windows box and the Pi with the inert switch and redirected runtime, user and config dirs; every difference is fixed or recorded.
-2. Turn the 3.x client and hook paths into forwarders (R28); switch the root manifest to the platform packages, publishing them first and the root last; remove what the ledger retires; move game data to `games/`; switch CI to the Rust jobs plus the surviving black-box tests.
-3. Align the Cargo version, the root `package.json` version and the tag (KTD19), then release 4.0 through the release PR flow in `RELEASING.md`.
+1. Capture mode is switched on in the owner's checkout bars on Windows and the Pi only after PR13's pins are live there, so every capture names asset versions that carry the data forms; it needs no 3.x release, because those bars run from their checkouts. The replay rejects a capture naming an asset version without data forms.
+2. Replay the sanitised captures with the inert switch and redirected runtime, user and config dirs; every difference is fixed or recorded.
+3. Turn the 3.x client and hook paths into forwarders (R28); switch the root manifest to the platform packages, and make the root publish a job that runs only after the platform workflow has published all three packages for the same tag; remove what the ledger retires; move game data to `games/`; switch CI to the Rust jobs plus the surviving black-box tests.
+4. Align the Cargo version, the root `package.json` version and the tag (KTD19), then release 4.0 through the release PR flow in `RELEASING.md`.
 
 **Test scenarios:**
 - Replaying a capture never touches the live runtime directory, user directory or settings (asserted by file timestamps before and after).
 - A 3.x settings file still draws through the forwarders and is rewired on first use.
+- After the rewire, a hook event sent through the 3.x forwarder lands in the journal once and leaves the in-package exe unopened.
+- The root package is not published until all three platform packages for its tag are on npm.
 - On a supported platform the installed root package finds its platform binary.
 - Installing on macOS fails at npm's platform check and leaves an existing 3.x install untouched.
 - CI fails when the Cargo version, the `package.json` version and the tag differ.
@@ -953,7 +972,7 @@ Waits on: PR9 (merge order only). It rides along and never holds the release (R3
 
 **Files:** `crates/gamebar/src/update/{mod,check,apply,gc}.rs`, `crates/gamebar/tests/update.rs`.
 
-**Approach:** the daemon of a standalone install checks the latest release at most daily with backoff when offline, downloads into a temporary place, verifies the signature, target and higher version (KTD14), names the version folder from the signed version, self-checks and switches (KTD2, KTD3); `GAMEBAR_AUTO_UPDATE=0` turns it off; old folders retire per KTD3.
+**Approach:** the daemon of a standalone install checks the latest release at most daily with backoff when offline, downloads into a staging folder inside the owner-only install directory, verifies that staged copy's signature, target and higher version (KTD14), names the version folder from the signed version, self-checks and switches (KTD2, KTD3); `GAMEBAR_AUTO_UPDATE=0` turns it off; old folders retire per KTD3.
 
 **Test scenarios:**
 - Covers AE6. A new version that fails its self-check leaves the settings on the current folder and every running session working.
@@ -1004,14 +1023,14 @@ Waits on: PR8 (merge order only) and PR3 (needed before this group can start: th
 |---|---|---|
 | Rust format and lint | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` | every PR from PR1 |
 | Rust tests | `cargo test --workspace` on windows, linux x64 musl, linux arm64 musl | every PR from PR1 |
-| Corpus parity | `cargo test -p gamebar-core --test corpus` (inert, all three targets) | PR4 onward |
+| Corpus parity | `cargo test -p gamebar-core --test corpus` (inert, all three targets) | script-free cases from PR4, all cases from PR5 |
 | 3.x suite | `npm test` and `npm run test:e2e` | every PR until PR10 |
 | Dual-engine black-box tests | the re-pointed test files run once per engine | PR6 onward until PR10 |
 | Measurement gate | `docs/measurements/2026-12-measurement-gate.md` shows pass | before PR6 starts |
 | Pane prototype | `docs/measurements/hud-pane-prototype.md` shows pass | before PR12 starts |
 | Shadow run | `docs/measurements/shadow-run.md` shows zero unexplained differences | PR10 |
-| Ledger review | second contributor's approval on PR1 | PR1 |
-| Release | release PR flow in `RELEASING.md`, owner approval of the signing environment | PR10, PR11 |
+| Ledger review | second contributor's approval of the ledger's final state | before PR10 merges |
+| Release | release PR flow in `RELEASING.md`, owner approval of the signing environment | PR10 |
 
 ---
 
