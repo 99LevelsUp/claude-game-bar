@@ -46,3 +46,8 @@ package, an image or a transcript must never crash it. No corpus case reaches an
   decoded such an image, or threw when an allocation failed, which failed the render and fell
   back to the default skin. Sizes come from a PNG's header and can be anything up to 2^32 - 1,
   and a failed allocation aborts the Rust process.
+- Sort order of odd tasks and subagents: a task whose status is none of completed, deleted,
+  in_progress and pending is listed after all the known ones, and a task or subagent without a
+  time counts as starting at 0. 3.x's comparators gave NaN for these, which makes the order the
+  JavaScript engine's own; Rust's sort needs a consistent order and may panic without one. Known
+  statuses with times sort exactly as in 3.x.
