@@ -766,10 +766,10 @@ pub fn json_quote(out: &mut String, s: &str) {
 /// and so do the clone, printing and drop of the value it gives, so text nested deeper is refused
 /// like malformed text instead of overflowing the stack (an abort nothing can catch); V8's
 /// JSON.parse has no such limit. Measured with probes: parsing, cloning, printing and dropping
-/// 512 levels (arrays, and objects within arrays) needs at most 0.9 MiB of stack in an
-/// unoptimised build and 0.25 MiB in a release build, against the 2 MiB of a test thread and the
-/// 1 MiB of a Windows main thread.
-pub const MAX_JSON_DEPTH: usize = 512;
+/// 256 levels needs at most 0.63 MiB of stack in an unoptimised build (objects, whose clone costs
+/// the most) and 0.2 MiB in a release build, against the 2 MiB of a test thread and the 1 MiB of
+/// a Windows main thread; 512 levels of objects already needed 1.25 MiB unoptimised.
+pub const MAX_JSON_DEPTH: usize = 256;
 
 /// `JSON.parse(text)`: an error for text that is not JSON, or that nests deeper than
 /// [`MAX_JSON_DEPTH`].
