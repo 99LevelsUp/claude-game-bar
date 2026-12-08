@@ -189,9 +189,9 @@ pub const DEEPEST_VALUE: usize = (STACK_BUDGET - EVAL_UNITS) / NESTED_UNITS;
 const _: () =
     assert!(STACK_BUDGET >= MAX_HEIGHT + EVAL_UNITS && STACK_BUDGET >= MAX_NESTING * PAREN_UNITS);
 // What walks a value once it is read (its text, its JSON, clone, drop) recurses once per level, at
-// whatever depth of the tree reads it; the guard tests (tests/load.rs, tests/expr.rs) measured that
-// with values this deep at the deepest node of a tree. Measure again before letting values nest
-// deeper.
+// whatever depth of the tree reads it. The guard tests run those walks on a fixed stack: on values
+// this deep (tests/expr.rs) and on a value 353 levels deep at the deepest node of a tree
+// (tests/load.rs). Measure again before letting values nest deeper.
 const _: () = assert!(DEEPEST_VALUE <= 364);
 
 thread_local! {

@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use common::{Opts, TestHost, build, draw};
 use gamebar_core::js::{Value, json_parse};
+use gamebar_core::nodes::{Holds, KINDS, Kind, kind_of};
 use gamebar_core::skin::load::{
     MAX_BUILT, MAX_DEPTH, MAX_DRAWN, Node, ParamDef, SkinCache, SkinFile, build_skin_file,
     game_style,
@@ -467,27 +468,79 @@ fn costliest() -> String {
     )
 }
 
-/// A container of `kind` holding `child` (an element id in quotes, or an inline table).
-fn holder(kind: &str, child: &str) -> String {
-    match kind {
-        "switch" => format!("kind = \"switch\"\ncases = [{{ node = {child} }}]"),
-        "anchor" => format!("kind = \"anchor\"\ncenter = {child}"),
-        "grid" => format!("kind = \"grid\"\nlines = \"none\"\nchildren = [{child}]"),
-        _ => format!("kind = \"{kind}\"\nchildren = [{child}]"),
+/// A container of `kind` holding `child` (an element id in quotes, or an inline table), the way
+/// the registry says the kind holds its nodes. A kind that holds them some new way does not
+/// compile here until it is added.
+fn holder(kind: &Kind, child: &str) -> String {
+    let name = kind.name;
+    match kind.holds {
+        Holds::Children => format!("kind = \"{name}\"\nchildren = [{child}]"),
+        Holds::Places => {
+            // The centre where there is one: an anchor measures what its side places hold more
+            // than once, so a chain through them takes time exponential in its depth.
+            let places: Vec<&str> = kind
+                .params
+                .iter()
+                .filter(|(_, p)| p.ty == "node")
+                .map(|(k, _)| *k)
+                .collect();
+            let place = places
+                .iter()
+                .find(|p| **p == "center")
+                .or(places.first())
+                .unwrap_or_else(|| panic!("{name} has no place"));
+            format!("kind = \"{name}\"\n{place} = {child}")
+        }
+        Holds::Cases => format!("kind = \"{name}\"\ncases = [{{ node = {child} }}]"),
+        Holds::Nothing => panic!("{name} holds nothing"),
     }
 }
 
 /// Skin `s`: a chain of `containers` containers of `kind`, each holding the next by reference,
 /// around a label showing `text`, so `containers + 1` nodes deep.
 fn chain(kind: &str, containers: usize, text: &str) -> String {
+    chain_to(
+        kind_of(kind).expect("a kind"),
+        containers,
+        &format!("text = \"{text}\"\n"),
+    )
+}
+
+/// Skin `s`: a chain of `containers` containers of `kind` around a label given by `label` (its
+/// parameters and anything after them in the file).
+fn chain_to(kind: &Kind, containers: usize, label: &str) -> String {
     let mut t = String::from("[skin.s]\nroot = \"e0\"\n");
     for i in 0..containers {
         let child = format!("\"e{}\"", i + 1);
         t.push_str(&format!("[element.e{i}]\n{}\n", holder(kind, &child)));
     }
     t.push_str(&format!(
-        "[element.e{containers}]\nkind = \"label\"\ntext = \"{text}\"\n"
+        "[element.e{containers}]\nkind = \"label\"\n{label}"
     ));
+    t
+}
+
+/// A label's vars: v0 = "= $v1" through v135 = "= $v136" and v136 = 1, the longest chain the
+/// stack budget reads through.
+fn longest_chain() -> String {
+    let mut t = String::from("[element.LABEL.vars]\n");
+    for i in 0..136 {
+        t.push_str(&format!("v{i} = \"= $v{}\"\n", i + 1));
+    }
+    t.push_str("v136 = 1\n");
+    t
+}
+
+/// A label's vars: y0 a list 78 levels deep around 1, and y1 to y4 each a list 78 levels deep
+/// around the one before. Read whole, y4 nests nearly as deep as the stack budget lets a value
+/// nest (a level past it is null), and checking the vars walks lists nearly as deep as TOML
+/// reads.
+fn deepest_values() -> String {
+    let list = |leaf: &str| format!("{}{leaf}{}", "[".repeat(78), "]".repeat(78));
+    let mut t = format!("[element.LABEL.vars]\ny0 = {}\n", list("1"));
+    for i in 1..5 {
+        t.push_str(&format!("y{i} = {}\n", list(&format!("\"= $y{}\"", i - 1))));
+    }
     t
 }
 
@@ -512,26 +565,58 @@ fn too_deep(host: &TestHost, toml: &str) -> bool {
 
 #[test]
 fn a_tree_nests_up_to_the_depth_limit_and_no_further() {
-    let mut host = TestHost::new();
-    let deepest = costliest();
-    for kind in ["list", "box", "layers", "grid", "switch", "anchor"] {
-        // MAX_DEPTH nodes on the path load, and the whole pipeline (resolve, fit, draw, drop)
-        // takes them with the costliest expression at the deepest node.
-        let f = build(&host, &chain(kind, MAX_DEPTH - 1, &deepest));
-        assert!(f.warnings.is_empty(), "{kind}: {:?}", causes(&f));
-        let d = draw(&mut host, &f, "s", Opts::default());
-        assert!(
-            d.text.iter().any(|l| l.contains("937")),
-            "{kind}: {:?}",
-            d.text
-        );
-        drop(d);
-        drop(f);
-        assert!(
-            too_deep(&host, &chain(kind, MAX_DEPTH, "x")),
-            "{kind}: one node past the limit"
-        );
-    }
+    // MAX_DEPTH nodes on the path load, and the whole pipeline (build, resolve, fit, draw, drop)
+    // takes them with the costliest the deepest node can be: the costliest expression, the
+    // longest variable chain, and a variable's value nested as deep as the budget lets it, walked
+    // as text and as the JSON of a report. For every container kind, on the guard stack, so a
+    // change that eats the stack's margin fails here.
+    common::on_guard_stack(|| {
+        let mut host = TestHost::new();
+        let label = |text: &str, vars: &str| format!("text = \"{text}\"\n{vars}");
+        let cases = [
+            (label(&costliest(), ""), Some("937")),
+            (label("= $v0 || ''", &longest_chain()), Some("1")),
+            (label("= $y4 || 'x'", &deepest_values()), Some("x")),
+            (label("= $y4", &deepest_values()), None),
+        ];
+        for kind in KINDS.iter().filter(|k| k.container) {
+            let name = kind.name;
+            for (leaf, shows) in &cases {
+                let leaf = leaf.replace("LABEL", &format!("e{}", MAX_DEPTH - 1));
+                let f = build(&host, &chain_to(kind, MAX_DEPTH - 1, &leaf));
+                let d = draw(&mut host, &f, "s", Opts::default());
+                assert!(f.warnings.is_empty(), "{name}: {:?}", causes(&f));
+                let reported: Vec<&str> = d.reports.iter().map(|r| r.cause.as_str()).collect();
+                match shows {
+                    Some(text) => {
+                        assert!(reported.is_empty(), "{name}: {reported:?}");
+                        assert!(
+                            d.text.iter().any(|l| l.contains(text)),
+                            "{name}: {:?}",
+                            d.text
+                        );
+                    }
+                    // A list is no text: the label keeps its default, and the report shows the
+                    // value as JSON, 353 lists deep with null innermost (DEEPEST_VALUE, 364,
+                    // less the evaluations of the four links that hold the budget meanwhile).
+                    None => {
+                        assert_eq!(reported, ["invalid-param"], "{name}");
+                        let json = &d.reports[0].message;
+                        let at = json.find('[').expect("a list");
+                        let levels = json[at..].bytes().take_while(|&b| b == b'[').count();
+                        assert_eq!(levels, 353, "{name}");
+                        assert!(json[at + levels..].starts_with("null]"), "{name}");
+                    }
+                }
+                drop(d);
+                drop(f);
+            }
+            assert!(
+                too_deep(&host, &chain(name, MAX_DEPTH, "x")),
+                "{name}: one node past the limit"
+            );
+        }
+    });
 }
 
 #[test]

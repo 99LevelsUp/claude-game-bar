@@ -262,53 +262,56 @@ fn too_deep(src: &str) -> bool {
 
 #[test]
 fn an_expression_past_the_stack_limits_is_refused_not_a_crash() {
-    let chain = |terms: usize| format!("={}1", "1+".repeat(terms - 1));
-    assert!(too_deep(&chain(20_000)), "a 20000-term chain");
-    // Up to 1000 operators on the longest path, however they are written.
-    eqv!(v0(&chain(1001)), n(1001.0), "1000 additions");
-    assert!(too_deep(&chain(1002)), "1001 additions");
-    eqv!(
-        v0(&format!("={}1", "-".repeat(1000))),
-        n(1.0),
-        "1000 unary minus"
-    );
-    assert!(too_deep(&format!("={}1", "-".repeat(1001))));
-    eqv!(
-        v0(&format!("={}true", "not ".repeat(1000))),
-        Value::Bool(true),
-        "1000 nots"
-    );
-    assert!(too_deep(&format!("={}true", "not ".repeat(1001))));
-    eqv!(
-        v0(&format!("={}2", "+".repeat(100_000))),
-        n(2.0),
-        "a unary plus builds nothing"
-    );
-    // Up to 64 levels of parentheses, case, function call and "in (...)".
-    let nest = |open: &str, inner: &str, close: &str, levels: usize| {
-        format!("={}{inner}{}", open.repeat(levels), close.repeat(levels))
-    };
-    for (open, close) in [
-        ("(", ")"),
-        ("min(", ")"),
-        ("case when true then ", " end"),
-        ("1 in (", ")"),
-    ] {
-        assert!(
-            compile(&nest(open, "1", close, 64), false).is_ok(),
-            "64 levels of {open}"
+    // On the guard stack (tests/common): the costliest expressions at both limits.
+    common::on_guard_stack(|| {
+        let chain = |terms: usize| format!("={}1", "1+".repeat(terms - 1));
+        assert!(too_deep(&chain(20_000)), "a 20000-term chain");
+        // Up to 1000 operators on the longest path, however they are written.
+        eqv!(v0(&chain(1001)), n(1001.0), "1000 additions");
+        assert!(too_deep(&chain(1002)), "1001 additions");
+        eqv!(
+            v0(&format!("={}1", "-".repeat(1000))),
+            n(1.0),
+            "1000 unary minus"
         );
-        assert!(too_deep(&nest(open, "1", close, 65)), "65 levels of {open}");
-    }
-    assert!(too_deep(&nest("(", "1", ")", 100_000)));
-    eqv!(v0(&nest("min(", "1", ")", 64)), n(1.0), "64 nested calls");
-    // Both at once: 64 calls around 936 additions are 1000 operators deep.
-    eqv!(
-        v0(&nest("min(", &chain(937)[1..], ")", 64)),
-        n(937.0),
-        "both limits at once"
-    );
-    assert!(too_deep(&nest("min(", &chain(938)[1..], ")", 64)));
+        assert!(too_deep(&format!("={}1", "-".repeat(1001))));
+        eqv!(
+            v0(&format!("={}true", "not ".repeat(1000))),
+            Value::Bool(true),
+            "1000 nots"
+        );
+        assert!(too_deep(&format!("={}true", "not ".repeat(1001))));
+        eqv!(
+            v0(&format!("={}2", "+".repeat(100_000))),
+            n(2.0),
+            "a unary plus builds nothing"
+        );
+        // Up to 64 levels of parentheses, case, function call and "in (...)".
+        let nest = |open: &str, inner: &str, close: &str, levels: usize| {
+            format!("={}{inner}{}", open.repeat(levels), close.repeat(levels))
+        };
+        for (open, close) in [
+            ("(", ")"),
+            ("min(", ")"),
+            ("case when true then ", " end"),
+            ("1 in (", ")"),
+        ] {
+            assert!(
+                compile(&nest(open, "1", close, 64), false).is_ok(),
+                "64 levels of {open}"
+            );
+            assert!(too_deep(&nest(open, "1", close, 65)), "65 levels of {open}");
+        }
+        assert!(too_deep(&nest("(", "1", ")", 100_000)));
+        eqv!(v0(&nest("min(", "1", ")", 64)), n(1.0), "64 nested calls");
+        // Both at once: 64 calls around 936 additions are 1000 operators deep.
+        eqv!(
+            v0(&nest("min(", &chain(937)[1..], ")", 64)),
+            n(937.0),
+            "both limits at once"
+        );
+        assert!(too_deep(&nest("min(", &chain(938)[1..], ")", 64)));
+    });
 }
 
 /// A scope whose game variables v0, v1, ... each read the next through `body(next)`, the last
@@ -326,23 +329,25 @@ fn chain(levels: usize, body: impl Fn(&str) -> String) -> Rc<Scope> {
 fn a_chain_of_variables_too_deep_for_the_stack_reads_as_null() {
     // Each variable is evaluated inside the one that reads it. 136 plain links still read
     // through, one more is past the stack the expressions may hold, and a far longer chain is
-    // null rather than a crash.
-    let plain = |next: &str| format!("= {next}");
-    eqv!(val_in("= $v0", &chain(136, plain)), n(1.0), "136 links");
-    eqv!(
-        val_in("= $v0", &chain(137, plain)),
-        Value::Null,
-        "137 links"
-    );
-    eqv!(val_in("= $v0", &chain(20_000, plain)), Value::Null);
-    // Tall variables reach the limit in fewer links: each holds its height while the next is
-    // read, so only one 1000-high variable fits.
-    let tall = |next: &str| format!("= {next}{}", "+1".repeat(999));
-    eqv!(val_in("= $v0", &chain(1, tall)), n(1000.0));
-    eqv!(val_in("= $v0", &chain(3, tall)), Value::Null);
-    let nested = |next: &str| format!("= {}{next}{}", "min(".repeat(64), ")".repeat(64));
-    eqv!(val_in("= $v0", &chain(1, nested)), n(1.0));
-    eqv!(val_in("= $v0", &chain(1000, nested)), Value::Null);
+    // null rather than a crash. On the guard stack (tests/common).
+    common::on_guard_stack(|| {
+        let plain = |next: &str| format!("= {next}");
+        eqv!(val_in("= $v0", &chain(136, plain)), n(1.0), "136 links");
+        eqv!(
+            val_in("= $v0", &chain(137, plain)),
+            Value::Null,
+            "137 links"
+        );
+        eqv!(val_in("= $v0", &chain(20_000, plain)), Value::Null);
+        // Tall variables reach the limit in fewer links: each holds its height while the next is
+        // read, so only one 1000-high variable fits.
+        let tall = |next: &str| format!("= {next}{}", "+1".repeat(999));
+        eqv!(val_in("= $v0", &chain(1, tall)), n(1000.0));
+        eqv!(val_in("= $v0", &chain(3, tall)), Value::Null);
+        let nested = |next: &str| format!("= {}{next}{}", "min(".repeat(64), ")".repeat(64));
+        eqv!(val_in("= $v0", &chain(1, nested)), n(1.0));
+        eqv!(val_in("= $v0", &chain(1000, nested)), Value::Null);
+    });
 }
 
 #[test]
@@ -372,35 +377,40 @@ fn nested_table(levels: usize, leaf: Value) -> Value {
 #[test]
 fn a_variable_nested_too_deep_for_the_stack_reads_as_null() {
     // Each level of a list or table in a variable's value is evaluated inside the expression that
-    // reads it, so it draws on the same stack budget: 300 levels read through, 380 are null.
-    let read = |levels: usize| {
-        let mut vars = Obj::new();
-        vars.set("v".to_string(), nested_table(levels, n(1.0)));
-        let scope = Scope::new(Some(&vars), None, None, &Obj::new(), 0.0, 0.0);
-        val_in(&format!("= $v{}", ".t".repeat(levels)), &scope)
-    };
-    eqv!(read(300), n(1.0), "300 levels");
-    eqv!(read(380), Value::Null, "380 levels");
+    // reads it, so it draws on the same stack budget: 300 levels read through, 380 are null. On
+    // the guard stack (tests/common).
+    common::on_guard_stack(|| {
+        let read = |levels: usize| {
+            let mut vars = Obj::new();
+            vars.set("v".to_string(), nested_table(levels, n(1.0)));
+            let scope = Scope::new(Some(&vars), None, None, &Obj::new(), 0.0, 0.0);
+            val_in(&format!("= $v{}", ".t".repeat(levels)), &scope)
+        };
+        eqv!(read(300), n(1.0), "300 levels");
+        eqv!(read(380), Value::Null, "380 levels");
+    });
 }
 
 #[test]
 fn a_chain_of_deeply_nested_variables_reads_as_null() {
     // A chain of variables whose values are tables 74 levels deep, each with the next link at its
-    // leaf, nests 74 levels per link: null rather than a crash.
-    let path = ".t".repeat(74);
-    let mut vars = Obj::new();
-    for i in 0..140 {
-        let next = Value::Str(format!("= $v{}{path}", i + 1));
-        vars.set(format!("v{i}"), nested_table(74, next));
-    }
-    vars.set("v140".to_string(), nested_table(74, n(1.0)));
-    let scope = Scope::new(Some(&vars), None, None, &Obj::new(), 0.0, 0.0);
-    eqv!(val_in(&format!("= $v0{path}"), &scope), Value::Null);
-    eqv!(
-        val_in(&format!("= $v137{path}"), &scope),
-        n(1.0),
-        "four links read through"
-    );
+    // leaf, nests 74 levels per link: null rather than a crash. On the guard stack (tests/common).
+    common::on_guard_stack(|| {
+        let path = ".t".repeat(74);
+        let mut vars = Obj::new();
+        for i in 0..140 {
+            let next = Value::Str(format!("= $v{}{path}", i + 1));
+            vars.set(format!("v{i}"), nested_table(74, next));
+        }
+        vars.set("v140".to_string(), nested_table(74, n(1.0)));
+        let scope = Scope::new(Some(&vars), None, None, &Obj::new(), 0.0, 0.0);
+        eqv!(val_in(&format!("= $v0{path}"), &scope), Value::Null);
+        eqv!(
+            val_in(&format!("= $v137{path}"), &scope),
+            n(1.0),
+            "four links read through"
+        );
+    });
 }
 
 /// A list nested `levels` deep, with `leaf` innermost.

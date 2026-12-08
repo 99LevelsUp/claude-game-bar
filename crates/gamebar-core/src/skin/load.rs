@@ -69,9 +69,11 @@ pub const MAX_DRAWN: usize = 2000;
 /// unoptimised build (1.3 KiB in a release build), 6.9 KiB to resolve (2.0), 4.1 KiB to fit (1.5)
 /// and 10.5 KiB to draw, a box (3.4). At 48 levels the costliest whole render needed 1.3 MiB of
 /// stack unoptimised and 0.57 MiB in release, against the 2 MiB of a test thread and the 1 MiB of
-/// a Windows main thread, so a third of the stack stays free. 3.x had no limit and ran out of
-/// stack building a chain of about 600 to 870 references (depending on the kinds), which failed
-/// the file with the same message.
+/// a Windows main thread, so a third of the stack stays free. The worst of these run in
+/// `a_tree_nests_up_to_the_depth_limit_and_no_further` (tests/load.rs) on a stack smaller than a
+/// test thread's, so a change that eats into that margin fails a test. 3.x had no limit and ran
+/// out of stack building a chain of about 600 to 870 references (depending on the kinds), which
+/// failed the file with the same message.
 pub const MAX_DEPTH: usize = 48;
 const ENTRY_KEYS: [&str; 3] = ["root", "vars", "before"];
 /// The parameters that name a line set.
