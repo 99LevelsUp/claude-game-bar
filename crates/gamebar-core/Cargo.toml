@@ -12,3 +12,7 @@ publish = false
 indexmap = "2"
 # JavaScript's Number.prototype.toString, which every number the bar prints goes through.
 ryu-js = "1"
+# The zlib stream inside a PNG's IDAT chunks, as Node's inflateSync reads it.
+miniz_oxide = "0.8"
+# The face cache's file name carries a SHA-1 of the converter's identity.
+sha1 = "0.10"

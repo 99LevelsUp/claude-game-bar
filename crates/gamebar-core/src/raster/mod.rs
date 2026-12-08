@@ -6,3 +6,6 @@ pub mod glyph_level;
 pub mod glyph_render;
 pub mod glyphs;
 pub mod png;
+
+#[cfg(test)]
+mod test_host;
