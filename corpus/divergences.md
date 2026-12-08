@@ -46,12 +46,13 @@ package, an image or a transcript must never crash it. No corpus case reaches an
   skips it as it skips a torn line. V8's JSON.parse reads any depth; the Rust parser recurses
   once per level, and so do the clone, printing and drop of what it reads.
 - Image size: an image, or the canvas a sprite's frames are drawn on, may be at most 4096 pixels
-  on either side, and a PNG's compressed data may inflate to no more than the scanlines its header
-  declares. A larger image, a canvas taken from a frame's header that is larger, or data that
-  inflates further is unreadable, and its element draws its default. 3.x had neither limit: it
-  decoded such an image, or threw when an allocation failed, which failed the render and fell
-  back to the default skin. Sizes come from a PNG's header and can be anything up to 2^32 - 1,
-  and a failed allocation aborts the Rust process.
+  on either side. A larger image, or a canvas taken from a frame's header that is larger, is
+  unreadable, and its element draws its default. 3.x had no limit: it decoded such an image, or
+  threw when an allocation failed, which failed the render and fell back to the default skin.
+  Sizes come from a PNG's header and can be anything up to 2^32 - 1, and a failed allocation
+  aborts the Rust process. A PNG's compressed data is inflated no further than the scanlines its
+  header declares; 3.x inflated all of it and ignored the excess, so the drawn pixels are the same
+  and only the checksum of the ignored part goes unchecked.
 - Sort order of odd tasks and subagents: a task whose status is none of completed, deleted,
   in_progress and pending is listed after all the known ones, and a task or subagent without a
   time counts as starting at 0. 3.x's comparators gave NaN for these, which makes the order the

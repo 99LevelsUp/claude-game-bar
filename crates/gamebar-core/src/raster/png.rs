@@ -4,8 +4,9 @@
 //! images, no interlace. It is as lenient as 3.x's: chunk CRCs are not checked, a chunk cut short
 //! by the end of the file is read as far as it goes, pixel data that ends early reads as zero, a
 //! palette index past the palette's end gives zero, and an unknown filter type leaves its line
-//! unfiltered. Everything 3.x threw on is an error here, and so, unlike in 3.x, are an image past
-//! [`MAX_SIDE`] pixels on a side and data that inflates past the scanlines the header declares.
+//! unfiltered. Everything 3.x threw on is an error here, and so, unlike in 3.x, is an image past
+//! [`MAX_SIDE`] pixels on a side. Data that inflates past the scanlines the header declares is
+//! inflated only that far; the rest is ignored, as 3.x ignored it, so it is never held in memory.
 
 /// A decoded image: 4 bytes (r, g, b, a) per pixel, row by row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,8 +98,8 @@ pub fn decode_png(buf: &[u8]) -> Result<Image, String> {
         Some(6) => 4,
         _ => return Err("The argument 'size' is invalid. Received NaN".into()),
     };
-    // The header's size is checked before anything is inflated or allocated, and the stream may
-    // inflate to no more than the scanlines that size declares (a filter byte and the pixels of
+    // The header's size is checked before anything is inflated or allocated, and the stream is
+    // inflated no further than the scanlines that size declares (a filter byte and the pixels of
     // each line), so neither a header nor a zlib bomb can make the decoder allocate without bound.
     if width > MAX_SIDE || height > MAX_SIDE {
         return Err(TOO_LARGE.into());
@@ -106,9 +107,14 @@ pub fn decode_png(buf: &[u8]) -> Result<Image, String> {
     let stride = width * ch;
     let scanlines = (stride + 1) * height;
     // Node's inflateSync: a zlib stream, its header and checksum checked; bytes after its end
-    // are ignored.
-    let raw = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&idat, scanlines)
-        .map_err(|e| format!("inflate failed: {:?}", e.status))?;
+    // are ignored. Data past the scanlines is never read by the filter loop below, so a stream
+    // that would inflate further keeps its first `scanlines` bytes, as 3.x used them (some
+    // encoders pad the stream); only the checksum of the unread rest goes unchecked.
+    let raw = match miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&idat, scanlines) {
+        Ok(raw) => raw,
+        Err(e) if e.status == miniz_oxide::inflate::TINFLStatus::HasMoreOutput => e.output,
+        Err(e) => return Err(format!("inflate failed: {:?}", e.status)),
+    };
     let mut px = alloc(Some(stride * height))?;
     for y in 0..height {
         let start = y * (stride + 1);
@@ -320,11 +326,17 @@ mod tests {
 
     #[test]
     fn a_header_past_the_pixel_limit_and_a_zlib_bomb_are_refused() {
-        // A 2x2 grey image has 6 bytes of scanlines; a stream that inflates to 1 MiB is refused
-        // instead of being inflated whole.
-        assert!(decode_png(&tiny(0, &[0; 6], &[])).is_ok());
-        assert!(decode_png(&tiny(0, &[0; 7], &[])).is_err());
-        assert!(decode_png(&tiny(0, &vec![0; 1 << 20], &[])).is_err());
+        // A 2x2 grey image has 6 bytes of scanlines; a stream with padding after them still
+        // decodes, as in 3.x, and one that would inflate to 1 MiB is inflated only those 6 bytes
+        // instead of whole.
+        let padded = decode_png(&tiny(0, &[0, 1, 2, 0, 3, 4, 9], &[])).unwrap();
+        assert_eq!(
+            padded,
+            decode_png(&tiny(0, &[0, 1, 2, 0, 3, 4], &[])).unwrap()
+        );
+        let mut bomb = vec![0; 1 << 20];
+        bomb[..6].copy_from_slice(&[0, 1, 2, 0, 3, 4]);
+        assert_eq!(decode_png(&tiny(0, &bomb, &[])), Ok(padded));
         // A header past MAX_SIDE either way is refused before anything is inflated or allocated.
         let declared = |w: u32, h: u32| decode_png(&png_of(w, h, 0, &[0], &[]));
         assert!(declared(4096, 1).is_ok() && declared(1, 4096).is_ok());
