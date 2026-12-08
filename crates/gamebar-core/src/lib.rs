@@ -6,13 +6,21 @@
 //! so recorded 3.x inputs can be replayed exactly.
 
 pub mod ansi;
+pub mod chat;
 pub mod dirs;
+pub mod games;
 pub mod host;
 pub mod js;
+pub mod layout;
 pub mod metrics;
+pub mod nodes;
 pub mod path;
 pub mod raster;
 pub mod render;
 pub mod replay;
+pub mod select;
+pub mod skin;
+pub mod skin_assets;
 pub mod text;
+pub mod theme;
 pub mod warning;

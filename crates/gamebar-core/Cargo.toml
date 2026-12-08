@@ -12,3 +12,5 @@ publish = false
 indexmap = "2"
 # JavaScript's Number.prototype.toString, which every number the bar prints goes through.
 ryu-js = "1"
+# Skin files and game manifests, read in document order as 3.x's smol-toml reads them.
+toml = { workspace = true }
