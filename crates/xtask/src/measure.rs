@@ -122,11 +122,27 @@ fn epoch_ms() -> u64 {
 }
 
 fn default_repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
         .canonicalize()
-        .unwrap_or_else(|_| PathBuf::from("."))
+        .unwrap_or_else(|_| PathBuf::from("."));
+    without_verbatim_prefix(repo)
+}
+
+/// `canonicalize` on Windows returns a verbatim path (`\\?\D:\...`). Handed to node as the script
+/// path, it makes 3.x's `src/daemon.js` miss its own "run as the main module" check (its file URL
+/// is `D:\...`), so the daemon loads, does nothing and exits 0. A verbatim drive path loses the
+/// prefix; a verbatim UNC path (`\\?\UNC\server\share`) becomes `\\server\share`.
+fn without_verbatim_prefix(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        p
+    }
 }
 
 fn bash_major(bash: &Path) -> u32 {
@@ -394,12 +410,18 @@ fn start_legacy_daemon(
     dir: &Path,
     env: &[(String, Option<String>)],
 ) -> Result<(Child, String), String> {
+    // The daemon's stderr goes to a file in the sandbox, so a daemon that exits at once can be
+    // diagnosed.
+    let err_log = dir.join("daemon-3x.stderr.txt");
+    let stderr = fs::File::create(&err_log)
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
     let mut cmd = Command::new(&cfg.node);
     cmd.arg(cfg.repo.join("src").join("daemon.js"))
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(stderr);
     apply_env(&mut cmd, env);
     let mut child = cmd
         .spawn()
@@ -418,9 +440,16 @@ fn start_legacy_daemon(
             return Ok((child, hash));
         }
         if let Ok(Some(status)) = child.try_wait() {
+            let said = fs::read_to_string(&err_log).unwrap_or_default();
+            let said = said.trim();
             return Err(format!(
                 "the 3.x daemon exited ({status}) before its first heartbeat; on Windows, is the \
-                 live daemon of this checkout running? Run the soak from another worktree"
+                 live daemon of this checkout running? Run the soak from another worktree{}",
+                if said.is_empty() {
+                    String::new()
+                } else {
+                    format!("\nits stderr:\n{said}")
+                }
             ));
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -1048,6 +1077,19 @@ pub fn run(argv: &[String]) -> Result<ExitCode, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_repo_path_loses_its_verbatim_prefix() {
+        let strip = |s: &str| without_verbatim_prefix(PathBuf::from(s));
+        assert_eq!(strip(r"\\?\D:\work\bar"), PathBuf::from(r"D:\work\bar"));
+        assert_eq!(
+            strip(r"\\?\UNC\host\share\bar"),
+            PathBuf::from(r"\\host\share\bar")
+        );
+        assert_eq!(strip(r"D:\work\bar"), PathBuf::from(r"D:\work\bar"));
+        assert_eq!(strip("/home/me/bar"), PathBuf::from("/home/me/bar"));
+        assert!(!default_repo().to_string_lossy().starts_with(r"\\?\"));
+    }
 
     #[test]
     fn percentile_is_nearest_rank() {
