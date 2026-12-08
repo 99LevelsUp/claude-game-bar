@@ -23,8 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Data forms of the game scripts, for 4.0:** DOOM's mugshot, the Minecraft hotbar highlight and
   the Minecraft conversation library each have a TOML data form next to their JavaScript
   (`mugshot.toml`, `hotbar-highlight.toml`, `minecraft.toml`). The Rust 4.0 bar runs these through a
-  data engine instead of a script VM; 3.x keeps running the JavaScript, and a test checks that both
-  give the same output. The asset packages `@claude-game-bar/doom` and `@claude-game-bar/minecraft`
+  data engine instead of a script VM; 3.x keeps running the JavaScript, and tests check that both
+  give the same output and that every corpus case running scripts draws the same with the data
+  engine answering its script batch. The asset packages `@claude-game-bar/doom` and `@claude-game-bar/minecraft`
   move to 1.1.0 to carry them (CONTRIBUTING.md, *Script data forms*).
 
 ## [3.1.1] - 2026-11-25

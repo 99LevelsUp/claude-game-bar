@@ -376,13 +376,17 @@ greeting = "a: hi {me}!"
 ### Script data forms
 
 The Rust 4.0 bar has no script VM. It runs a script or conversation library from its data form: a
-TOML file next to the JavaScript file, with the same name and `.toml` in place of `.js`. A script
-without a data form has no engine in 4.0. The data engine is
-`crates/gamebar-core/src/script/`; `crates/gamebar-core/tests/script_data.rs` checks every bundled data
-form against its JavaScript, with expected outputs produced by running the JavaScript with Node
-through JSON, as the script worker runs it (`crates/gamebar-core/tests/fixtures/scripts/expected.json`).
-After a change to either file, produce the expectations again from the JavaScript and make the
-data form match them.
+TOML file next to the JavaScript file, with the same name and `.toml` in place of `.js`. The data
+engine is `crates/gamebar-core/src/script/`, and its script host (`script/batch.rs`) answers the
+render's script batch as 3.x's does: a script without a data form, or whose data form does not
+parse, fails with a warning under the bar and stays off until its data form or its skin changes; a
+call that takes longer than its 20 ms budget is a timeout with 3.x's cooldown (2 s, doubling in a
+row up to 10 min). `crates/gamebar-core/tests/script_data.rs` checks every bundled data form against
+its JavaScript, with expected outputs produced by running the JavaScript with Node through JSON, as
+the script worker runs it (`crates/gamebar-core/tests/fixtures/scripts/expected.json`), and
+`crates/gamebar-core/tests/corpus_data.rs` replays every corpus case that runs scripts with the data
+engine in place of the recorded results. After a change to either file, produce the expectations
+again from the JavaScript and make the data form match them.
 
 A data form's `kind` names one of three programs. Text in a frame may name an input field in
 braces, printed as JavaScript prints it (`{reaction.hp}`; `undefined` and `null` print as words).
