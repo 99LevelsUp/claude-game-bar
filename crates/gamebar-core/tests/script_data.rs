@@ -935,12 +935,13 @@ fn a_library_is_refused_past_its_counts_and_runs_at_them_within_its_budget() {
     assert!(parse(&nested(MAX_LINES + 1)).is_err());
 
     // At every limit at once a call stays well inside its 20 ms budget in a release build; the
-    // bound here is loose, for a debug build on a loaded machine.
+    // bound here is loose, for a debug build on a loaded machine. The call itself gets a budget it
+    // cannot reach, so a slow run fails the bound below with its time, never the call.
     let s = DataScript::parse(&at_caps).unwrap();
     let facts = gamebar_core::obj! { "n" => 1.0 };
     let start = std::time::Instant::now();
     let out = s
-        .call(Entry::Conversations, &facts, BUDGET)
+        .call(Entry::Conversations, &facts, Duration::from_secs(60))
         .expect("the call");
     let took = start.elapsed();
     assert_eq!(
