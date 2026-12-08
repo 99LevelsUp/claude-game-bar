@@ -20,7 +20,7 @@
 
 use std::collections::HashSet;
 
-use crate::js::{Value, js_trim, math_round, string_to_number};
+use crate::js::{Value, js_trim, math_round, string_to_number, utf16_cmp};
 use crate::metrics::format::format_value;
 
 /// What an expression reads: a variable or metric by path, and the type of the metric a path
@@ -736,11 +736,6 @@ fn arith(op: &str, a: &Value, b: &Value) -> Value {
     })
 }
 
-/// Strings compare by UTF-16 code units, as JavaScript's `<` does.
-fn str_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    a.encode_utf16().cmp(b.encode_utf16())
-}
-
 fn compare(op: &str, a: &Value, b: &Value) -> Value {
     if a.is_nullish() || b.is_nullish() {
         return Value::Null;
@@ -756,7 +751,7 @@ fn compare(op: &str, a: &Value, b: &Value) -> Value {
             Some(o) => o,
             None => return Value::Bool(false),
         },
-        (Value::Str(x), Value::Str(y)) => str_cmp(x, y),
+        (Value::Str(x), Value::Str(y)) => utf16_cmp(x, y),
         _ => return Value::Null,
     };
     use std::cmp::Ordering::*;

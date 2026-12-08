@@ -14,8 +14,9 @@
 //! 3.x kept the key in memory and read the file again only when its size or modification time
 //! changed; within one render the result is the same, so the port reads it each time.
 
+use crate::dirs::read_json;
 use crate::host::{Host, observe};
-use crate::js::{Value, js_trim, json_parse};
+use crate::js::{Value, js_trim};
 
 use super::ops::sha256_hex;
 
@@ -48,8 +49,8 @@ fn read_account_key<H: Host + ?Sized>(host: &mut H) -> Value {
     if host.stat(&file).is_err() {
         return Value::Null;
     }
-    match host.read_text(&file).ok().map(|t| json_parse(&t)) {
-        Some(Ok(v)) => key_of_account(v.get("oauthAccount").get("accountUuid")),
-        _ => Value::Null,
+    match read_json(host, &file) {
+        Some(v) => key_of_account(v.get("oauthAccount").get("accountUuid")),
+        None => Value::Null,
     }
 }

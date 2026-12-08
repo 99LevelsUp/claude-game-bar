@@ -34,6 +34,7 @@ use std::sync::LazyLock;
 
 use crate::host::Host;
 use crate::js::{Obj, Value};
+pub use crate::js::{js_max as jmax, js_min as jmin};
 use crate::skin::resolve::RNode;
 use schema::{RESERVED_KINDS, SHARED, Schema, merge};
 
@@ -386,40 +387,6 @@ pub struct RenderCtx<'a> {
     /// The values are each type's empty value: a visual that tells something made up from them
     /// (the chat) draws nothing.
     pub blank: bool,
-}
-
-/// `Math.max(a, b)`: NaN when either is NaN, +0 over -0.
-pub fn jmax(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() {
-        f64::NAN
-    } else if a == b {
-        if a == 0.0 && (a.is_sign_negative() != b.is_sign_negative()) {
-            0.0
-        } else {
-            a
-        }
-    } else if a > b {
-        a
-    } else {
-        b
-    }
-}
-
-/// `Math.min(a, b)`: NaN when either is NaN, -0 over +0.
-pub fn jmin(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() {
-        f64::NAN
-    } else if a == b {
-        if a == 0.0 && (a.is_sign_negative() != b.is_sign_negative()) {
-            -0.0
-        } else {
-            a
-        }
-    } else if a < b {
-        a
-    } else {
-        b
-    }
 }
 
 /// `Math.max(...xs)`: -Infinity for none.

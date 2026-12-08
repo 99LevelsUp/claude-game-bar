@@ -21,24 +21,6 @@
 
 use crate::js::{Obj, Value};
 
-pub const VALUE_TYPES: [&str; 15] = [
-    "percent",
-    "count",
-    "money",
-    "duration",
-    "time",
-    "ratio",
-    "label",
-    "name",
-    "enum",
-    "flags",
-    "counts",
-    "items",
-    "series",
-    "channels",
-    "conversation",
-];
-
 /// One catalogued metric: its id, human name and value type.
 pub struct Metric {
     pub key: &'static str,

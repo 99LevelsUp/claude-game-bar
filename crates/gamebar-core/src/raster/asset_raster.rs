@@ -23,7 +23,7 @@ use super::png::{Image, decode_png};
 use crate::ansi::{RESET, sgr_bg, sgr_fg};
 use crate::dirs::{FACES_PREFIX, runtime_dir, write_atomic};
 use crate::host::{Host, observe};
-use crate::js::{Obj, Value, json_parse, json_stringify, math_round, num_to_string};
+use crate::js::{Obj, Value, hex_lower, json_parse, json_stringify, math_round, num_to_string};
 
 /// One drawn cell: its glyph, foreground and background (None where transparent).
 pub type Cell = (String, Option<[f64; 3]>, Option<[f64; 3]>);
@@ -65,8 +65,7 @@ fn converter_stamp() -> String {
         include_str!("png.rs"),
     ];
     let digest = Sha1::digest(parts.join("|").as_bytes());
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    hex[..12].to_string()
+    hex_lower(&digest)[..12].to_string()
 }
 
 /// The disk cache's entries, or none when the file is missing, unreadable or not an object.
@@ -801,13 +800,12 @@ mod tests {
                 }
             }
         }
-        let hex = |d: &[u8]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
         assert_eq!(
-            hex(&cells.finalize()),
+            hex_lower(&cells.finalize()),
             "07346672caa9d273532954b99c8e06cdda231bb2"
         );
         assert_eq!(
-            hex(&Sha1::digest(errors.join("\n").as_bytes())),
+            hex_lower(&Sha1::digest(errors.join("\n").as_bytes())),
             "7b39fc57623df134326ec4c6a897844a1e8ec81e"
         );
     }

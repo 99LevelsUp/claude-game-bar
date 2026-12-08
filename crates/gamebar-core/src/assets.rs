@@ -309,9 +309,7 @@ impl AssetResolver {
     }
 
     fn warn(&mut self, w: Warning) {
-        if !self.warned.contains_key(&w.key) {
-            self.warned.insert(w.key.clone(), w);
-        }
+        self.warned.entry(w.key.clone()).or_insert(w);
     }
 
     /// The folder of game `name`'s assets, starting its install when it is missing. `lookup`
@@ -344,7 +342,7 @@ impl AssetResolver {
                     // an installed bar finds them in its store when it is replayed from a checkout.
                     let packages_root = self.packages_root.clone();
                     let found = observe(host, "assets.checkout", |h| {
-                        Ok(checkout_root(h, &game, &packages_root).map_or(Value::Null, Value::Str))
+                        Ok(Value::from(checkout_root(h, &game, &packages_root)))
                     })
                     .unwrap_or(Value::Null);
                     root = match found {
@@ -362,7 +360,7 @@ impl AssetResolver {
         let pin = pin_of(game)?;
         self.used.insert(pin.key.clone());
         let found = observe(host, "assets.installed", |h| {
-            Ok(installed_root(h, &pin).map_or(Value::Null, Value::Str))
+            Ok(Value::from(installed_root(h, &pin)))
         })
         .unwrap_or(Value::Null);
         if let Value::Str(s) = found
@@ -484,6 +482,11 @@ pub fn game_ref_of(game: &Game) -> GameRef {
     }
 }
 
+/// The lookup of a game by name in `registry`, as the asset lookups need it.
+fn find_in(registry: &Registry) -> impl Fn(&str) -> Option<GameRef> + '_ {
+    move |n| registry.find_game(n).map(|g| game_ref_of(&g))
+}
+
 /// One render's asset lookups with the registry's games: what the fit and the draw resolve a
 /// skin's asset references through.
 pub struct RenderAssets<'a> {
@@ -507,9 +510,7 @@ impl<'a> RenderAssets<'a> {
 
     /// The folder of game `name`'s assets, starting its install when it is missing.
     pub fn need(&mut self, host: &mut dyn Host, name: &str) -> Option<String> {
-        let reg = self.registry;
-        let lookup = |n: &str| reg.find_game(n).map(|g| game_ref_of(&g));
-        self.lookups.need(host, &lookup, name)
+        self.lookups.need(host, &find_in(self.registry), name)
     }
 
     pub fn packages(&self) -> Vec<String> {
@@ -523,9 +524,8 @@ impl<'a> RenderAssets<'a> {
 
 impl crate::nodes::AssetResolver for RenderAssets<'_> {
     fn resolve(&mut self, host: &mut dyn Host, reference: &str) -> Option<String> {
-        let reg = self.registry;
-        let lookup = |n: &str| reg.find_game(n).map(|g| game_ref_of(&g));
-        self.lookups.resolve(host, &lookup, reference)
+        self.lookups
+            .resolve(host, &find_in(self.registry), reference)
     }
 
     fn report(&mut self, cause: &str, reference: &str) {

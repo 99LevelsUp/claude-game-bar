@@ -298,6 +298,12 @@ impl From<Obj> for Value {
         Value::Obj(o)
     }
 }
+/// `None` is null.
+impl<T: Into<Value>> From<Option<T>> for Value {
+    fn from(v: Option<T>) -> Self {
+        v.map_or(Value::Null, Into::into)
+    }
+}
 
 /// `Number(s)` for a string: whitespace-trimmed decimal, hex/octal/binary literals, Infinity;
 /// "" is 0; anything else NaN.
@@ -480,6 +486,28 @@ pub fn math_round(x: f64) -> f64 {
     if x - f >= 0.5 { f + 1.0 } else { f }
 }
 
+/// `Math.max(a, b)`: NaN when either is NaN, +0 over -0.
+pub fn js_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if b > a || (a == b && a.is_sign_negative()) {
+        b
+    } else {
+        a
+    }
+}
+
+/// `Math.min(a, b)`: NaN when either is NaN, -0 over +0.
+pub fn js_min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a < b || (a == b && a.is_sign_negative()) {
+        a
+    } else {
+        b
+    }
+}
+
 /// `Math.trunc`
 pub fn math_trunc(x: f64) -> f64 {
     x.trunc()
@@ -566,6 +594,21 @@ pub fn to_fixed(x: f64, digits: usize) -> String {
 /// A string's length in UTF-16 code units (`s.length`).
 pub fn utf16_len(s: &str) -> usize {
     s.chars().map(char::len_utf16).sum()
+}
+
+/// `a < b` on strings, and the default sort's order: by UTF-16 code units.
+pub fn utf16_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    a.encode_utf16().cmp(b.encode_utf16())
+}
+
+/// Bytes as lowercase hex (`digest("hex")`).
+pub fn hex_lower(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
 }
 
 /// `s.slice(start, end)` with UTF-16 indices (negative counts from the end, as JavaScript does).

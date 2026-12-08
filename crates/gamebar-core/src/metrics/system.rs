@@ -14,9 +14,9 @@
 //! - `clock.wall`, no arguments: milliseconds since the epoch (`Date.now()`).
 
 use crate::ansi::pyround;
-use crate::dirs::{FILE_PREFIX, runtime_dir};
+use crate::dirs::{FILE_PREFIX, read_json, runtime_dir};
 use crate::host::{Host, env_get, observe};
-use crate::js::{Obj, Value, json_parse, json_stringify, string_to_number};
+use crate::js::{Obj, Value, json_stringify, string_to_number};
 
 use super::ops::{js_max, js_min, spread};
 
@@ -144,10 +144,7 @@ fn cpu_metrics<H: Host + ?Sized>(host: &mut H) -> Result<Value, String> {
     let cur = Value::Obj(cur);
     let rt = runtime_dir(host);
     let cache = host.paths().join(&[&rt, &format!("{FILE_PREFIX}cpu.json")]);
-    let prev = match host.read_text(&cache).ok().map(|t| json_parse(&t)) {
-        Some(Ok(v)) => v,
-        _ => Value::Null,
-    };
+    let prev = read_json(host, &cache).unwrap_or(Value::Null);
     // Windows updates the CPU times only on the ~15.6 ms scheduler tick, so a per-core delta over
     // a sub-second interval is mostly tick quantisation. The bar refreshes on every action, often
     // milliseconds apart, so the values are computed again only once the collect interval has

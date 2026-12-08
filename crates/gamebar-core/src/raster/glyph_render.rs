@@ -20,7 +20,7 @@
 use super::asset_raster::Cell;
 use super::glyphs::{GRID, glyphs_for};
 use super::png::Image;
-use crate::js::math_round;
+use crate::js::{js_max, math_round};
 
 const N: usize = GRID * GRID;
 const SHORTLIST: usize = 5;
@@ -226,7 +226,7 @@ pub fn convert_image(
                     }
                 }
                 let best = best.ok_or("Cannot read properties of null (reading 'mask')")?;
-                total += js_max0(best_err);
+                total += js_max(0.0, best_err);
 
                 // Colours, and no colour for a side that is all transparent.
                 let (fr, fg, fb, n) = best_fg;
@@ -260,11 +260,6 @@ pub fn convert_image(
         rows: out,
         error: total,
     })
-}
-
-/// `Math.max(0, x)`: NaN stays NaN.
-fn js_max0(x: f64) -> f64 {
-    if x.is_nan() { x } else { x.max(0.0) }
 }
 
 #[cfg(test)]

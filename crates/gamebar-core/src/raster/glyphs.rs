@@ -525,10 +525,7 @@ mod tests {
 
     fn sha1_hex(text: &str) -> String {
         use sha1::{Digest, Sha1};
-        Sha1::digest(text.as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        crate::js::hex_lower(&Sha1::digest(text.as_bytes()))
     }
 
     /// Digests 3.x's own tables give (`glyphsFor(step)` as `ch + mask.join("")` lines, and
