@@ -39,8 +39,23 @@ package, an image or a transcript must never crash it. No corpus case reaches an
   variables stacks evaluations. The expressions a render is evaluating at once may hold a fixed
   budget of stack, which allows 136 plain links (`a = "= $b"`, `b = "= $c"`, ...) or one
   variable 1000 operators tall inside another short one; a variable read past it is null, so the
-  parameter keeps its default. 3.x read any chain its stack allowed and failed the render with
-  "Maximum call stack size exceeded" past that.
+  parameter keeps its default. A variable whose value is a list or a table is evaluated level by
+  level within the same budget: one value nests about 360 levels before a level past the budget is
+  null, and a chain of links that are each a deeply nested table runs out sooner (four links of 74
+  levels). 3.x read any chain its stack allowed and failed the render with "Maximum call stack size
+  exceeded" past that.
+- Tree depth: a skin entry may nest its nodes 48 deep (the most nodes on a path from its root
+  down, however they are placed: by reference, inline, by a repeat or as a switch case); a deeper
+  tree fails the skin file with 3.x's "Maximum call stack size exceeded", so the default skin is
+  drawn. 3.x had no fixed limit and failed the file the same way where its stack ran out (a chain
+  of about 600 to 870 references, depending on the containers). Building, resolving, fitting,
+  drawing and dropping a tree each recurse once per level, so the limit sits where the Rust core's
+  own stack is safe (see `MAX_DEPTH` in `crates/gamebar-core/src/skin/load.rs`). The bundled skins
+  nest 6 deep.
+- TOML nesting: the TOML parser reads tables, arrays and dotted keys at most 80 levels deep, so a
+  skin file or a game manifest nested deeper does not parse (its error names the recursion limit).
+  3.x's parser read arrays and inline tables 1000 levels deep (an inline list of lists 500 lists
+  deep) and dotted keys with no limit of its own.
 - JSON depth: a JSON line (a transcript line, a journal line, a state or cache file) whose arrays
   and objects nest more than 256 levels deep is refused like a malformed line, so the reader
   skips it as it skips a torn line. V8's JSON.parse reads any depth; the Rust parser recurses

@@ -357,3 +357,44 @@ fn a_null_from_the_stack_limit_is_not_kept_for_a_shallower_read() {
         "100 links after a refused read"
     );
 }
+
+/// A table nested `levels` deep under the key "t", with `leaf` innermost.
+fn nested_table(levels: usize, leaf: Value) -> Value {
+    let mut v = leaf;
+    for _ in 0..levels {
+        let mut o = Obj::new();
+        o.set("t".to_string(), v);
+        v = Value::Obj(o);
+    }
+    v
+}
+
+#[test]
+fn a_variable_nested_too_deep_for_the_stack_reads_as_null() {
+    // Each level of a list or table in a variable's value is evaluated inside the expression that
+    // reads it, so it draws on the same stack budget: 300 levels read through, 380 are null.
+    let read = |levels: usize| {
+        let mut vars = Obj::new();
+        vars.set("v".to_string(), nested_table(levels, n(1.0)));
+        let scope = Scope::new(Some(&vars), None, None, &Obj::new(), 0.0, 0.0);
+        val_in(&format!("= $v{}", ".t".repeat(levels)), &scope)
+    };
+    eqv!(read(300), n(1.0), "300 levels");
+    eqv!(read(380), Value::Null, "380 levels");
+    // A chain of variables whose values are tables 74 levels deep, each with the next link at its
+    // leaf, nests 74 levels per link: null rather than a crash.
+    let path = ".t".repeat(74);
+    let mut vars = Obj::new();
+    for i in 0..140 {
+        let next = Value::Str(format!("= $v{}{path}", i + 1));
+        vars.set(format!("v{i}"), nested_table(74, next));
+    }
+    vars.set("v140".to_string(), nested_table(74, n(1.0)));
+    let scope = Scope::new(Some(&vars), None, None, &Obj::new(), 0.0, 0.0);
+    eqv!(val_in(&format!("= $v0{path}"), &scope), Value::Null);
+    eqv!(
+        val_in(&format!("= $v137{path}"), &scope),
+        n(1.0),
+        "four links read through"
+    );
+}

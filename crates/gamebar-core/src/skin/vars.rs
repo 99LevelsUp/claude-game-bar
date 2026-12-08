@@ -26,7 +26,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use super::expr::{CompileError, Lookup, compile, evaluate, is_computed};
+use super::expr::{CompileError, Lookup, compile, evaluate, is_computed, nested_level};
 use crate::js::{Obj, UNDEFINED, Value};
 use crate::metrics::catalogue::{CATALOGUE, metric};
 
@@ -323,20 +323,28 @@ impl Scope {
     }
 }
 
-/// A variable's raw value: expressions evaluated, lists and tables element by element.
+/// A variable's raw value: expressions evaluated, lists and tables element by element. Each level
+/// of nesting draws on the stack budget of the expressions being evaluated (`nested_level`); a
+/// level past it is null.
 fn eval_value(v: &Value, view: &dyn Lookup) -> Value {
     match v {
-        Value::Arr(a) => Value::Arr(a.iter().map(|x| eval_value(x, view)).collect()),
+        Value::Arr(a) => {
+            nested_level(|| Value::Arr(a.iter().map(|x| eval_value(x, view)).collect()))
+                .unwrap_or(Value::Null)
+        }
         Value::Str(s) if is_computed(v) => match compile(s, false) {
             Ok(c) => evaluate(&c, view).0,
             Err(_) => Value::Null,
         },
-        Value::Obj(o) => Value::Obj(
-            o.entries()
-                .into_iter()
-                .map(|(k, x)| (k.clone(), eval_value(x, view)))
-                .collect(),
-        ),
+        Value::Obj(o) => nested_level(|| {
+            Value::Obj(
+                o.entries()
+                    .into_iter()
+                    .map(|(k, x)| (k.clone(), eval_value(x, view)))
+                    .collect(),
+            )
+        })
+        .unwrap_or(Value::Null),
         other => other.clone(),
     }
 }
