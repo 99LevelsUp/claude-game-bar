@@ -922,6 +922,22 @@ fn text(v: &Value) -> String {
     }
 }
 
+/// `a || b`. The left text is extended in place, not copied: a chain `a || b || c ...` is read
+/// left to right, so copying it at every step would take time quadratic in its length. Kept out
+/// of `bin`, whose frame every level of a chain stacks, so the text's locals do not grow it.
+#[inline(never)]
+fn concat(a: Value, b: &Value) -> Value {
+    let mut s = match a {
+        Value::Str(s) => s,
+        a => text(&a),
+    };
+    match b {
+        Value::Str(t) => s.push_str(t),
+        b => s.push_str(&text(b)),
+    }
+    Value::Str(s)
+}
+
 fn arith(op: &str, a: &Value, b: &Value) -> Value {
     let (Some(a), Some(b)) = (
         a.as_num().filter(|x| x.is_finite()),
@@ -1073,17 +1089,7 @@ impl Eval<'_> {
         let a = self.ev(a);
         let b = self.ev(b);
         if op == "||" {
-            // The left text is extended in place, not copied: a chain `a || b || c ...` is read
-            // left to right, so copying it at every step would take time quadratic in its length.
-            let mut s = match a {
-                Value::Str(s) => s,
-                a => text(&a),
-            };
-            match &b {
-                Value::Str(t) => s.push_str(t),
-                b => s.push_str(&text(b)),
-            }
-            Value::Str(s)
+            concat(a, &b)
         } else {
             arith(op, &a, &b)
         }
