@@ -22,3 +22,16 @@ edited to make a case pass.
 ## Excused cases
 
 None: every case matches.
+
+## Intentional limits
+
+Input that 3.x accepted, or failed on in its own way, which the Rust core refuses or reads
+differently on purpose: one resident process draws every session, so input from a skin, a game
+package, an image or a transcript must never crash it. No corpus case reaches any of these.
+
+- Expression depth: an expression may nest parentheses, cases, function calls and "in (...)" lists
+  64 levels deep and hold 1000 operators on the longest path of its tree; past that the skin file
+  fails with 3.x's "Maximum call stack size exceeded". 3.x had no fixed limit and threw the same
+  error only where its stack ran out (about 700 levels of parentheses; a 2000-long unary chain
+  still loaded). A stack overflow in Rust aborts the process, so the limits sit where the Rust
+  core's own stack is safe (see `crates/gamebar-core/src/skin/expr.rs`).

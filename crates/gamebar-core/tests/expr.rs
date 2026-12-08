@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use common::obj;
 use gamebar_core::js::{Obj, Value};
-use gamebar_core::skin::expr::{compile, evaluate, is_computed, resolve_param};
+use gamebar_core::skin::expr::{CompileError, compile, evaluate, is_computed, resolve_param};
 use gamebar_core::skin::vars::Scope;
 
 fn game() -> Obj {
@@ -249,4 +249,64 @@ fn errors_and_unknown_names() {
         vec!["a.b".to_string(), "c".to_string()],
         "refs lists what an expression reads"
     );
+}
+
+/// Whether `src` is refused as 3.x refused an expression that ran it out of stack: a fatal error
+/// with the RangeError's message, never a crash.
+fn too_deep(src: &str) -> bool {
+    matches!(
+        compile(src, false),
+        Err(CompileError::Fatal(m)) if m == "Maximum call stack size exceeded"
+    )
+}
+
+#[test]
+fn an_expression_past_the_stack_limits_is_refused_not_a_crash() {
+    let chain = |terms: usize| format!("={}1", "1+".repeat(terms - 1));
+    assert!(too_deep(&chain(20_000)), "a 20000-term chain");
+    // Up to 1000 operators on the longest path, however they are written.
+    eqv!(v0(&chain(1001)), n(1001.0), "1000 additions");
+    assert!(too_deep(&chain(1002)), "1001 additions");
+    eqv!(
+        v0(&format!("={}1", "-".repeat(1000))),
+        n(1.0),
+        "1000 unary minus"
+    );
+    assert!(too_deep(&format!("={}1", "-".repeat(1001))));
+    eqv!(
+        v0(&format!("={}true", "not ".repeat(1000))),
+        Value::Bool(true),
+        "1000 nots"
+    );
+    assert!(too_deep(&format!("={}true", "not ".repeat(1001))));
+    eqv!(
+        v0(&format!("={}2", "+".repeat(100_000))),
+        n(2.0),
+        "a unary plus builds nothing"
+    );
+    // Up to 64 levels of parentheses, case, function call and "in (...)".
+    let nest = |open: &str, inner: &str, close: &str, levels: usize| {
+        format!("={}{inner}{}", open.repeat(levels), close.repeat(levels))
+    };
+    for (open, close) in [
+        ("(", ")"),
+        ("min(", ")"),
+        ("case when true then ", " end"),
+        ("1 in (", ")"),
+    ] {
+        assert!(
+            compile(&nest(open, "1", close, 64), false).is_ok(),
+            "64 levels of {open}"
+        );
+        assert!(too_deep(&nest(open, "1", close, 65)), "65 levels of {open}");
+    }
+    assert!(too_deep(&nest("(", "1", ")", 100_000)));
+    eqv!(v0(&nest("min(", "1", ")", 64)), n(1.0), "64 nested calls");
+    // Both at once: 64 calls around 936 additions are 1000 operators deep.
+    eqv!(
+        v0(&nest("min(", &chain(937)[1..], ")", 64)),
+        n(937.0),
+        "both limits at once"
+    );
+    assert!(too_deep(&nest("min(", &chain(938)[1..], ")", 64)));
 }
