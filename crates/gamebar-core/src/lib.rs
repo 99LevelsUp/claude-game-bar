@@ -19,6 +19,7 @@ pub mod path;
 pub mod raster;
 pub mod render;
 pub mod replay;
+pub mod script;
 pub mod select;
 pub mod skin;
 pub mod skin_assets;

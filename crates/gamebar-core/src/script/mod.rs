@@ -1,0 +1,101 @@
+//! Skin scripts in 4.0: the programs a skin names (`script = "doom:scripts/mugshot.js"`, a chat's
+//! `libraries`) run behind one narrow interface, [`SkinScript`].
+//!
+//! 3.x runs those programs as JavaScript in a worker. 4.0 runs no script VM: each program has a
+//! data form next to its JavaScript file, by name (`mugshot.js` has `mugshot.toml`), which the data
+//! engine ([`data`]) runs. Skins keep naming the `.js` file; 3.x keeps running it, and the two must
+//! give the same output for every input. Another engine can come later behind the same trait.
+//!
+//! The interface is the one 3.x's script pass uses (`src/kit/skin/scripts.js`): a call names its
+//! entry (`render(input)` for a node's script, `conversations(facts)` for a chat's library), gets
+//! the same JSON-shaped input and returns the output as the JavaScript returns it after its JSON
+//! round trip, `state` included. Running past the budget, failing and turning a script off are the
+//! script pass's to report and decide.
+
+pub mod data;
+
+use std::time::Duration;
+
+use crate::host::{FsError, Host};
+use crate::js::{Obj, Value};
+
+/// The function a call runs: `render(input)` of a node's script, or `conversations(facts)` of a
+/// chat's conversation library.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry {
+    Render,
+    Conversations,
+}
+
+impl Entry {
+    /// The function's name, as 3.x calls it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Entry::Render => "render",
+            Entry::Conversations => "conversations",
+        }
+    }
+}
+
+/// What a call returns.
+#[derive(Clone, Debug)]
+pub struct Outcome {
+    /// The whole output, as 3.x's script returns it after the JSON round trip (`state` included,
+    /// as 3.x keeps it in the node's output).
+    pub output: Value,
+    /// The state to keep for the node's next call: `Some` when the output carries a `state` (one
+    /// that is not a plain object is kept as `{}`), `None` when it carries none and the state kept
+    /// before stays.
+    pub state: Option<Value>,
+}
+
+impl Outcome {
+    /// The outcome of an output, its state taken as 3.x's script pass takes it.
+    pub fn of(output: Value) -> Outcome {
+        let state = match output.as_obj().and_then(|o| o.get("state")) {
+            Some(s) if s.is_plain_object() => Some(s.clone()),
+            Some(_) => Some(Value::Obj(Obj::new())),
+            None => None,
+        };
+        Outcome { output, state }
+    }
+}
+
+/// A skin program: a node's script or a chat's conversation library.
+pub trait SkinScript {
+    /// Runs `entry` on `input` (a node's script input, or the session's facts for
+    /// [`Entry::Conversations`]) within `budget`, this call's share of the script pass. An engine
+    /// that cannot finish in time returns an error naming the overrun; the script pass decides
+    /// what follows. An error is what 3.x reports for a script that throws.
+    fn call(&self, entry: Entry, input: &Value, budget: Duration) -> Result<Outcome, String>;
+}
+
+/// The path of a script file's data form: `<dir>/<name>.toml` for `<dir>/<name>.js`, or None for a
+/// file that is not a `.js` script.
+pub fn data_form_path(script_file: &str) -> Option<String> {
+    let stem = script_file.strip_suffix(".js")?;
+    let name_start = stem.rfind(['/', '\\']).map_or(0, |i| i + 1);
+    if stem.len() == name_start {
+        return None;
+    }
+    Some(format!("{stem}.toml"))
+}
+
+/// The engine for the script at `script_file` (a reference already resolved to its file): None
+/// when the script has no data form next to it, else the program its data form holds, or why that
+/// data form cannot be run (it does not parse, or is not a program the data engine knows).
+pub fn load<H: Host + ?Sized>(
+    host: &mut H,
+    script_file: &str,
+) -> Option<Result<Box<dyn SkinScript>, String>> {
+    let file = data_form_path(script_file)?;
+    match host.read_text(&file) {
+        Err(FsError::NotFound) => None,
+        Err(e) => Some(Err(format!("{file}: cannot be read: {e}"))),
+        Ok(text) => Some(
+            data::DataScript::parse(&text)
+                .map(|s| Box::new(s) as Box<dyn SkinScript>)
+                .map_err(|e| format!("{file}: {e}")),
+        ),
+    }
+}
