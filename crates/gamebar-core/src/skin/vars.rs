@@ -26,7 +26,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use super::expr::{CompileError, Lookup, compile, evaluate, is_computed, nested_level};
+use super::expr::{CompileError, Lookup, compile, evaluate, is_computed, nested_levels};
 use crate::js::{Obj, UNDEFINED, Value};
 use crate::metrics::catalogue::{CATALOGUE, metric};
 
@@ -171,7 +171,8 @@ pub struct Scope {
     tick: f64,
     /// The room of a switch condition (width, rows), else None.
     room: Option<(Value, Value)>,
-    cache: RefCell<HashMap<String, Value>>,
+    /// The variables evaluated so far, with the levels of lists and tables each value nests.
+    cache: RefCell<HashMap<String, (Value, usize)>>,
     resolving: RefCell<HashSet<String>>,
 }
 
@@ -294,8 +295,8 @@ impl Scope {
     /// The value of variable `name` as layer `layer` defines it, evaluated.
     fn var_value(&self, name: &str, layer: usize) -> Value {
         let key = format!("{name}@{layer}");
-        if let Some(v) = self.cache.borrow().get(&key) {
-            return v.clone();
+        if let Some(v) = self.cached(&key) {
+            return v;
         }
         if self.resolving.borrow().contains(&key) {
             // A cycle: reported by the loader's check, null here.
@@ -316,27 +317,46 @@ impl Scope {
         // A null forced by the stack limit somewhere below depends on how deep this read started,
         // so it is not kept for a later, shallower read.
         if crate::skin::expr::stack_refusals() == refusals {
-            self.cache.borrow_mut().insert(key.clone(), value.clone());
+            self.keep(&key, &value);
         }
         self.resolving.borrow_mut().remove(&key);
         value
     }
+
+    /// A variable's kept value, placed where it is read. Kept whole, it is not evaluated again, so
+    /// it is charged for its levels here: else every read could nest a kept value one level deeper
+    /// than the last, and the walks over it (this clone among them) would overflow the stack.
+    /// None where it is not kept or no longer fits; then the caller evaluates it again, so it
+    /// reads as an evaluation from here reads, with the levels past the budget null.
+    #[inline(never)]
+    fn cached(&self, key: &str) -> Option<Value> {
+        let cache = self.cache.borrow();
+        let (v, levels) = cache.get(key)?;
+        nested_levels(*levels, || v.clone())
+    }
+
+    /// Keeps a variable's value for the rest of the render, with the levels it nests.
+    #[inline(never)]
+    fn keep(&self, key: &str, value: &Value) {
+        self.cache
+            .borrow_mut()
+            .insert(key.to_string(), (value.clone(), depth(value)));
+    }
 }
 
 /// A variable's raw value: expressions evaluated, lists and tables element by element. Each level
-/// of nesting draws on the stack budget of the expressions being evaluated (`nested_level`); a
-/// level past it is null.
+/// of nesting draws on the stack budget of the expressions being evaluated (`nested_levels`), and
+/// so does each level of what an expression gives (a variable's or a metric's list or table) where
+/// it is placed; a level past the budget is null. This recurses once per level, so it keeps
+/// nothing of its own on the stack: the work of a leaf is done in `eval_leaf`.
 fn eval_value(v: &Value, view: &dyn Lookup) -> Value {
     match v {
-        Value::Arr(a) => {
-            nested_level(|| Value::Arr(a.iter().map(|x| eval_value(x, view)).collect()))
-                .unwrap_or(Value::Null)
-        }
-        Value::Str(s) if is_computed(v) => match compile(s, false) {
-            Ok(c) => evaluate(&c, view).0,
-            Err(_) => Value::Null,
-        },
-        Value::Obj(o) => nested_level(|| {
+        Value::Arr(a) => nested_levels(1, || {
+            Value::Arr(a.iter().map(|x| eval_value(x, view)).collect())
+        })
+        .unwrap_or(Value::Null),
+        Value::Str(s) if is_computed(v) => eval_leaf(s, view),
+        Value::Obj(o) => nested_levels(1, || {
             Value::Obj(
                 o.entries()
                     .into_iter()
@@ -347,6 +367,35 @@ fn eval_value(v: &Value, view: &dyn Lookup) -> Value {
         .unwrap_or(Value::Null),
         other => other.clone(),
     }
+}
+
+/// An expression in a variable's value, evaluated and placed: charged for the levels its value
+/// nests.
+#[inline(never)]
+fn eval_leaf(s: &str, view: &dyn Lookup) -> Value {
+    let value = match compile(s, false) {
+        Ok(c) => evaluate(&c, view).0,
+        Err(_) => Value::Null,
+    };
+    let levels = depth(&value);
+    nested_levels(levels, || value).unwrap_or(Value::Null)
+}
+
+/// How many levels of lists and tables `v` nests (0 for anything else). Walked with a list of its
+/// own rather than by recursion, so a value of any depth can be measured.
+fn depth(v: &Value) -> usize {
+    let mut deepest = 0;
+    let mut todo = vec![(v, 0)];
+    while let Some((v, above)) = todo.pop() {
+        let inner: Vec<&Value> = match v {
+            Value::Arr(a) => a.iter().collect(),
+            Value::Obj(o) => o.values(),
+            _ => continue,
+        };
+        deepest = deepest.max(above + 1);
+        todo.extend(inner.into_iter().map(|x| (x, above + 1)));
+    }
+    deepest
 }
 
 impl Lookup for Scope {

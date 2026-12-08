@@ -177,11 +177,22 @@ const PAREN_UNITS: usize = 16;
 // A variable's value that is a list or a table is evaluated element by element, one level of
 // recursion per level of nesting, inside the evaluation that read it (measured at 2.0 KiB and
 // 1.1 KiB a level): each level charges NESTED_UNITS, so a chain of variables whose values are
-// deeply nested tables stays within the budget too, and a level past it is null.
+// deeply nested tables stays within the budget too, and a level past it is null. A value that
+// arrives whole (a variable's cached value, a metric's value) is charged for its depth the same
+// way where it is placed into another, so no value nests deeper than DEEPEST_VALUE however it was
+// put together.
 const NESTED_UNITS: usize = 3;
 const STACK_BUDGET: usize = 1100;
+/// The most levels of lists and tables a variable's value can nest: what the budget leaves after
+/// the evaluation that reads it.
+pub const DEEPEST_VALUE: usize = (STACK_BUDGET - EVAL_UNITS) / NESTED_UNITS;
 const _: () =
     assert!(STACK_BUDGET >= MAX_HEIGHT + EVAL_UNITS && STACK_BUDGET >= MAX_NESTING * PAREN_UNITS);
+// What walks a value once it is read (its text, its JSON, clone, drop) recurses once per level, at
+// whatever depth of the tree reads it; the guard tests (tests/load.rs, tests/expr.rs) measured that
+// with values this deep at the deepest node of a tree. Measure again before letting values nest
+// deeper.
+const _: () = assert!(DEEPEST_VALUE <= 364);
 
 thread_local! {
     /// The units of STACK_BUDGET the expressions this thread is evaluating hold.
@@ -1234,7 +1245,7 @@ impl Drop for Held {
 /// when the evaluations around leave no room for them.
 fn charge(units: usize) -> Option<Held> {
     let base = STACK_IN_USE.get();
-    if base + units > STACK_BUDGET {
+    if base.saturating_add(units) > STACK_BUDGET {
         refuse_for_stack();
         return None;
     }
@@ -1242,11 +1253,11 @@ fn charge(units: usize) -> Option<Held> {
     Some(Held(base))
 }
 
-/// Runs `f`, which evaluates one level of a nested list or table in a variable's value, charging
-/// NESTED_UNITS while it runs; None (a refusal for the stack) when the expressions being
-/// evaluated leave no room for it.
-pub fn nested_level<R>(f: impl FnOnce() -> R) -> Option<R> {
-    let _held = charge(NESTED_UNITS)?;
+/// Runs `f`, which evaluates or places `levels` levels of nested lists and tables in a variable's
+/// value, charging NESTED_UNITS a level while it runs; None (a refusal for the stack) when the
+/// expressions being evaluated leave no room for them.
+pub fn nested_levels<R>(levels: usize, f: impl FnOnce() -> R) -> Option<R> {
+    let _held = charge(levels.saturating_mul(NESTED_UNITS))?;
     Some(f())
 }
 

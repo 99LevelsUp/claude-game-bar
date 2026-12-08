@@ -40,9 +40,14 @@ package, an image or a transcript must never crash it. No corpus case reaches an
   budget of stack, which allows 136 plain links (`a = "= $b"`, `b = "= $c"`, ...) or one
   variable 1000 operators tall inside another short one; a variable read past it is null, so the
   parameter keeps its default. A variable whose value is a list or a table is evaluated level by
-  level within the same budget: one value nests about 360 levels before a level past the budget is
-  null, and a chain of links that are each a deeply nested table runs out sooner (four links of 74
-  levels). 3.x read any chain its stack allowed and failed the render with "Maximum call stack size
+  level within the same budget: one value nests 364 levels before a level past the budget is null,
+  and a chain of links that are each a deeply nested table runs out sooner (four links of 74
+  levels). A value that arrives whole, a variable's value already evaluated earlier in the render
+  or a metric's value, counts its levels where it is placed into another, so no variable's value
+  nests deeper than 364 levels however it is put together, in whatever order the skin reads it
+  (variables that each wrap the one before in 78 levels read whole up to 312 levels, and past
+  that a level beyond the budget is null). 3.x read any chain its stack allowed and failed the
+  render with "Maximum call stack size
   exceeded" past that.
 - Tree depth: a skin entry may nest its nodes 48 deep (the most nodes on a path from its root
   down, however they are placed: by reference, inline, by a repeat or as a switch case); a deeper

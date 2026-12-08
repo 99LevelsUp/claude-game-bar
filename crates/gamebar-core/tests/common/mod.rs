@@ -275,6 +275,30 @@ pub fn obj(json: &str) -> Obj {
     }
 }
 
+/// The stack the stack-limit tests run on: below the 2 MiB of a test thread, above what the
+/// worst cases measured, so a change that eats the margin fails a test instead of waiting for a
+/// skin to overflow a real stack. GAMEBAR_TEST_STACK (bytes) overrides it, to measure a case's
+/// smallest passing stack by bisection.
+#[cfg(debug_assertions)]
+pub const GUARD_STACK: usize = 1792 << 10;
+#[cfg(not(debug_assertions))]
+pub const GUARD_STACK: usize = 1 << 20;
+
+/// Runs `f` on a thread with GUARD_STACK of stack; a panic in `f` fails the caller.
+pub fn on_guard_stack(f: impl FnOnce() + Send + 'static) {
+    let size = std::env::var("GAMEBAR_TEST_STACK")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(GUARD_STACK);
+    let run = std::thread::Builder::new()
+        .stack_size(size)
+        .spawn(f)
+        .expect("a thread");
+    if let Err(e) = run.join() {
+        std::panic::resume_unwind(e);
+    }
+}
+
 /// A line without its escapes.
 pub fn strip(s: &str) -> String {
     gamebar_core::text::strip_ansi(s)
