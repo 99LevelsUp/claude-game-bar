@@ -9,3 +9,6 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+indexmap = "2"
+# JavaScript's Number.prototype.toString, which every number the bar prints goes through.
+ryu-js = "1"
