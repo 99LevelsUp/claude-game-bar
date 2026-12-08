@@ -61,15 +61,17 @@ pub const MAX_DRAWN: usize = 2000;
 /// How deep nodes may nest (see the top). The bundled skins nest 6 levels at most.
 ///
 /// The limit is measured, not guessed. Probes built chains of every container kind and of all of
-/// them mixed, by reference and inline, at a wide and a narrow width, with nothing, the costliest
-/// expression (64 calls around 936 additions, or 64 parentheses with a syntax error innermost), a
-/// 136-link variable chain or a chain of variables that are deeply nested tables at the deepest
-/// node, in a parameter, its vars or a switch case's condition. Each level takes at most 5.9 KiB of
-/// stack to build in an unoptimised build (1.3 KiB in a release build), 6.9 KiB to resolve (2.0),
-/// 4.1 KiB to fit (1.5) and 10.5 KiB to draw, a box (3.4). At 48 levels the costliest whole render
-/// needed 1.3 MiB of stack unoptimised and 0.57 MiB in release, against the 2 MiB of a test thread and the 1 MiB of a Windows main thread, so a
-/// third of the stack stays free. 3.x had no limit and ran out of stack building a chain of about
-/// 600 to 870 references (depending on the kinds), which failed the file with the same message.
+/// them mixed, by reference and inline, at a wide and a narrow width (with long siblings that give
+/// way), with nothing, the costliest expression (64 calls around 936 additions, or 64 parentheses
+/// with a syntax error innermost), a 136-link variable chain, a chain of variables that are deeply
+/// nested tables or the deepest value TOML can hold at the deepest node, in a parameter, its vars
+/// or a switch case's condition. Each level takes at most 5.9 KiB of stack to build in an
+/// unoptimised build (1.3 KiB in a release build), 6.9 KiB to resolve (2.0), 4.1 KiB to fit (1.5)
+/// and 10.5 KiB to draw, a box (3.4). At 48 levels the costliest whole render needed 1.3 MiB of
+/// stack unoptimised and 0.57 MiB in release, against the 2 MiB of a test thread and the 1 MiB of
+/// a Windows main thread, so a third of the stack stays free. 3.x had no limit and ran out of
+/// stack building a chain of about 600 to 870 references (depending on the kinds), which failed
+/// the file with the same message.
 pub const MAX_DEPTH: usize = 48;
 const ENTRY_KEYS: [&str; 3] = ["root", "vars", "before"];
 /// The parameters that name a line set.

@@ -381,6 +381,10 @@ fn a_variable_nested_too_deep_for_the_stack_reads_as_null() {
     };
     eqv!(read(300), n(1.0), "300 levels");
     eqv!(read(380), Value::Null, "380 levels");
+}
+
+#[test]
+fn a_chain_of_deeply_nested_variables_reads_as_null() {
     // A chain of variables whose values are tables 74 levels deep, each with the next link at its
     // leaf, nests 74 levels per link: null rather than a crash.
     let path = ".t".repeat(74);

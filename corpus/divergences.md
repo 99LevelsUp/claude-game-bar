@@ -52,10 +52,12 @@ package, an image or a transcript must never crash it. No corpus case reaches an
   drawing and dropping a tree each recurse once per level, so the limit sits where the Rust core's
   own stack is safe (see `MAX_DEPTH` in `crates/gamebar-core/src/skin/load.rs`). The bundled skins
   nest 6 deep.
-- TOML nesting: the TOML parser reads tables, arrays and dotted keys at most 80 levels deep, so a
-  skin file or a game manifest nested deeper does not parse (its error names the recursion limit).
-  3.x's parser read arrays and inline tables 1000 levels deep (an inline list of lists 500 lists
-  deep) and dotted keys with no limit of its own.
+- TOML nesting: the TOML parser reads inline tables and arrays at most 80 levels deep, and a table
+  header or a dotted key at most 80 keys long, so a skin file or a game manifest past either does
+  not parse (its error names the recursion limit). The three add up: a value under a long header
+  and a long dotted key can still nest about 230 levels. 3.x's parser read inline tables and
+  arrays 1000 levels deep (an inline list of lists 500 lists deep) and headers and dotted keys
+  with no limit of its own.
 - JSON depth: a JSON line (a transcript line, a journal line, a state or cache file) whose arrays
   and objects nest more than 256 levels deep is refused like a malformed line, so the reader
   skips it as it skips a torn line. V8's JSON.parse reads any depth; the Rust parser recurses

@@ -532,10 +532,12 @@ fn a_tree_nests_up_to_the_depth_limit_and_no_further() {
             "{kind}: one node past the limit"
         );
     }
-    assert!(
-        too_deep(&host, &chain("list", 100_000, "x")),
-        "a chain of 100000 references"
-    );
+}
+
+#[test]
+fn a_chain_of_100000_references_fails_its_file_not_the_process() {
+    let host = TestHost::new();
+    assert!(too_deep(&host, &chain("list", 100_000, "x")));
 }
 
 #[test]
