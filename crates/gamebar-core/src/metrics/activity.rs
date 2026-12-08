@@ -2,10 +2,12 @@
 //! subagent and task lists, errors and the MSYS bash-flood gauge. Raw, like every metric value:
 //! names and counts, no icons or colours.
 
+use std::cmp::Ordering;
+
 use crate::js::{Obj, Value};
 
 use super::journal::TASK_LINGER;
-use super::ops::{entries_of, js_max, js_min, or, order_of};
+use super::ops::{entries_of, js_max, js_min, or};
 use super::session::{clip, dur};
 
 /// Must match the fold's window.
@@ -23,6 +25,21 @@ fn task_order(status: &Value) -> f64 {
         Some("pending") => 2.0,
         _ => f64::NAN,
     }
+}
+
+/// The order 3.x's `(a, b) => a - b` comparator gives two numbers, made total so that Rust's sort
+/// cannot panic on it: NaN (a missing start or time), which makes that comparator answer "equal"
+/// to everything, counts as 0. Finite numbers and infinities keep their order, and -0 equals 0.
+fn by_number(a: f64, b: f64) -> Ordering {
+    let key = |n: f64| if n.is_nan() { 0.0 } else { n };
+    key(a).partial_cmp(&key(b)).unwrap_or(Ordering::Equal)
+}
+
+/// A task's place in the list: [`task_order`], with a status it does not know after the known
+/// ones (3.x's comparator gave NaN for it, and the order it then sorted in was the engine's).
+fn task_rank(task: &Value) -> f64 {
+    let rank = task_order(task.get("status"));
+    if rank.is_nan() { 3.0 } else { rank }
 }
 
 /// The activity values. `meta(id)` gives what Claude Code says about subagent `id`
@@ -86,7 +103,7 @@ pub fn activity_values(
     }
     agents.retain(|(_, m)| !(m.truthy() && m.get("finished").truthy()));
     agents.sort_by(|(a, _), (b, _)| {
-        order_of(a.get("start").to_number() - b.get("start").to_number())
+        by_number(a.get("start").to_number(), b.get("start").to_number())
     });
     v.set("act.agents", Value::Num(agents.len() as f64));
     // Clipped generously: the box caps the width and the label scrolls.
@@ -141,13 +158,8 @@ pub fn activity_values(
         Vec::new()
     };
     ordered.sort_by(|a, b| {
-        let d = task_order(a.get("status")) - task_order(b.get("status"));
-        let d = if super::ops::num_truthy(d) {
-            d
-        } else {
-            a.get("ts").to_number() - b.get("ts").to_number()
-        };
-        order_of(d)
+        by_number(task_rank(a), task_rank(b))
+            .then_with(|| by_number(a.get("ts").to_number(), b.get("ts").to_number()))
     });
     let list = ordered
         .iter()
@@ -238,6 +250,93 @@ mod tests {
         }
         let v = values(&obj! { "squad" => Value::Obj(squad) }, 1000.0);
         assert_eq!(v.at("act.subagents").as_arr().unwrap().len(), 7);
+    }
+
+    /// The task list's statuses, titles in order.
+    fn listed(st: &Value) -> Vec<String> {
+        values(st, 1000.0)
+            .at("act.tasklist")
+            .as_arr()
+            .unwrap()
+            .iter()
+            .map(|t| t.get("text").to_js_string())
+            .collect()
+    }
+
+    #[test]
+    fn tasks_with_unknown_statuses_or_no_time_sort_without_panicking() {
+        // Known statuses with times sort as 3.x sorted them: status first, then time.
+        let known = obj! {
+            "tasks" => obj! {
+                "a" => task("p2", "pending", 2.0),
+                "b" => task("p1", "pending", 1.0),
+                "c" => task("i", "in_progress", 9.0),
+                "d" => task("c3", "completed", 3.0),
+                "e" => task("d1", "deleted", 1.0),
+            },
+            "tasks_ts" => 999.0,
+        };
+        assert_eq!(listed(&known), ["d1", "c3", "i", "p1", "p2"]);
+        // A status nobody knows goes after the known ones, and a missing time counts as 0.
+        let odd = obj! {
+            "tasks" => obj! {
+                "a" => task("pending", "pending", 1.0),
+                "b" => task("weird", "blocked", 0.0),
+                "c" => task("done", "completed", 2.0),
+                "d" => obj! { "title" => "untimed", "status" => "in_progress" },
+                "e" => obj! { "title" => "late", "status" => "in_progress", "ts" => 5.0 },
+            },
+            "tasks_ts" => 999.0,
+        };
+        assert_eq!(
+            listed(&odd),
+            ["done", "untimed", "late", "pending", "weird"]
+        );
+        // Long enough for the full sort rather than the small-slice one.
+        let mut many = Obj::new();
+        for i in 0..64 {
+            let status = ["pending", "?", "completed", "in_progress"][i % 4];
+            let mut t = obj! { "title" => format!("t{i}"), "status" => status };
+            if i % 3 != 0 {
+                t.as_obj_mut()
+                    .unwrap()
+                    .set("ts", Value::Num((i * 7 % 11) as f64));
+            }
+            many.set(format!("k{i}"), t);
+        }
+        let st = obj! { "tasks" => Value::Obj(many), "tasks_ts" => 999.0 };
+        let list = values(&st, 1000.0);
+        let statuses: Vec<String> = list
+            .at("act.tasklist")
+            .as_arr()
+            .unwrap()
+            .iter()
+            .map(|t| t.get("status").to_js_string())
+            .collect();
+        let ranks: Vec<f64> = statuses
+            .iter()
+            .map(|s| task_rank(&obj! { "status" => s.as_str() }))
+            .collect();
+        assert!(ranks.windows(2).all(|w| w[0] <= w[1]), "{statuses:?}");
+    }
+
+    #[test]
+    fn agents_without_a_start_sort_as_starting_at_zero() {
+        let squad = obj! {
+            "a" => obj! { "desc" => "late", "start" => 5.0 },
+            "b" => obj! { "desc" => "unstarted" },
+            "c" => obj! { "desc" => "early", "start" => -1.0 },
+            "d" => obj! { "desc" => "zero", "start" => 0.0 },
+        };
+        let v = values(&obj! { "squad" => squad }, 1000.0);
+        let labels: Vec<String> = v
+            .at("act.subagents")
+            .as_arr()
+            .unwrap()
+            .iter()
+            .map(|a| a.idx(0).to_js_string())
+            .collect();
+        assert_eq!(labels, ["early", "unstarted", "zero", "late"]);
     }
 
     #[test]

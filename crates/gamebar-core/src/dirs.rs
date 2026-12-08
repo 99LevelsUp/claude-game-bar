@@ -1,7 +1,7 @@
 //! The bar's directories and the names of the files its processes share.
 
 use crate::host::{FsError, Host, env_get};
-use crate::js::Value;
+use crate::js::{Value, json_parse};
 
 /// Every file the bar names starts with this prefix, except the savings accumulator.
 pub const FILE_PREFIX: &str = "gamebar_";
@@ -105,6 +105,11 @@ pub fn session_paths<H: Host + ?Sized>(host: &mut H, session_id: &Value) -> Sess
 /// A file's text, or None when it cannot be read. (Names from before 1.0.0 are not read.)
 pub fn read_learned<H: Host + ?Sized>(host: &mut H, file: &str) -> Option<String> {
     host.read_text(file).ok()
+}
+
+/// A file's JSON, or None when it cannot be read or parsed.
+pub fn read_json<H: Host + ?Sized>(host: &mut H, path: &str) -> Option<Value> {
+    host.read_text(path).ok().and_then(|t| json_parse(&t).ok())
 }
 
 /// `writeAtomic`: the whole file at once.

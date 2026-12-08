@@ -20,7 +20,7 @@
 use super::asset_raster::Cell;
 use super::glyphs::{GRID, glyphs_for};
 use super::png::Image;
-use crate::js::math_round;
+use crate::js::{js_max, math_round};
 
 const N: usize = GRID * GRID;
 const SHORTLIST: usize = 5;
@@ -51,10 +51,20 @@ pub struct Converted {
 }
 
 /// The image composited over the background (alpha as weight), with its alpha kept:
-/// `[r, g, b, a]` per pixel as floats, a in 0..255.
-fn composited(img: &Image, background: [f64; 3]) -> Vec<f64> {
-    let n = img.width * img.height;
-    let mut f = vec![0.0; n * 4];
+/// `[r, g, b, a]` per pixel as floats, a in 0..255. Fails, as 3.x's Float64Array did, when the
+/// buffer cannot be allocated.
+fn composited(img: &Image, background: [f64; 3]) -> Result<Vec<f64>, String> {
+    let len = img
+        .width
+        .checked_mul(img.height)
+        .and_then(|n| n.checked_mul(4))
+        .filter(|&len| len <= img.rgba.len())
+        .ok_or("Invalid typed array length")?;
+    let n = len / 4;
+    let mut f = Vec::new();
+    f.try_reserve_exact(len)
+        .map_err(|_| "Array buffer allocation failed".to_string())?;
+    f.resize(len, 0.0);
     for i in 0..n {
         let a = img.rgba[i * 4 + 3] as f64 / 255.0;
         for k in 0..3 {
@@ -62,7 +72,7 @@ fn composited(img: &Image, background: [f64; 3]) -> Vec<f64> {
         }
         f[i * 4 + 3] = img.rgba[i * 4 + 3] as f64;
     }
-    f
+    Ok(f)
 }
 
 /// `img` as `rows` rows of cells at glyph `step`, transparent areas fitted against `background`.
@@ -86,7 +96,7 @@ pub fn convert_image(
         return Err("Cannot read properties of null (reading 'mask')".into());
     } else {
         let size = face_size(w as f64, h as f64, rows);
-        let comp = composited(img, background);
+        let comp = composited(img, background)?;
         let (wf, hf) = (w as f64, h as f64);
         let gw = (size.cols as usize * GRID) as f64;
         let gh = (size.rows as usize * GRID) as f64;
@@ -98,7 +108,6 @@ pub fn convert_image(
         for r in 0..size.rows as usize {
             let mut line = Vec::new();
             for c in 0..size.cols as usize {
-                // Sample the cell's 8x8 sub-pixels.
                 let (mut sr, mut sg, mut sb, mut sq) = (0.0, 0.0, 0.0, 0.0);
                 for sy in 0..GRID {
                     let fy =
@@ -226,7 +235,7 @@ pub fn convert_image(
                     }
                 }
                 let best = best.ok_or("Cannot read properties of null (reading 'mask')")?;
-                total += js_max0(best_err);
+                total += js_max(0.0, best_err);
 
                 // Colours, and no colour for a side that is all transparent.
                 let (fr, fg, fb, n) = best_fg;
@@ -260,11 +269,6 @@ pub fn convert_image(
         rows: out,
         error: total,
     })
-}
-
-/// `Math.max(0, x)`: NaN stays NaN.
-fn js_max0(x: f64) -> f64 {
-    if x.is_nan() { x } else { x.max(0.0) }
 }
 
 #[cfg(test)]
@@ -426,6 +430,13 @@ mod tests {
             rgba: Vec::new(),
         };
         assert!(convert_image(&flat, 3, "octant", [0.0; 3]).is_err());
+        // An image whose size overflows the composite's buffer is refused, not a crash.
+        let vast = Image {
+            width: usize::MAX / 2,
+            height: 3,
+            rgba: Vec::new(),
+        };
+        assert!(convert_image(&vast, 3, "octant", [0.0; 3]).is_err());
         assert!(convert_image(&sprite("STFST01"), 3, "huge", [0.0; 3]).is_err());
     }
 }

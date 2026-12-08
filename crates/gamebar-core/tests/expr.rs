@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use common::obj;
 use gamebar_core::js::{Obj, Value};
-use gamebar_core::skin::expr::{compile, evaluate, is_computed, resolve_param};
+use gamebar_core::skin::expr::{CompileError, compile, evaluate, is_computed, resolve_param};
 use gamebar_core::skin::vars::Scope;
 
 fn game() -> Obj {
@@ -248,5 +248,112 @@ fn errors_and_unknown_names() {
         refs,
         vec!["a.b".to_string(), "c".to_string()],
         "refs lists what an expression reads"
+    );
+}
+
+/// Whether `src` is refused as 3.x refused an expression that ran it out of stack: a fatal error
+/// with the RangeError's message, never a crash.
+fn too_deep(src: &str) -> bool {
+    matches!(
+        compile(src, false),
+        Err(CompileError::Fatal(m)) if m == "Maximum call stack size exceeded"
+    )
+}
+
+#[test]
+fn an_expression_past_the_stack_limits_is_refused_not_a_crash() {
+    let chain = |terms: usize| format!("={}1", "1+".repeat(terms - 1));
+    assert!(too_deep(&chain(20_000)), "a 20000-term chain");
+    // Up to 1000 operators on the longest path, however they are written.
+    eqv!(v0(&chain(1001)), n(1001.0), "1000 additions");
+    assert!(too_deep(&chain(1002)), "1001 additions");
+    eqv!(
+        v0(&format!("={}1", "-".repeat(1000))),
+        n(1.0),
+        "1000 unary minus"
+    );
+    assert!(too_deep(&format!("={}1", "-".repeat(1001))));
+    eqv!(
+        v0(&format!("={}true", "not ".repeat(1000))),
+        Value::Bool(true),
+        "1000 nots"
+    );
+    assert!(too_deep(&format!("={}true", "not ".repeat(1001))));
+    eqv!(
+        v0(&format!("={}2", "+".repeat(100_000))),
+        n(2.0),
+        "a unary plus builds nothing"
+    );
+    // Up to 64 levels of parentheses, case, function call and "in (...)".
+    let nest = |open: &str, inner: &str, close: &str, levels: usize| {
+        format!("={}{inner}{}", open.repeat(levels), close.repeat(levels))
+    };
+    for (open, close) in [
+        ("(", ")"),
+        ("min(", ")"),
+        ("case when true then ", " end"),
+        ("1 in (", ")"),
+    ] {
+        assert!(
+            compile(&nest(open, "1", close, 64), false).is_ok(),
+            "64 levels of {open}"
+        );
+        assert!(too_deep(&nest(open, "1", close, 65)), "65 levels of {open}");
+    }
+    assert!(too_deep(&nest("(", "1", ")", 100_000)));
+    eqv!(v0(&nest("min(", "1", ")", 64)), n(1.0), "64 nested calls");
+    // Both at once: 64 calls around 936 additions are 1000 operators deep.
+    eqv!(
+        v0(&nest("min(", &chain(937)[1..], ")", 64)),
+        n(937.0),
+        "both limits at once"
+    );
+    assert!(too_deep(&nest("min(", &chain(938)[1..], ")", 64)));
+}
+
+/// A scope whose game variables v0, v1, ... each read the next through `body(next)`, the last
+/// being 1.
+fn chain(levels: usize, body: impl Fn(&str) -> String) -> Rc<Scope> {
+    let mut vars = Obj::new();
+    for i in 0..levels {
+        vars.set(format!("v{i}"), Value::Str(body(&format!("$v{}", i + 1))));
+    }
+    vars.set(format!("v{levels}"), n(1.0));
+    Scope::new(Some(&vars), None, None, &Obj::new(), 0.0, 0.0)
+}
+
+#[test]
+fn a_chain_of_variables_too_deep_for_the_stack_reads_as_null() {
+    // Each variable is evaluated inside the one that reads it. 136 plain links still read
+    // through, one more is past the stack the expressions may hold, and a far longer chain is
+    // null rather than a crash.
+    let plain = |next: &str| format!("= {next}");
+    eqv!(val_in("= $v0", &chain(136, plain)), n(1.0), "136 links");
+    eqv!(
+        val_in("= $v0", &chain(137, plain)),
+        Value::Null,
+        "137 links"
+    );
+    eqv!(val_in("= $v0", &chain(20_000, plain)), Value::Null);
+    // Tall variables reach the limit in fewer links: each holds its height while the next is
+    // read, so only one 1000-high variable fits.
+    let tall = |next: &str| format!("= {next}{}", "+1".repeat(999));
+    eqv!(val_in("= $v0", &chain(1, tall)), n(1000.0));
+    eqv!(val_in("= $v0", &chain(3, tall)), Value::Null);
+    let nested = |next: &str| format!("= {}{next}{}", "min(".repeat(64), ")".repeat(64));
+    eqv!(val_in("= $v0", &chain(1, nested)), n(1.0));
+    eqv!(val_in("= $v0", &chain(1000, nested)), Value::Null);
+}
+
+#[test]
+fn a_null_from_the_stack_limit_is_not_kept_for_a_shallower_read() {
+    // Reading v0 first goes 200 links deep and is refused somewhere along the way; v100 read on
+    // its own is only 100 links deep and still reads through, whichever was read first.
+    let scope = chain(200, |next: &str| format!("= {next}"));
+    eqv!(val_in("= $v0", &scope), Value::Null, "200 links");
+    eqv!(
+        val_in("= $v100", &scope),
+        n(1.0),
+        "100 links after a refused read"
     );
 }

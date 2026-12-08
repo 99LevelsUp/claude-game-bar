@@ -9,9 +9,9 @@
 //! installation. A name is "<tier> <version>", the version digits and dots ("Opus 5.5"); a name
 //! that does not read that way is not learned. A tier never leaves the family.
 
-use crate::dirs::{user_dir, write_atomic};
+use crate::dirs::{read_json, user_dir, write_atomic};
 use crate::host::Host;
-use crate::js::{Obj, Value, is_js_whitespace, js_trim, json_parse, json_stringify};
+use crate::js::{Obj, Value, is_js_whitespace, js_trim, json_stringify};
 
 /// The newest model of each tier, before the bar has seen any session's model.
 pub const SEED_FAMILY: [&str; 4] = ["Fable 5.2", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"];
@@ -96,12 +96,12 @@ pub fn family_file<H: Host + ?Sized>(host: &mut H) -> String {
 
 fn read_family<H: Host + ?Sized>(host: &mut H, file: &str) -> Vec<Value> {
     // None learned yet, or unreadable: the seed.
-    match host.read_text(file).ok().map(|t| json_parse(&t)) {
-        Some(Ok(data)) => match data.get("family").as_arr() {
+    match read_json(host, file) {
+        Some(data) => match data.get("family").as_arr() {
             Some(a) => a.iter().filter(|n| n.as_str().is_some()).cloned().collect(),
             None => Vec::new(),
         },
-        _ => Vec::new(),
+        None => Vec::new(),
     }
 }
 

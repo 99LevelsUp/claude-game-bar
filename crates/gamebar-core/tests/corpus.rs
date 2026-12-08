@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gamebar_core::host::DirEntry;
+use gamebar_core::host::{DirEntry, Host};
 use gamebar_core::js::{Obj, Value};
 use gamebar_core::render::{RenderOptions, ScriptState, Scripts, WarningStore, render_session};
 use gamebar_core::replay::{Case, CaseHost, PackageFiles, compare, encode};
@@ -81,10 +81,25 @@ fn script_state_value(s: &ScriptState) -> Value {
     )
 }
 
+fn load(dir: &Path) -> Case {
+    Case::load(|rel| fs::read(dir.join(rel)).ok()).expect("a readable case")
+}
+
+/// The names of the corpus's cases, in order.
+fn case_names(root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(root.join("corpus"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().join("case.json").is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 /// Draws one case again; its differences, empty when it matches.
-fn replay(dir: &Path, package: &Checkout) -> Vec<String> {
-    let case = Case::load(|rel| fs::read(dir.join(rel)).ok()).expect("a readable case");
-    let mut host = CaseHost::new(&case, package);
+fn replay(case: &Case, package: &Checkout) -> Vec<String> {
+    let mut host = CaseHost::new(case, package);
     let record = &case.record;
     let mut kept = match record.get("scripts").as_str() {
         Some("kept") => Some(script_state(
@@ -130,8 +145,8 @@ fn replay(dir: &Path, package: &Checkout) -> Vec<String> {
         diverged.extend(host.unread());
     }
     diverged.extend(host.diverged.iter().cloned());
-    let after = host.after(&case);
-    let mut diffs = compare(&case, output.as_deref(), &after, &diverged);
+    let after = host.after(case);
+    let mut diffs = compare(case, output.as_deref(), &after, &diverged);
     if let Some(state) = &kept {
         let want = encode(&record.get("scriptState").get("after").clone());
         let got = encode(&host.alias_value(&script_state_value(state)));
@@ -147,17 +162,11 @@ fn every_corpus_case_matches_3x() {
     let root = repo_root();
     let package = Checkout(root.clone());
     let excused = divergences(&root);
-    let mut names: Vec<String> = fs::read_dir(root.join("corpus"))
-        .unwrap()
-        .filter_map(Result::ok)
-        .filter(|e| e.path().join("case.json").is_file())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
+    let names = case_names(&root);
     let mut failed = Vec::new();
     let mut excused_count = 0;
     for name in &names {
-        let diffs = replay(&root.join("corpus").join(name), &package);
+        let diffs = replay(&load(&root.join("corpus").join(name)), &package);
         if diffs.is_empty() {
             assert!(
                 !excused.contains_key(name),
@@ -183,4 +192,37 @@ fn every_corpus_case_matches_3x() {
         "cases that differ from 3.x:\n{}",
         failed.join("\n")
     );
+}
+
+/// A case harvested in one time zone draws the same on a runner in another: the core takes the
+/// time of day only from the recorded "sys.clock" read, never from the host's UTC offset. Every
+/// case that read the clock is drawn again with its recorded offset (UTC on every harvest) moved
+/// to CET's, and must still match 3.x byte for byte.
+#[test]
+fn the_clock_does_not_follow_the_hosts_utc_offset() {
+    let root = repo_root();
+    let package = Checkout(root.clone());
+    let excused = divergences(&root);
+    let mut checked = 0;
+    for name in case_names(&root) {
+        let mut case = load(&root.join("corpus").join(&name));
+        if excused.contains_key(&name)
+            || !case
+                .record
+                .get("observed")
+                .as_obj()
+                .is_some_and(|o| o.has("sys.clock"))
+        {
+            continue;
+        }
+        let Value::Obj(record) = &mut case.record else {
+            panic!("{name}: the record is an object");
+        };
+        record.set("utcOffset", Value::Num(3600.0));
+        assert_eq!(CaseHost::new(&case, &package).utc_offset(), 3600);
+        let diffs = replay(&case, &package);
+        assert!(diffs.is_empty(), "{name} at UTC+1: {}", diffs.join("; "));
+        checked += 1;
+    }
+    assert!(checked > 0, "no case read the clock");
 }

@@ -17,9 +17,9 @@
 use std::rc::Rc;
 
 use crate::dirs::user_dir;
-use crate::games::{BundledSkin, Game, Registry, js_str_cmp};
+use crate::games::{BundledSkin, Game, Registry};
 use crate::host::{FsError, Host, env_get, observe};
-use crate::js::{Value, json_parse, json_stringify};
+use crate::js::{Value, json_parse, json_stringify, utf16_cmp};
 use crate::skin::warnings::make_warning;
 use crate::theme::chosen_theme;
 use crate::warning::Warning;
@@ -123,7 +123,7 @@ fn own_skins(host: &mut dyn Host, reg: &Registry) -> (Vec<Skin>, Vec<Skin>) {
         .filter(|e| e.is_dir)
         .map(|e| e.name)
         .collect();
-    names.sort_by(|a, b| js_str_cmp(a, b));
+    names.sort_by(|a, b| utf16_cmp(a, b));
     let taken: Vec<String> = reg
         .bundled_skins()
         .into_iter()
@@ -238,9 +238,7 @@ pub fn select_skin(host: &mut dyn Host, reg: &Registry) -> Result<Selected, Stri
     }
     // The theme file is in Claude Code's folder, outside the bar's: a recorded render keeps the
     // theme.
-    let chosen = observe(host, "theme", |h| {
-        Ok(chosen_theme(h, reg).map(Value::Str).unwrap_or(Value::Null))
-    })?;
+    let chosen = observe(host, "theme", |h| Ok(Value::from(chosen_theme(h, reg))))?;
     let game = chosen
         .as_str()
         .and_then(|c| reg.find_game(c))

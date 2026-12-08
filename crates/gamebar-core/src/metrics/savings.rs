@@ -1,7 +1,7 @@
 //! Token-savings values, read from what context-optimisation tools already keep on disk. No plugin
 //! patching, no binary spawn. The paths can be overridden (`GAMEBAR_*`) for tests.
 
-use crate::dirs::{read_learned, session_paths, sid_key};
+use crate::dirs::{read_json, read_learned, session_paths, sid_key};
 use crate::host::{Host, env_get, observe};
 use crate::js::{Obj, Value, json_parse, json_stringify};
 use crate::path::Platform;
@@ -23,14 +23,6 @@ fn llmlingua_path<H: Host + ?Sized>(host: &H) -> String {
         None => host
             .paths()
             .join(&[&host.home_dir(), ".llmlingua-stats.json"]),
-    }
-}
-
-/// A missing file or malformed JSON is null (the value simply never appears).
-fn read_json<H: Host + ?Sized>(host: &mut H, p: &str) -> Value {
-    match host.read_text(p).ok().map(|t| json_parse(&t)) {
-        Some(Ok(v)) => v,
-        _ => Value::Null,
     }
 }
 
@@ -83,7 +75,6 @@ fn read_events<H: Host + ?Sized>(
     if size < 0.0 {
         return Value::Obj(out);
     }
-    // First sight of this session: count from now on.
     let mut offset = if matches!(offset, Value::Null) {
         Value::Num(size)
     } else {
@@ -161,7 +152,6 @@ fn lean_ctx_savings<H: Host + ?Sized>(
     st.set("offset", Value::Null);
     st.set("saved", Value::Num(0.0));
     st.set("original", Value::Num(0.0));
-    // (The pre-1.0.0 place of this file is not read in 4.0.)
     if let Some(Ok(parsed)) = read_learned(host, &sp).map(|t| json_parse(&t))
         && !matches!(parsed, Value::Null)
     {
@@ -211,7 +201,8 @@ fn lean_ctx_savings<H: Host + ?Sized>(
 /// was saved).
 fn lingua_savings<H: Host + ?Sized>(host: &mut H, sid: &str) -> Value {
     let p = llmlingua_path(host);
-    let d = read_json(host, &p);
+    // A missing file or malformed JSON is null (the value simply never appears).
+    let d = read_json(host, &p).unwrap_or(Value::Null);
     let sessions = if d.truthy() { d.get("sessions") } else { &d };
     let s = if sessions.truthy() {
         sessions.get(sid)
@@ -249,7 +240,6 @@ pub fn stats_values<H: Host + ?Sized>(
     } else {
         "default".to_string()
     };
-    // the file-system-safe state-file key
     let sid = sid_key(&Value::Str(raw_sid.clone()));
     let lean = lean_ctx_savings(host, cwd, &sid)?;
     if lean.truthy() {

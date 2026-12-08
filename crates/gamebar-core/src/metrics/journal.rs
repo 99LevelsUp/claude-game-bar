@@ -142,16 +142,11 @@ pub fn fold_activity(st: &mut Obj, name: &str, ev: &Value, now: f64) {
             p.set("ts", Value::Num(now));
             let pending = arr_mut(st, "pending");
             pending.push(Value::Obj(p));
-            let kept: Vec<Value> = pending
-                .iter()
-                .filter(|p| now - p.get("ts").to_number() < 60.0)
-                .cloned()
-                .collect();
-            let from = kept.len().saturating_sub(16);
-            *pending = kept[from..].to_vec();
+            pending.retain(|p| now - p.get("ts").to_number() < 60.0);
+            let from = pending.len().saturating_sub(16);
+            pending.drain(..from);
         }
     } else if ["PostToolUse", "PostToolUseFailure", "PermissionDenied"].contains(&name) {
-        // close the most recent open span
         for span in arr_mut(st, "spans").iter_mut().rev() {
             if let Value::Arr(s) = span
                 && s.len() > 1
@@ -231,7 +226,6 @@ pub fn fold_activity(st: &mut Obj, name: &str, ev: &Value, now: f64) {
         }
     }
 
-    // prune: closed spans out of the window, orphaned open spans
     let win = now - GEIGER_WINDOW;
     let spans = arr_mut(st, "spans");
     spans.retain(|s| {

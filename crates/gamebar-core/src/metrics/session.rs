@@ -5,7 +5,7 @@
 //! the folded snapshot from the state's `git`, so the render path stays free of blocking spawns.
 
 use crate::ansi::pyround;
-use crate::dirs::session_paths;
+use crate::dirs::{read_json, session_paths};
 use crate::host::{Host, observe};
 use crate::js::{Obj, Value, js_trim, json_parse, json_stringify, math_round, pad_start};
 use crate::path::Platform;
@@ -117,7 +117,6 @@ fn read_advisor<H: Host + ?Sized>(host: &mut H, p: &Value) -> Result<Value, Stri
     let Ok(bytes) = host.read(p) else {
         return Ok(none());
     };
-    // The last 64 KiB.
     let end = (st.size as usize).min(bytes.len());
     let start = end.saturating_sub(65536);
     let chunk = String::from_utf8_lossy(&bytes[start..end]);
@@ -158,8 +157,8 @@ fn read_advisor<H: Host + ?Sized>(host: &mut H, p: &Value) -> Result<Value, Stri
 pub fn god_flash<H: Host + ?Sized>(host: &mut H, data: &Value, adv_ts: &Value, now: f64) -> Value {
     let cache = session_paths(host, data.get("session_id")).adv;
     // (A file holding JSON that is not an object made 3.x throw here; it counts as empty.)
-    let mut c = match host.read_text(&cache).ok().map(|t| json_parse(&t)) {
-        Some(Ok(Value::Obj(o))) => o,
+    let mut c = match read_json(host, &cache) {
+        Some(Value::Obj(o)) => o,
         _ => Obj::new(),
     };
     if adv_ts.truthy() && !adv_ts.strict_eq(c.at("seen")) {
@@ -384,7 +383,6 @@ pub fn build_values<H: Host + ?Sized>(host: &H, data: &Value, git: &Value, now: 
         v.set("session.name", Value::Str(clip(&sname, 60)));
     }
     if data.get("session_name").truthy() {
-        // a real name only, never the id
         v.set(
             "session.title",
             Value::Str(clip(data.get("session_name"), 60)),

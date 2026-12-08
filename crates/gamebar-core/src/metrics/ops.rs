@@ -3,29 +3,8 @@
 
 use std::cmp::Ordering;
 
-use crate::js::{Obj, Value, num_to_string};
-
-/// `Math.max(a, b)`: NaN when either is NaN, +0 over -0.
-pub fn js_max(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() {
-        f64::NAN
-    } else if b > a || (a == b && a.is_sign_negative()) {
-        b
-    } else {
-        a
-    }
-}
-
-/// `Math.min(a, b)`: NaN when either is NaN, -0 over +0.
-pub fn js_min(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() {
-        f64::NAN
-    } else if a < b || (a == b && a.is_sign_negative()) {
-        a
-    } else {
-        b
-    }
-}
+use crate::js::{Obj, Value, hex_lower, num_to_string};
+pub use crate::js::{js_max, js_min};
 
 /// `a + b`: string concatenation when either side is (or turns into) a string, else numbers.
 pub fn js_add(a: &Value, b: &Value) -> Value {
@@ -142,11 +121,7 @@ pub fn nts(n: f64) -> String {
 /// `createHash("sha256").update(text).digest("hex").slice(0, n)`
 pub fn sha256_hex(text: &str, n: usize) -> String {
     use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(text.as_bytes());
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        out.push_str(&format!("{b:02x}"));
-    }
+    let mut out = hex_lower(&Sha256::digest(text.as_bytes()));
     out.truncate(n);
     out
 }

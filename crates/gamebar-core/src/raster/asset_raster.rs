@@ -15,15 +15,16 @@
 //! reads and writes are those of a new process.
 
 use std::borrow::Cow;
+use std::sync::OnceLock;
 
 use sha1::{Digest, Sha1};
 
 use super::glyph_render::convert_image;
-use super::png::{Image, decode_png};
+use super::png::{Image, MAX_SIDE, alloc, decode_png};
 use crate::ansi::{RESET, sgr_bg, sgr_fg};
 use crate::dirs::{FACES_PREFIX, runtime_dir, write_atomic};
 use crate::host::{Host, observe};
-use crate::js::{Obj, Value, json_parse, json_stringify, math_round, num_to_string};
+use crate::js::{Obj, Value, hex_lower, json_parse, json_stringify, math_round, num_to_string};
 
 /// One drawn cell: its glyph, foreground and background (None where transparent).
 pub type Cell = (String, Option<[f64; 3]>, Option<[f64; 3]>);
@@ -59,14 +60,18 @@ fn stamp_of<H: Host + ?Sized>(host: &mut H, file: &str) -> Value {
 /// converter hashes the source of the code that draws the cells, compiled into the binary, so any
 /// change to it names a new cache.
 fn converter_stamp() -> String {
-    let parts = [
-        include_str!("glyphs.rs"),
-        include_str!("glyph_render.rs"),
-        include_str!("png.rs"),
-    ];
-    let digest = Sha1::digest(parts.join("|").as_bytes());
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    hex[..12].to_string()
+    static STAMP: OnceLock<String> = OnceLock::new();
+    STAMP
+        .get_or_init(|| {
+            let parts = [
+                include_str!("glyphs.rs"),
+                include_str!("glyph_render.rs"),
+                include_str!("png.rs"),
+            ];
+            let digest = Sha1::digest(parts.join("|").as_bytes());
+            hex_lower(&digest)[..12].to_string()
+        })
+        .clone()
 }
 
 /// The disk cache's entries, or none when the file is missing, unreadable or not an object.
@@ -135,28 +140,33 @@ fn drop_stale_caches<H: Host + ?Sized>(host: &mut H, own_file: &str) {
 
 /// `img` on a transparent canvas of `canvas` pixels, centred across and standing on its bottom
 /// edge, so every frame of an animation drawn on the same canvas keeps one scale and one place.
-/// An image as large as the canvas, or larger, is drawn as it is.
-pub fn on_canvas(img: &Image, canvas: Option<Canvas>) -> Cow<'_, Image> {
+/// An image as large as the canvas, or larger, is drawn as it is. None when the canvas has more
+/// than [`MAX_SIDE`] pixels on a side or cannot be allocated: the image is then as unreadable as
+/// a broken one.
+pub fn on_canvas(img: &Image, canvas: Option<Canvas>) -> Option<Cow<'_, Image>> {
     let Some(canvas) = canvas else {
-        return Cow::Borrowed(img);
+        return Some(Cow::Borrowed(img));
     };
     if canvas.width <= img.width as f64 && canvas.height <= img.height as f64 {
-        return Cow::Borrowed(img);
+        return Some(Cow::Borrowed(img));
     }
     let w = (canvas.width as usize).max(img.width);
     let h = (canvas.height as usize).max(img.height);
-    let mut rgba = vec![0u8; w * h * 4];
+    if w > MAX_SIDE || h > MAX_SIDE {
+        return None;
+    }
+    let mut rgba = alloc(Some(w * h * 4)).ok()?;
     let (ox, oy) = ((w - img.width) / 2, h - img.height);
     let row = img.width * 4;
     for y in 0..img.height {
         let at = ((oy + y) * w + ox) * 4;
         rgba[at..at + row].copy_from_slice(&img.rgba[y * row..(y + 1) * row]);
     }
-    Cow::Owned(Image {
+    Some(Cow::Owned(Image {
         width: w,
         height: h,
         rgba,
-    })
+    }))
 }
 
 fn colour_value(c: Option<[f64; 3]>) -> Value {
@@ -228,9 +238,8 @@ fn convert<H: Host + ?Sized>(
         return Some(cells_of(cells));
     }
     let image = decode_png(&host.read(file).ok()?).ok()?;
-    let cells = convert_image(&on_canvas(&image, canvas), rows, step, background)
-        .ok()?
-        .rows;
+    let image = on_canvas(&image, canvas)?;
+    let cells = convert_image(&image, rows, step, background).ok()?.rows;
     // The file's entries from an earlier version of it are never read again.
     let prefix = format!("{file}|");
     let old: Vec<String> = disk
@@ -669,11 +678,60 @@ mod tests {
             height: 1,
             rgba: vec![1, 1, 1, 255, 2, 2, 2, 255],
         };
-        let on = on_canvas(&img, size(4.0, 3.0));
+        let on = on_canvas(&img, size(4.0, 3.0)).unwrap();
         let alpha = |x: usize, y: usize| on.rgba[(y * on.width + x) * 4 + 3];
         assert!(on.width == 4 && on.height == 3);
         assert!(alpha(1, 2) == 255 && alpha(2, 2) == 255 && alpha(0, 2) == 0 && alpha(1, 0) == 0);
-        assert!(matches!(on_canvas(&img, size(2.0, 1.0)), Cow::Borrowed(_)));
+        assert!(matches!(
+            on_canvas(&img, size(2.0, 1.0)),
+            Some(Cow::Borrowed(_))
+        ));
+    }
+
+    /// The 24 bytes of a PNG that `image_size` reads: a header declaring `width` x `height`.
+    fn header(width: u32, height: u32) -> Vec<u8> {
+        let mut b = PNG_SIGNATURE.to_vec();
+        b.extend_from_slice(&13u32.to_be_bytes());
+        b.extend_from_slice(b"IHDR");
+        b.extend_from_slice(&width.to_be_bytes());
+        b.extend_from_slice(&height.to_be_bytes());
+        b
+    }
+
+    #[test]
+    fn a_canvas_past_the_pixel_limit_leaves_the_frame_unread() {
+        // A frames folder with a real sprite and a 24-byte header claiming the largest size a
+        // PNG can declare: the canvas is that large, and drawing on it gives nothing (the element
+        // draws its default) instead of a crash.
+        let mut h = sandbox();
+        h.mkdir("/f");
+        h.put("/f/STFST01.png", &sprite("STFST01.png"));
+        h.put("/f/huge.png", &header(u32::MAX, u32::MAX));
+        let canvas = frame_canvas(&mut h, "/f");
+        let most = u32::MAX as f64;
+        assert_eq!(
+            canvas,
+            Some(Canvas {
+                width: most,
+                height: most
+            })
+        );
+        assert!(rasterize(&mut h, "/f/STFST01.png", 6, "octant", BLACK, canvas).is_none());
+        assert!(rasterize(&mut h, "/f/STFST01.png", 6, "octant", BLACK, None).is_some());
+        // The limit itself: a canvas of MAX_SIDE on both sides is drawn on, one pixel more on
+        // either side is not, however thin it is.
+        assert_eq!(MAX_SIDE, 4096);
+        let img = Image {
+            width: 1,
+            height: 1,
+            rgba: vec![9, 9, 9, 255],
+        };
+        let canvas = |width: f64, height: f64| Some(Canvas { width, height });
+        let at = on_canvas(&img, canvas(4096.0, 4096.0)).expect("a canvas at the limit");
+        assert_eq!((at.width, at.height), (4096, 4096));
+        assert!(on_canvas(&img, canvas(4097.0, 1.0)).is_none());
+        assert!(on_canvas(&img, canvas(1.0, 4097.0)).is_none());
+        assert!(on_canvas(&img, canvas(16_777_216.0, 1.0)).is_none());
     }
 
     /// Every face cache the corpus recorded, drawn again: each case's file after the render is
@@ -795,19 +853,19 @@ mod tests {
             let img = decode_png(&sprite(n)).unwrap();
             for step in STEPS {
                 for (rows, bg, cv) in [(3, BLACK, None), (6, blue, canvas), (9, blue, None)] {
-                    let out = convert_image(&on_canvas(&img, cv), rows, step, bg).unwrap();
+                    let on = on_canvas(&img, cv).unwrap();
+                    let out = convert_image(&on, rows, step, bg).unwrap();
                     cells.update(json_stringify(&cells_value(&out.rows), "").unwrap() + "\n");
                     errors.push(num_to_string(out.error));
                 }
             }
         }
-        let hex = |d: &[u8]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
         assert_eq!(
-            hex(&cells.finalize()),
+            hex_lower(&cells.finalize()),
             "07346672caa9d273532954b99c8e06cdda231bb2"
         );
         assert_eq!(
-            hex(&Sha1::digest(errors.join("\n").as_bytes())),
+            hex_lower(&Sha1::digest(errors.join("\n").as_bytes())),
             "7b39fc57623df134326ec4c6a897844a1e8ec81e"
         );
     }

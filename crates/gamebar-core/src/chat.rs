@@ -73,10 +73,6 @@ fn flag(pairs: &Value, name: &str) -> Option<String> {
         .and_then(|hit| text_of(hit.idx(1)))
 }
 
-fn opt_str(v: Option<String>) -> Value {
-    v.map(Value::Str).unwrap_or(Value::Null)
-}
-
 fn opt_num(v: Option<f64>) -> Value {
     v.map(Value::Num).unwrap_or(Value::Null)
 }
@@ -102,11 +98,11 @@ pub fn facts(values: &Obj) -> Obj {
     let v = |k: &str| values.at(k);
     let mut f = Obj::new();
     f.set("family", family_of(v("model.family")));
-    f.set("model", opt_str(text_of(v("model.name"))));
-    f.set("effort", opt_str(text_of(v("model.effort"))));
-    f.set("window", opt_str(text_of(v("model.window"))));
-    f.set("thinking", opt_str(flag(v("model.mode"), "thinking")));
-    f.set("fast", opt_str(flag(v("model.mode"), "fast")));
+    f.set("model", Value::from(text_of(v("model.name"))));
+    f.set("effort", Value::from(text_of(v("model.effort"))));
+    f.set("window", Value::from(text_of(v("model.window"))));
+    f.set("thinking", Value::from(flag(v("model.mode"), "thinking")));
+    f.set("fast", Value::from(flag(v("model.mode"), "fast")));
     let permission = text_of(v("model.permission"));
     // Claude Code's permission modes, by the word the chat says.
     let said = match permission.as_deref() {
@@ -115,9 +111,9 @@ pub fn facts(values: &Obj) -> Obj {
         Some("bypassPermissions") => Some("bypass".to_string()),
         _ => permission,
     };
-    f.set("permission", opt_str(said));
-    f.set("style", opt_str(text_of(v("model.style"))));
-    f.set("advisor", opt_str(text_of(v("advisor.model"))));
+    f.set("permission", Value::from(said));
+    f.set("style", Value::from(text_of(v("model.style"))));
+    f.set("advisor", Value::from(text_of(v("advisor.model"))));
 
     let ctx = pct_of(v("context.hp"));
     f.set("ctx", opt_num(ctx));
@@ -125,21 +121,27 @@ pub fn facts(values: &Obj) -> Obj {
     let p5 = pct_of(v("ratelimit.5h"));
     f.set("p5", opt_num(p5));
     f.set("p5Left", opt_num(p5.map(|c| 100.0 - c)));
-    f.set("reset5h", opt_str(shown("duration", v("usage.reset5h"))));
+    f.set(
+        "reset5h",
+        Value::from(shown("duration", v("usage.reset5h"))),
+    );
     f.set("p7", opt_num(pct_of(v("ratelimit.7d"))));
-    f.set("reset7d", opt_str(shown("duration", v("usage.reset7d"))));
+    f.set(
+        "reset7d",
+        Value::from(shown("duration", v("usage.reset7d"))),
+    );
     f.set("headroom", opt_num(pct_of(v("health.headroom"))));
-    f.set("cost", opt_str(shown("money", v("cost.total"))));
+    f.set("cost", Value::from(shown("money", v("cost.total"))));
 
-    f.set("session", opt_str(text_of(v("session.title"))));
-    f.set("project", opt_str(text_of(v("loc.cwd"))));
-    f.set("branch", opt_str(text_of(v("git.branch"))));
+    f.set("session", Value::from(text_of(v("session.title"))));
+    f.set("project", Value::from(text_of(v("loc.cwd"))));
+    f.set("branch", Value::from(text_of(v("git.branch"))));
     f.set("changed", opt_num(num_of(v("git.status"))));
     f.set("behind", opt_num(num_of(v("git.behind"))));
     f.set("ahead", opt_num(num_of(v("git.ahead"))));
     f.set("added", opt_num(num_of(v("loc.added"))));
     f.set("removed", opt_num(num_of(v("loc.removed"))));
-    f.set("pr", opt_str(text_of(v("pr.state"))));
+    f.set("pr", Value::from(text_of(v("pr.state"))));
 
     let geiger: Vec<f64> = list_of(v("act.geiger")).iter().filter_map(num_of).collect();
     f.set(
@@ -158,13 +160,13 @@ pub fn facts(values: &Obj) -> Obj {
         .collect();
     f.set(
         "agent",
-        opt_str(squad.first().and_then(|s| text_of(s.idx(0)))),
+        Value::from(squad.first().and_then(|s| text_of(s.idx(0)))),
     );
     f.set(
         "agentTime",
-        opt_str(squad.first().and_then(|s| text_of(s.idx(1)))),
+        Value::from(squad.first().and_then(|s| text_of(s.idx(1)))),
     );
-    f.set("tasks", opt_str(shown("ratio", v("act.tasks"))));
+    f.set("tasks", Value::from(shown("ratio", v("act.tasks"))));
     let tasks: Vec<&Value> = list_of(v("act.tasklist"))
         .iter()
         .filter(|t| t.truthy() && t.type_of() == "object")
@@ -172,18 +174,18 @@ pub fn facts(values: &Obj) -> Obj {
     let with_status = |s: &str| tasks.iter().find(|t| t.get("status").as_str() == Some(s));
     f.set(
         "task",
-        opt_str(with_status("in_progress").and_then(|t| text_of(t.get("text")))),
+        Value::from(with_status("in_progress").and_then(|t| text_of(t.get("text")))),
     );
     f.set(
         "nextTask",
-        opt_str(with_status("pending").and_then(|t| text_of(t.get("text")))),
+        Value::from(with_status("pending").and_then(|t| text_of(t.get("text")))),
     );
     let done = tasks
         .iter()
         .rfind(|t| t.get("status").as_str() == Some("completed"));
     f.set(
         "doneTask",
-        opt_str(done.and_then(|t| text_of(t.get("text")))),
+        Value::from(done.and_then(|t| text_of(t.get("text")))),
     );
     f.set("errors", opt_num(num_of(v("act.errors"))));
 
@@ -223,8 +225,8 @@ pub fn facts(values: &Obj) -> Obj {
     f.set("ram", opt_num(pct_of(v("sys.ram"))));
     f.set("disk", opt_num(pct_of(v("sys.disk"))));
     f.set("processes", opt_num(num_of(v("sys.zombies"))));
-    f.set("uptime", opt_str(shown("duration", v("sys.session"))));
-    f.set("clock", opt_str(shown("time", v("sys.clock"))));
+    f.set("uptime", Value::from(shown("duration", v("sys.session"))));
+    f.set("clock", Value::from(shown("time", v("sys.clock"))));
     // The clock is the local time of day in seconds since midnight.
     f.set(
         "hour",

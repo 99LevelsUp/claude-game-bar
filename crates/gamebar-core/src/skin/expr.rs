@@ -18,9 +18,10 @@
 //!
 //! Positions in messages count UTF-16 code units, as the JavaScript did.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 
-use crate::js::{Value, js_trim, math_round, string_to_number};
+use crate::js::{Value, js_trim, math_round, string_to_number, utf16_cmp};
 use crate::metrics::format::format_value;
 
 /// What an expression reads: a variable or metric by path, and the type of the metric a path
@@ -38,7 +39,7 @@ pub enum LogicOp {
 }
 
 /// A compiled expression's tree.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum Node {
     Lit(Value),
     Var(Vec<String>),
@@ -55,6 +56,53 @@ pub enum Node {
     Call(String, Vec<Node>),
 }
 
+// Cloned by hand rather than derived, so that, as in evaluation, the frame every level of the tree
+// goes through holds only the dispatch: a derived clone takes more stack per level than every
+// other walk over the tree.
+impl Clone for Node {
+    fn clone(&self) -> Node {
+        match self {
+            Node::Lit(v) => Node::Lit(v.clone()),
+            Node::Var(path) => Node::Var(path.clone()),
+            Node::Join(parts) => Node::Join(clone_all(parts)),
+            Node::Neg(a) => Node::Neg(clone_box(a)),
+            Node::Not(a) => Node::Not(clone_box(a)),
+            Node::Logic(op, a, b) => Node::Logic(*op, clone_box(a), clone_box(b)),
+            Node::Bin(op, a, b) => Node::Bin(op.clone(), clone_box(a), clone_box(b)),
+            Node::Cmp(op, a, b) => Node::Cmp(op.clone(), clone_box(a), clone_box(b)),
+            Node::In(a, list) => Node::In(clone_box(a), clone_all(list)),
+            Node::Case(branches, otherwise) => Node::Case(
+                clone_branches(branches),
+                otherwise.as_deref().map(clone_box),
+            ),
+            Node::Call(name, args) => Node::Call(name.clone(), clone_all(args)),
+        }
+    }
+}
+
+#[inline(never)]
+fn clone_box(node: &Node) -> Box<Node> {
+    Box::new(Node::clone(node))
+}
+
+#[inline(never)]
+fn clone_all(nodes: &[Node]) -> Vec<Node> {
+    let mut out = Vec::with_capacity(nodes.len());
+    for n in nodes {
+        out.push(n.clone());
+    }
+    out
+}
+
+#[inline(never)]
+fn clone_branches(branches: &[(Node, Node)]) -> Vec<(Node, Node)> {
+    let mut out = Vec::with_capacity(branches.len());
+    for (c, v) in branches {
+        out.push((c.clone(), v.clone()));
+    }
+    out
+}
+
 /// A compiled expression: its source, its tree, the variable paths it reads and what the loader
 /// should report although it compiled ($width outside a switch condition).
 #[derive(Clone, Debug)]
@@ -63,6 +111,8 @@ pub struct Expr {
     pub tree: Node,
     pub refs: Vec<String>,
     pub notes: Vec<String>,
+    /// The operators on the tree's longest path.
+    height: usize,
 }
 
 /// Why an expression did not compile.
@@ -70,8 +120,9 @@ pub struct Expr {
 pub enum CompileError {
     /// The expression is malformed: the loader reports it and keeps the default.
     Syntax(String),
-    /// The parser ran out of stack on deep nesting, which the JavaScript threw as a RangeError past
-    /// the expression's own errors: the skin file does not load.
+    /// The expression is nested deeper or taller than the limits below, where the JavaScript ran
+    /// out of stack and threw a RangeError past the expression's own errors: the skin file does not
+    /// load.
     Fatal(String),
 }
 
@@ -79,9 +130,69 @@ const KEYWORDS: [&str; 12] = [
     "case", "when", "then", "else", "end", "and", "or", "not", "in", "true", "false", "null",
 ];
 const ROOM: [&str; 2] = ["width", "rows"];
-/// How deep parentheses and cases may nest before the parse gives up as the JavaScript's stack
-/// would.
-const MAX_DEPTH: usize = 500;
+
+// The stack an expression may take. 3.x threw a RangeError when an expression ran it out of stack,
+// which failed the skin file. Here an expression is refused at a fixed size instead, with the same
+// message, so that no expression can overflow the stack of the process that draws every session:
+// an overflow aborts the process, and nothing can catch it. Two things take stack, each with its
+// own limit:
+//
+// - The parser recurses once per level of parentheses, case, function call and "in (...)": up to
+//   MAX_NESTING levels. Runs of unary "-", "+" and "not", and chains such as 1+1+...+1, are read
+//   in loops and take no parser stack.
+// - Every walk over a compiled tree (its variable list, evaluation, clone and drop) recurses once
+//   per operator on the tree's longest path: up to MAX_HEIGHT, however the tree was written. Each
+//   case, call or "in" on that path is also a level of nesting, so at most MAX_NESTING of them
+//   are.
+//
+// The limits are measured, not guessed. Probes ran compile, evaluate, clone and drop on chains,
+// unary and "not" runs, nested parentheses, calls, cases and "in" lists and their mixes, at both
+// limits at once, including a syntax error at the innermost level (which drops a tree that tall
+// while the parser's frames are still on the stack). The costliest needed 1.1 MiB of stack in an
+// unoptimised build and 0.4 MiB in a release build, against the 2 MiB of a test thread and the
+// 1 MiB of a Windows main thread. The whole render around an expression needs 0.22 MiB and
+// 0.1 MiB (the corpus replay's smallest passing stack), so at least a third of the stack stays
+// free. 3.x went further (about 700 levels of parentheses, 2000 unary operators) and refused at
+// its own stack's end; what lies between the two is refused here (corpus/divergences.md).
+const MAX_NESTING: usize = 64;
+const MAX_HEIGHT: usize = 1000;
+
+// Expressions also nest at run time: a variable's value is evaluated when an expression reads it,
+// inside that expression's evaluation, so a chain of variables stacks one evaluation (and the
+// compile of each variable's text) on another. Each thread keeps a meter of the stack the
+// expressions it is evaluating hold, in units of about one level of evaluation (at most 1.1 KiB
+// in an unoptimised build, 0.5 KiB in a release build): an evaluation charges its tree's height
+// and EVAL_UNITS for the frames around it, a level of parentheses while parsing charges
+// PAREN_UNITS (measured at 15 KiB and 4 KiB). What would take the meter past STACK_BUDGET is not
+// evaluated (it gives null, which keeps a parameter's default) or not compiled, and a parse inside
+// a chain builds no tree taller than it could evaluate. One expression on its own always fits, so
+// the meter only ever stops a chain. Probed chains (plain links, links 1000 or 500 tall, links in
+// nested calls, parentheses or cases) needed at most 1.0 MiB of stack in an unoptimised build and
+// 0.4 MiB in a release build.
+const EVAL_UNITS: usize = 8;
+const PAREN_UNITS: usize = 16;
+const STACK_BUDGET: usize = 1100;
+const _: () =
+    assert!(STACK_BUDGET >= MAX_HEIGHT + EVAL_UNITS && STACK_BUDGET >= MAX_NESTING * PAREN_UNITS);
+
+thread_local! {
+    /// The units of STACK_BUDGET the expressions this thread is evaluating hold.
+    static STACK_IN_USE: Cell<usize> = const { Cell::new(0) };
+    /// How many compiles or evaluations this thread refused for the stack.
+    static STACK_REFUSALS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many compiles or evaluations this thread has refused for the stack so far. A value
+/// computed while this count grew depends on how deep in a chain of variables it was read, so a
+/// caller must not cache it.
+pub fn stack_refusals() -> u64 {
+    STACK_REFUSALS.get()
+}
+
+fn refuse_for_stack() {
+    STACK_REFUSALS.set(STACK_REFUSALS.get() + 1);
+}
+
 const STACK_MESSAGE: &str = "Maximum call stack size exceeded";
 
 // --- Tokens ---------------------------------------------------------------------------------------
@@ -306,12 +417,45 @@ struct Parser<'a> {
     p: usize,
     room: bool,
     notes: Vec<String>,
-    depth: usize,
+    /// The levels of parentheses, case, function call and "in (...)" the parser is in.
+    nesting: usize,
+    /// The units of STACK_BUDGET left to this parse by the evaluations around it.
+    budget: usize,
+    /// The tallest tree this parse may build: MAX_HEIGHT, or less inside a chain of variables, so
+    /// that a tree too tall to evaluate is not built (and dropped) either.
+    max_height: usize,
 }
 
-type PResult = Result<Node, Fail>;
+/// A parsed subtree and its height: the operators on its longest path (a leaf is 0).
+struct Tree {
+    node: Node,
+    height: usize,
+}
+
+type PResult = Result<Tree, Fail>;
+
+fn leaf(node: Node) -> Tree {
+    Tree { node, height: 0 }
+}
+
+/// The nodes of `trees` and the height of the tallest.
+fn nodes(trees: Vec<Tree>) -> (Vec<Node>, usize) {
+    let height = trees.iter().map(|t| t.height).max().unwrap_or(0);
+    (trees.into_iter().map(|t| t.node).collect(), height)
+}
 
 impl Parser<'_> {
+    /// A node over children whose tallest is `below` high; refused past `max_height`.
+    fn tree(&self, node: Node, below: usize) -> PResult {
+        if below + 1 > self.max_height {
+            return Err(Fail::Stack);
+        }
+        Ok(Tree {
+            node,
+            height: below + 1,
+        })
+    }
+
     fn peek(&self) -> &Token {
         &self.toks[self.p]
     }
@@ -344,24 +488,30 @@ impl Parser<'_> {
         format!("unexpected \"{}\" at {}", js_trim(&piece), at + 1)
     }
 
-    fn deeper(&mut self) -> Result<(), Fail> {
-        self.depth += 1;
-        if self.depth > MAX_DEPTH {
-            Err(Fail::Stack)
-        } else {
-            Ok(())
+    /// An expression one level of parentheses, case, function call or "in (...)" deeper;
+    /// refused past MAX_NESTING. A refusal ends the parse, so only a level that succeeds is left
+    /// again.
+    fn nested(&mut self) -> PResult {
+        self.nesting += 1;
+        if self.nesting > MAX_NESTING || self.nesting * PAREN_UNITS > self.budget {
+            return Err(Fail::Stack);
         }
+        let e = self.or_expr()?;
+        self.nesting -= 1;
+        Ok(e)
     }
 
     fn or_expr(&mut self) -> PResult {
-        self.deeper()?;
         let mut left = self.and_expr()?;
         while self.is_kw("or") {
             self.p += 1;
             let b = self.and_expr()?;
-            left = Node::Logic(LogicOp::Or, Box::new(left), Box::new(b));
+            let below = left.height.max(b.height);
+            left = self.tree(
+                Node::Logic(LogicOp::Or, Box::new(left.node), Box::new(b.node)),
+                below,
+            )?;
         }
-        self.depth -= 1;
         Ok(left)
     }
 
@@ -370,20 +520,27 @@ impl Parser<'_> {
         while self.is_kw("and") {
             self.p += 1;
             let b = self.not_expr()?;
-            left = Node::Logic(LogicOp::And, Box::new(left), Box::new(b));
+            let below = left.height.max(b.height);
+            left = self.tree(
+                Node::Logic(LogicOp::And, Box::new(left.node), Box::new(b.node)),
+                below,
+            )?;
         }
         Ok(left)
     }
 
+    /// A run of "not" is read in a loop, so it takes no stack however long it is.
     fn not_expr(&mut self) -> PResult {
-        if self.is_kw("not") {
+        let mut nots = 0;
+        while self.is_kw("not") {
             self.p += 1;
-            self.deeper()?;
-            let a = self.not_expr()?;
-            self.depth -= 1;
-            return Ok(Node::Not(Box::new(a)));
+            nots += 1;
         }
-        self.comparison()
+        let mut a = self.comparison()?;
+        for _ in 0..nots {
+            a = self.tree(Node::Not(Box::new(a.node)), a.height)?;
+        }
+        Ok(a)
     }
 
     fn comparison(&mut self) -> PResult {
@@ -393,30 +550,46 @@ impl Parser<'_> {
         {
             self.p += 1;
             let b = self.concat()?;
-            return Ok(Node::Cmp(op.to_string(), Box::new(left), Box::new(b)));
+            let below = left.height.max(b.height);
+            return self.tree(
+                Node::Cmp(op.to_string(), Box::new(left.node), Box::new(b.node)),
+                below,
+            );
         }
-        let mut negate = false;
-        if self.is_kw("not") && matches!(self.toks[self.p + 1].t, Tok::Kw("in")) {
+        let negate = self.is_kw("not") && matches!(self.toks[self.p + 1].t, Tok::Kw("in"));
+        if negate {
             self.p += 1;
-            negate = true;
         }
         if self.is_kw("in") {
-            self.p += 1;
-            self.take("(")?;
-            let mut list = vec![self.or_expr()?];
-            while self.is_op(",") {
-                self.p += 1;
-                list.push(self.or_expr()?);
-            }
-            self.take(")")?;
-            let node = Node::In(Box::new(left), list);
-            return Ok(if negate {
-                Node::Not(Box::new(node))
-            } else {
-                node
-            });
+            return self.in_list(left, negate);
         }
         Ok(left)
+    }
+
+    // The rarer forms below are functions of their own (never inlined) so that their locals stay
+    // off the stack frames every level of nesting goes through.
+
+    /// `left [not] in ( ... )`, at "in".
+    #[inline(never)]
+    fn in_list(&mut self, left: Tree, negate: bool) -> PResult {
+        self.p += 1;
+        self.take("(")?;
+        let mut list = vec![self.nested()?];
+        while self.is_op(",") {
+            self.p += 1;
+            list.push(self.nested()?);
+        }
+        self.take(")")?;
+        let (list, tallest) = nodes(list);
+        let node = self.tree(
+            Node::In(Box::new(left.node), list),
+            left.height.max(tallest),
+        )?;
+        if negate {
+            self.tree(Node::Not(Box::new(node.node)), node.height)
+        } else {
+            Ok(node)
+        }
     }
 
     fn binary(&mut self, ops: &[&str], next: fn(&mut Self) -> PResult) -> PResult {
@@ -428,7 +601,11 @@ impl Parser<'_> {
             };
             self.p += 1;
             let b = next(self)?;
-            left = Node::Bin(op.to_string(), Box::new(left), Box::new(b));
+            let below = left.height.max(b.height);
+            left = self.tree(
+                Node::Bin(op.to_string(), Box::new(left.node), Box::new(b.node)),
+                below,
+            )?;
         }
     }
 
@@ -444,119 +621,137 @@ impl Parser<'_> {
         self.binary(&["*", "/", "%"], Self::unary)
     }
 
+    /// A run of unary "-" and "+" is read in a loop, so it takes no stack however long it is; a
+    /// "+" changes nothing.
     fn unary(&mut self) -> PResult {
-        if self.is_op("-") {
+        let mut negations = 0;
+        loop {
+            if self.is_op("-") {
+                negations += 1;
+            } else if !self.is_op("+") {
+                break;
+            }
             self.p += 1;
-            self.deeper()?;
-            let a = self.unary()?;
-            self.depth -= 1;
-            return Ok(Node::Neg(Box::new(a)));
         }
-        if self.is_op("+") {
-            self.p += 1;
-            self.deeper()?;
-            let a = self.unary()?;
-            self.depth -= 1;
-            return Ok(a);
+        let mut a = self.primary()?;
+        for _ in 0..negations {
+            a = self.tree(Node::Neg(Box::new(a.node)), a.height)?;
         }
-        self.primary()
+        Ok(a)
     }
 
     fn primary(&mut self) -> PResult {
-        let k = self.peek().clone();
-        match &k.t {
-            Tok::Num(n) => {
-                self.p += 1;
-                Ok(Node::Lit(Value::Num(*n)))
-            }
-            Tok::Str(s) => {
-                self.p += 1;
-                Ok(Node::Lit(Value::Str(s.clone())))
-            }
-            Tok::Kw("true") | Tok::Kw("false") => {
-                self.p += 1;
-                Ok(Node::Lit(Value::Bool(k.t == Tok::Kw("true"))))
-            }
-            Tok::Kw("null") => {
-                self.p += 1;
-                Ok(Node::Lit(Value::Null))
-            }
-            Tok::Var(path) => {
-                self.p += 1;
-                if path.len() == 1 && ROOM.contains(&path[0].as_str()) && !self.room {
-                    self.notes
-                        .push(format!("${} is only known in a switch condition", path[0]));
-                }
-                Ok(Node::Var(path.clone()))
-            }
-            Tok::Op("(") => {
-                self.p += 1;
-                let e = self.or_expr()?;
-                self.take(")")?;
-                Ok(e)
-            }
-            Tok::Kw("case") => {
-                self.p += 1;
-                let mut branches = Vec::new();
-                while self.is_kw("when") {
-                    self.p += 1;
-                    let cond = self.or_expr()?;
-                    self.take("then")?;
-                    branches.push((cond, self.or_expr()?));
-                }
-                if branches.is_empty() {
-                    return Err(Fail::Syntax(format!(
-                        "\"case\" needs at least one \"when\" at {}",
-                        k.at + 1
-                    )));
-                }
-                let mut otherwise = None;
-                if self.is_kw("else") {
-                    self.p += 1;
-                    otherwise = Some(Box::new(self.or_expr()?));
-                }
-                self.take("end")?;
-                Ok(Node::Case(branches, otherwise))
-            }
-            Tok::Name(word) => {
-                let name = word.to_ascii_lowercase();
-                self.p += 1;
-                let Some((lo, hi)) = function(&name) else {
-                    return Err(Fail::Syntax(format!(
-                        "unknown function \"{word}\" at {}",
-                        k.at + 1
-                    )));
-                };
-                self.take("(")?;
-                let mut args = Vec::new();
-                if !self.is_op(")") {
-                    args.push(self.or_expr()?);
-                    while self.is_op(",") {
-                        self.p += 1;
-                        args.push(self.or_expr()?);
-                    }
-                }
-                self.take(")")?;
-                if args.len() < lo || hi.is_some_and(|h| args.len() > h) {
-                    let count = match hi {
-                        Some(h) if h == lo => lo.to_string(),
-                        Some(h) => format!("{lo} to {h}"),
-                        None => format!("{lo} to any number of"),
-                    };
-                    return Err(Fail::Syntax(format!("{name}() takes {count} arguments")));
-                }
-                if name == "has" && !matches!(args[0], Node::Var(_)) {
-                    return Err(Fail::Syntax("has() takes a variable".into()));
-                }
-                Ok(Node::Call(name, args))
-            }
-            Tok::Eof => Err(Fail::Syntax("the expression ends too early".into())),
-            _ => Err(Fail::Syntax(self.unexpected(k.at))),
+        let at = self.peek().at;
+        let lit = match &self.peek().t {
+            Tok::Num(n) => Value::Num(*n),
+            Tok::Str(s) => Value::Str(s.clone()),
+            Tok::Kw("true") => Value::Bool(true),
+            Tok::Kw("false") => Value::Bool(false),
+            Tok::Kw("null") => Value::Null,
+            Tok::Var(_) => return self.variable(),
+            Tok::Op("(") => return self.parenthesised(),
+            Tok::Kw("case") => return self.case(at),
+            Tok::Name(_) => return self.call(at),
+            Tok::Eof => return Err(Fail::Syntax("the expression ends too early".into())),
+            _ => return Err(Fail::Syntax(self.unexpected(at))),
+        };
+        self.p += 1;
+        Ok(leaf(Node::Lit(lit)))
+    }
+
+    #[inline(never)]
+    fn variable(&mut self) -> PResult {
+        let Tok::Var(path) = self.peek().t.clone() else {
+            unreachable!("primary dispatches only variables here")
+        };
+        self.p += 1;
+        if path.len() == 1 && ROOM.contains(&path[0].as_str()) && !self.room {
+            self.notes
+                .push(format!("${} is only known in a switch condition", path[0]));
         }
+        Ok(leaf(Node::Var(path)))
+    }
+
+    #[inline(never)]
+    fn parenthesised(&mut self) -> PResult {
+        self.p += 1;
+        let e = self.nested()?;
+        self.take(")")?;
+        Ok(e)
+    }
+
+    /// `case when ... then ... [else ...] end`, at "case", which starts at `at`.
+    #[inline(never)]
+    fn case(&mut self, at: usize) -> PResult {
+        self.p += 1;
+        let mut branches = Vec::new();
+        let mut tallest = 0;
+        while self.is_kw("when") {
+            self.p += 1;
+            let cond = self.nested()?;
+            self.take("then")?;
+            let value = self.nested()?;
+            tallest = tallest.max(cond.height).max(value.height);
+            branches.push((cond.node, value.node));
+        }
+        if branches.is_empty() {
+            return Err(Fail::Syntax(format!(
+                "\"case\" needs at least one \"when\" at {}",
+                at + 1
+            )));
+        }
+        let mut otherwise = None;
+        if self.is_kw("else") {
+            self.p += 1;
+            let o = self.nested()?;
+            tallest = tallest.max(o.height);
+            otherwise = Some(Box::new(o.node));
+        }
+        self.take("end")?;
+        self.tree(Node::Case(branches, otherwise), tallest)
+    }
+
+    /// A function call, at its name, which starts at `at`.
+    #[inline(never)]
+    fn call(&mut self, at: usize) -> PResult {
+        let Tok::Name(word) = self.peek().t.clone() else {
+            unreachable!("primary dispatches only names here")
+        };
+        let name = word.to_ascii_lowercase();
+        self.p += 1;
+        let Some((lo, hi)) = function(&name) else {
+            return Err(Fail::Syntax(format!(
+                "unknown function \"{word}\" at {}",
+                at + 1
+            )));
+        };
+        self.take("(")?;
+        let mut args = Vec::new();
+        if !self.is_op(")") {
+            args.push(self.nested()?);
+            while self.is_op(",") {
+                self.p += 1;
+                args.push(self.nested()?);
+            }
+        }
+        self.take(")")?;
+        if args.len() < lo || hi.is_some_and(|h| args.len() > h) {
+            let count = match hi {
+                Some(h) if h == lo => lo.to_string(),
+                Some(h) => format!("{lo} to {h}"),
+                None => format!("{lo} to any number of"),
+            };
+            return Err(Fail::Syntax(format!("{name}() takes {count} arguments")));
+        }
+        if name == "has" && !matches!(args[0].node, Node::Var(_)) {
+            return Err(Fail::Syntax("has() takes a variable".into()));
+        }
+        let (args, tallest) = nodes(args);
+        self.tree(Node::Call(name, args), tallest)
     }
 }
 
-fn parse(src: &str, room: bool, notes: &mut Vec<String>) -> Result<Node, Fail> {
+fn parse(src: &str, room: bool, notes: &mut Vec<String>, budget: usize) -> PResult {
     let units: Vec<u16> = src.encode_utf16().collect();
     let toks = tokenize(&units)?;
     let mut p = Parser {
@@ -565,7 +760,9 @@ fn parse(src: &str, room: bool, notes: &mut Vec<String>) -> Result<Node, Fail> {
         p: 0,
         room,
         notes: Vec::new(),
-        depth: 0,
+        nesting: 0,
+        budget,
+        max_height: MAX_HEIGHT.min(budget.saturating_sub(EVAL_UNITS)),
     };
     let tree = p.or_expr();
     notes.append(&mut p.notes);
@@ -624,27 +821,35 @@ pub fn is_computed(v: &Value) -> bool {
 /// are known.
 pub fn compile(text: &str, room: bool) -> Result<Expr, CompileError> {
     let mut notes = Vec::new();
+    let budget = STACK_BUDGET.saturating_sub(STACK_IN_USE.get());
     let tree = if let Some(rest) = text.strip_prefix('=') {
-        parse(rest, room, &mut notes)
+        parse(rest, room, &mut notes, budget)
     } else if is_short_var(text) {
-        parse(text, room, &mut notes)
+        parse(text, room, &mut notes, budget)
     } else {
-        interpolation(text, room, &mut notes).map_err(Fail::Syntax)
+        interpolation(text, room, &mut notes)
+            .map(|node| Tree { node, height: 1 })
+            .map_err(Fail::Syntax)
     };
     let tree = match tree {
-        Ok(t) => t,
+        // Listing the variables walks the tree, as evaluating it does.
+        Ok(t) if t.height + EVAL_UNITS <= budget => t,
+        Ok(_) | Err(Fail::Stack) => {
+            refuse_for_stack();
+            return Err(CompileError::Fatal(STACK_MESSAGE.into()));
+        }
         Err(Fail::Syntax(e)) => return Err(CompileError::Syntax(e)),
-        Err(Fail::Stack) => return Err(CompileError::Fatal(STACK_MESSAGE.into())),
     };
     let mut all = Vec::new();
-    collect_refs(&tree, &mut all);
+    collect_refs(&tree.node, &mut all);
     let mut seen = HashSet::new();
     let refs = all.into_iter().filter(|r| seen.insert(r.clone())).collect();
     Ok(Expr {
         source: text.to_string(),
-        tree,
+        tree: tree.node,
         refs,
         notes,
+        height: tree.height,
     })
 }
 
@@ -736,11 +941,6 @@ fn arith(op: &str, a: &Value, b: &Value) -> Value {
     })
 }
 
-/// Strings compare by UTF-16 code units, as JavaScript's `<` does.
-fn str_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    a.encode_utf16().cmp(b.encode_utf16())
-}
-
 fn compare(op: &str, a: &Value, b: &Value) -> Value {
     if a.is_nullish() || b.is_nullish() {
         return Value::Null;
@@ -756,7 +956,7 @@ fn compare(op: &str, a: &Value, b: &Value) -> Value {
             Some(o) => o,
             None => return Value::Bool(false),
         },
-        (Value::Str(x), Value::Str(y)) => str_cmp(x, y),
+        (Value::Str(x), Value::Str(y)) => utf16_cmp(x, y),
         _ => return Value::Null,
     };
     use std::cmp::Ordering::*;
@@ -796,7 +996,124 @@ struct Eval<'a> {
     unknown: Vec<String>,
 }
 
+// Every level of a tree is a call of `ev`; each form is a function of its own (never inlined), so
+// the frame every level goes through holds only the dispatch.
 impl Eval<'_> {
+    fn ev(&mut self, node: &Node) -> Value {
+        match node {
+            Node::Lit(v) => v.clone(),
+            Node::Var(path) => self.var(path),
+            Node::Join(parts) => self.join(parts),
+            Node::Neg(a) => self.neg(a),
+            Node::Not(a) => self.not(a),
+            Node::Logic(op, a, b) => self.logic(*op, a, b),
+            Node::Bin(op, a, b) => self.bin(op, a, b),
+            Node::Cmp(op, a, b) => self.cmp(op, a, b),
+            Node::In(a, list) => self.within(a, list),
+            Node::Case(branches, otherwise) => self.case(branches, otherwise.as_deref()),
+            Node::Call(name, args) => self.call(name, args),
+        }
+    }
+
+    #[inline(never)]
+    fn var(&mut self, path: &[String]) -> Value {
+        let (found, value) = self.scope.lookup(path);
+        if !found {
+            let name = path.join(".");
+            if !self.unknown.contains(&name) {
+                self.unknown.push(name);
+            }
+            return Value::Null;
+        }
+        if value.is_undefined() {
+            Value::Null
+        } else {
+            value
+        }
+    }
+
+    #[inline(never)]
+    fn join(&mut self, parts: &[Node]) -> Value {
+        let mut s = String::new();
+        for p in parts {
+            s += &text(&self.ev(p));
+        }
+        Value::Str(s)
+    }
+
+    #[inline(never)]
+    fn neg(&mut self, a: &Node) -> Value {
+        match self.ev(a) {
+            x if is_num(&x) => Value::Num(-x.to_number()),
+            _ => Value::Null,
+        }
+    }
+
+    #[inline(never)]
+    fn not(&mut self, a: &Node) -> Value {
+        let a = self.ev(a);
+        if a.is_nullish() {
+            Value::Null
+        } else {
+            Value::Bool(!truthy(&a))
+        }
+    }
+
+    #[inline(never)]
+    fn logic(&mut self, op: LogicOp, a: &Node, b: &Node) -> Value {
+        let a = truthy(&self.ev(a));
+        Value::Bool(match op {
+            LogicOp::And => a && truthy(&self.ev(b)),
+            LogicOp::Or => a || truthy(&self.ev(b)),
+        })
+    }
+
+    #[inline(never)]
+    fn bin(&mut self, op: &str, a: &Node, b: &Node) -> Value {
+        let a = self.ev(a);
+        let b = self.ev(b);
+        if op == "||" {
+            Value::Str(text(&a) + &text(&b))
+        } else {
+            arith(op, &a, &b)
+        }
+    }
+
+    #[inline(never)]
+    fn cmp(&mut self, op: &str, a: &Node, b: &Node) -> Value {
+        let a = self.ev(a);
+        let b = self.ev(b);
+        compare(op, &a, &b)
+    }
+
+    #[inline(never)]
+    fn within(&mut self, a: &Node, list: &[Node]) -> Value {
+        let a = self.ev(a);
+        if a.is_nullish() {
+            return Value::Null;
+        }
+        for x in list {
+            if self.ev(x).strict_eq(&a) {
+                return Value::Bool(true);
+            }
+        }
+        Value::Bool(false)
+    }
+
+    #[inline(never)]
+    fn case(&mut self, branches: &[(Node, Node)], otherwise: Option<&Node>) -> Value {
+        for (cond, value) in branches {
+            if truthy(&self.ev(cond)) {
+                return self.ev(value);
+            }
+        }
+        match otherwise {
+            Some(o) => self.ev(o),
+            None => Value::Null,
+        }
+    }
+
+    #[inline(never)]
     fn call(&mut self, name: &str, args: &[Node]) -> Value {
         if name == "has" {
             let Node::Var(path) = &args[0] else {
@@ -805,7 +1122,16 @@ impl Eval<'_> {
             let (found, value) = self.scope.lookup(path);
             return Value::Bool(found && !value.is_nullish());
         }
-        let v: Vec<Value> = args.iter().map(|a| self.ev(a)).collect();
+        let mut v = Vec::with_capacity(args.len());
+        for a in args {
+            v.push(self.ev(a));
+        }
+        self.apply(name, v, args)
+    }
+
+    /// A function's value from its evaluated arguments `v` (`args` are their trees).
+    #[inline(never)]
+    fn apply(&self, name: &str, v: Vec<Value>, args: &[Node]) -> Value {
         match name {
             "coalesce" => v
                 .into_iter()
@@ -886,96 +1212,27 @@ impl Eval<'_> {
             _ => Value::Null,
         }
     }
-
-    fn ev(&mut self, node: &Node) -> Value {
-        match node {
-            Node::Lit(v) => v.clone(),
-            Node::Var(path) => {
-                let (found, value) = self.scope.lookup(path);
-                if !found {
-                    let name = path.join(".");
-                    if !self.unknown.contains(&name) {
-                        self.unknown.push(name);
-                    }
-                    return Value::Null;
-                }
-                if value.is_undefined() {
-                    Value::Null
-                } else {
-                    value
-                }
-            }
-            Node::Join(parts) => {
-                let mut s = String::new();
-                for p in parts {
-                    s += &text(&self.ev(p));
-                }
-                Value::Str(s)
-            }
-            Node::Neg(a) => match self.ev(a) {
-                x if is_num(&x) => Value::Num(-x.to_number()),
-                _ => Value::Null,
-            },
-            Node::Not(a) => {
-                let a = self.ev(a);
-                if a.is_nullish() {
-                    Value::Null
-                } else {
-                    Value::Bool(!truthy(&a))
-                }
-            }
-            Node::Logic(op, a, b) => {
-                let a = self.ev(a);
-                match op {
-                    LogicOp::And => Value::Bool(truthy(&a) && truthy(&self.ev(b))),
-                    LogicOp::Or => Value::Bool(truthy(&a) || truthy(&self.ev(b))),
-                }
-            }
-            Node::Bin(op, a, b) => {
-                let a = self.ev(a);
-                let b = self.ev(b);
-                if op == "||" {
-                    Value::Str(text(&a) + &text(&b))
-                } else {
-                    arith(op, &a, &b)
-                }
-            }
-            Node::Cmp(op, a, b) => {
-                let a = self.ev(a);
-                let b = self.ev(b);
-                compare(op, &a, &b)
-            }
-            Node::In(a, list) => {
-                let a = self.ev(a);
-                if a.is_nullish() {
-                    return Value::Null;
-                }
-                for x in list {
-                    if self.ev(x).strict_eq(&a) {
-                        return Value::Bool(true);
-                    }
-                }
-                Value::Bool(false)
-            }
-            Node::Case(branches, otherwise) => {
-                for (cond, value) in branches {
-                    if truthy(&self.ev(cond)) {
-                        return self.ev(value);
-                    }
-                }
-                match otherwise {
-                    Some(o) => self.ev(o),
-                    None => Value::Null,
-                }
-            }
-            Node::Call(name, args) => self.call(name, args),
-        }
-    }
 }
 
 /// An expression's value against a scope, and the names the scope did not know. A caller keeps the
 /// parameter's default when a name is unknown or the value is null.
 pub fn evaluate(expr: &Expr, scope: &dyn Lookup) -> (Value, Vec<String>) {
+    /// Gives the units back however the evaluation ends.
+    struct Held(usize);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            STACK_IN_USE.set(self.0);
+        }
+    }
+    let base = STACK_IN_USE.get();
+    let need = expr.height + EVAL_UNITS;
+    if base + need > STACK_BUDGET {
+        // Evaluated inside a chain of variables too deep for the stack: null, the default.
+        refuse_for_stack();
+        return (Value::Null, Vec::new());
+    }
+    STACK_IN_USE.set(base + need);
+    let _held = Held(base);
     let mut e = Eval {
         scope,
         unknown: Vec::new(),

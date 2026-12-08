@@ -392,13 +392,13 @@ impl Paths {
             return String::new();
         }
         let sep = self.sep();
+        // Only the platform's separators part a path: on POSIX a backslash is part of a name.
         let split = |s: &str| -> Vec<String> {
-            s.split(['/', '\\'])
+            s.split(|c| is_sep(self.platform, c))
                 .filter(|x| !x.is_empty())
                 .map(String::from)
                 .collect()
         };
-        let fp = split(&f);
         let tp = split(&t);
         let fpc = split(&fc);
         let tpc = split(&tc);
@@ -406,7 +406,6 @@ impl Paths {
         while common < fpc.len() && common < tpc.len() && fpc[common] == tpc[common] {
             common += 1;
         }
-        let _ = fp;
         let mut out: Vec<String> = vec!["..".into(); fpc.len() - common];
         out.extend(tp[common..].iter().cloned());
         out.join(&sep.to_string())
@@ -447,5 +446,8 @@ mod tests {
         assert_eq!(p.resolve(&["x"]), "/work/x");
         assert_eq!(p.relative("/a", "/a/b"), "b");
         assert_eq!(p.extname("/a/.hidden"), "");
+        // A backslash is part of a name on POSIX, as in Node's path.posix.relative.
+        assert_eq!(p.relative("/r/doom", "/r/doom\\x.png"), "../doom\\x.png");
+        assert_eq!(p.relative("/r/doom", "/r/doom/x\\y.png"), "x\\y.png");
     }
 }

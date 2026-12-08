@@ -46,7 +46,7 @@ pub fn strip_ansi(s: &str) -> String {
     out
 }
 
-fn char_width(ch: char) -> usize {
+pub(crate) fn char_width(ch: char) -> usize {
     let cp = ch as u32;
     if (0x1f300..=0x1faff).contains(&cp)
         || (0x23e9..=0x23ec).contains(&cp)
@@ -60,6 +60,9 @@ fn char_width(ch: char) -> usize {
 
 /// The display width of `s` in terminal columns, escapes not counted.
 pub fn vlen(s: &str) -> usize {
+    if !has_esc(s) {
+        return s.chars().map(char_width).sum();
+    }
     strip_ansi(s).chars().map(char_width).sum()
 }
 
@@ -104,7 +107,7 @@ fn head_cols(text: &str, width: usize) -> String {
     let mut col = 0;
     let mut out = String::new();
     for ch in text.chars() {
-        let cw = vlen(&ch.to_string());
+        let cw = char_width(ch);
         if col + cw > width {
             break;
         }
@@ -200,7 +203,7 @@ fn slice_cols(text: &str, off: i64, width: usize) -> String {
     let mut taken = 0usize;
     let mut out = String::new();
     for ch in text.chars() {
-        let cw = vlen(&ch.to_string());
+        let cw = char_width(ch);
         if col < off {
             col += cw as i64;
             continue;

@@ -22,3 +22,39 @@ edited to make a case pass.
 ## Excused cases
 
 None: every case matches.
+
+## Intentional limits
+
+Input that 3.x accepted, or failed on in its own way, which the Rust core refuses or reads
+differently on purpose: one resident process draws every session, so input from a skin, a game
+package, an image or a transcript must never crash it. No corpus case reaches any of these.
+
+- Expression depth: an expression may nest parentheses, cases, function calls and "in (...)" lists
+  64 levels deep and hold 1000 operators on the longest path of its tree; past that the skin file
+  fails with 3.x's "Maximum call stack size exceeded". 3.x had no fixed limit and threw the same
+  error only where its stack ran out (about 700 levels of parentheses; a 2000-long unary chain
+  still loaded). A stack overflow in Rust aborts the process, so the limits sit where the Rust
+  core's own stack is safe (see `crates/gamebar-core/src/skin/expr.rs`).
+- Variable chains: a variable is evaluated inside the expression that reads it, so a chain of
+  variables stacks evaluations. The expressions a render is evaluating at once may hold a fixed
+  budget of stack, which allows 136 plain links (`a = "= $b"`, `b = "= $c"`, ...) or one
+  variable 1000 operators tall inside another short one; a variable read past it is null, so the
+  parameter keeps its default. 3.x read any chain its stack allowed and failed the render with
+  "Maximum call stack size exceeded" past that.
+- JSON depth: a JSON line (a transcript line, a journal line, a state or cache file) whose arrays
+  and objects nest more than 256 levels deep is refused like a malformed line, so the reader
+  skips it as it skips a torn line. V8's JSON.parse reads any depth; the Rust parser recurses
+  once per level, and so do the clone, printing and drop of what it reads.
+- Image size: an image, or the canvas a sprite's frames are drawn on, may be at most 4096 pixels
+  on either side. A larger image, or a canvas taken from a frame's header that is larger, is
+  unreadable, and its element draws its default. 3.x had no limit: it decoded such an image, or
+  threw when an allocation failed, which failed the render and fell back to the default skin.
+  Sizes come from a PNG's header and can be anything up to 2^32 - 1, and a failed allocation
+  aborts the Rust process. A PNG's compressed data is inflated no further than the scanlines its
+  header declares; 3.x inflated all of it and ignored the excess, so the drawn pixels are the same
+  and only the checksum of the ignored part goes unchecked.
+- Sort order of odd tasks and subagents: a task whose status is none of completed, deleted,
+  in_progress and pending is listed after all the known ones, and a task or subagent without a
+  time counts as starting at 0. 3.x's comparators gave NaN for these, which makes the order the
+  JavaScript engine's own; Rust's sort needs a consistent order and may panic without one. Known
+  statuses with times sort exactly as in 3.x.

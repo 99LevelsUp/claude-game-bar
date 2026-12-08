@@ -4,7 +4,9 @@
 //! images, no interlace. It is as lenient as 3.x's: chunk CRCs are not checked, a chunk cut short
 //! by the end of the file is read as far as it goes, pixel data that ends early reads as zero, a
 //! palette index past the palette's end gives zero, and an unknown filter type leaves its line
-//! unfiltered. Everything 3.x threw on is an error here.
+//! unfiltered. Everything 3.x threw on is an error here, and so, unlike in 3.x, is an image past
+//! [`MAX_SIDE`] pixels on a side. Data that inflates past the scanlines the header declares is
+//! inflated only that far; the rest is ignored, as 3.x ignored it, so it is never held in memory.
 
 /// A decoded image: 4 bytes (r, g, b, a) per pixel, row by row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,8 +29,20 @@ fn sub(buf: &[u8], from: usize, to: usize) -> &[u8] {
     &buf[from.min(to)..to]
 }
 
+/// The most pixels an image, or a canvas an image is drawn on, may have on either side. Every
+/// buffer the raster allocates is sized by an image's or canvas's pixels, the largest being the
+/// colour composite at 32 bytes a pixel (512 MiB at 4096 x 4096), and the cells it converts are
+/// as many as the image is wide; those sizes come from the width and height a PNG's header
+/// declares, which can be anything up to 2^32 - 1. Bounding each side bounds both, where bounding
+/// the area alone would let a 16777216 x 1 image through. 3.x had no limit and threw when an
+/// allocation failed, which failed the render; here a larger image is unreadable and its element
+/// draws its default.
+pub const MAX_SIDE: usize = 4096;
+
+const TOO_LARGE: &str = "image too large";
+
 /// A zeroed buffer of `n` bytes, or the error an allocation that fails gives.
-fn alloc(n: Option<usize>) -> Result<Vec<u8>, String> {
+pub(crate) fn alloc(n: Option<usize>) -> Result<Vec<u8>, String> {
     let n = n.ok_or("Array buffer allocation failed")?;
     let mut v = Vec::new();
     v.try_reserve_exact(n)
@@ -84,13 +98,24 @@ pub fn decode_png(buf: &[u8]) -> Result<Image, String> {
         Some(6) => 4,
         _ => return Err("The argument 'size' is invalid. Received NaN".into()),
     };
+    // The header's size is checked before anything is inflated or allocated, and the stream is
+    // inflated no further than the scanlines that size declares (a filter byte and the pixels of
+    // each line), so neither a header nor a zlib bomb can make the decoder allocate without bound.
+    if width > MAX_SIDE || height > MAX_SIDE {
+        return Err(TOO_LARGE.into());
+    }
+    let stride = width * ch;
+    let scanlines = (stride + 1) * height;
     // Node's inflateSync: a zlib stream, its header and checksum checked; bytes after its end
-    // are ignored.
-    let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&idat)
-        .map_err(|e| format!("inflate failed: {:?}", e.status))?;
-    let stride = width.checked_mul(ch);
-    let mut px = alloc(stride.and_then(|s| s.checked_mul(height)))?;
-    let stride = stride.unwrap_or_default();
+    // are ignored. Data past the scanlines is never read by the filter loop below, so a stream
+    // that would inflate further keeps its first `scanlines` bytes, as 3.x used them (some
+    // encoders pad the stream); only the checksum of the unread rest goes unchecked.
+    let raw = match miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&idat, scanlines) {
+        Ok(raw) => raw,
+        Err(e) if e.status == miniz_oxide::inflate::TINFLStatus::HasMoreOutput => e.output,
+        Err(e) => return Err(format!("inflate failed: {:?}", e.status)),
+    };
+    let mut px = alloc(Some(stride * height))?;
     for y in 0..height {
         let start = y * (stride + 1);
         let f = raw.get(start).copied();
@@ -249,9 +274,14 @@ mod tests {
 
     /// A 2x2 image of `kind` whose raw scanlines (filter byte first) are `lines`.
     fn tiny(kind: u8, lines: &[u8], extra: &[(&str, &[u8])]) -> Vec<u8> {
+        png_of(2, 2, kind, lines, extra)
+    }
+
+    /// A `width` x `height` image of `kind` whose raw scanlines (filter byte first) are `lines`.
+    fn png_of(width: u32, height: u32, kind: u8, lines: &[u8], extra: &[(&str, &[u8])]) -> Vec<u8> {
         let mut ihdr = [0u8; 13];
-        ihdr[..4].copy_from_slice(&2u32.to_be_bytes());
-        ihdr[4..8].copy_from_slice(&2u32.to_be_bytes());
+        ihdr[..4].copy_from_slice(&width.to_be_bytes());
+        ihdr[4..8].copy_from_slice(&height.to_be_bytes());
         ihdr[8] = 8;
         ihdr[9] = kind;
         let mut png = SIGNATURE.to_vec();
@@ -292,5 +322,30 @@ mod tests {
         let at = png.windows(4).position(|w| w == b"IDAT").unwrap() + 4;
         png[at] = 0;
         assert!(decode_png(&png).is_err());
+    }
+
+    #[test]
+    fn a_header_past_the_pixel_limit_and_a_zlib_bomb_are_refused() {
+        // A 2x2 grey image has 6 bytes of scanlines; a stream with padding after them still
+        // decodes, as in 3.x, and one that would inflate to 1 MiB is inflated only those 6 bytes
+        // instead of whole.
+        let padded = decode_png(&tiny(0, &[0, 1, 2, 0, 3, 4, 9], &[])).unwrap();
+        assert_eq!(
+            padded,
+            decode_png(&tiny(0, &[0, 1, 2, 0, 3, 4], &[])).unwrap()
+        );
+        let mut bomb = vec![0; 1 << 20];
+        bomb[..6].copy_from_slice(&[0, 1, 2, 0, 3, 4]);
+        assert_eq!(decode_png(&tiny(0, &bomb, &[])), Ok(padded));
+        // A header past MAX_SIDE either way is refused before anything is inflated or allocated.
+        let declared = |w: u32, h: u32| decode_png(&png_of(w, h, 0, &[0], &[]));
+        assert!(declared(4096, 1).is_ok() && declared(1, 4096).is_ok());
+        assert_eq!(declared(4097, 1).unwrap_err(), "image too large");
+        assert_eq!(declared(1, 4097).unwrap_err(), "image too large");
+        assert_eq!(declared(u32::MAX, u32::MAX).unwrap_err(), "image too large");
+        assert!(
+            declared(64, 64).is_ok(),
+            "a short stream still reads as zeros"
+        );
     }
 }

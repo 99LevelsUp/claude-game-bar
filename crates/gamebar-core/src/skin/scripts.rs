@@ -215,10 +215,6 @@ fn value_of(r: &RNode) -> Value {
     }
 }
 
-fn opt_str(s: Option<&str>) -> Value {
-    s.map_or(Value::Null, Value::str)
-}
-
 /// One run of a script or a library, in the batch's order.
 struct Run<'p> {
     pl: &'p Placed,
@@ -332,9 +328,9 @@ pub fn run_scripts(
                 let kr = node(k);
                 crate::obj! {
                     "id" => kr.id.clone(),
-                    "metric" => opt_str(kr.metric.as_deref()),
+                    "metric" => kr.metric.as_deref(),
                     "value" => value_of(kr),
-                    "standIn" => opt_str(kr.stand_in),
+                    "standIn" => kr.stand_in,
                     "width" => k.w,
                 }
             })
@@ -344,8 +340,8 @@ pub fn run_scripts(
             "skin" => skin_key.clone(),
             "input" => crate::obj! {
                 "value" => value_of(r),
-                "standIn" => opt_str(r.stand_in),
-                "metric" => opt_str(r.metric.as_deref()),
+                "standIn" => r.stand_in,
+                "metric" => r.metric.as_deref(),
                 "params" => Value::Obj(r.p.clone()),
                 "reaction" => o.reaction.clone(),
                 "now" => o.now,

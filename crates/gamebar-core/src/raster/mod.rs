@@ -8,4 +8,4 @@ pub mod glyphs;
 pub mod png;
 
 #[cfg(test)]
-mod test_host;
+pub(crate) mod test_host;

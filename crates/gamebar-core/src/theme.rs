@@ -6,9 +6,10 @@
 //! registry, in its order. The default game is the default theme. Names from before 1.0.0 (an old
 //! theme file, a game's older theme names) are not read.
 
+use crate::dirs::read_json;
 use crate::games::Registry;
 use crate::host::{FsError, Host, env_get};
-use crate::js::{Value, json_parse, json_stringify};
+use crate::js::{Value, json_stringify};
 
 /// Each theme with its one-line blurb, in registry order.
 pub fn themes(reg: &Registry) -> Vec<(String, String)> {
@@ -38,9 +39,9 @@ pub fn theme_file(host: &dyn Host) -> String {
 /// The theme the saved file names, as it names it; undefined when it cannot be read or parsed.
 fn saved_theme(host: &mut dyn Host) -> Value {
     let file = theme_file(host);
-    match host.read_text(&file).ok().map(|t| json_parse(&t)) {
-        Some(Ok(v)) => v.get("theme").clone(),
-        _ => Value::Undefined,
+    match read_json(host, &file) {
+        Some(v) => v.get("theme").clone(),
+        None => Value::Undefined,
     }
 }
 

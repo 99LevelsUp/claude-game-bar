@@ -7,7 +7,7 @@
 
 use crate::games::{Game, Registry};
 use crate::host::Host;
-use crate::js::Value;
+use crate::js::{Value, utf16_cmp};
 use crate::nodes::schema::lookup;
 use crate::select::{Skin, find_skin};
 use crate::skin::load::{Entry, Node, ParamDef, SkinCache};
@@ -158,6 +158,6 @@ pub fn skin_packages(
             keys.push(k);
         }
     }
-    keys.sort_by(|a, b| crate::games::js_str_cmp(a, b));
+    keys.sort_by(|a, b| utf16_cmp(a, b));
     keys
 }

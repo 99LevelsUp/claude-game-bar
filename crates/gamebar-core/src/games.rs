@@ -24,7 +24,7 @@
 use std::rc::Rc;
 
 use crate::host::Host;
-use crate::js::{Obj, Value};
+use crate::js::{Obj, Value, utf16_cmp};
 use crate::skin::toml_doc::parse_toml;
 
 /// One skin of a game: its name, the skin file and the entry in it (None for a default skin the
@@ -65,7 +65,10 @@ pub struct Game {
     pub skins: Vec<SkinRef>,
 }
 
-/// `{ ...v }` of a manifest table: its own properties as an object, {} for anything else.
+/// `typeof v === "object" ? { ...v } : {}` of a manifest table, as 3.x read [vars] and [lines]:
+/// its own properties as an object (a list's indexes for a list), {} for anything else. Unlike
+/// [`crate::metrics::ops::spread`], a string gives {}, not its characters, because 3.x spread only
+/// objects here.
 fn spread(v: &Value) -> Obj {
     match v {
         Value::Obj(o) => o.clone(),
@@ -168,11 +171,6 @@ pub struct Registry {
     pub games: Vec<Rc<Game>>,
 }
 
-/// `a < b` as JavaScript's default sort compares strings: by UTF-16 code units.
-pub fn js_str_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    a.encode_utf16().cmp(b.encode_utf16())
-}
-
 impl Registry {
     /// The bundled games: the folders of `<root>/src/games/` that hold a game.toml, sorted by
     /// name.
@@ -190,7 +188,7 @@ impl Registry {
                 names.push(e.name);
             }
         }
-        names.sort_by(|a, b| js_str_cmp(a, b));
+        names.sort_by(|a, b| utf16_cmp(a, b));
         let mut games = Vec::new();
         for n in names {
             let path = host.paths().join(&[&dir, &n]);
