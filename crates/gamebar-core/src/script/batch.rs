@@ -21,13 +21,16 @@
 //! Every message starts with the script's file and ": ", which the script pass strips. The data
 //! engine cannot be stopped in the middle of a call as 3.x's vm timeout stops a script: a call is
 //! timed with the host's clock and one that took longer than its budget is reported as stopped,
-//! its output dropped. The clock is given, as 3.x's script host takes its `now`, so a replay or a
-//! test can fix it.
+//! its output dropped. Only the run is timed: a data form is read and parsed before, and kept
+//! until it changes, as 3.x's worker keeps a loaded script and its vm timeout does not cover
+//! reading and compiling one. The clock is given, as 3.x's script host takes its `now`, so a
+//! replay or a test can fix it.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
-use super::{Entry, data_form_path, load};
+use super::{Entry, SkinScript, data_form_path, load};
 use crate::host::Host;
 use crate::js::{Value, json_parse, json_stringify, num_to_string};
 use crate::skin::scripts::CALL_BUDGET_MS;
@@ -62,6 +65,9 @@ pub struct ScriptRunner {
     clock: Box<dyn FnMut() -> f64>,
     /// By skin and script: the scripts that failed or ran late, and since when.
     disabled: HashMap<String, OffEntry>,
+    /// By data form path: the programs loaded, with the stamp each was loaded at, so a data form
+    /// is read and parsed again only when it changes, as 3.x's worker keeps its loaded scripts.
+    programs: HashMap<String, (String, Rc<dyn SkinScript>)>,
 }
 
 fn key_of(script: &str, skin: &str) -> String {
@@ -106,6 +112,7 @@ impl ScriptRunner {
         ScriptRunner {
             clock: Box::new(clock),
             disabled: HashMap::new(),
+            programs: HashMap::new(),
         }
     }
 
@@ -130,9 +137,8 @@ impl ScriptRunner {
         }
     }
 
-    /// Turns a script that failed off until its data form changes.
-    fn disable_error<H: Host + ?Sized>(&mut self, host: &mut H, script: &str, skin: &str) {
-        let st = stamp(host, script);
+    /// Turns a script that failed off until its data form's stamp, `st`, changes.
+    fn disable_error(&mut self, script: &str, skin: &str, st: String) {
         self.disabled.insert(
             key_of(script, skin),
             OffEntry {
@@ -142,16 +148,10 @@ impl ScriptRunner {
         );
     }
 
-    /// Turns a script that ran past its budget off for a cooldown. Returns the cooldown and the
-    /// timeouts in a row.
-    fn disable_timeout<H: Host + ?Sized>(
-        &mut self,
-        host: &mut H,
-        script: &str,
-        skin: &str,
-    ) -> (f64, u32) {
+    /// Turns a script that ran past its budget off for a cooldown; `st` is its data form's stamp.
+    /// Returns the cooldown and the timeouts in a row.
+    fn disable_timeout(&mut self, script: &str, skin: &str, st: String) -> (f64, u32) {
         let key = key_of(script, skin);
-        let st = stamp(host, script);
         let streak = match self.disabled.get(&key) {
             Some(OffEntry {
                 stamp,
@@ -190,22 +190,56 @@ impl ScriptRunner {
         }
     }
 
-    /// Runs one call from the script's data form and times it.
+    /// The script's program: the one loaded before when its data form's stamp is still `st`, else
+    /// read and parsed now (and kept when it parses), or why it cannot be loaded. A data form that
+    /// is missing, unreadable or does not parse is read again on the next call, as 3.x's worker
+    /// keeps only a script that loaded.
+    fn program<H: Host + ?Sized>(
+        &mut self,
+        host: &mut H,
+        script: &str,
+        st: &str,
+    ) -> Result<Rc<dyn SkinScript>, String> {
+        let Some(form) = data_form_path(script) else {
+            return Err("cannot load: only a .js script has a data form".into());
+        };
+        if let Some((kept, program)) = self.programs.get(&form)
+            && kept == st
+        {
+            return Ok(program.clone());
+        }
+        self.programs.remove(&form);
+        match load(host, script) {
+            None => Err(format!(
+                "cannot load: there is no data form {form} next to it"
+            )),
+            Some(Err(e)) => Err(format!("cannot load: {e}")),
+            Some(Ok(program)) => {
+                let program: Rc<dyn SkinScript> = Rc::from(program);
+                if st != "missing" {
+                    self.programs.insert(form, (st.to_owned(), program.clone()));
+                }
+                Ok(program)
+            }
+        }
+    }
+
+    /// Runs one call from the script's data form, whose stamp is `st`, and times it. Reading and
+    /// parsing the data form is not timed, as 3.x's vm timeout does not cover reading and
+    /// compiling a script; only the run is.
     fn run_call<H: Host + ?Sized>(
         &mut self,
         host: &mut H,
         script: &str,
+        st: &str,
         f: &str,
         input: &Value,
     ) -> Ran {
+        let program = self.program(host, script, st);
         let start = (self.clock)();
-        let ran = match load(host, script) {
-            None => Err(match data_form_path(script) {
-                Some(form) => format!("cannot load: there is no data form {form} next to it"),
-                None => "cannot load: only a .js script has a data form".into(),
-            }),
-            Some(Err(e)) => Err(format!("cannot load: {e}")),
-            Some(Ok(program)) => match Entry::from_name(f).filter(|&e| program.defines(e)) {
+        let ran = match program {
+            Err(e) => Err(e),
+            Ok(program) => match Entry::from_name(f).filter(|&e| program.defines(e)) {
                 None => Err(format!("the script defines no function {f}()")),
                 Some(entry) => program.call(
                     entry,
@@ -268,7 +302,8 @@ impl ScriptRunner {
                 v if v.truthy() => v.to_js_string(),
                 _ => "render".into(),
             };
-            let res = match self.run_call(host, &script, &f, c.get("input")) {
+            let st = stamp(host, &script);
+            let res = match self.run_call(host, &script, &st, &f, c.get("input")) {
                 Ran::Ok(output) => {
                     let key = key_of(&script, &skin);
                     if matches!(
@@ -284,7 +319,7 @@ impl ScriptRunner {
                 }
                 Ran::Error(message) => {
                     failed.push(script.clone());
-                    self.disable_error(host, &script, &skin);
+                    self.disable_error(&script, &skin, st);
                     crate::obj! {
                         "status" => "error",
                         "message" => format!("{script}: Error: {message}"),
@@ -292,7 +327,7 @@ impl ScriptRunner {
                 }
                 Ran::Timeout => {
                     failed.push(script.clone());
-                    let (retry, streak) = self.disable_timeout(host, &script, &skin);
+                    let (retry, streak) = self.disable_timeout(&script, &skin, st);
                     crate::obj! {
                         "status" => "timeout",
                         "message" => format!(

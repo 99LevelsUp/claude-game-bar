@@ -22,6 +22,8 @@ struct ScriptHost {
     results: VecDeque<Value>,
     batches: Vec<Value>,
     runner: Option<ScriptRunner>,
+    /// The files read through this host, in order.
+    reads: Vec<String>,
 }
 
 impl Host for ScriptHost {
@@ -57,6 +59,7 @@ impl Host for ScriptHost {
         }
     }
     fn read(&mut self, path: &str) -> Result<Vec<u8>, FsError> {
+        self.reads.push(path.to_string());
         self.inner.read(path)
     }
     fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), FsError> {
@@ -145,6 +148,7 @@ impl Bench {
                 results: VecDeque::new(),
                 batches: Vec::new(),
                 runner: None,
+                reads: Vec::new(),
             },
             fit,
             folder,
@@ -217,6 +221,53 @@ fn a_data_script_past_its_budget_is_skipped_with_the_warning_3x_gives() {
         "face: script face.js ran past its 20 ms budget and was stopped; drawn without it for 4 s, then retried"
     );
     assert!(run.scripts.at("row/face").is_undefined());
+}
+
+#[test]
+fn a_data_form_is_read_again_only_when_its_size_or_mtime_changes() {
+    let mut b = Bench::new();
+    let script = b.host.inner.paths().join(&[&b.folder, "face.js"]);
+    let form = b.host.inner.paths().join(&[&b.folder, "face.toml"]);
+    let program = |a: &str| {
+        format!(
+            "kind = \"frame\"\nkey = \"k\"\nother = \"X\"\n[frames]\na = \"{a}\"\n[idle]\nevery = 2\nchoices = 1\nframe = \"I{{pick}}\"\n"
+        )
+    };
+    b.host.inner.put(&form, &program("A"));
+    let request = gamebar_core::obj! {
+        "calls" => Value::Arr(vec![gamebar_core::obj! {
+            "script" => script.as_str(),
+            "input" => gamebar_core::obj! { "k" => "a" },
+        }]),
+    };
+    let mut runner = ScriptRunner::new(|| 0.0);
+    let mut batch = |b: &mut Bench| {
+        let out = runner.run_batch(&mut b.host, &request).expect("a batch");
+        let reads = b.host.reads.iter().filter(|r| **r == form).count();
+        (j(out.idx(0).get("output").get("frame")), reads)
+    };
+    let frame = |f: &str| format!("\"{f}\"");
+
+    assert_eq!(batch(&mut b), (frame("A"), 1));
+    assert_eq!(batch(&mut b), (frame("A"), 1), "unchanged: not read again");
+
+    // The same size, a later mtime.
+    b.host.inner.put(&form, &program("B"));
+    assert_eq!(batch(&mut b), (frame("B"), 2), "a new mtime: read again");
+    assert_eq!(batch(&mut b), (frame("B"), 2));
+
+    // Another size, the same mtime.
+    let (bytes, _) = b
+        .host
+        .inner
+        .files
+        .iter_mut()
+        .find(|(k, _)| k.ends_with("face.toml"))
+        .map(|(_, f)| f)
+        .expect("the data form");
+    *bytes = program("BB").into_bytes();
+    assert_eq!(batch(&mut b), (frame("BB"), 3), "a new size: read again");
+    assert_eq!(batch(&mut b), (frame("BB"), 3));
 }
 
 #[test]
