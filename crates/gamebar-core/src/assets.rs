@@ -605,6 +605,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_posix_sibling_whose_name_holds_a_backslash_is_outside() {
+        use crate::path::Platform;
+        use crate::raster::test_host::MemHost;
+        let posix = MemHost::with_platform(Platform::Linux);
+        let file = posix.paths().resolve(&["/r/doom", "../doom\\x.png"]);
+        assert_eq!(file, "/r/doom\\x.png");
+        assert!(leads_outside(&posix, "/r/doom", &file));
+        assert!(!leads_outside(&posix, "/r/doom", "/r/doom/x\\y.png"));
+        let windows = MemHost::with_platform(Platform::Win32);
+        assert!(!leads_outside(
+            &windows,
+            "C:\\r\\doom",
+            "C:\\r\\doom\\x.png"
+        ));
+        assert!(leads_outside(
+            &windows,
+            "C:\\r\\doom",
+            "C:\\r\\doom2\\x.png"
+        ));
+    }
+
+    #[test]
     fn versions_and_integrities_are_checked() {
         assert!(is_version("1.2.3"));
         assert!(is_version("1.2.3-rc.1+b5"));
