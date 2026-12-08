@@ -1,0 +1,455 @@
+//! The skin loader: one file, named skin entries, inline nodes, shared ids with their own placement
+//! paths, references with variables, repeat, and reports that never stop the rest of the skin from
+//! loading. Ported from test/layout/load.test.mjs. The JavaScript's frozen-result check has no
+//! counterpart: a loaded file is shared behind `Rc` and cannot be changed.
+
+mod common;
+
+use std::rc::Rc;
+use std::time::Instant;
+
+use common::{TestHost, build};
+use gamebar_core::js::{Value, json_parse};
+use gamebar_core::skin::load::{
+    MAX_BUILT, MAX_DRAWN, Node, ParamDef, SkinCache, SkinFile, build_skin_file, game_style,
+};
+use gamebar_core::skin::toml_doc::parse_toml;
+
+fn causes(f: &SkinFile) -> Vec<String> {
+    f.warnings.iter().map(|w| w.cause.clone()).collect()
+}
+
+fn has(f: &SkinFile, cause: &str) -> bool {
+    f.warnings.iter().any(|w| w.cause == cause)
+}
+
+fn lit<'a>(n: &'a Node, name: &str) -> &'a Value {
+    match n.param(name) {
+        Some(ParamDef::Lit(v)) => v,
+        other => panic!("{} has no literal {name}: {other:?}", n.id),
+    }
+}
+
+fn lit_str<'a>(n: &'a Node, name: &str) -> &'a str {
+    lit(n, name).as_str().unwrap_or("")
+}
+
+fn place<'a>(n: &'a Node, name: &str) -> &'a Node {
+    &n.places
+        .iter()
+        .find(|(k, _)| k == name)
+        .expect("the place")
+        .1
+}
+
+fn fixture(host: &TestHost) -> String {
+    let root = host.paths.cwd.clone();
+    host.paths
+        .join(&[&root, "test", "fixtures", "skins-v2", "basic.toml"])
+}
+
+fn entry_names(f: &SkinFile) -> String {
+    f.entries
+        .iter()
+        .map(|(k, _)| k.as_str())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+#[test]
+fn a_file_with_several_skin_entries() {
+    let mut host = TestHost::new();
+    let mut cache = SkinCache::new();
+    let file = fixture(&host);
+    let f = cache.load(&mut host, &file);
+    let msgs: Vec<&str> = f.warnings.iter().map(|w| w.message.as_str()).collect();
+    assert!(
+        msgs.is_empty(),
+        "the fixture loads without warnings: {msgs:?}"
+    );
+    assert_eq!(
+        entry_names(&f),
+        "wide,narrow,slots",
+        "every [skin.<name>] is an entry"
+    );
+    assert_eq!(f.entry("wide").unwrap().root.id, "bar");
+    assert_eq!(
+        f.entry("narrow").unwrap().root.id,
+        "line",
+        "each entry has its root"
+    );
+    let nv = f.entry("narrow").unwrap().vars.as_ref().unwrap();
+    assert_eq!(
+        nv.at("accent").as_str(),
+        Some("#00ff00"),
+        "an entry keeps its own vars"
+    );
+    assert!(
+        Rc::ptr_eq(&cache.load(&mut host, &file), &f),
+        "a file is loaded once and cached"
+    );
+}
+
+#[test]
+fn an_edited_file_is_read_again() {
+    let mut host = TestHost::new();
+    let mut cache = SkinCache::new();
+    let file = host.at(&["edited.toml"]);
+    host.put(
+        &file,
+        "version = 2\n[skin.first]\nroot = \"a\"\n[element.a]\nkind = \"label\"\ntext = \"one\"\n",
+    );
+    let before = cache.load(&mut host, &file);
+    // The same size, so only the time tells the edit apart.
+    host.put(
+        &file,
+        "version = 2\n[skin.other]\nroot = \"a\"\n[element.a]\nkind = \"label\"\ntext = \"two\"\n",
+    );
+    let after = cache.load(&mut host, &file);
+    assert!(!Rc::ptr_eq(&before, &after));
+    assert_eq!(
+        entry_names(&after),
+        "other",
+        "the next load after an edit returns the new tree"
+    );
+    assert_eq!(lit_str(&after.entry("other").unwrap().root, "text"), "two");
+    assert!(
+        Rc::ptr_eq(&cache.load(&mut host, &file), &after),
+        "and caches it in turn"
+    );
+}
+
+#[test]
+fn inline_nodes_references_and_shared_ids() {
+    let mut host = TestHost::new();
+    let mut cache = SkinCache::new();
+    let file = fixture(&host);
+    let f = cache.load(&mut host, &file);
+    let wide = &f.entry("wide").unwrap().root;
+    let tall = &wide.cases[0].node;
+    assert_eq!(tall.kind.name, "anchor");
+    let center = place(tall, "center");
+    assert_eq!(center.id, "tall.1");
+    assert_eq!(
+        lit_str(center, "text"),
+        "@@",
+        "an inline child gets the id parent.1 and validates"
+    );
+    let right = place(tall, "right");
+    assert_eq!(right.id, "panel");
+    assert_eq!(
+        right.vars.as_ref().unwrap().at("accent").as_str(),
+        Some("#b03020"),
+        "{{ ref, vars }} places an element with its variables"
+    );
+    match right.param("fill") {
+        Some(ParamDef::Expr(e)) => {
+            assert_eq!(e.source, "$panel", "a \"$name\" parameter is compiled")
+        }
+        other => panic!("fill is not an expression: {other:?}"),
+    }
+    let side_panel = &place(tall, "left").children[1];
+    assert_eq!(side_panel.id, "panel");
+    assert!(
+        side_panel.vars.is_none(),
+        "the same element placed elsewhere has no reference variables"
+    );
+    assert_eq!(side_panel.path, "bar/tall/side/panel");
+    assert_eq!(
+        right.path, "bar/tall/panel",
+        "each placement has its own path"
+    );
+    let line_case = &wide.cases[1].node;
+    let line_in_panel = &side_panel.children[0];
+    assert_eq!(line_case.path, "bar/line");
+    assert_eq!(
+        line_in_panel.path, "bar/tall/side/panel/line",
+        "a shared element appears in both"
+    );
+    assert!(
+        wide.cases[0].when.is_some() && wide.cases[1].when.is_none(),
+        "a case without when is the else"
+    );
+    assert_eq!(
+        lit_str(&line_case.children[0], "text"),
+        "multi-line inline table",
+        "a multi-line inline table parses (TOML 1.1)"
+    );
+}
+
+#[test]
+fn repeat() {
+    let mut host = TestHost::new();
+    let mut cache = SkinCache::new();
+    let file = fixture(&host);
+    let f = cache.load(&mut host, &file);
+    let slots = &f.entry("slots").unwrap().root.children;
+    let ids: Vec<&str> = slots.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["slot-a", "slot-b", "slot-c"],
+        "a repeat of three items yields three nodes"
+    );
+    let texts: String = slots
+        .iter()
+        .map(|s| lit_str(&s.children[0], "text"))
+        .collect();
+    assert_eq!(texts, "ABC", "each copy fills its {{placeholders}}");
+    assert_eq!(lit(&slots[1], "priority").as_num(), Some(2.0));
+    assert_eq!(
+        slots[1].path, "hotbar/slot-b",
+        "each copy keeps the template's settings and has its own path"
+    );
+}
+
+#[test]
+fn reports() {
+    let mut host = TestHost::new();
+    let missing = build(
+        &host,
+        "[skin.s]\nroot = \"a\"\n[element.a]\nkind = \"list\"\nchildren = [\"ghost\", { kind = \"label\", text = \"x\" }]",
+    );
+    assert!(has(&missing, "missing-child"));
+    assert_eq!(
+        missing.entry("s").unwrap().root.children.len(),
+        1,
+        "a missing id is reported and skipped"
+    );
+    let each = build(
+        &host,
+        "[skin.s]\nroot = \"a\"\n[element.a]\nkind = \"list\"\nchildren = [{ kind = \"each\", metric = \"act.subagents\" }]",
+    );
+    assert!(
+        has(&each, "unavailable") && !has(&each, "unknown-kind"),
+        "kind each is not available"
+    );
+    let unknown_kind = build(
+        &host,
+        "[skin.s]\nroot = \"a\"\n[element.a]\nkind = \"list\"\nchildren = [{ kind = \"frobnicate\" }]",
+    );
+    assert!(
+        has(&unknown_kind, "unknown-kind"),
+        "an unknown kind is reported"
+    );
+    let old_data = parse_toml("root = \"a\"\n[element.a]\nkind = \"row\"").unwrap();
+    let old = build_skin_file(&host, &old_data, Some("old.toml")).unwrap();
+    assert!(
+        has(&old, "old-format") && old.entries.is_empty(),
+        "a file without version = 2 is not loaded"
+    );
+    let cyc = build(
+        &host,
+        "[skin.s]\nroot = \"a\"\n[element.a]\nkind = \"list\"\nchildren = [\"b\"]\n[element.b]\nkind = \"list\"\nchildren = [\"a\"]",
+    );
+    assert!(has(&cyc, "cycle"), "a cycle is reported and cut");
+    let params = build(
+        &host,
+        "[skin.s]\nroot = \"a\"\n[element.a]\nkind = \"list\"\nfrobs = 1\ngap = \"wide\"\njoined = true\nalign = \"= 1 +\"\nwidth = \"= $context.hp\"\nmin_width = \"= $width\"",
+    );
+    assert!(has(&params, "unknown-param") && has(&params, "invalid-param"));
+    let w = |f: &SkinFile, cause: &str, subject: &str| {
+        f.warnings
+            .iter()
+            .any(|x| x.cause == cause && x.subject.as_deref() == Some(subject))
+    };
+    assert!(
+        w(&params, "unavailable", "joined"),
+        "a reserved parameter is not available"
+    );
+    let block = build(
+        &host,
+        "[skin.s]\nroot = \"r\"\n[element.r]\nkind = \"list\"\nchildren = [\"a\", \"g\"]\n[element.a]\nkind = \"box\"\nborder = \"block\"\n[element.g]\nkind = \"grid\"\nlines = \"block\"",
+    );
+    assert!(
+        w(&block, "unavailable", "border") && w(&block, "unavailable", "lines"),
+        "line set block is reserved"
+    );
+    let light = build(
+        &host,
+        "[skin.s]\nroot = \"a\"\n[element.a]\nkind = \"box\"\nborder = \"light\"",
+    );
+    assert!(
+        !has(&light, "unavailable"),
+        "a line set it draws is not reported"
+    );
+    assert!(
+        params.warnings.iter().any(|x| x.cause == "bad-expression"
+            && x.element.as_deref() == Some("a")
+            && x.subject.as_deref() == Some("align")),
+        "an expression that does not parse names the element and the parameter"
+    );
+    assert!(
+        w(&params, "jumping-param", "width"),
+        "a size read from a metric is reported"
+    );
+    assert!(
+        w(&params, "room-outside-switch", "min_width"),
+        "$width outside a switch condition"
+    );
+    assert_eq!(
+        lit(&params.entry("s").unwrap().root, "gap").as_num(),
+        Some(0.0),
+        "an invalid param keeps its default"
+    );
+    let metric = build(
+        &host,
+        "[skin.s]\nroot = \"a\"\n[element.a]\nkind = \"label\"\nmetric = \"no.such\"",
+    );
+    assert!(has(&metric, "unknown-metric") || has(&metric, "unknown-param"));
+    let vars = build(
+        &host,
+        "[skin.s]\nroot = \"a\"\nvars = { context = \"#fff\" }\n[element.a]\nkind = \"list\"",
+    );
+    assert!(
+        has(&vars, "bad-vars"),
+        "a skin variable named like a metric is reported"
+    );
+    let before = build(
+        &host,
+        "[skin.s]\nroot = \"a\"\nbefore = \"g:x.js\"\n[element.a]\nkind = \"list\"",
+    );
+    assert!(
+        has(&before, "unavailable"),
+        "a before script is not available"
+    );
+    let empty =
+        build_skin_file(&host, &parse_toml("version = 2").unwrap(), Some("e.toml")).unwrap();
+    assert!(has(&empty, "no-skin"), "a file without skins is reported");
+    let mut cache = SkinCache::new();
+    let gone = host.at(&["no-such-file.toml"]);
+    let unreadable = cache.load(&mut host, &gone);
+    assert!(
+        has(&unreadable, "unreadable"),
+        "a missing file is reported: {:?}",
+        causes(&unreadable)
+    );
+}
+
+/// Each level places the next one three times: 3^depth nodes at the bottom level.
+fn fan(host: &TestHost, depth: usize) -> SkinFile {
+    let mut t = String::from(
+        "[skin.s]\nroot = \"l0\"\n[skin.small]\nroot = \"x\"\n[element.x]\nkind = \"label\"\ntext = \"ok\"\n",
+    );
+    for i in 0..depth {
+        let n = i + 1;
+        t += &format!(
+            "[element.l{i}]\nkind = \"list\"\nchildren = [\"l{n}\", \"l{n}\", \"l{n}\"]\n"
+        );
+    }
+    t += &format!("[element.l{depth}]\nkind = \"label\"\ntext = \"x\"\n");
+    build(host, &t)
+}
+
+fn count(n: &Node) -> usize {
+    1 + n.children.iter().map(count).sum::<usize>()
+}
+
+#[test]
+fn a_fan_out_of_references() {
+    let host = TestHost::new();
+    let fits = fan(&host, 5);
+    let s = fits.entry("s").expect("the entry");
+    assert_eq!(
+        count(&s.root),
+        364,
+        "a fan-out under the cap ({MAX_BUILT}) builds every placement"
+    );
+    assert!(!has(&fits, "too-many-nodes"));
+    assert_eq!(
+        (s.built, s.drawn),
+        (364, 364),
+        "an entry carries its counts"
+    );
+    let t = Instant::now();
+    let huge = fan(&host, 14);
+    let took = t.elapsed().as_millis();
+    assert!(huge.entry("s").is_none());
+    assert_eq!(
+        causes(&huge)
+            .iter()
+            .filter(|c| *c == "too-many-nodes")
+            .count(),
+        1,
+        "{:?}",
+        causes(&huge)
+    );
+    assert!(
+        !has(&huge, "no-root"),
+        "and is not also reported as a lost root"
+    );
+    // 3^14 nodes would take minutes; the bound is looser than the JavaScript's 1000 ms because a
+    // debug build is unoptimized and shares the machine with the other tests.
+    assert!(
+        took < 5000,
+        "and stops at the cap instead of building it ({took} ms)"
+    );
+    assert_eq!(
+        huge.entry("small").unwrap().root.id,
+        "x",
+        "the file's other entries still load"
+    );
+}
+
+#[test]
+fn what_a_render_can_draw() {
+    let mut host = TestHost::new();
+    // A row of 699 labels: 700 nodes. A switch of four such rows builds 2801 nodes and draws 701.
+    let leaves = vec!["\"leaf\""; 699].join(", ");
+    let row = format!(
+        "[element.row]\nkind = \"list\"\nchildren = [{leaves}]\n[element.leaf]\nkind = \"label\"\ntext = \"x\"\n"
+    );
+    let alts = build(
+        &host,
+        &format!(
+            "[skin.s]\nroot = \"sw\"\n[element.sw]\nkind = \"switch\"\nchildren = [\"row\", \"row\", \"row\", \"row\"]\n{row}"
+        ),
+    );
+    let s = alts.entry("s").expect("the switch loads");
+    assert_eq!((s.built, s.drawn), (2801, 701));
+    assert!(alts.warnings.is_empty());
+    let wide = build(
+        &host,
+        &format!(
+            "[skin.s]\nroot = \"all\"\n[element.all]\nkind = \"list\"\nchildren = [\"row\", \"row\", \"row\"]\n{row}"
+        ),
+    );
+    assert!(wide.entry("s").is_none());
+    assert_eq!(causes(&wide), ["too-large"]);
+    let m = &wide.warnings[0].message;
+    assert!(
+        m.contains("2101") && m.contains(&MAX_DRAWN.to_string()),
+        "{m}"
+    );
+    let root = host.paths.cwd.clone();
+    let doom_file = host
+        .paths
+        .join(&[&root, "src", "games", "doom", "doom.toml"]);
+    let doom = SkinCache::new().load(&mut host, &doom_file);
+    let d = doom.entry("doom").expect("the doom entry");
+    assert_eq!(d.built, 145, "DOOM's tall bar builds 145 nodes");
+    assert!(
+        d.drawn < 145,
+        "and draws fewer, one size at a time ({})",
+        d.drawn
+    );
+}
+
+#[test]
+fn the_games_style() {
+    let host = TestHost::new();
+    let vars = json_parse(r##"{"panel":"#1c2036","context":1}"##).unwrap();
+    let lines = json_parse(r#"{"stone":"ABCDEFGHIJK","bad":"xy"}"#).unwrap();
+    let style = game_style(&host, &vars, &lines, Some("game.toml")).unwrap();
+    assert_eq!(style.vars.at("panel").as_str(), Some("#1c2036"));
+    assert_eq!(style.lines.at("stone").as_str(), Some("ABCDEFGHIJK"));
+    assert!(
+        !style.lines.has("bad"),
+        "vars and 11-character line sets are read"
+    );
+    let n = style
+        .warnings
+        .iter()
+        .filter(|w| w.cause == "bad-vars" || w.cause == "invalid-key")
+        .count();
+    assert_eq!(n, 2, "a bad variable and a bad line set are reported");
+}

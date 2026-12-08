@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without Node or npm, fetching the tarball from the npm registry over HTTPS and checking its sha512
   before unpacking it into 3.x's store layout, with 3.x's lock, retry marker, usage records and
   30-day cleanup. Not wired into anything that ships yet.
+- The Rust core (`crates/gamebar-core`) renders a session byte for byte as 3.x does: metrics,
+  reaction, skins, layout, image raster and the skin script pass. `cargo test` replays every corpus
+  case against it; `corpus/divergences.md` lists the excused cases (none). Nothing in it ships yet.
 
 ## [3.1.1] - 2026-11-25
 
