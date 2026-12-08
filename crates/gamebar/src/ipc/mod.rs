@@ -1,0 +1,215 @@
+//! Owner-only local IPC between the tick and the resident daemon.
+//!
+//! Windows: a named pipe created first-instance, reject-remote and with an access list that grants
+//! only the current user, built from individual rights. Linux: a Unix socket in the private
+//! runtime directory. Both ends check that the process at the other end runs as the same
+//! operating-system user before a payload is sent or an answer is used.
+//!
+//! The endpoint name derives from the install id and the runtime directory, so a test or a replay
+//! with a redirected runtime directory never reaches the live daemon, and its `gamebar4-` prefix
+//! keeps a 4.0 tick away from a 3.x Node daemon.
+//!
+//! Messages are framed as a 4-byte little-endian length followed by that many bytes. Every read
+//! and write takes a deadline, so a peer that accepts and then stalls cannot hold the caller.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use sha2::{Digest, Sha256};
+
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+use unix as imp;
+#[cfg(unix)]
+pub use unix::ensure_private_dir;
+#[cfg(windows)]
+pub mod windows;
+#[cfg(windows)]
+use windows as imp;
+
+/// The prefix of every 4.0 endpoint name.
+pub const ENDPOINT_PREFIX: &str = "gamebar4-";
+
+/// The largest message either end accepts.
+pub const MAX_MESSAGE: usize = 1 << 20;
+
+/// The endpoint's name: the prefix and the first 16 hex digits of SHA-256 over the install id, a
+/// NUL byte and the normalised runtime directory.
+pub fn endpoint_name(install_id: &str, runtime_dir: &Path) -> String {
+    let mut h = Sha256::new();
+    h.update(install_id.as_bytes());
+    h.update([0u8]);
+    h.update(normalize_dir(runtime_dir).as_bytes());
+    let digest = h.finalize();
+    let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{ENDPOINT_PREFIX}{hex}")
+}
+
+/// The address a client connects to: a pipe path on Windows, a socket file elsewhere.
+pub fn endpoint_path(install_id: &str, runtime_dir: &Path) -> PathBuf {
+    let name = endpoint_name(install_id, runtime_dir);
+    if cfg!(windows) {
+        PathBuf::from(format!(r"\\.\pipe\{name}"))
+    } else {
+        runtime_dir.join(format!("{name}.sock"))
+    }
+}
+
+/// One spelling per directory: separators unified, case folded on Windows (paths there are case
+/// insensitive), trailing separators removed.
+fn normalize_dir(dir: &Path) -> String {
+    let raw = dir.to_string_lossy();
+    let mut s = if cfg!(windows) {
+        raw.replace('\\', "/").to_lowercase()
+    } else {
+        raw.into_owned()
+    };
+    while s.len() > 1 && s.ends_with('/') {
+        s.pop();
+    }
+    s
+}
+
+/// The operating-system user a process runs as: the user SID's bytes on Windows, the uid's bytes
+/// elsewhere.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserId(pub Vec<u8>);
+
+/// The user this process runs as.
+pub fn current_user() -> io::Result<UserId> {
+    imp::current_user()
+}
+
+/// Accepts the peer only when it runs as `own`. An unknown identity (empty) never matches.
+pub fn check_peer(own: &UserId, peer: &UserId) -> io::Result<()> {
+    if !own.0.is_empty() && own == peer {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the process at the other end runs as another user",
+        ))
+    }
+}
+
+/// The daemon's end: holds the endpoint for as long as it lives.
+pub struct Server(imp::Server);
+
+impl Server {
+    /// Takes the endpoint for this install and runtime directory. Fails with
+    /// [`io::ErrorKind::AddrInUse`] when another daemon already holds it.
+    pub fn bind(install_id: &str, runtime_dir: &Path) -> io::Result<Server> {
+        imp::Server::bind(&endpoint_name(install_id, runtime_dir), runtime_dir).map(Server)
+    }
+
+    /// Waits up to `timeout` (forever with `None`) for a client. `Ok(None)` when the time ran
+    /// out; [`io::ErrorKind::PermissionDenied`] when a client of another user connected (its
+    /// connection is already closed).
+    pub fn accept(&mut self, timeout: Option<Duration>) -> io::Result<Option<Conn>> {
+        Ok(self.0.accept(timeout)?.map(Conn))
+    }
+
+    /// The pipe's owner and access list, read back from the pipe itself.
+    #[cfg(windows)]
+    pub fn access(&self) -> io::Result<windows::Access> {
+        self.0.access()
+    }
+}
+
+/// Connects to the daemon of this install and runtime directory and checks that it runs as this
+/// user. [`io::ErrorKind::NotFound`] when no daemon listens, [`io::ErrorKind::PermissionDenied`]
+/// when the endpoint belongs to another user, [`io::ErrorKind::TimedOut`] when the deadline
+/// passed while every pipe instance was busy.
+pub fn connect(install_id: &str, runtime_dir: &Path, deadline: Instant) -> io::Result<Conn> {
+    imp::connect(
+        &endpoint_name(install_id, runtime_dir),
+        runtime_dir,
+        deadline,
+    )
+    .map(Conn)
+}
+
+/// One connection, at either end.
+pub struct Conn(imp::Conn);
+
+impl Conn {
+    /// Sends one message, or fails with [`io::ErrorKind::TimedOut`] at the deadline.
+    pub fn send(&mut self, msg: &[u8], deadline: Instant) -> io::Result<()> {
+        if msg.len() > MAX_MESSAGE {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "message too large",
+            ));
+        }
+        let len = u32::try_from(msg.len()).expect("bounded by MAX_MESSAGE");
+        self.0.write_all(&len.to_le_bytes(), deadline)?;
+        self.0.write_all(msg, deadline)
+    }
+
+    /// Receives one message, or fails with [`io::ErrorKind::TimedOut`] at the deadline.
+    pub fn recv(&mut self, deadline: Instant) -> io::Result<Vec<u8>> {
+        let mut len = [0u8; 4];
+        self.read_exact(&mut len, deadline)?;
+        let len = u32::from_le_bytes(len) as usize;
+        if len > MAX_MESSAGE {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "message too large",
+            ));
+        }
+        let mut body = vec![0u8; len];
+        self.read_exact(&mut body, deadline)?;
+        Ok(body)
+    }
+
+    fn read_exact(&mut self, mut buf: &mut [u8], deadline: Instant) -> io::Result<()> {
+        while !buf.is_empty() {
+            let n = self.0.read(buf, deadline)?;
+            if n == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            buf = &mut buf[n..];
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_name_has_prefix_and_fixed_length() {
+        let n = endpoint_name("abc", Path::new("/tmp/x"));
+        assert!(n.starts_with("gamebar4-"));
+        assert_eq!(n.len(), "gamebar4-".len() + 16);
+    }
+
+    #[test]
+    fn endpoint_name_depends_on_install_id_and_runtime_dir() {
+        let a = endpoint_name("one", Path::new("/run/a"));
+        assert_ne!(a, endpoint_name("two", Path::new("/run/a")));
+        assert_ne!(a, endpoint_name("one", Path::new("/run/b")));
+        assert_eq!(a, endpoint_name("one", Path::new("/run/a/")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn endpoint_name_ignores_case_and_separators_on_windows() {
+        assert_eq!(
+            endpoint_name("id", Path::new(r"C:\Users\X\AppData\Local\Temp")),
+            endpoint_name("id", Path::new("c:/users/x/appdata/local/temp/"))
+        );
+    }
+
+    #[test]
+    fn check_peer_accepts_only_the_same_user() {
+        let own = UserId(vec![1, 2, 3]);
+        assert!(check_peer(&own, &UserId(vec![1, 2, 3])).is_ok());
+        let err = check_peer(&own, &UserId(vec![1, 2, 4])).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(check_peer(&UserId(vec![]), &UserId(vec![])).is_err());
+    }
+}

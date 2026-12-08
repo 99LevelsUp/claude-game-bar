@@ -1,0 +1,183 @@
+//! The Git Bash statusLine wrapper reaper and the MSYS process count.
+//!
+//! Claude Code runs the statusLine command through Git Bash on Windows, and a wrapper whose MSYS
+//! start went wrong hangs for seconds while holding the machine-wide MSYS section; the wrappers
+//! pile up and the section never gets a moment without a holder. Killing the stale wrappers heals
+//! it. Everything here goes through native process APIs: never `powershell.exe`, `tasklist`,
+//! `taskkill`, `wmic` or a shell, any of which would add to the load it measures.
+//!
+//! What is reaped: a `bash.exe` or `sh.exe` process at least `min_age` old whose command line
+//! runs the 4.0 binary in a tick mode, or one of 3.x's statusLine commands (`statusline.js`,
+//! `gamebar-client.sh`, `doombar-client.sh`) during the release that still forwards from 3.x.
+//! What is never touched: any other process, a wrapper younger than `min_age` (a healthy tick
+//! takes well under a second), a process whose command line cannot be read, this process, and a
+//! process that is no longer the one that was listed (checked by its creation time, through the
+//! same handle that terminates it).
+
+use std::time::Duration;
+
+#[cfg(windows)]
+mod windows;
+
+/// One process as the reaper sees it.
+#[derive(Clone, Debug)]
+pub struct ProcInfo {
+    pub pid: u32,
+    pub ppid: u32,
+    /// The image name, such as `bash.exe`.
+    pub name: String,
+    /// The command line; `None` when it could not be read.
+    pub cmdline: Option<String>,
+    pub age: Duration,
+}
+
+/// The age from which a wrapper counts as stale (a healthy tick takes about 0.3 s).
+pub const DEFAULT_MIN_AGE: Duration = Duration::from_secs(10);
+
+/// The binary's modes a statusLine wrapper may run.
+pub const TICK_MODES: &[&str] = &["tick", "probe-tick"];
+
+/// The binary's name, without `.exe`.
+pub const BINARY_NAME: &str = "claude-game-bar";
+
+/// The image name is a Git Bash or MSYS shell.
+pub fn is_shell_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("bash.exe") || name.eq_ignore_ascii_case("sh.exe")
+}
+
+/// 3.x's statusLine commands, matched case-insensitively anywhere in the command line.
+const LEGACY_PATTERNS: &[&str] = &["statusline.js", "gamebar-client.sh", "doombar-client.sh"];
+
+/// Whether a command line runs a statusLine tick: the 4.0 binary (a path ending in
+/// `claude-game-bar` or `claude-game-bar.exe`, optionally quoted) followed by a tick mode as the
+/// next word, or one of 3.x's statusLine commands.
+pub fn runs_tick(cmdline: &str) -> bool {
+    let line = cmdline.to_ascii_lowercase();
+    if LEGACY_PATTERNS.iter().any(|p| line.contains(p)) {
+        return true;
+    }
+    let bytes = line.as_bytes();
+    let mut from = 0;
+    while let Some(off) = line[from..].find(BINARY_NAME) {
+        let at = from + off;
+        from = at + BINARY_NAME.len();
+        // The name starts a path component or the word.
+        if at > 0 && !matches!(bytes[at - 1], b'/' | b'\\' | b'"' | b'\'' | b' ' | b'\t') {
+            continue;
+        }
+        let mut rest = &line[from..];
+        rest = rest.strip_prefix(".exe").unwrap_or(rest);
+        rest = rest.trim_start_matches(['"', '\'']);
+        // At least one space between the binary and its mode.
+        let trimmed = rest.trim_start_matches([' ', '\t']);
+        if trimmed.len() == rest.len() {
+            continue;
+        }
+        let word_end = trimmed
+            .find([' ', '\t', '"', '\''])
+            .unwrap_or(trimmed.len());
+        if TICK_MODES.contains(&&trimmed[..word_end]) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The pids to terminate: stale Git Bash statusLine wrappers, never `own_pid`.
+pub fn select_stale(procs: &[ProcInfo], min_age: Duration, own_pid: u32) -> Vec<u32> {
+    procs
+        .iter()
+        .filter(|p| p.pid > 0 && p.pid != own_pid)
+        .filter(|p| is_shell_name(&p.name))
+        .filter(|p| p.age >= min_age)
+        .filter(|p| p.cmdline.as_deref().is_some_and(runs_tick))
+        .map(|p| p.pid)
+        .collect()
+}
+
+/// When to reap: from `GAMEBAR_MSYS_REAP` (0 turns it off), `GAMEBAR_INERT` (1 turns it off) and
+/// `GAMEBAR_MSYS_REAP_AGE` (milliseconds, the stale age).
+#[derive(Clone, Copy, Debug)]
+pub struct Settings {
+    pub enabled: bool,
+    pub min_age: Duration,
+}
+
+impl Settings {
+    pub fn from_env() -> Settings {
+        let var = |k: &str| std::env::var(k).ok();
+        let off = var("GAMEBAR_MSYS_REAP").as_deref() == Some("0")
+            || var("GAMEBAR_INERT").as_deref() == Some("1");
+        let min_age = var("GAMEBAR_MSYS_REAP_AGE")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(DEFAULT_MIN_AGE, Duration::from_millis);
+        Settings {
+            enabled: !off,
+            min_age,
+        }
+    }
+}
+
+/// Terminates the stale wrappers on this machine; returns how many were terminated. Does nothing
+/// when reaping is off or off Windows.
+pub fn reap_stale(settings: Settings) -> usize {
+    if !settings.enabled {
+        return 0;
+    }
+    #[cfg(windows)]
+    {
+        windows::reap_stale(settings.min_age)
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
+/// The number of live `bash.exe` and `sh.exe` processes; `None` off Windows or when the process
+/// list cannot be read.
+pub fn msys_count() -> Option<usize> {
+    #[cfg(windows)]
+    {
+        windows::msys_count()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Whether a process with this pid is running.
+pub fn is_alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        windows::is_alive(pid)
+    }
+    #[cfg(unix)]
+    {
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        // SAFETY: signal 0 only checks that the process exists and may be signalled.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+}
+
+/// Terminates the process with this pid (Windows: `TerminateProcess`; Unix: SIGKILL). For
+/// processes the caller started itself; the reaper uses its own creation-time-checked path.
+pub fn terminate(pid: u32) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        windows::terminate(pid)
+    }
+    #[cfg(unix)]
+    {
+        let pid = libc::pid_t::try_from(pid)
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        // SAFETY: plain call.
+        if unsafe { libc::kill(pid, libc::SIGKILL) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
