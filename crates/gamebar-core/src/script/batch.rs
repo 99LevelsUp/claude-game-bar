@@ -15,8 +15,15 @@
 //!   that returns ends the streak;
 //! - a script that is off: `{ status: "disabled", message }`, with `cooling` and `streak` while it
 //!   cools down after a timeout; a script that failed earlier in the same batch is off too;
-//! - a call not started before the batch's deadline (plus 3.x's grace) has passed:
-//!   `{ status: "skipped" }`, and nothing is turned off.
+//! - a batch still running when its deadline plus 3.x's 40 ms grace has passed is cut: every call
+//!   sent in it is `{ status: "skipped" }`, the ones that ran included, as 3.x's worker posts its
+//!   results only when the batch ends and the host stops waiting for them. The calls that ran in
+//!   a cut batch still count, as 3.x's host reads their late reply at the next batch: before that
+//!   batch decides which scripts are off, a failure among them turns its script off and a return
+//!   ends its timeout streak. A call started after the cut is not run. When the call running at
+//!   the cut is already past its own budget, the batch is not cut: that call is the timeout and
+//!   the calls after it are skipped (3.x waits a little longer for such a call and restarts a
+//!   worker it cannot stop; neither is modelled, as the data engine's call has already returned).
 //!
 //! Every message starts with the script's file and ": ", which the script pass strips. The data
 //! engine cannot be stopped in the middle of a call as 3.x's vm timeout stops a script: a call is
@@ -24,7 +31,8 @@
 //! its output dropped. Only the run is timed: a data form is read and parsed before, and kept
 //! until it changes, as 3.x's worker keeps a loaded script and its vm timeout does not cover
 //! reading and compiling one. The clock is given, as 3.x's script host takes its `now`, so a
-//! replay or a test can fix it.
+//! replay or a test can fix it; a test that wraps each loaded program
+//! ([`ScriptRunner::wrap_programs`]) can move the clock while a call runs, as time passes in 3.x.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -39,7 +47,7 @@ use crate::skin::scripts::CALL_BUDGET_MS;
 pub const FIRST_COOLDOWN_MS: f64 = 2_000.0;
 /// The longest cooldown, in milliseconds.
 const COOLDOWN_MAX_MS: f64 = 600_000.0;
-/// How far past a batch's deadline calls still start, in milliseconds (3.x's `graceMs`).
+/// How far past a batch's deadline 3.x's host still waits for it, in milliseconds (`graceMs`).
 const GRACE_MS: f64 = 40.0;
 
 /// Why a script is off.
@@ -68,6 +76,21 @@ pub struct ScriptRunner {
     /// By data form path: the programs loaded, with the stamp each was loaded at, so a data form
     /// is read and parsed again only when it changes, as 3.x's worker keeps its loaded scripts.
     programs: HashMap<String, (String, Rc<dyn SkinScript>)>,
+    /// What every program loaded runs through before it is kept ([`ScriptRunner::wrap_programs`]).
+    wrap: Option<Wrap>,
+    /// The calls that ran in a batch cut at its deadline: script, skin and how each ended, which
+    /// count at the next batch as 3.x's host reads a cut batch's late reply then.
+    pending: Vec<(String, String, Ended)>,
+}
+
+type Wrap = Box<dyn Fn(Rc<dyn SkinScript>) -> Rc<dyn SkinScript>>;
+
+/// How a call that ran ended, for the host's bookkeeping.
+#[derive(Clone, Copy)]
+enum Ended {
+    Returned,
+    Failed,
+    TimedOut,
 }
 
 fn key_of(script: &str, skin: &str) -> String {
@@ -106,6 +129,16 @@ enum Ran {
     Timeout,
 }
 
+impl Ran {
+    fn ended(&self) -> Ended {
+        match self {
+            Ran::Ok(_) => Ended::Returned,
+            Ran::Error(_) => Ended::Failed,
+            Ran::Timeout => Ended::TimedOut,
+        }
+    }
+}
+
 impl ScriptRunner {
     /// A runner on `clock`, the milliseconds of a monotonic clock.
     pub fn new(clock: impl FnMut() -> f64 + 'static) -> ScriptRunner {
@@ -113,7 +146,20 @@ impl ScriptRunner {
             clock: Box::new(clock),
             disabled: HashMap::new(),
             programs: HashMap::new(),
+            wrap: None,
+            pending: Vec::new(),
         }
+    }
+
+    /// The runner with every program it loads passed through `wrap` before it is kept and
+    /// called: a test times calls with it, moving its clock while a call runs as time passes
+    /// during a call in 3.x.
+    pub fn wrap_programs(
+        mut self,
+        wrap: impl Fn(Rc<dyn SkinScript>) -> Rc<dyn SkinScript> + 'static,
+    ) -> ScriptRunner {
+        self.wrap = Some(Box::new(wrap));
+        self
     }
 
     /// The entry that keeps a script off right now, or None. An entry whose data form changed is
@@ -171,6 +217,44 @@ impl ScriptRunner {
         (ms, streak)
     }
 
+    /// The host's bookkeeping for a call that ran, as 3.x's host does when it reads the reply: a
+    /// call that returned ends its script's timeout streak, one that failed turns its script off
+    /// until its data form changes, one that ran late turns it off for a cooldown. The data form's
+    /// stamp and the clock are read now, as 3.x reads them then. Returns a timeout's cooldown and
+    /// streak.
+    fn settle<H: Host + ?Sized>(
+        &mut self,
+        host: &mut H,
+        script: &str,
+        skin: &str,
+        ended: Ended,
+    ) -> Option<(f64, u32)> {
+        match ended {
+            Ended::Returned => {
+                let key = key_of(script, skin);
+                if matches!(
+                    self.disabled.get(&key),
+                    Some(OffEntry {
+                        off: Off::Timeout { .. },
+                        ..
+                    })
+                ) {
+                    self.disabled.remove(&key);
+                }
+                None
+            }
+            Ended::Failed => {
+                let st = stamp(host, script);
+                self.disable_error(script, skin, st);
+                None
+            }
+            Ended::TimedOut => {
+                let st = stamp(host, script);
+                Some(self.disable_timeout(script, skin, st))
+            }
+        }
+    }
+
     /// What a call to a script that is off returns.
     fn off_result(&mut self, script: &str, e: &OffEntry) -> Value {
         match e.off {
@@ -215,7 +299,10 @@ impl ScriptRunner {
             )),
             Some(Err(e)) => Err(format!("cannot load: {e}")),
             Some(Ok(program)) => {
-                let program: Rc<dyn SkinScript> = Rc::from(program);
+                let mut program: Rc<dyn SkinScript> = Rc::from(program);
+                if let Some(wrap) = &self.wrap {
+                    program = wrap(program);
+                }
                 if st != "missing" {
                     self.programs.insert(form, (st.to_owned(), program.clone()));
                 }
@@ -270,6 +357,11 @@ impl ScriptRunner {
             .get("calls")
             .as_arr()
             .ok_or("calls.forEach is not a function")?;
+        // A batch cut before this one ran calls whose outcome counts now, before any script is
+        // checked, as 3.x's host reads the late reply first.
+        for (script, skin, ended) in std::mem::take(&mut self.pending) {
+            self.settle(host, &script, &skin, ended);
+        }
         let mut out: Vec<Option<Value>> = vec![None; calls.len()];
         // The calls to run: index, script and skin.
         let mut send: Vec<(usize, String, String)> = Vec::new();
@@ -286,48 +378,58 @@ impl ScriptRunner {
             _ => CALL_BUDGET_MS * send.len() as f64,
         };
         let start = (self.clock)();
+        // The time the batch is cut at, if it is still running then (3.x's deadline plus grace).
+        let cut_at = start + deadline + GRACE_MS;
         // The scripts that failed in this batch: their later calls are not run.
         let mut failed: Vec<String> = Vec::new();
-        for (i, script, skin) in send {
-            if (self.clock)() - start > deadline + GRACE_MS {
-                // Cut short by the deadline, not by the script: nothing is turned off.
+        // The calls that ran, in order: index, script, skin and what each gave.
+        let mut ran: Vec<(usize, String, String, Ran)> = Vec::new();
+        // When the last call that ran started.
+        let mut last_start = start;
+        for &(i, ref script, ref skin) in &send {
+            if (self.clock)() > cut_at {
+                // 3.x's worker starts no call once the host has given up on the batch.
                 break;
             }
             let c = &calls[i];
-            if failed.contains(&script) {
-                out[i] = Some(disabled_result(&script));
+            if failed.contains(script) {
+                out[i] = Some(disabled_result(script));
                 continue;
             }
             let f = match c.get("fn") {
                 v if v.truthy() => v.to_js_string(),
                 _ => "render".into(),
             };
-            let st = stamp(host, &script);
-            let res = match self.run_call(host, &script, &st, &f, c.get("input")) {
-                Ran::Ok(output) => {
-                    let key = key_of(&script, &skin);
-                    if matches!(
-                        self.disabled.get(&key),
-                        Some(OffEntry {
-                            off: Off::Timeout { .. },
-                            ..
-                        })
-                    ) {
-                        self.disabled.remove(&key);
-                    }
-                    crate::obj! { "status" => "ok", "output" => output }
-                }
-                Ran::Error(message) => {
-                    failed.push(script.clone());
-                    self.disable_error(&script, &skin, st);
-                    crate::obj! {
-                        "status" => "error",
-                        "message" => format!("{script}: Error: {message}"),
-                    }
-                }
+            let st = stamp(host, script);
+            last_start = (self.clock)();
+            let r = self.run_call(host, script, &st, &f, c.get("input"));
+            if !matches!(r, Ran::Ok(_)) {
+                failed.push(script.clone());
+            }
+            ran.push((i, script.clone(), skin.clone(), r));
+        }
+        // Still running at the cut, and not in a call already past its own budget then: 3.x's
+        // host stops waiting and every call sent is skipped; what the calls gave counts at the
+        // next batch, when 3.x reads the late reply.
+        if (self.clock)() > cut_at && cut_at - last_start <= CALL_BUDGET_MS {
+            self.pending = std::mem::take(&mut ran)
+                .into_iter()
+                .map(|(_, script, skin, r)| (script, skin, r.ended()))
+                .collect();
+            for &(i, ..) in &send {
+                out[i] = None;
+            }
+        }
+        for (i, script, skin, r) in ran {
+            let settled = self.settle(host, &script, &skin, r.ended());
+            out[i] = Some(match r {
+                Ran::Ok(output) => crate::obj! { "status" => "ok", "output" => output },
+                Ran::Error(message) => crate::obj! {
+                    "status" => "error",
+                    "message" => format!("{script}: Error: {message}"),
+                },
                 Ran::Timeout => {
-                    failed.push(script.clone());
-                    let (retry, streak) = self.disable_timeout(&script, &skin, st);
+                    let (retry, streak) = settled.expect("a timeout's cooldown");
                     crate::obj! {
                         "status" => "timeout",
                         "message" => format!(
@@ -338,8 +440,7 @@ impl ScriptRunner {
                         "streak" => streak as f64,
                     }
                 }
-            };
-            out[i] = Some(res);
+            });
         }
         Ok(Value::Arr(
             out.into_iter()

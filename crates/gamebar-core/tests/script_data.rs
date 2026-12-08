@@ -6,11 +6,9 @@
 
 mod common;
 
-use std::cell::Cell;
-use std::rc::Rc;
 use std::time::Duration;
 
-use common::{TestHost, repo_root};
+use common::{CallClock, TestHost, repo_root};
 use gamebar_core::js::{Value, json_parse, json_stringify};
 use gamebar_core::script::batch::ScriptRunner;
 use gamebar_core::script::data::{DataScript, hash};
@@ -400,28 +398,9 @@ fn a_call_to_a_function_the_program_does_not_define_fails() {
 
 // --- the script host: batches answered from data forms -------------------------------------------
 
-/// A clock for the runner: each read returns the time and moves it on by the step.
-#[derive(Clone)]
-struct Clock {
-    time: Rc<Cell<f64>>,
-    step: Rc<Cell<f64>>,
-}
-
-impl Clock {
-    fn new() -> Clock {
-        Clock {
-            time: Rc::new(Cell::new(1000.0)),
-            step: Rc::new(Cell::new(0.0)),
-        }
-    }
-    fn runner(&self) -> ScriptRunner {
-        let c = self.clone();
-        ScriptRunner::new(move || {
-            let t = c.time.get();
-            c.time.set(t + c.step.get());
-            t
-        })
-    }
+/// The runner's clock: moves only while a call runs (see [`CallClock`]).
+fn clock() -> CallClock {
+    CallClock::new(1000.0)
 }
 
 fn bundled(host: &TestHost, parts: &[&str]) -> String {
@@ -463,7 +442,7 @@ fn the_runner_answers_a_batch_as_3x_does() {
     let mut host = TestHost::new();
     let face = bundled(&host, &["doom", "scripts", "mugshot.js"]);
     let library = bundled(&host, &["minecraft", "conversations", "minecraft.js"]);
-    let mut runner = Clock::new().runner();
+    let mut runner = clock().runner();
     let mut reaction = calm(3.0);
     reaction
         .as_obj_mut()
@@ -502,7 +481,7 @@ fn a_script_without_a_data_form_fails_and_stays_off_until_one_is_there() {
     let mut host = TestHost::new();
     let script = host.at(&["skin", "face.js"]);
     let form = host.at(&["skin", "face.toml"]);
-    let mut runner = Clock::new().runner();
+    let mut runner = clock().runner();
     let off = format!(
         r#"{{"status":"disabled","message":"{}: disabled after an earlier failure"}}"#,
         esc(&script)
@@ -549,7 +528,7 @@ fn a_script_without_a_data_form_fails_and_stays_off_until_one_is_there() {
 fn a_call_to_an_entry_the_script_lacks_is_an_error() {
     let mut host = TestHost::new();
     let face = bundled(&host, &["doom", "scripts", "mugshot.js"]);
-    let mut runner = Clock::new().runner();
+    let mut runner = clock().runner();
     let got = batch(
         &mut runner,
         &mut host,
@@ -568,7 +547,7 @@ fn a_call_to_an_entry_the_script_lacks_is_an_error() {
     );
     // A function another kind of program defines is missing alike, in 3.x's words.
     let got = batch(
-        &mut Clock::new().runner(),
+        &mut clock().runner(),
         &mut host,
         vec![call(&face, Some("conversations"), Value::Null)],
         20.0,
@@ -595,7 +574,7 @@ fn the_input_travels_as_json_as_through_3x_worker() {
         "now" => 1.0,
     };
     let got = batch(
-        &mut Clock::new().runner(),
+        &mut clock().runner(),
         &mut host,
         vec![call(&script, None, input)],
         20.0,
@@ -608,7 +587,7 @@ fn the_input_travels_as_json_as_through_3x_worker() {
 fn a_script_past_its_budget_cools_down_longer_each_time_in_a_row() {
     let mut host = TestHost::new();
     let face = bundled(&host, &["doom", "scripts", "mugshot.js"]);
-    let clock = Clock::new();
+    let clock = clock();
     let mut runner = clock.runner();
     let late = |streak: u32, retry: u32| {
         format!(
@@ -616,8 +595,8 @@ fn a_script_past_its_budget_cools_down_longer_each_time_in_a_row() {
             esc(&face)
         )
     };
-    // Every read of the clock is 25 ms later: the call takes longer than its 20 ms budget.
-    clock.step.set(25.0);
+    // Every call takes 25 ms, longer than its 20 ms budget.
+    clock.cost.set(25.0);
     let got = batch(
         &mut runner,
         &mut host,
@@ -649,7 +628,7 @@ fn a_script_past_its_budget_cools_down_longer_each_time_in_a_row() {
     assert_eq!(got, late(2, 4000));
     // A call that returns in time ends the streak.
     clock.time.set(clock.time.get() + 4_000.0);
-    clock.step.set(0.0);
+    clock.cost.set(0.0);
     let got = batch(
         &mut runner,
         &mut host,
@@ -657,7 +636,7 @@ fn a_script_past_its_budget_cools_down_longer_each_time_in_a_row() {
         20.0,
     );
     assert!(got.starts_with(r#"[{"status":"ok""#), "{got}");
-    clock.step.set(25.0);
+    clock.cost.set(25.0);
     let got = batch(
         &mut runner,
         &mut host,
@@ -667,34 +646,163 @@ fn a_script_past_its_budget_cools_down_longer_each_time_in_a_row() {
     assert_eq!(got, late(1, 2000));
 }
 
-#[test]
-fn calls_not_started_by_the_deadline_are_skipped_and_nothing_is_turned_off() {
+// The deadline tests below replay runs of 3.x's real script host (`src/platform/scripts/host.js`
+// and `worker.js`, `createScriptHost` with the default 20 ms budget and 40 ms grace) on scripts
+// that busy-wait `input.ms`, throw, or loop forever. Each recorded result is quoted next to its
+// replay; `<d>` is the scripts' folder.
+
+/// A host with the scripts of the deadline tests: `slow.js` returns `{ frame: "S<i>" }`, `loop.js`
+/// returns `{ frame: "M" }` (each call takes its input's `ms` on the test clock), and `throw.js`
+/// has no data form, so every call to it fails.
+fn deadline_scripts() -> (TestHost, String, String, String) {
     let mut host = TestHost::new();
-    let face = bundled(&host, &["doom", "scripts", "mugshot.js"]);
-    let clock = Clock::new();
-    let mut runner = clock.runner();
-    // 15 ms a read: the first call returns within its budget, and by the second the batch is
-    // past its deadline and 3.x's 40 ms grace.
-    clock.step.set(15.0);
+    let form = |frame: &str| {
+        format!(
+            "kind = \"frame\"\nkey = \"k\"\nother = \"X\"\n[frames]\n[idle]\nevery = 2\nchoices = 1\nframe = \"{frame}\"\n"
+        )
+    };
+    host.put(&host.at(&["skin", "slow.toml"]), &form("S{i}"));
+    host.put(&host.at(&["skin", "loop.toml"]), &form("M"));
+    let (slow, looping, throw) = (
+        host.at(&["skin", "slow.js"]),
+        host.at(&["skin", "loop.js"]),
+        host.at(&["skin", "throw.js"]),
+    );
+    (host, slow, looping, throw)
+}
+
+/// A call to `script` for `skin`, taking `ms` on the test clock.
+fn timed(script: &str, skin: &str, ms: f64, i: f64) -> Value {
+    gamebar_core::obj! {
+        "script" => script,
+        "skin" => skin,
+        "input" => gamebar_core::obj! { "now" => 1.0, "i" => i, "ms" => ms },
+    }
+}
+
+fn skipped(n: usize) -> String {
+    format!("[{}]", vec![r#"{"status":"skipped"}"#; n].join(","))
+}
+
+#[test]
+fn a_batch_still_running_at_its_deadline_is_skipped_whole_as_3x_skips_it() {
+    let (mut host, slow, ..) = deadline_scripts();
+    let mut runner = clock().runner();
+    let skin = "t.toml@1:2";
+    // 3.x: [slow 15, slow 15], deadlineMs 0 -> done in 30 ms, within the 40 ms grace:
+    // [{"status":"ok","output":{"frame":"S1"}},{"status":"ok","output":{"frame":"S2"}}]
+    let got = batch(
+        &mut runner,
+        &mut host,
+        vec![timed(&slow, skin, 15.0, 1.0), timed(&slow, skin, 15.0, 2.0)],
+        0.0,
+    );
+    assert_eq!(
+        got,
+        r#"[{"status":"ok","output":{"frame":"S1"}},{"status":"ok","output":{"frame":"S2"}}]"#
+    );
+    // 3.x: [slow 15 x4], deadlineMs 0 -> still running at 40 ms: every call skipped, the two that
+    // had returned included: [{"status":"skipped"} x4]
+    let got = batch(
+        &mut runner,
+        &mut host,
+        (1..=4)
+            .map(|i| timed(&slow, skin, 15.0, i as f64))
+            .collect(),
+        0.0,
+    );
+    assert_eq!(got, skipped(4));
+    // 3.x: the next batch, [slow 1], deadlineMs 20: [{"status":"ok","output":{"frame":"S5"}}]
+    let got = batch(
+        &mut runner,
+        &mut host,
+        vec![timed(&slow, skin, 1.0, 5.0)],
+        20.0,
+    );
+    assert_eq!(got, r#"[{"status":"ok","output":{"frame":"S5"}}]"#);
+}
+
+#[test]
+fn a_failure_in_a_cut_batch_turns_its_script_off_at_the_next_batch() {
+    let (mut host, slow, _, throw) = deadline_scripts();
+    let mut runner = clock().runner();
+    // 3.x: [throw (skin g@1), slow 15 x4], deadlineMs 0 -> [{"status":"skipped"} x5]
+    let mut calls = vec![timed(&throw, "g@1", 0.0, 0.0)];
+    calls.extend((1..=4).map(|i| timed(&slow, "t.toml@1:2", 15.0, i as f64)));
+    assert_eq!(batch(&mut runner, &mut host, calls, 0.0), skipped(5));
+    // 3.x, the next batch once the worker has finished the cut one: [throw (skin g@1)] ->
+    // [{"status":"disabled","message":"<d>/throw.js: disabled after an earlier failure"}]
+    let got = batch(
+        &mut runner,
+        &mut host,
+        vec![timed(&throw, "g@1", 0.0, 0.0)],
+        20.0,
+    );
+    assert_eq!(
+        got,
+        format!(
+            r#"[{{"status":"disabled","message":"{}: disabled after an earlier failure"}}]"#,
+            esc(&throw)
+        )
+    );
+}
+
+#[test]
+fn a_call_late_in_a_cut_batch_cools_down_from_the_next_batch() {
+    let (mut host, slow, looping, _) = deadline_scripts();
+    let mut runner = clock().runner();
+    let skin = "t.toml@1:2";
+    // 3.x: [slow 15, slow 15, loop (skin h@1)], deadlineMs 0 -> the loop had run 10 ms of its
+    // 20 ms budget at 40 ms: [{"status":"skipped"} x3]
     let got = batch(
         &mut runner,
         &mut host,
         vec![
-            call(&face, None, calm_face()),
-            call(&face, None, calm_face()),
+            timed(&slow, skin, 15.0, 1.0),
+            timed(&slow, skin, 15.0, 2.0),
+            timed(&looping, "h@1", 30.0, 0.0),
         ],
         0.0,
     );
-    assert!(
-        got.starts_with(r#"[{"status":"ok""#) && got.ends_with(r#"{"status":"skipped"}]"#),
-        "{got}"
-    );
-    clock.step.set(0.0);
+    assert_eq!(got, skipped(3));
+    // 3.x, the next batch: [loop (skin h@1)] -> [{"status":"disabled","cooling":true,"streak":1,
+    // "message":"<d>/maybe.js: stopped after running past its budget; retried in 2 s"}]
     let got = batch(
         &mut runner,
         &mut host,
-        vec![call(&face, None, calm_face())],
+        vec![timed(&looping, "h@1", 0.0, 0.0)],
         20.0,
     );
-    assert!(got.starts_with(r#"[{"status":"ok""#), "{got}");
+    assert_eq!(
+        got,
+        format!(
+            r#"[{{"status":"disabled","cooling":true,"streak":1,"message":"{}: stopped after running past its budget; retried in 2 s"}}]"#,
+            esc(&looping)
+        )
+    );
+}
+
+#[test]
+fn a_call_past_its_budget_at_the_deadline_is_its_timeout_not_a_cut() {
+    let (mut host, slow, looping, _) = deadline_scripts();
+    let mut runner = clock().runner();
+    // 3.x: [slow 15, loop (skin k@1)], deadlineMs 0 -> the loop is stopped at its budget:
+    // [{"status":"ok","output":{"frame":"S1"}},{"status":"timeout","message":"<d>/maybe.js: ran
+    // past its 20 ms budget and was stopped","retryMs":2000,"streak":1}]
+    let got = batch(
+        &mut runner,
+        &mut host,
+        vec![
+            timed(&slow, "t.toml@1:2", 15.0, 1.0),
+            timed(&looping, "k@1", 60.0, 0.0),
+        ],
+        0.0,
+    );
+    assert_eq!(
+        got,
+        format!(
+            r#"[{{"status":"ok","output":{{"frame":"S1"}}}},{{"status":"timeout","message":"{}: ran past its 20 ms budget and was stopped","retryMs":2000,"streak":1}}]"#,
+            esc(&looping)
+        )
+    );
 }

@@ -5,7 +5,7 @@ mod common;
 
 use std::collections::VecDeque;
 
-use common::{Opts, TestHost, build, draw};
+use common::{CallClock, Opts, TestHost, build, draw};
 use gamebar_core::host::{DirEntry, FileStat, FsError, Host};
 use gamebar_core::js::{Obj, Value, json_parse, json_stringify};
 use gamebar_core::layout::fit::Fit;
@@ -188,27 +188,21 @@ impl Bench {
 
 #[test]
 fn a_data_script_past_its_budget_is_skipped_with_the_warning_3x_gives() {
-    use std::cell::Cell;
-    use std::rc::Rc;
-
     let mut b = Bench::new();
     let form = b.host.inner.paths().join(&[&b.folder, "face.toml"]);
     b.host.inner.put(
         &form,
         "kind = \"frame\"\nkey = \"k\"\nother = \"X\"\n[frames]\n[idle]\nevery = 2\nchoices = 1\nframe = \"I{pick}\"\n",
     );
-    // The runner's clock: each read is `step` ms after the last.
-    let (time, step) = (Rc::new(Cell::new(0.0)), Rc::new(Cell::new(0.0)));
-    let (t, s) = (time.clone(), step.clone());
-    b.host.runner = Some(ScriptRunner::new(move || {
-        t.set(t.get() + s.get());
-        t.get()
-    }));
+    // The runner's clock moves only while a call runs: each call takes `cost` ms.
+    let clock = CallClock::new(0.0);
+    let time = clock.time.clone();
+    b.host.runner = Some(clock.runner());
     let run = b.run(100.0, "null");
     assert_eq!(j(run.scripts.at("row/face")), r#"{"frame":"I0"}"#);
 
     // Late once: most likely the machine stalling; the node keeps its last output, no warning.
-    step.set(25.0);
+    clock.cost.set(25.0);
     let run = b.run(101.0, "null");
     assert_eq!(run.warnings.len(), 1, "only the refused path warns");
     assert_eq!(j(run.scripts.at("row/face")), r#"{"frame":"I0"}"#);
