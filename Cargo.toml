@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = ["crates/gamebar-core", "crates/gamebar"]
+
+[workspace.package]
+# A 4.0 pre-release until the cutover release, so a 3.x tag never builds or
+# publishes Rust artifacts. From the cutover on this equals package.json's
+# version and the release tag.
+version = "4.0.0-alpha.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+repository = "https://github.com/99LevelsUp/claude-game-bar"
+
+# Shared dependency versions. The render core must keep key order exactly as
+# 3.x reads it from TOML skins and JSON state, so both parsers keep insertion
+# order.
+[workspace.dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+toml = { version = "1", features = ["preserve_order"] }

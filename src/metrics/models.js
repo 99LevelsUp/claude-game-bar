@@ -15,6 +15,7 @@
 import { mkdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { userDir, writeAtomic } from "../platform/runtime.js";
+import { stateFile } from "../platform/record.js";
 
 export const SEED_FAMILY = Object.freeze(["Fable 5.2", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"]);
 
@@ -74,6 +75,7 @@ function readFamily(file) {
 // this render saw.
 export function modelFamily(seen, env = process.env) {
   const file = familyFile(env);
+  stateFile(file);
   const known = readFamily(file);
   const family = learnFamily([...SEED_FAMILY, ...known], seen.filter(Boolean));
   if (JSON.stringify(family) !== JSON.stringify(known)) {

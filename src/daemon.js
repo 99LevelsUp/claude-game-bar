@@ -31,9 +31,9 @@ import {
   rootHash, daemonPaths, payloadPrefix, framePrefix, writeAtomic, pipePath, envNum, packageVersion,
   runtimeDir, ensureRuntimeDir, daemonSocket, procStartTicks, addressBound,
 } from "./platform/runtime.js";
-import { envGet, bothNames } from "./platform/env.js";
+import { envGet, FORWARDED_ENV } from "./platform/env.js";
 
-export { pipePath };
+export { pipePath, FORWARDED_ENV };
 
 const DEFAULT_WINDOW_S = 3;
 const DEFAULT_IDLE_MS = 600000;
@@ -43,18 +43,10 @@ const BLANK_KEEP = 8; // blank frames kept drawn, one per set of session setting
 const JITTER_MS = 50;
 const SRC_CHECK_MS = 2000;
 
-// The variables the client forwards in the payload, as listed in src/gamebar-client.sh, each
-// setting under both its names (src/platform/env.js). A session that leaves one unset gets it
+// A session that leaves a forwarded variable (FORWARDED_ENV, src/platform/env.js) unset gets it
 // unset, never the value in the daemon's own environment (which is the environment of whichever
 // session's hook started the daemon): both names are dropped from that environment, so a session
-// that sets only the old name is never overruled by a new name the daemon inherited. The savings
-// files (EVENTS, LLMLINGUA, SAVINGS_STATE) are per session too.
-export const FORWARDED_ENV = [
-  "COLUMNS", "LINES", ...["PRESET", "THEME", "SKIN", "TEXT_OVERFLOW", "INDENT", "FRAME_WINDOW", "STATE",
-    "EVENTS", "LLMLINGUA", "SAVINGS_STATE", "MAX_ROWS"].flatMap(bothNames),
-  "CLAUDE_CODE_TASK_LIST_ID", "CLAUDE_CONFIG_DIR",
-  "WT_SESSION", "TERM_PROGRAM", "TMUX", ...bothNames("GLYPHS"), "TERM", "VTE_VERSION",
-];
+// that sets only the old name is never overruled by a new name the daemon inherited.
 const sessionEnv = (forwarded) => {
   const env = { ...process.env };
   for (const name of FORWARDED_ENV) delete env[name];

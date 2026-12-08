@@ -1,0 +1,629 @@
+{
+  "version": 1,
+  "now": 1793500000,
+  "tick": 1793500000,
+  "utcOffset": 0,
+  "platform": "win32",
+  "payload": {
+    "session_id": "session-1"
+  },
+  "blank": false,
+  "session": {
+    "values": {
+      "model.name": "Opus 4.8",
+      "model.effort": "high",
+      "advisor.model": "Opus 4.8",
+      "model.window": "1M",
+      "model.mode": [
+        [
+          "thinking",
+          "on"
+        ],
+        [
+          "fast",
+          "off"
+        ]
+      ],
+      "model.permission": "auto",
+      "model.style": "default",
+      "usage.reset5h": 7980,
+      "usage.reset7d": 273600,
+      "sys.session": 21300,
+      "context.hp": 78,
+      "ratelimit.5h": 64,
+      "ratelimit.7d": 31,
+      "cost.total": 1.83,
+      "git.branch": {
+        "text": "main",
+        "url": null
+      },
+      "git.behind": 2,
+      "git.ahead": 3,
+      "git.status": 3,
+      "git.work": [
+        [
+          "changed",
+          3
+        ],
+        [
+          "behind",
+          2
+        ],
+        [
+          "ahead",
+          3
+        ]
+      ],
+      "session.name": "doom-hud-demo",
+      "session.title": "doom-hud-demo",
+      "pr.state": {
+        "text": "#1234",
+        "url": null
+      },
+      "loc.cwd": {
+        "text": "claude-doom-statusbar",
+        "url": null
+      },
+      "loc.added": 185,
+      "loc.removed": 62,
+      "act.subagents": [
+        [
+          "hook events",
+          "2m13s"
+        ],
+        [
+          "find configs",
+          "12s"
+        ]
+      ],
+      "act.agents": 2,
+      "act.tasklist": [
+        {
+          "status": "completed",
+          "text": "scaffold project"
+        },
+        {
+          "status": "completed",
+          "text": "render engine"
+        },
+        {
+          "status": "deleted",
+          "text": "port PIL alpha"
+        },
+        {
+          "status": "in_progress",
+          "text": "statusline values"
+        },
+        {
+          "status": "pending",
+          "text": "hook bus"
+        },
+        {
+          "status": "pending",
+          "text": "installer"
+        }
+      ],
+      "act.geiger": [
+        0,
+        0.25,
+        0.5,
+        1,
+        0.75,
+        1,
+        0.5,
+        0.6,
+        0.3,
+        0.1,
+        0.4,
+        1,
+        0.8,
+        0.4
+      ],
+      "act.tasks": [
+        2,
+        5
+      ],
+      "act.errors": 0,
+      "sys.ram": 47,
+      "sys.cpu": 12,
+      "sys.disk": 63,
+      "sys.clock": 51780,
+      "sys.zombies": 3,
+      "sys.cores": [
+        0.12,
+        0.3,
+        0.08,
+        0.95,
+        0.45,
+        0.18,
+        0.62,
+        0.22
+      ],
+      "save.leanctx": 8300,
+      "save.lingua": 1200,
+      "save.leanctx.share": 63,
+      "save.lingua.share": 23.08
+    },
+    "reaction": {
+      "expr": null,
+      "exprAge": 1793500000,
+      "flash": null,
+      "hp": 3,
+      "god": false,
+      "dead": false
+    }
+  },
+  "scripts": "kept",
+  "warningStore": "memory",
+  "env": {
+    "COLUMNS": "204",
+    "DOOMBAR_INDENT": null,
+    "DOOMBAR_MAX_ROWS": null,
+    "DOOMBAR_PRESET": null,
+    "GAMEBAR_GLYPHS": "octant",
+    "GAMEBAR_INDENT": null,
+    "GAMEBAR_MAX_ROWS": null,
+    "GAMEBAR_PRESET": null,
+    "GAMEBAR_SKIN": "minecraft",
+    "GAMEBAR_USER_DIR": "{user}",
+    "LINES": null
+  },
+  "observed": {
+    "assets.checkout": [
+      {
+        "value": "{package}\\packages\\minecraft"
+      }
+    ],
+    "scripts.stamp": [
+      {
+        "value": "0:1793500000000"
+      },
+      {
+        "value": "0:1793500000000"
+      }
+    ],
+    "scripts.left": [
+      {
+        "value": 60000
+      }
+    ],
+    "scripts.results": [
+      {
+        "value": [
+          {
+            "status": "ok",
+            "output": {
+              "selected": 0,
+              "state": {
+                "cell": 0,
+                "id": "slot-reset",
+                "movedAt": 1793500000
+              }
+            }
+          },
+          {
+            "status": "ok",
+            "output": {
+              "cast": {
+                "a": "Fable 5.2",
+                "b": "Opus 5.5",
+                "c": "Sonnet 5.5"
+              },
+              "conversations": {
+                "session.ask": [
+                  "{a} joined the game",
+                  [
+                    "a",
+                    "Hey {me}!!"
+                  ]
+                ],
+                "session.answer": [
+                  [
+                    "me",
+                    [
+                      "hi! working on {session}",
+                      "hi! busy rn"
+                    ]
+                  ],
+                  [
+                    "a",
+                    "what are you building?"
+                  ],
+                  [
+                    "me",
+                    [
+                      "{project}. it's going well",
+                      "a status bar. in a terminal"
+                    ]
+                  ]
+                ],
+                "branch.answer": [
+                  [
+                    "me",
+                    "{branch}"
+                  ],
+                  [
+                    "a",
+                    "nice biome"
+                  ]
+                ],
+                "effort.ask": [
+                  "{b} joined the game",
+                  [
+                    "b",
+                    "did someone say hotbar"
+                  ],
+                  [
+                    "b",
+                    "{me} what's your effort level?"
+                  ]
+                ],
+                "fast.answer": [
+                  [
+                    "me",
+                    "fast mode {fast}"
+                  ]
+                ],
+                "permission.answer": [
+                  [
+                    "me",
+                    "auto mode. no questions asked"
+                  ]
+                ],
+                "advisor.answer": [
+                  [
+                    "me",
+                    "my advisor is {advisor}"
+                  ],
+                  [
+                    "a",
+                    "wise choice"
+                  ]
+                ],
+                "ctx.ask": [
+                  [
+                    "b",
+                    "how full is your head?"
+                  ]
+                ],
+                "ctx.answer": [
+                  [
+                    "me",
+                    [
+                      "context {ctx}% full, out of {window}",
+                      "context {ctx}% full"
+                    ]
+                  ]
+                ],
+                "ctx.low": [
+                  [
+                    "a",
+                    "{me} eat something, you're down to {ctxLeft}% food"
+                  ]
+                ],
+                "lines.answer": [
+                  [
+                    "b",
+                    "anyone got diamonds?"
+                  ],
+                  [
+                    "a",
+                    "i have 3 and a stick"
+                  ],
+                  [
+                    "me",
+                    [
+                      "{added} blocks placed, {removed} mined",
+                      "{added} blocks placed"
+                    ]
+                  ],
+                  [
+                    {
+                      "text": "{me}",
+                      "role": "me"
+                    },
+                    {
+                      "text": " has made the advancement ",
+                      "role": "text"
+                    },
+                    {
+                      "text": "[Getting an Upgrade]",
+                      "role": "accent"
+                    }
+                  ],
+                  [
+                    "b",
+                    "flex"
+                  ]
+                ],
+                "cost.ask": [
+                  [
+                    "a",
+                    "how much did that cost?"
+                  ]
+                ],
+                "cost.answer": [
+                  [
+                    "me",
+                    "{cost}. worth it"
+                  ]
+                ],
+                "limit5h.ask": [
+                  "{c} joined the game",
+                  [
+                    "c",
+                    "whats the seed?"
+                  ],
+                  [
+                    "a",
+                    "its always the seed"
+                  ],
+                  [
+                    "c",
+                    "{me} how many hearts have you got?"
+                  ]
+                ],
+                "limit5h.answer": [
+                  [
+                    "me",
+                    [
+                      "5h limit at {p5}%, refills in {reset5h}",
+                      "5h limit at {p5}%"
+                    ]
+                  ]
+                ],
+                "limit7d.answer": [
+                  [
+                    "me",
+                    [
+                      "and the week is at {p7}%. resets in {reset7d}",
+                      "and the week is at {p7}%"
+                    ]
+                  ],
+                  [
+                    "a",
+                    "that's your XP bar right?"
+                  ],
+                  [
+                    "me",
+                    "yep. level {p7}"
+                  ],
+                  [
+                    "b",
+                    "creeper behind you"
+                  ],
+                  [
+                    "me",
+                    "no thats a linter warning"
+                  ],
+                  [
+                    "c",
+                    "same thing tbh"
+                  ]
+                ],
+                "agents.answer": [
+                  [
+                    "me",
+                    "{agents} helpers working for me"
+                  ]
+                ],
+                "agent.answer": [
+                  [
+                    "me",
+                    [
+                      "one is doing: {agent} ({agentTime})",
+                      "one is doing: {agent}"
+                    ]
+                  ],
+                  [
+                    "a",
+                    "do they need food?"
+                  ],
+                  [
+                    "me",
+                    "just tokens"
+                  ]
+                ],
+                "task.ask": [
+                  [
+                    "c",
+                    "what are you doing now?"
+                  ]
+                ],
+                "next.ask": [
+                  [
+                    "c",
+                    "and after that?"
+                  ]
+                ],
+                "done.answer": [
+                  [
+                    {
+                      "text": "{me}",
+                      "role": "me"
+                    },
+                    {
+                      "text": " has made the advancement ",
+                      "role": "text"
+                    },
+                    {
+                      "text": "[Monster Hunter]",
+                      "role": "accent"
+                    }
+                  ],
+                  [
+                    "me",
+                    "just finished: {doneTask}"
+                  ]
+                ],
+                "errors.ask": [
+                  [
+                    {
+                      "text": "{a}",
+                      "role": "text"
+                    },
+                    {
+                      "text": " has made the advancement ",
+                      "role": "text"
+                    },
+                    {
+                      "text": "[Stone Age]",
+                      "role": "accent"
+                    }
+                  ],
+                  [
+                    "b",
+                    "any errors?"
+                  ]
+                ],
+                "errors.answer": [
+                  [
+                    "me",
+                    "{errors}. clean run"
+                  ]
+                ],
+                "push.ask": [
+                  [
+                    "c",
+                    "did you push yet?"
+                  ]
+                ],
+                "pr.answer": [
+                  [
+                    "me",
+                    "pull request {pr} is open"
+                  ],
+                  [
+                    "b",
+                    "ooh a trade"
+                  ]
+                ],
+                "cpu.ask": [
+                  [
+                    "c",
+                    "brb mining"
+                  ],
+                  "{c} left the game",
+                  [
+                    "b",
+                    "{me} how's the CPU?"
+                  ]
+                ],
+                "processes.answer": [
+                  [
+                    "me",
+                    "{processes} zombies outside"
+                  ]
+                ],
+                "uptime.answer": [
+                  [
+                    "a",
+                    "who put lava next to the chest"
+                  ],
+                  [
+                    "b",
+                    "not me"
+                  ],
+                  [
+                    "me",
+                    "we've been at it for {uptime}"
+                  ]
+                ],
+                "clock.answer": [
+                  [
+                    "b",
+                    "it's {clock}, still daytime"
+                  ]
+                ],
+                "goodbye": [
+                  [
+                    "me",
+                    "one more task first"
+                  ],
+                  [
+                    "b",
+                    "you said that an hour ago"
+                  ],
+                  [
+                    "me",
+                    "it was a big task"
+                  ],
+                  "{b} left the game",
+                  [
+                    "a",
+                    "afk, crafting a sword"
+                  ],
+                  [
+                    "me",
+                    [
+                      "ok. back to {project}",
+                      "ok. i'll keep coding"
+                    ]
+                  ],
+                  "{a} left the game"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "files": {
+    "user/skins/minecraft/minecraft.toml": {
+      "before": false,
+      "after": false
+    }
+  },
+  "scriptState": {
+    "before": [
+      [
+        "bar/hud/hotbar",
+        {
+          "stamp": "{package}\\src\\games\\minecraft\\minecraft.toml@0:1793500000000|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@0:1793500000000",
+          "state": {
+            "cell": 0,
+            "id": "slot-reset",
+            "movedAt": 1793500000
+          },
+          "last": {
+            "selected": 0,
+            "state": {
+              "cell": 0,
+              "id": "slot-reset",
+              "movedAt": 1793500000
+            }
+          },
+          "lastAt": 1793500000
+        }
+      ]
+    ],
+    "after": [
+      [
+        "bar/hud/hotbar",
+        {
+          "stamp": "{package}\\src\\games\\minecraft\\minecraft.toml@0:1793500000000|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@0:1793500000000",
+          "state": {
+            "cell": 0,
+            "id": "slot-reset",
+            "movedAt": 1793500000
+          },
+          "last": {
+            "selected": 0,
+            "state": {
+              "cell": 0,
+              "id": "slot-reset",
+              "movedAt": 1793500000
+            }
+          },
+          "lastAt": 1793500000
+        }
+      ]
+    ]
+  },
+  "tags": [
+    "conversations",
+    "scripts"
+  ],
+  "unrestorable": 0
+}

@@ -1,0 +1,282 @@
+{
+  "version": 1,
+  "now": 1793500000,
+  "tick": 1793500000,
+  "utcOffset": 0,
+  "platform": "win32",
+  "payload": {
+    "session_id": "session-1",
+    "session_name": "session",
+    "cwd": "C:\\work\\project",
+    "workspace": {
+      "current_dir": "C:\\work\\project",
+      "repo": {
+        "host": "example.com",
+        "owner": "owner",
+        "name": "project"
+      }
+    },
+    "model": {
+      "display_name": "Opus 5.5"
+    },
+    "effort": {
+      "level": "high"
+    },
+    "thinking": {
+      "enabled": true
+    },
+    "fast_mode": false,
+    "output_style": {
+      "name": "default"
+    },
+    "context_window": {
+      "used_percentage": 61.4,
+      "context_window_size": 1000000
+    },
+    "rate_limits": {
+      "five_hour": {
+        "used_percentage": 100,
+        "resets_at": 1793507980
+      },
+      "seven_day": {
+        "used_percentage": 22,
+        "resets_at": 1793773600
+      }
+    },
+    "cost": {
+      "total_cost_usd": 3.27,
+      "total_duration_ms": 5432000,
+      "total_lines_added": 412,
+      "total_lines_removed": 97
+    },
+    "pr": {
+      "number": 42,
+      "url": "https://example.com/owner/project/pull/42"
+    }
+  },
+  "blank": false,
+  "session": null,
+  "scripts": "kept",
+  "warningStore": "memory",
+  "env": {
+    "CLAUDE_CODE_TASK_LIST_ID": null,
+    "CLAUDE_CONFIG_DIR": "{runtime}",
+    "COLUMNS": "104",
+    "DOOMBAR_COLLECT_MS": null,
+    "DOOMBAR_INDENT": null,
+    "DOOMBAR_MAX_ROWS": null,
+    "DOOMBAR_PRESET": null,
+    "DOOMBAR_RATELIMITS_SHARE": null,
+    "DOOMBAR_SAVINGS_STATE": null,
+    "DOOMBAR_TASKS_DIR": null,
+    "GAMEBAR_COLLECT_MS": null,
+    "GAMEBAR_EVENTS": "{runtime}\\events.jsonl",
+    "GAMEBAR_GLYPHS": "octant",
+    "GAMEBAR_INDENT": null,
+    "GAMEBAR_LLMLINGUA": "{runtime}\\llmlingua.json",
+    "GAMEBAR_MAX_ROWS": null,
+    "GAMEBAR_PRESET": null,
+    "GAMEBAR_RATELIMITS": "{runtime}\\pool_session-1.json",
+    "GAMEBAR_RATELIMITS_SHARE": null,
+    "GAMEBAR_RUNTIME_DIR": "{runtime}",
+    "GAMEBAR_SAVINGS_STATE": null,
+    "GAMEBAR_SKIN": "doom-minimal",
+    "GAMEBAR_STATE": null,
+    "GAMEBAR_TASKS_DIR": null,
+    "GAMEBAR_USER_DIR": "{user}",
+    "LINES": null,
+    "MUGSHOT_STATE": null
+  },
+  "observed": {
+    "clock.wall": [
+      {
+        "value": 1793500000000
+      },
+      {
+        "value": 1793500000000
+      },
+      {
+        "value": 1793500000000
+      }
+    ],
+    "tasks": [
+      {
+        "value": null
+      }
+    ],
+    "sys.ram": [
+      {
+        "value": 42
+      }
+    ],
+    "sys.cpu": [
+      {
+        "value": {
+          "now": 1793500000000,
+          "cores": [
+            {
+              "total": 9000,
+              "idle": 6750
+            },
+            {
+              "total": 9000,
+              "idle": 5850
+            },
+            {
+              "total": 9000,
+              "idle": 4950
+            },
+            {
+              "total": 9000,
+              "idle": 4050
+            }
+          ]
+        }
+      }
+    ],
+    "sys.disk": [
+      {
+        "value": {
+          "blocks": 1000000,
+          "bfree": 390000
+        }
+      }
+    ],
+    "sys.clock": [
+      {
+        "value": 8800
+      }
+    ],
+    "savings.leanctx": [
+      {
+        "value": {
+          "size": -1
+        }
+      }
+    ],
+    "savings.lingua": [
+      {
+        "value": null
+      }
+    ],
+    "advisor": [
+      {
+        "value": [
+          null,
+          null
+        ]
+      }
+    ],
+    "account": [
+      {
+        "value": null
+      }
+    ],
+    "assets.checkout": [
+      {
+        "value": "{package}\\packages\\doom"
+      },
+      {
+        "value": "{package}\\packages\\doom"
+      }
+    ],
+    "scripts.stamp": [
+      {
+        "value": "0:1793500000000"
+      },
+      {
+        "value": "0:1793500000000"
+      }
+    ],
+    "scripts.left": [
+      {
+        "value": 60000
+      }
+    ],
+    "scripts.results": [
+      {
+        "value": [
+          {
+            "status": "ok",
+            "output": {
+              "frame": "STFDEAD0"
+            }
+          }
+        ]
+      }
+    ],
+    "image.stamp": [
+      {
+        "value": "0@1793500000000"
+      }
+    ],
+    "faces.converter": [
+      {
+        "value": "8ed66d588f01"
+      }
+    ]
+  },
+  "files": {
+    "runtime/gamebar_adv_session-1.json": {
+      "before": false,
+      "after": false
+    },
+    "runtime/gamebar_cpu.json": {
+      "before": true,
+      "after": true
+    },
+    "runtime/gamebar_session-1.json": {
+      "before": false,
+      "after": false
+    },
+    "runtime/gamebar_session-1.json.jsonl": {
+      "before": false,
+      "after": false
+    },
+    "runtime/gamebar_faces_8ed66d588f01.json": {
+      "before": false,
+      "after": true,
+      "roots": true
+    },
+    "runtime/gamebar_ratehealth_global.json": {
+      "before": true,
+      "after": true
+    },
+    "runtime/pool_session-1.json": {
+      "before": false,
+      "after": true
+    },
+    "runtime/savings_session-1.json": {
+      "before": false,
+      "after": false
+    },
+    "user/models.json": {
+      "before": true,
+      "after": true
+    },
+    "user/skins/doom-minimal/doom-minimal.toml": {
+      "before": false,
+      "after": false
+    }
+  },
+  "scriptState": {
+    "before": [],
+    "after": [
+      [
+        "doom-minimal.root/balanced/mugshot",
+        {
+          "stamp": "{package}\\src\\games\\doom\\doom.toml@0:1793500000000|{package}\\packages\\doom\\scripts\\mugshot.js@0:1793500000000",
+          "state": {},
+          "last": {
+            "frame": "STFDEAD0"
+          },
+          "lastAt": 1793500000
+        }
+      ]
+    ]
+  },
+  "tags": [
+    "scripts"
+  ],
+  "unrestorable": 0
+}

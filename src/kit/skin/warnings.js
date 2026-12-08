@@ -15,6 +15,7 @@ import { readFileSync } from "node:fs";
 import { RESET } from "../ansi.js";
 import { vlen, marquee } from "../text.js";
 import { writeAtomic } from "../../platform/runtime.js";
+import { observe, stateFile } from "../../platform/record.js";
 import { isPlainObject } from "../is.js";
 
 export const WARNING_SECONDS = 60;
@@ -43,7 +44,9 @@ export function memoryStore() {
 // when the file is written, so it holds only what is current.
 export function fileStore(file) {
   return {
+    file,
     firstSeen(keys, now) {
+      stateFile(file);
       const seen = Object.create(null);
       try {
         const data = JSON.parse(readFileSync(file, "utf8"));
@@ -71,7 +74,10 @@ export function warningLine(warnings, { store, now, width = Infinity }) {
     if (!keys.has(w.key)) { keys.add(w.key); unique.push(w); }
   }
   if (!unique.length) return null;
-  const first = store.firstSeen(unique.map((w) => w.key), now);
+  // A store in memory lives as long as its process: a recorded render keeps its answer, a store in
+  // a file is a state file of its own (src/platform/record.js).
+  const ask = () => store.firstSeen(unique.map((w) => w.key), now);
+  const first = typeof store.file === "string" ? ask() : new Map(observe("warnings", () => [...ask()]));
   const young = unique.filter((w) => now - first.get(w.key) < WARNING_SECONDS);
   if (!young.length) return null;
   const text = `gamebar: ${young[0].message}${young.length > 1 ? ` (+${young.length - 1} more)` : ""}`;

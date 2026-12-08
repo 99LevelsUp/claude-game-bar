@@ -28,3 +28,16 @@ export function envGet(key, env = process.env) {
   const v = env[newName(key)];
   return v !== undefined ? v : env[oldName(key)];
 }
+
+// The variables the client forwards in the payload, as listed in src/gamebar-client.sh, each
+// setting under both its names. The render daemon (src/daemon.js) draws each session with these
+// from the session, and the recorder (src/platform/record.js) keeps them when a render reads them.
+// The savings files (EVENTS, LLMLINGUA, SAVINGS_STATE) are per session too, and so is CAPTURE: the
+// daemon records a session's renders only when that session asks for it (the recorder never keeps
+// CAPTURE itself).
+export const FORWARDED_ENV = [
+  "COLUMNS", "LINES", ...["PRESET", "THEME", "SKIN", "TEXT_OVERFLOW", "INDENT", "FRAME_WINDOW", "STATE",
+    "EVENTS", "LLMLINGUA", "SAVINGS_STATE", "MAX_ROWS", "CAPTURE"].flatMap(bothNames),
+  "CLAUDE_CODE_TASK_LIST_ID", "CLAUDE_CONFIG_DIR",
+  "WT_SESSION", "TERM_PROGRAM", "TMUX", ...bothNames("GLYPHS"), "TERM", "VTE_VERSION",
+];

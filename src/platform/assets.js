@@ -32,6 +32,7 @@ import {
 import path from "node:path";
 import { PACKAGE_ROOT, SRC_DIR } from "../package-root.js";
 import { rootHash, writeAtomic, userDir } from "./runtime.js";
+import { observe, stateFile, assetFile, recording } from "./record.js";
 import { findGame, readGame } from "../games/index.js";
 import { makeWarning } from "../kit/warning.js";
 
@@ -121,6 +122,7 @@ export function parseAssetRef(ref) {
 // The retry-after marker of a failed install: { until, reason } while it holds, else null.
 function retryFile(pin, env) { return path.join(assetsDir(env), `${pin.key}.retry`); }
 export function retryState(pin, env = process.env, now = Date.now()) {
+  stateFile(retryFile(pin, env));
   try {
     const m = JSON.parse(readFileSync(retryFile(pin, env), "utf8"));
     return Number.isFinite(m.until) && now < m.until ? { until: m.until, reason: String(m.reason || "") } : null;
@@ -305,7 +307,9 @@ export function createAssetResolver({ env = process.env, now = Date.now(), folde
     } else {
       const game = lookup(name);
       if (!game) warn(warning("unknown-game", name, `no game is called ${name}; its assets are not used`));
-      else root = checkoutRoot(game, packagesRoot) || pinned(game);
+      // Where the game's assets were found is a recorded read: a case captured from an installed
+      // bar finds them in its store when it is replayed from a checkout, as it did live.
+      else root = observe("assets.checkout", () => checkoutRoot(game, packagesRoot)) || pinned(game);
     }
     roots.set(name, root);
     return root;
@@ -315,7 +319,7 @@ export function createAssetResolver({ env = process.env, now = Date.now(), folde
     const pin = pinOf(game);
     if (!pin) return null;
     used.add(pin.key);
-    const root = installedRoot(pin, env);
+    const root = observe("assets.installed", () => installedRoot(pin, env));
     if (root) return root;
     const id = `${pin.package}@${pin.version}`;
     const failed = retryState(pin, env, now);
@@ -324,7 +328,8 @@ export function createAssetResolver({ env = process.env, now = Date.now(), folde
         `${failed.reason ? ` (${failed.reason})` : ""}; trying again in ${minutes(failed.until - now)} min`));
       return null;
     }
-    install(game, { env, now });
+    // A recorded read, so a replay never starts an install of its own.
+    observe("assets.install", () => install(game, { env, now }));
     warn(warning("asset-missing", id, `assets of ${game.name} (${id}) are not installed yet; installing them in the background`));
     return null;
   }
@@ -337,6 +342,7 @@ export function createAssetResolver({ env = process.env, now = Date.now(), folde
     // would otherwise hide behind its default. A missing package is reported by need().
     const file = inside(r.kind === "own" ? folder : need(r.game), r.path);
     if (!file) return null;
+    assetFile(file); // a recorded render keeps the file, or every file of the folder, it names
     if (existsSync(file)) return file;
     report("asset-not-found", ref);
     return null;
@@ -357,14 +363,18 @@ const fresh = (seen, sig, now) => seen && seen.sig === sig && now >= seen.time &
 
 // Records that `skin` was drawn now with the store folders `packages` of its chain; at most once a
 // minute per skin, and nothing for a skin whose chain uses no package. Returns whether it wrote.
-export function recordUsage(skin, packages, { env = process.env, now = Date.now(), hash = rootHash() } = {}) {
+// The file is named by the installation (`hash`, this one's by default): a recorded read, so a case
+// captured from an installed bar names the same file when it is replayed from a checkout. A
+// recorded render reads the file every time, as a new process would.
+export function recordUsage(skin, packages, { env = process.env, now = Date.now(), hash } = {}) {
   try {
     const list = [...new Set(packages || [])].sort();
     if (!list.length) return false;
-    const file = usageFile(env, hash);
+    const file = usageFile(env, hash ?? observe("assets.usage", () => rootHash()));
+    stateFile(file);
     const sig = list.join(",");
     const memo = `${file}|${skin}`;
-    if (fresh(lastUsage.get(memo), sig, now)) return false;
+    if (!recording() && fresh(lastUsage.get(memo), sig, now)) return false;
     let data = null;
     try { data = JSON.parse(readFileSync(file, "utf8")); } catch { /* none yet */ }
     if (!data || typeof data !== "object" || typeof data.skins !== "object" || !data.skins) data = { skins: {} };

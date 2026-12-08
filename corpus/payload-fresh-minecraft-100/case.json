@@ -1,0 +1,208 @@
+{
+  "version": 1,
+  "now": 1793500000,
+  "tick": 1793500000,
+  "utcOffset": 0,
+  "platform": "win32",
+  "payload": {
+    "session_id": "session-1"
+  },
+  "blank": false,
+  "session": null,
+  "scripts": "kept",
+  "warningStore": "memory",
+  "env": {
+    "CLAUDE_CODE_TASK_LIST_ID": null,
+    "CLAUDE_CONFIG_DIR": "{runtime}",
+    "COLUMNS": "104",
+    "DOOMBAR_COLLECT_MS": null,
+    "DOOMBAR_INDENT": null,
+    "DOOMBAR_MAX_ROWS": null,
+    "DOOMBAR_PRESET": null,
+    "DOOMBAR_RATELIMITS_SHARE": null,
+    "DOOMBAR_TASKS_DIR": null,
+    "GAMEBAR_COLLECT_MS": null,
+    "GAMEBAR_GLYPHS": "octant",
+    "GAMEBAR_INDENT": null,
+    "GAMEBAR_LLMLINGUA": "{runtime}\\llmlingua.json",
+    "GAMEBAR_MAX_ROWS": null,
+    "GAMEBAR_PRESET": null,
+    "GAMEBAR_RATELIMITS": "{runtime}\\pool_session-1.json",
+    "GAMEBAR_RATELIMITS_SHARE": null,
+    "GAMEBAR_RUNTIME_DIR": "{runtime}",
+    "GAMEBAR_SKIN": "minecraft",
+    "GAMEBAR_STATE": null,
+    "GAMEBAR_TASKS_DIR": null,
+    "GAMEBAR_USER_DIR": "{user}",
+    "LINES": null,
+    "MUGSHOT_STATE": null
+  },
+  "observed": {
+    "clock.wall": [
+      {
+        "value": 1793500000000
+      },
+      {
+        "value": 1793500000000
+      },
+      {
+        "value": 1793500000000
+      }
+    ],
+    "tasks": [
+      {
+        "value": null
+      }
+    ],
+    "sys.ram": [
+      {
+        "value": 42
+      }
+    ],
+    "sys.cpu": [
+      {
+        "value": {
+          "now": 1793500000000,
+          "cores": [
+            {
+              "total": 16000,
+              "idle": 12000
+            },
+            {
+              "total": 16000,
+              "idle": 10400
+            },
+            {
+              "total": 16000,
+              "idle": 8800
+            },
+            {
+              "total": 16000,
+              "idle": 7200
+            }
+          ]
+        }
+      }
+    ],
+    "sys.disk": [
+      {
+        "value": {
+          "blocks": 1000000,
+          "bfree": 390000
+        }
+      }
+    ],
+    "sys.clock": [
+      {
+        "value": 8800
+      }
+    ],
+    "savings.lingua": [
+      {
+        "value": null
+      }
+    ],
+    "advisor": [
+      {
+        "value": [
+          null,
+          null
+        ]
+      }
+    ],
+    "assets.checkout": [
+      {
+        "value": "{package}\\packages\\minecraft"
+      }
+    ],
+    "scripts.stamp": [
+      {
+        "value": "0:1793500000000"
+      },
+      {
+        "value": "0:1793500000000"
+      }
+    ],
+    "scripts.left": [
+      {
+        "value": 60000
+      }
+    ],
+    "scripts.results": [
+      {
+        "value": [
+          {
+            "status": "ok",
+            "output": {
+              "selected": 0,
+              "state": {
+                "cell": 0,
+                "id": "slot-reset",
+                "movedAt": 1793500000
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "files": {
+    "runtime/gamebar_adv_session-1.json": {
+      "before": false,
+      "after": false
+    },
+    "runtime/gamebar_cpu.json": {
+      "before": true,
+      "after": true
+    },
+    "runtime/gamebar_session-1.json": {
+      "before": false,
+      "after": false
+    },
+    "runtime/gamebar_session-1.json.jsonl": {
+      "before": false,
+      "after": false
+    },
+    "runtime/pool_session-1.json": {
+      "before": false,
+      "after": true
+    },
+    "user/models.json": {
+      "before": true,
+      "after": true
+    },
+    "user/skins/minecraft/minecraft.toml": {
+      "before": false,
+      "after": false
+    }
+  },
+  "scriptState": {
+    "before": [],
+    "after": [
+      [
+        "bar/hud/hotbar",
+        {
+          "stamp": "{package}\\src\\games\\minecraft\\minecraft.toml@0:1793500000000|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@0:1793500000000",
+          "state": {
+            "cell": 0,
+            "id": "slot-reset",
+            "movedAt": 1793500000
+          },
+          "last": {
+            "selected": 0,
+            "state": {
+              "cell": 0,
+              "id": "slot-reset",
+              "movedAt": 1793500000
+            }
+          },
+          "lastAt": 1793500000
+        }
+      ]
+    ]
+  },
+  "tags": [
+    "scripts"
+  ],
+  "unrestorable": 0
+}

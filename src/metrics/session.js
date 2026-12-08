@@ -6,6 +6,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { pyround } from "../kit/ansi.js";
 import { sessionPaths } from "../platform/runtime.js";
+import { observe, stateFile } from "../platform/record.js";
 
 const GOD_FLASH = 3.0; // seconds the mugshot stays god after an advisor consult lands
 
@@ -47,7 +48,11 @@ function _prettyModel(mid) {
 // Transcript path -> { key, info }: the result depends only on the file's content.
 const advisorCache = new Map();
 
-export function advisorInfo(p) {
+// [model, timestamp] of the advisor's last consult in the transcript at `p`, [null, null] when
+// there is none. A recorded render keeps only these two values, never the transcript.
+export const advisorInfo = (p) => observe("advisor", () => readAdvisor(p));
+
+function readAdvisor(p) {
   let chunk, key;
   try {
     const fd = openSync(p, "r");
@@ -80,6 +85,7 @@ export function advisorInfo(p) {
 
 export function godFlash(data, advTs, now, env) {
   const cache = sessionPaths(data.session_id, undefined, env).adv;
+  stateFile(cache);
   let c = {};
   try { c = JSON.parse(readFileSync(cache, "utf8")); } catch { c = {}; }
   if (advTs && advTs !== c.seen) {

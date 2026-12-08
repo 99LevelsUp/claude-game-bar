@@ -1,0 +1,16 @@
+{"ts":1793500060,"name":"git","ev":{"git":{"br":"branch-1","lr":"1\t2","st":" M file-1\n?? file-2\n","cwd":"C:\\work\\project"}}}
+{"ts":1793500070,"name":"PreToolUse","ev":{"tool_name":"Agent","tool_input":{"subagent_type":"Explore","description":"agent-1"}}}
+{"ts":1793500071,"name":"SubagentStart","ev":{"agent_id":"a1","agent_type":"Explore"}}
+{"ts":1793500080,"name":"TaskCreated","ev":{"task_id":"1","task_subject":"task-1"}}
+{"ts":1793500081,"name":"TaskCreated","ev":{"task_id":"2","task_subject":"task-2"}}
+{"ts":1793500082,"name":"TaskCreated","ev":{"task_id":"3","task_subject":"task-3"}}
+{"ts":1793500100.5,"name":"PreToolUse","ev":{"tool_name":"Write"}}
+{"ts":1793500100.8,"name":"PostToolUse","ev":{"tool_name":"Write"}}
+{"ts":1793500101.5,"name":"PreToolUse","ev":{"tool_name":"Bash"}}
+{"ts":1793500101.9,"name":"PostToolUseFailure","ev":{"tool_name":"Bash"}}
+{"ts":1793500102.5,"name":"PreToolUse","ev":{"tool_name":"Read"}}
+{"ts":1793500102.7,"name":"PostToolUse","ev":{"tool_name":"Read"}}
+{"ts":1793500102.8,"name":"PostToolUse","ev":{"tool_name":"TaskUpdate","tool_input":{"taskId":"1","status":"in_progress"}}}
+{"ts":1793500103.2,"name":"TaskCompleted","ev":{"task_id":"1"}}
+{"ts":1793500103.3,"name":"SubagentStop","ev":{"agent_id":"a1"}}
+{"ts":1793500103.5,"name":"Stop","ev":{}}

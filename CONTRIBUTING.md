@@ -42,6 +42,30 @@ both systems; the merge waits for them only once they are made required checks.
 Run the tests locally before pushing: `npm test`, and `npm run test:e2e` on its own (it starts
 real daemons and must not run alongside anything else).
 
+## The conformance corpus
+
+The bar is being rewritten in Rust as 4.0, which must draw exactly what 3.x draws. `corpus/` holds
+the proof's inputs: each case is one 3.x render recorded with everything it read from outside (the
+settings it read, the clock, the payload, outside reads as the values the render derives from them,
+the bar's state files before and after, the face cache among them, and the images a skin draws from
+the user directory) and the bytes it drew. Images of the bar's own package are not copied into a
+case: a replay reads them from the checkout. Corpus files are binary in git.
+
+- `node scripts/harvest-corpus.mjs` rewrites the corpus from the bundled skins, sandboxed, on a fixed
+  machine (the checkout's file times and sizes included), so two harvests write the same bytes.
+  Run it again when a change alters what 3.x draws, and commit the new cases with the change.
+- `GAMEBAR_CAPTURE=<dir>` makes a session's bar record every render it draws for that session as a
+  case in `<dir>` (capped at 256 MiB). It is the session's own setting: the client forwards it to
+  the render daemon like the other session settings, so a daemon records only the sessions that set
+  it. Use an absolute path; the daemon resolves a relative one against its own working directory.
+  Unset, it costs one lookup per render and changes nothing.
+- `node scripts/sanitize-capture.mjs --out corpus <case dir>...` admits a recorded case only when it replays to its own bytes,
+  replaces paths, names, ids, task titles and subagent descriptions, and rejects the case when
+  anything still identifies the machine or its user, or still holds a value it replaced. Every case
+  passes it before it enters `corpus/`.
+- `node scripts/export-widths.mjs` freezes the display width of every character the corpus draws
+  (`corpus/widths.json`).
+
 ## Adding a game
 
 A game is data, scripts and assets. It brings no layout code: the bar is a tree of the platform's

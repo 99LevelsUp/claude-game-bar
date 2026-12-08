@@ -16,6 +16,7 @@ import { decodePng } from "./png.js";
 import { isPlainObject } from "../is.js";
 import { convertImage } from "./glyph-render.js";
 import { writeAtomic, runtimeDir, FACES_PREFIX } from "../../platform/runtime.js";
+import { observe, stateFile, assetFile, recording } from "../../platform/record.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // The converter's sources: a change to any of them invalidates the images cached on disk.
@@ -44,17 +45,29 @@ function converterStamp() {
   }
   return createHash("sha1").update(parts.join("|")).digest("hex").slice(0, 12);
 }
-// Named on first use, not at load, so the runtime directory in force when an image is first drawn
-// is the one used.
-let _diskFile = null;
-const diskFile = () => (_diskFile ||= path.join(runtimeDir(), `${FACES_PREFIX}${converterStamp()}.json`));
-let _disk = null;
-function diskCache() {
-  if (!_disk) {
-    try { _disk = JSON.parse(readFileSync(diskFile(), "utf8")); } catch { _disk = {}; }
-    if (!isPlainObject(_disk)) _disk = {};
+function readDisk(file) {
+  let disk;
+  try { disk = JSON.parse(readFileSync(file, "utf8")); } catch { disk = {}; }
+  return isPlainObject(disk) ? disk : {};
+}
+
+// The disk cache { file, disk } of the runtime directory in force, read once per directory. A
+// recorded or replayed render (src/platform/record.js) reads it every time, as a new process would:
+// the case holds the file before and after, keyed by the images' paths (kept as roots), and the
+// converter's stamp is a recorded read, so a replay in another checkout names the same file.
+let _faces = null;
+function faceCache() {
+  if (recording()) {
+    const file = path.join(runtimeDir(), `${FACES_PREFIX}${observe("faces.converter", converterStamp)}.json`);
+    stateFile(file, { roots: true });
+    return { file, disk: readDisk(file) };
   }
-  return _disk;
+  const dir = runtimeDir();
+  if (!_faces || _faces.dir !== dir) {
+    const file = path.join(dir, `${FACES_PREFIX}${converterStamp()}.json`);
+    _faces = { dir, file, disk: readDisk(file) };
+  }
+  return _faces;
 }
 
 // Caches an older converter wrote are never read again. Once per process, the first time this one
@@ -63,10 +76,10 @@ function diskCache() {
 const STALE_CACHE_MS = 24 * 3600 * 1000;
 const CACHE_FILE = new RegExp(`^${FACES_PREFIX}[0-9a-f]{12}\\.json$`);
 let _pruned = false;
-function dropStaleCaches() {
+function dropStaleCaches(ownFile) {
   if (_pruned) return;
   _pruned = true;
-  const dir = path.dirname(diskFile()), own = path.basename(diskFile());
+  const dir = path.dirname(ownFile), own = path.basename(ownFile);
   let names = [];
   try { names = readdirSync(dir); } catch { return; }
   const cutoff = Date.now() - STALE_CACHE_MS;
@@ -92,7 +105,8 @@ export function onCanvas(img, canvas) {
 }
 
 function convert(file, entry, key, rows, step, background, canvas) {
-  const disk = diskCache();
+  const cache = faceCache();
+  const { disk } = cache;
   const own = `${file}|${entry.stamp}|`;
   if (Array.isArray(disk[own + key])) return disk[own + key];
   if (entry.image === undefined) {
@@ -103,8 +117,8 @@ function convert(file, entry, key, rows, step, background, canvas) {
   // The file's entries from an earlier version of it are never read again.
   for (const k of Object.keys(disk)) if (k.startsWith(`${file}|`) && !k.startsWith(own)) delete disk[k];
   disk[own + key] = cells;
-  try { writeAtomic(diskFile(), JSON.stringify(disk)); } catch { /* a cache that cannot be written is skipped */ }
-  dropStaleCaches();
+  try { writeAtomic(cache.file, JSON.stringify(disk)); } catch { /* a cache that cannot be written is skipped */ }
+  dropStaleCaches(cache.file);
   return cells;
 }
 
@@ -113,7 +127,10 @@ function convert(file, entry, key, rows, step, background, canvas) {
 // in pixels, see frameCanvas) the image is drawn on it (onCanvas), so frames of different sizes come
 // out at one scale and one size in cells.
 export function rasterize(file, rows, { step = "octant", background = [0, 0, 0], canvas = null } = {}) {
-  const stamp = stampOf(file);
+  // A recorded render keeps the image (unless it is the bar's own) and its stamp, whose time is
+  // the checkout's.
+  assetFile(file);
+  const stamp = observe("image.stamp", () => stampOf(file));
   if (!stamp) {
     _assets.delete(file);
     return null;
@@ -124,6 +141,7 @@ export function rasterize(file, rows, { step = "octant", background = [0, 0, 0],
     _assets.set(file, entry);
   }
   const key = `${rows}@${step}@${background.join(",")}${canvas ? `@${canvas.width}x${canvas.height}` : ""}`;
+  if (recording()) return convert(file, entry, key, rows, step, background, canvas);
   if (!entry.rows.has(key)) entry.rows.set(key, convert(file, entry, key, rows, step, background, canvas));
   return entry.rows.get(key);
 }

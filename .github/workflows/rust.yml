@@ -1,0 +1,69 @@
+name: Rust
+
+# The Rust 4.0 workspace, growing next to the Node 3.x code until the cutover release.
+# Format and lint once; build, test and run the binary on every 4.0 target. The release
+# binaries are uploaded as workflow artifacts so they can be measured on real machines.
+# Publishing never happens here.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # rust-toolchain.toml pins the version; rustup installs it with rustfmt and clippy.
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          # Native arm64, the Raspberry Pi 5's architecture.
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Add target
+        run: rustup target add ${{ matrix.target }}
+
+      # The tests run the built binary on the runner itself.
+      - name: Test
+        run: cargo test --workspace --target ${{ matrix.target }}
+
+      - name: Build release binary
+        run: cargo build --release --target ${{ matrix.target }} --bin claude-game-bar
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: claude-game-bar-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release/claude-game-bar
+            target/${{ matrix.target }}/release/claude-game-bar.exe
+          if-no-files-found: error

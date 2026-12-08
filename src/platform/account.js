@@ -17,6 +17,7 @@ import { readFileSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
+import { observe } from "./record.js";
 
 const KEY_LEN = 12;
 let cached = null;
@@ -30,7 +31,11 @@ export function keyOfAccount(id) {
   return createHash("sha256").update(id.trim()).digest("hex").slice(0, KEY_LEN);
 }
 
-export function accountKey(env = process.env) {
+// The logged-in account's key, or null. The file is Claude Code's: a recorded render keeps only the
+// key (src/platform/record.js).
+export const accountKey = (env = process.env) => observe("account", () => readAccountKey(env));
+
+function readAccountKey(env) {
   const file = claudeConfigFile(env);
   let st;
   try { st = statSync(file); } catch { return null; }

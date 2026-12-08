@@ -14,6 +14,7 @@
 
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import { observe } from "../platform/record.js";
 
 const AGENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const cache = new Map(); // file -> { stamp, meta }
@@ -25,8 +26,11 @@ export function metaFile(transcript, id) {
   return path.join(dir, `agent-${id}.meta.json`);
 }
 
-// { description, finished } of subagent `id`, or null when Claude Code has no file for it.
-export function subagentMeta(transcript, id) {
+// { description, finished } of subagent `id`, or null when Claude Code has no file for it. A
+// recorded render keeps only these (src/platform/record.js).
+export const subagentMeta = (transcript, id) => observe("subagent", () => readMeta(transcript, id));
+
+function readMeta(transcript, id) {
   const file = metaFile(transcript, id);
   if (!file) return null;
   let stamp;
