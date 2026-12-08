@@ -81,8 +81,9 @@ impl SkinScript for DataScript {
         entry == self.entry()
     }
 
-    /// The data engine runs in time linear in its input and data, far below any budget, so the
-    /// budget is not checked.
+    /// The data engine's work is bounded by the limits on a data form (its size,
+    /// [`MAX_CONVERSATIONS`], [`MAX_LINES`], [`MAX_LETS`]): a call at every limit at once takes
+    /// under 2 ms in a release build, far below any budget, so the budget is not checked.
     fn call(&self, entry: Entry, input: &Value, _budget: Duration) -> Result<Outcome, String> {
         if entry != self.entry() {
             return Err(format!(
@@ -396,6 +397,15 @@ impl SelectProgram {
 
 // --- conversations --------------------------------------------------------------------------------
 
+/// The most conversations a library holds. Minecraft's has 30.
+pub const MAX_CONVERSATIONS: usize = 500;
+/// The most lines a library holds, all conversations together, a conditional line and the line it
+/// guards counting as two. Minecraft's has 78.
+pub const MAX_LINES: usize = 2_000;
+/// The most `[let]` values a library holds. Each expression's lookup scans them, so with the line
+/// limit they bound a call's work. Minecraft's has 1.
+pub const MAX_LETS: usize = 64;
+
 #[derive(Clone, Debug)]
 struct Library {
     roles: Vec<String>,
@@ -463,7 +473,12 @@ impl Cond {
 }
 
 impl Line {
-    fn read(v: &Value, what: &str) -> Result<Line, String> {
+    /// Reads a line; `left` is how many more lines the library may hold (a conditional line and
+    /// the line it guards count as two), so a nest of conditions is bounded too.
+    fn read(v: &Value, what: &str, left: &mut usize) -> Result<Line, String> {
+        *left = left
+            .checked_sub(1)
+            .ok_or_else(|| format!("{what}: the library holds more than {MAX_LINES} lines"))?;
         match v {
             Value::Str(s) if s.starts_with('=') => compile(s, what).map(Line::Plain),
             Value::Str(_) => Ok(Line::Fixed(v.clone())),
@@ -482,7 +497,7 @@ impl Line {
                 }
                 Ok(Line::When(
                     Cond::read(o.at("when"), what)?,
-                    Box::new(Line::read(o.at("line"), what)?),
+                    Box::new(Line::read(o.at("line"), what, left)?),
                 ))
             }
             _ => Err(format!("{what} is not a line")),
@@ -545,6 +560,12 @@ impl Library {
         match o.at("let") {
             Value::Undefined => {}
             Value::Obj(l) => {
+                let n = l.entries().len();
+                if n > MAX_LETS {
+                    return Err(format!(
+                        "[let] holds {n} values, over the limit of {MAX_LETS}"
+                    ));
+                }
                 for (name, v) in l.entries() {
                     let text = v
                         .as_str()
@@ -560,6 +581,13 @@ impl Library {
             Value::Arr(a) => a.as_slice(),
             _ => return Err("[[conversation]] must be a list of tables".into()),
         };
+        if list.len() > MAX_CONVERSATIONS {
+            return Err(format!(
+                "the library holds {} conversations, over the limit of {MAX_CONVERSATIONS}",
+                list.len()
+            ));
+        }
+        let mut left = MAX_LINES;
         for (i, c) in list.iter().enumerate() {
             let c = c
                 .as_obj()
@@ -576,7 +604,9 @@ impl Library {
                 .ok_or_else(|| format!("conversation {key}: lines must be a list"))?
                 .iter()
                 .enumerate()
-                .map(|(j, l)| Line::read(l, &format!("conversation {key}, line {}", j + 1)))
+                .map(|(j, l)| {
+                    Line::read(l, &format!("conversation {key}, line {}", j + 1), &mut left)
+                })
                 .collect::<Result<_, _>>()?;
             conversations.push(Conversation {
                 when: Cond::read(c.at("when"), &format!("conversation {key}: when"))?,

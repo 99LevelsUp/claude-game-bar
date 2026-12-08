@@ -11,6 +11,7 @@ mod common;
 use std::time::Duration;
 
 use common::{CallClock, TestHost, repo_root};
+use gamebar_core::host::Host;
 use gamebar_core::js::{Value, json_parse, json_stringify};
 use gamebar_core::script::batch::ScriptRunner;
 use gamebar_core::script::data::{DataScript, hash};
@@ -807,4 +808,145 @@ fn a_call_past_its_budget_at_the_deadline_is_its_timeout_not_a_cut() {
             esc(&looping)
         )
     );
+}
+
+// --- bounds on a data form's work ----------------------------------------------------------------
+
+/// A frame data form of exactly `size` bytes, padded with a comment.
+fn frame_form_of(size: usize) -> String {
+    let body = "kind = \"frame\"\nkey = \"k\"\nother = \"X\"\n[frames]\n[idle]\nevery = 2\nchoices = 1\nframe = \"I{pick}\"\n";
+    let pad = size - body.len() - 2;
+    format!("{body}#{}\n", "x".repeat(pad))
+}
+
+#[test]
+fn a_data_form_over_the_size_limit_is_refused_and_one_at_it_loads() {
+    let max = script::MAX_DATA_FORM_BYTES as usize;
+    // The bundled forms are far below the limit.
+    let mut probe = TestHost::new();
+    for parts in [
+        ["doom", "scripts", "mugshot.toml"],
+        ["minecraft", "scripts", "hotbar-highlight.toml"],
+        ["minecraft", "conversations", "minecraft.toml"],
+    ] {
+        let size = probe
+            .stat(&bundled(&probe, &parts))
+            .expect("a bundled form")
+            .size;
+        assert!(size * 16 < max as u64, "{parts:?}: {size} bytes");
+    }
+
+    let mut host = TestHost::new();
+    let script = host.at(&["skin", "big.js"]);
+    let form = host.at(&["skin", "big.toml"]);
+    host.put(&form, &frame_form_of(max));
+    assert!(
+        script::load(&mut host, &script).expect("a form").is_ok(),
+        "at the limit: loads"
+    );
+    host.put(&form, &frame_form_of(max + 1));
+    let err = script::load(&mut host, &script)
+        .expect("a form")
+        .err()
+        .expect("refused");
+    assert_eq!(
+        err,
+        format!(
+            "{form}: the data form is {} bytes, over the limit of {max}",
+            max + 1
+        )
+    );
+    // Through the script host: the same error as a form that does not parse.
+    let got = batch(
+        &mut clock().runner(),
+        &mut host,
+        vec![call(&script, None, gamebar_core::obj! { "now" => 1.0 })],
+        20.0,
+    );
+    assert_eq!(
+        got,
+        format!(
+            r#"[{{"status":"error","message":"{}: Error: cannot load: {}"}}]"#,
+            esc(&script),
+            esc(&err)
+        )
+    );
+}
+
+/// A conversation library with `lets` values, `conversations` conversations and `lines` lines in
+/// all, spread over the conversations; each value, condition and line reads the last value, so
+/// every lookup scans all of them.
+fn library(lets: usize, conversations: usize, lines: usize) -> String {
+    let mut t = String::from("kind = \"conversations\"\n[cast]\nroles = [\"a\"]\nfallback = []\n");
+    if lets > 0 {
+        t.push_str("[let]\nv0 = \"$n\"\n");
+        for i in 1..lets {
+            t.push_str(&format!("v{i} = \"$v{} + 1\"\n", i - 1));
+        }
+    }
+    let last = if lets > 0 {
+        format!("$v{}", lets - 1)
+    } else {
+        "$n".into()
+    };
+    for c in 0..conversations {
+        let mine = lines / conversations + usize::from(c < lines % conversations);
+        let said: Vec<String> = (0..mine)
+            .map(|_| format!("[\"a\", \"={last} + {last}\"]"))
+            .collect();
+        t.push_str(&format!(
+            "[[conversation]]\nkey = \"k{c}\"\nwhen = \"{last} > 0\"\nlines = [{}]\n",
+            said.join(", ")
+        ));
+    }
+    t
+}
+
+#[test]
+fn a_library_is_refused_past_its_counts_and_runs_at_them_within_its_budget() {
+    use gamebar_core::script::data::{MAX_CONVERSATIONS, MAX_LETS, MAX_LINES};
+    let parse = |t: &str| DataScript::parse(t).map(|_| ()).map_err(|e| e.to_string());
+    let at_caps = library(MAX_LETS, MAX_CONVERSATIONS, MAX_LINES);
+    assert!(
+        at_caps.len() as u64 <= script::MAX_DATA_FORM_BYTES,
+        "{} bytes",
+        at_caps.len()
+    );
+    assert_eq!(parse(&at_caps), Ok(()));
+    let err = parse(&library(MAX_LETS + 1, 1, 1)).unwrap_err();
+    assert!(
+        err.contains("holds 65 values, over the limit of 64"),
+        "{err}"
+    );
+    let err = parse(&library(1, MAX_CONVERSATIONS + 1, MAX_CONVERSATIONS + 1)).unwrap_err();
+    assert!(
+        err.contains("501 conversations, over the limit of 500"),
+        "{err}"
+    );
+    let err = parse(&library(1, 10, MAX_LINES + 1)).unwrap_err();
+    assert!(err.contains("more than 2000 lines"), "{err}");
+    // A conditional line and the line it guards count as two.
+    let nested = |lines: usize| {
+        let mut t = library(1, 1, lines - 2);
+        t.push_str("[[conversation]]\nkey = \"n\"\nlines = [{ when = \"true\", line = \"x\" }]\n");
+        t
+    };
+    assert_eq!(parse(&nested(MAX_LINES)), Ok(()));
+    assert!(parse(&nested(MAX_LINES + 1)).is_err());
+
+    // At every limit at once a call stays well inside its 20 ms budget in a release build; the
+    // bound here is loose, for a debug build on a loaded machine.
+    let s = DataScript::parse(&at_caps).unwrap();
+    let facts = gamebar_core::obj! { "n" => 1.0 };
+    let start = std::time::Instant::now();
+    let out = s
+        .call(Entry::Conversations, &facts, BUDGET)
+        .expect("the call");
+    let took = start.elapsed();
+    assert_eq!(
+        list(out.output.get("conversations").get("k0")).len(),
+        MAX_LINES / MAX_CONVERSATIONS
+    );
+    assert!(took < Duration::from_millis(500), "{took:?}");
+    eprintln!("a call at every limit took {took:?}");
 }

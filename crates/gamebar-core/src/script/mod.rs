@@ -96,17 +96,35 @@ pub fn data_form_path(script_file: &str) -> Option<String> {
     Some(format!("{stem}.toml"))
 }
 
+/// The largest data form the engine reads, in bytes. The bundled forms are under 8 KiB; the limit
+/// leaves room for far larger libraries while keeping a malformed or hostile form from a game
+/// package from stalling the render thread that parses it (parsing is not timed).
+pub const MAX_DATA_FORM_BYTES: u64 = 256 * 1024;
+
 /// The engine for the script at `script_file` (a reference already resolved to its file): None
 /// when the script has no data form next to it, else the program its data form holds, or why that
-/// data form cannot be run (it does not parse, or is not a program the data engine knows).
+/// data form cannot be run (it is larger than [`MAX_DATA_FORM_BYTES`], does not parse, or is not a
+/// program the data engine knows).
 pub fn load<H: Host + ?Sized>(
     host: &mut H,
     script_file: &str,
 ) -> Option<Result<Box<dyn SkinScript>, String>> {
     let file = data_form_path(script_file)?;
+    let too_large = |size: u64| {
+        format!("{file}: the data form is {size} bytes, over the limit of {MAX_DATA_FORM_BYTES}")
+    };
+    // Refused before it is read when its size already says so.
+    if let Ok(st) = host.stat(&file)
+        && st.size > MAX_DATA_FORM_BYTES
+    {
+        return Some(Err(too_large(st.size)));
+    }
     match host.read_text(&file) {
         Err(FsError::NotFound) => None,
         Err(e) => Some(Err(format!("{file}: cannot be read: {e}"))),
+        Ok(text) if text.len() as u64 > MAX_DATA_FORM_BYTES => {
+            Some(Err(too_large(text.len() as u64)))
+        }
         Ok(text) => Some(
             data::DataScript::parse(&text)
                 .map(|s| Box::new(s) as Box<dyn SkinScript>)

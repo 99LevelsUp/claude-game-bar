@@ -408,6 +408,10 @@ JavaScript and make the data form match them:
 UPDATE_SCRIPT_FIXTURE=1 node test/games/script-data-fixture.test.mjs
 ```
 
+The engine refuses a data form over 256 KiB, and a conversation library with more than 500
+conversations, 2,000 lines (a conditional line and the line it guards count as two) or 64 `[let]`
+values, as it refuses one that does not parse. The bundled forms are far below these limits.
+
 A data form's `kind` names one of three programs. Text in a frame may name an input field in
 braces, printed as JavaScript prints it (`{reaction.hp}`; `undefined` and `null` print as words).
 
