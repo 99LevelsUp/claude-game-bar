@@ -1016,3 +1016,40 @@ fn a_template_of_a_million_braces_reads_in_linear_time() {
         "no closing brace: every brace is text"
     );
 }
+
+/// Parses `text` as a data form on a thread with a 1 MiB stack, the main thread's on Windows;
+/// returns the error, or None when it parses. A stack overflow aborts the test process.
+fn parse_on_small_stack(text: String) -> Option<String> {
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(move || DataScript::parse(&text).err())
+        .expect("a thread")
+        .join()
+        .expect("the parse returns")
+}
+
+/// A library whose one line is `depth` conditional lines, each guarding the next.
+fn nested_lines(depth: usize) -> String {
+    let line = (0..depth).fold("\"x\"".to_string(), |inner, _| {
+        format!("{{ when = \"true\", line = {inner} }}")
+    });
+    format!(
+        "kind = \"conversations\"\n[cast]\nroles = []\nfallback = []\n[[conversation]]\nkey = \"k\"\nlines = [{line}]\n"
+    )
+}
+
+#[test]
+fn a_hostile_data_form_is_refused_without_overflowing_the_stack() {
+    // A nest of 60 conditions is a library like any other, read within the small stack.
+    assert_eq!(parse_on_small_stack(nested_lines(60)), None);
+    // Deeper nests are refused by the TOML reader's depth limit before the engine reads a line.
+    let err = parse_on_small_stack(nested_lines(200)).expect("a 200-deep nest is refused");
+    assert!(err.contains("max recursion depth"), "{err}");
+    let deep = format!(
+        "kind = \"frame\"\nkey = \"k\"\nother = {}{}\n",
+        "[".repeat(100_000),
+        "]".repeat(100_000)
+    );
+    let err = parse_on_small_stack(deep).expect("a 100000-deep array is refused");
+    assert!(err.contains("max recursion depth"), "{err}");
+}
