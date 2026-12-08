@@ -24,6 +24,7 @@ import path from "node:path";
 import { STEPS, stepIndex } from "./glyphs.js";
 import { envGet } from "../../platform/env.js";
 import { userDir } from "../../platform/runtime.js";
+import { stateFile } from "../../platform/record.js";
 
 // Windows Terminal draws every step of the test card correctly.
 export const WINDOWS_TERMINAL_STEP = "octant";
@@ -50,6 +51,7 @@ export function terminalClass(env = {}) {
 // The steps the user confirmed, by terminal class: { class: step }, empty when none.
 export const glyphsFile = (env = {}) => path.join(userDir(env), "glyphs.json");
 export function confirmedSteps(env = {}) {
+  stateFile(glyphsFile(env));
   try {
     const steps = JSON.parse(readFileSync(glyphsFile(env), "utf8")).steps;
     return steps && typeof steps === "object" && !Array.isArray(steps) ? steps : {};

@@ -1,0 +1,302 @@
+{
+  "version": 1,
+  "now": 1793500000,
+  "tick": 1793500000,
+  "utcOffset": 3600,
+  "platform": "win32",
+  "payload": {
+    "session_id": "session-1",
+    "session_name": "session",
+    "cwd": "C:\\work\\project",
+    "workspace": {
+      "current_dir": "C:\\work\\project",
+      "repo": {
+        "host": "example.com",
+        "owner": "owner",
+        "name": "project"
+      }
+    },
+    "model": {
+      "display_name": "Opus 5.5"
+    },
+    "effort": {
+      "level": "high"
+    },
+    "thinking": {
+      "enabled": true
+    },
+    "fast_mode": false,
+    "output_style": {
+      "name": "default"
+    },
+    "context_window": {
+      "used_percentage": 61.4,
+      "context_window_size": 1000000
+    },
+    "rate_limits": {
+      "five_hour": {
+        "used_percentage": 47,
+        "resets_at": 1793507980
+      },
+      "seven_day": {
+        "used_percentage": 22,
+        "resets_at": 1793773600
+      }
+    },
+    "cost": {
+      "total_cost_usd": 3.27,
+      "total_duration_ms": 5432000,
+      "total_lines_added": 412,
+      "total_lines_removed": 97
+    },
+    "pr": {
+      "number": 42,
+      "url": "https://example.com/owner/project/pull/42"
+    }
+  },
+  "blank": false,
+  "session": null,
+  "scripts": "kept",
+  "warningStore": "memory",
+  "env": {
+    "CLAUDE_CODE_TASK_LIST_ID": null,
+    "CLAUDE_CONFIG_DIR": "{runtime}",
+    "COLUMNS": "104",
+    "DOOMBAR_COLLECT_MS": null,
+    "DOOMBAR_INDENT": null,
+    "DOOMBAR_MAX_ROWS": null,
+    "DOOMBAR_PRESET": null,
+    "DOOMBAR_RATELIMITS_SHARE": null,
+    "DOOMBAR_SAVINGS_STATE": null,
+    "DOOMBAR_TASKS_DIR": null,
+    "GAMEBAR_COLLECT_MS": null,
+    "GAMEBAR_EVENTS": "{runtime}\\events.jsonl",
+    "GAMEBAR_GLYPHS": "octant",
+    "GAMEBAR_INDENT": null,
+    "GAMEBAR_LLMLINGUA": "{runtime}\\llmlingua.json",
+    "GAMEBAR_MAX_ROWS": null,
+    "GAMEBAR_PRESET": null,
+    "GAMEBAR_RATELIMITS": "{runtime}\\pool_session-1.json",
+    "GAMEBAR_RATELIMITS_SHARE": null,
+    "GAMEBAR_RUNTIME_DIR": "{runtime}",
+    "GAMEBAR_SAVINGS_STATE": null,
+    "GAMEBAR_SKIN": "minecraft",
+    "GAMEBAR_STATE": null,
+    "GAMEBAR_TASKS_DIR": null,
+    "GAMEBAR_USER_DIR": "{user}",
+    "LINES": null,
+    "MUGSHOT_STATE": null
+  },
+  "observed": {
+    "clock.wall": [
+      {
+        "value": 1796675946396
+      },
+      {
+        "value": 1796675946404
+      },
+      {
+        "value": 1796675946404
+      }
+    ],
+    "tasks": [
+      {
+        "value": null
+      }
+    ],
+    "sys.ram": [
+      {
+        "value": 43
+      }
+    ],
+    "sys.cpu": [
+      {
+        "value": {
+          "now": 1796675946401,
+          "cores": [
+            {
+              "total": 30890639,
+              "idle": 22159968
+            },
+            {
+              "total": 30473107,
+              "idle": 24958593
+            },
+            {
+              "total": 30511405,
+              "idle": 21713953
+            },
+            {
+              "total": 30457701,
+              "idle": 24668937
+            },
+            {
+              "total": 30495341,
+              "idle": 22910984
+            },
+            {
+              "total": 30455327,
+              "idle": 24926609
+            },
+            {
+              "total": 30488780,
+              "idle": 23121937
+            },
+            {
+              "total": 30448999,
+              "idle": 24657281
+            },
+            {
+              "total": 30504717,
+              "idle": 23298750
+            },
+            {
+              "total": 30461030,
+              "idle": 25329531
+            },
+            {
+              "total": 30468779,
+              "idle": 24244843
+            },
+            {
+              "total": 30459045,
+              "idle": 25052375
+            }
+          ]
+        }
+      }
+    ],
+    "sys.disk": [
+      {
+        "value": null
+      }
+    ],
+    "sys.clock": [
+      {
+        "value": 12400
+      }
+    ],
+    "savings.leanctx": [
+      {
+        "value": {
+          "size": -1
+        }
+      }
+    ],
+    "savings.lingua": [
+      {
+        "value": null
+      }
+    ],
+    "advisor": [
+      {
+        "value": [
+          null,
+          null
+        ]
+      }
+    ],
+    "account": [
+      {
+        "value": null
+      }
+    ],
+    "scripts.stamp": [
+      {
+        "value": "4296:1796672544530.204"
+      },
+      {
+        "value": "2632:1796672544454.4043"
+      }
+    ],
+    "scripts.left": [
+      {
+        "value": 60000
+      }
+    ],
+    "scripts.results": [
+      {
+        "value": [
+          {
+            "status": "ok",
+            "output": {
+              "selected": 0,
+              "state": {
+                "cell": 0,
+                "id": "slot-reset",
+                "movedAt": 1793500000
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "files": {
+    "runtime/gamebar_adv_session-1.json": {
+      "before": false,
+      "after": false
+    },
+    "runtime/gamebar_session-1.json": {
+      "before": false,
+      "after": true
+    },
+    "runtime/gamebar_session-1.json.jsonl": {
+      "before": true,
+      "after": true
+    },
+    "runtime/gamebar_cpu.json": {
+      "before": true,
+      "after": true
+    },
+    "runtime/gamebar_ratehealth_global.json": {
+      "before": true,
+      "after": true
+    },
+    "runtime/pool_session-1.json": {
+      "before": false,
+      "after": true
+    },
+    "runtime/savings_session-1.json": {
+      "before": false,
+      "after": false
+    },
+    "user/models.json": {
+      "before": true,
+      "after": true
+    },
+    "user/skins/minecraft/minecraft.toml": {
+      "before": false,
+      "after": false
+    }
+  },
+  "scriptState": {
+    "before": [],
+    "after": [
+      [
+        "bar/hud/hotbar",
+        {
+          "stamp": "{package}\\src\\games\\minecraft\\minecraft.toml@4296:1796672544530.204|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@2632:1796672544454.4043",
+          "state": {
+            "cell": 0,
+            "id": "slot-reset",
+            "movedAt": 1793500000
+          },
+          "last": {
+            "selected": 0,
+            "state": {
+              "cell": 0,
+              "id": "slot-reset",
+              "movedAt": 1793500000
+            }
+          },
+          "lastAt": 1793500000
+        }
+      ]
+    ]
+  },
+  "tags": [
+    "scripts"
+  ],
+  "unrestorable": 0
+}

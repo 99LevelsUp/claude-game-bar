@@ -29,6 +29,7 @@ import { chosenTheme } from "./theme.js";
 import { envGet } from "./platform/env.js";
 import { userDir } from "./platform/runtime.js";
 import { makeWarning } from "./kit/skin/warnings.js";
+import { observe, stateFile } from "./platform/record.js";
 
 export { userDir };
 export const savedSkinFile = (env = process.env) => path.join(userDir(env), "skin.json");
@@ -39,6 +40,7 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const validName = (name) => typeof name === "string" && NAME.test(name);
 
 export function savedSkin(env = process.env) {
+  stateFile(savedSkinFile(env));
   try {
     const s = JSON.parse(readFileSync(savedSkinFile(env), "utf8")).skin;
     return validName(s) ? s : null;
@@ -74,6 +76,7 @@ export const hiddenUserSkins = (env = process.env) => ownSkins(env).hidden;
 
 function userSkin(name, env) {
   const file = path.join(userSkinsDir(env), name, `${name}.toml`);
+  stateFile(file);
   return existsSync(file) ? { name, file, entry: null, game: null, size: null, user: true } : null;
 }
 
@@ -146,7 +149,8 @@ export function selectSkin(env = process.env) {
     }
     warnings.push(warning("unknown-skin", saved, `no skin is called ${saved} (the saved skin)`));
   }
-  const chosen = chosenTheme(env);
+  // The theme file is in Claude Code's folder, outside the bar's: a recorded render keeps the theme.
+  const chosen = observe("theme", () => chosenTheme(env));
   let game = findGame(chosen) || defaultGame();
   // A preset an older `install` wrote, with no theme chosen: before 3.0.0 the default game was DOOM,
   // which read it, so it still picks the size of the first game that has one of that name, as

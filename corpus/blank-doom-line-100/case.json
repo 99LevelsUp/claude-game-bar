@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "now": 1793500000,
+  "tick": 1793500000,
+  "utcOffset": 3600,
+  "platform": "win32",
+  "payload": null,
+  "blank": true,
+  "session": null,
+  "scripts": "none",
+  "warningStore": "memory",
+  "env": {
+    "COLUMNS": "104",
+    "DOOMBAR_INDENT": null,
+    "DOOMBAR_MAX_ROWS": null,
+    "DOOMBAR_PRESET": null,
+    "GAMEBAR_GLYPHS": "octant",
+    "GAMEBAR_INDENT": null,
+    "GAMEBAR_MAX_ROWS": null,
+    "GAMEBAR_PRESET": null,
+    "GAMEBAR_SKIN": "doom-line",
+    "GAMEBAR_USER_DIR": "{user}",
+    "LINES": null
+  },
+  "observed": {},
+  "files": {
+    "user/skins/doom-line/doom-line.toml": {
+      "before": false,
+      "after": false
+    }
+  },
+  "scriptState": null,
+  "tags": [],
+  "unrestorable": 0
+}

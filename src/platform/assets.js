@@ -32,6 +32,7 @@ import {
 import path from "node:path";
 import { PACKAGE_ROOT, SRC_DIR } from "../package-root.js";
 import { rootHash, writeAtomic, userDir } from "./runtime.js";
+import { stateFile } from "./record.js";
 import { findGame, readGame } from "../games/index.js";
 import { makeWarning } from "../kit/warning.js";
 
@@ -121,6 +122,7 @@ export function parseAssetRef(ref) {
 // The retry-after marker of a failed install: { until, reason } while it holds, else null.
 function retryFile(pin, env) { return path.join(assetsDir(env), `${pin.key}.retry`); }
 export function retryState(pin, env = process.env, now = Date.now()) {
+  stateFile(retryFile(pin, env));
   try {
     const m = JSON.parse(readFileSync(retryFile(pin, env), "utf8"));
     return Number.isFinite(m.until) && now < m.until ? { until: m.until, reason: String(m.reason || "") } : null;
@@ -362,6 +364,7 @@ export function recordUsage(skin, packages, { env = process.env, now = Date.now(
     const list = [...new Set(packages || [])].sort();
     if (!list.length) return false;
     const file = usageFile(env, hash);
+    stateFile(file);
     const sig = list.join(",");
     const memo = `${file}|${skin}`;
     if (fresh(lastUsage.get(memo), sig, now)) return false;

@@ -6,6 +6,7 @@ import path from "node:path";
 import { pyround } from "../kit/ansi.js";
 import { runtimeDir, FILE_PREFIX } from "../platform/runtime.js";
 import { envGet } from "../platform/env.js";
+import { observe, stateFile } from "../platform/record.js";
 
 function ramPercent() {
   try { return pyround((1 - os.freemem() / os.totalmem()) * 100); } catch { return null; }
@@ -47,18 +48,26 @@ export function cpuDeltas(prev, cur) {
   return { cpu: cpu === null ? null : pyround(cpu * 100), cores };
 }
 
-function cpuMetrics(env) {
+// Each core's cumulative { total, idle } times and the wall clock they were read at, or null.
+function cpuSample() {
   let cores;
   try {
     cores = os.cpus().map((c) => {
       let total = 0; for (const k in c.times) total += c.times[k];
       return { total, idle: c.times.idle };
     });
-  } catch { return { cpu: null, cores: null }; }
+  } catch { return null; }
+  return { now: Date.now(), cores };
+}
+
+function cpuMetrics(env) {
+  const sample = observe("sys.cpu", cpuSample);
+  if (!sample) return { cpu: null, cores: null };
+  const { now, cores } = sample;
   const agg = cores.reduce((a, c) => ({ total: a.total + c.total, idle: a.idle + c.idle }), { total: 0, idle: 0 });
-  const now = Date.now();
   const cur = { ts: now, total: agg.total, idle: agg.idle, cores };
   const cache = path.join(runtimeDir(), `${FILE_PREFIX}cpu.json`);
+  stateFile(cache);
   let prev = null;
   try { prev = JSON.parse(readFileSync(cache, "utf8")); } catch { /* none */ }
   // Windows updates os.cpus() times only on the ~15.6ms scheduler tick, so a per-core
@@ -75,18 +84,23 @@ function cpuMetrics(env) {
 
 export function sysValues(cwd, now, env) {
   const v = {};
-  const ram = ramPercent();
+  const ram = observe("sys.ram", ramPercent);
   if (ram !== null) v["sys.ram"] = ram;
   const { cpu, cores } = cpuMetrics(env);
   if (cpu !== null) v["sys.cpu"] = cpu;
   if (cores) v["sys.cores"] = cores;
-  try {
-    const stat = statfsSync(cwd || process.cwd());
-    v["sys.disk"] = pyround(((stat.blocks - stat.bfree) / stat.blocks) * 100);
-  } catch { /* ignore */ }
-  const d = new Date(now * 1000);
+  const disk = observe("sys.disk", () => {
+    try {
+      const stat = statfsSync(cwd || process.cwd());
+      return { blocks: stat.blocks, bfree: stat.bfree };
+    } catch { return null; }
+  });
+  if (disk) v["sys.disk"] = pyround(((disk.blocks - disk.bfree) / disk.blocks) * 100);
   // The local time of day in seconds since midnight: the formatter needs no time zone, and the hour
   // a conversation asks for is this divided by 3600.
-  v["sys.clock"] = d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds();
+  v["sys.clock"] = observe("sys.clock", () => {
+    const d = new Date(now * 1000);
+    return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds();
+  });
   return v;
 }

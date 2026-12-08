@@ -1,0 +1,651 @@
+{
+  "version": 1,
+  "now": 1793500105,
+  "tick": 1793500105,
+  "utcOffset": 3600,
+  "platform": "win32",
+  "payload": {
+    "session_id": "session-1",
+    "session_name": "session",
+    "cwd": "C:\\work\\project",
+    "workspace": {
+      "current_dir": "C:\\work\\project",
+      "repo": {
+        "host": "example.com",
+        "owner": "owner",
+        "name": "project"
+      }
+    },
+    "model": {
+      "display_name": "Opus 5.5"
+    },
+    "effort": {
+      "level": "high"
+    },
+    "thinking": {
+      "enabled": true
+    },
+    "fast_mode": false,
+    "output_style": {
+      "name": "default"
+    },
+    "context_window": {
+      "used_percentage": 61.4,
+      "context_window_size": 1000000
+    },
+    "rate_limits": {
+      "five_hour": {
+        "used_percentage": 47,
+        "resets_at": 1793507980
+      },
+      "seven_day": {
+        "used_percentage": 22,
+        "resets_at": 1793773600
+      }
+    },
+    "cost": {
+      "total_cost_usd": 3.27,
+      "total_duration_ms": 5432000,
+      "total_lines_added": 412,
+      "total_lines_removed": 97
+    },
+    "pr": {
+      "number": 42,
+      "url": "https://example.com/owner/project/pull/42"
+    }
+  },
+  "blank": false,
+  "session": null,
+  "scripts": "kept",
+  "warningStore": "memory",
+  "env": {
+    "CLAUDE_CODE_TASK_LIST_ID": null,
+    "CLAUDE_CONFIG_DIR": "{runtime}",
+    "COLUMNS": "204",
+    "DOOMBAR_COLLECT_MS": null,
+    "DOOMBAR_INDENT": null,
+    "DOOMBAR_MAX_ROWS": null,
+    "DOOMBAR_PRESET": null,
+    "DOOMBAR_RATELIMITS_SHARE": null,
+    "DOOMBAR_SAVINGS_STATE": null,
+    "DOOMBAR_TASKS_DIR": null,
+    "GAMEBAR_COLLECT_MS": null,
+    "GAMEBAR_EVENTS": "{runtime}\\events.jsonl",
+    "GAMEBAR_GLYPHS": "octant",
+    "GAMEBAR_INDENT": null,
+    "GAMEBAR_LLMLINGUA": "{runtime}\\llmlingua.json",
+    "GAMEBAR_MAX_ROWS": null,
+    "GAMEBAR_PRESET": null,
+    "GAMEBAR_RATELIMITS": "{runtime}\\pool_session-1.json",
+    "GAMEBAR_RATELIMITS_SHARE": null,
+    "GAMEBAR_RUNTIME_DIR": "{runtime}",
+    "GAMEBAR_SAVINGS_STATE": null,
+    "GAMEBAR_SKIN": "minecraft",
+    "GAMEBAR_STATE": null,
+    "GAMEBAR_TASKS_DIR": null,
+    "GAMEBAR_USER_DIR": "{user}",
+    "LINES": null,
+    "MUGSHOT_STATE": null
+  },
+  "observed": {
+    "clock.wall": [
+      {
+        "value": 1796675946975
+      },
+      {
+        "value": 1796675946981
+      },
+      {
+        "value": 1796675946981
+      }
+    ],
+    "tasks": [
+      {
+        "value": null
+      }
+    ],
+    "sys.ram": [
+      {
+        "value": 44
+      }
+    ],
+    "sys.cpu": [
+      {
+        "value": {
+          "now": 1796675946980,
+          "cores": [
+            {
+              "total": 30891249,
+              "idle": 22160031
+            },
+            {
+              "total": 30473686,
+              "idle": 24958671
+            },
+            {
+              "total": 30512014,
+              "idle": 21714031
+            },
+            {
+              "total": 30458280,
+              "idle": 24669000
+            },
+            {
+              "total": 30495935,
+              "idle": 22910984
+            },
+            {
+              "total": 30455905,
+              "idle": 24926687
+            },
+            {
+              "total": 30489358,
+              "idle": 23122031
+            },
+            {
+              "total": 30449577,
+              "idle": 24657312
+            },
+            {
+              "total": 30505295,
+              "idle": 23298781
+            },
+            {
+              "total": 30461608,
+              "idle": 25329578
+            },
+            {
+              "total": 30469357,
+              "idle": 24244937
+            },
+            {
+              "total": 30459623,
+              "idle": 25052453
+            }
+          ]
+        }
+      }
+    ],
+    "sys.disk": [
+      {
+        "value": null
+      }
+    ],
+    "sys.clock": [
+      {
+        "value": 12505
+      }
+    ],
+    "savings.leanctx": [
+      {
+        "value": {
+          "size": -1
+        }
+      }
+    ],
+    "savings.lingua": [
+      {
+        "value": null
+      }
+    ],
+    "advisor": [
+      {
+        "value": [
+          null,
+          null
+        ]
+      }
+    ],
+    "account": [
+      {
+        "value": null
+      }
+    ],
+    "scripts.stamp": [
+      {
+        "value": "4296:1796672544530.204"
+      },
+      {
+        "value": "2632:1796672544454.4043"
+      }
+    ],
+    "scripts.left": [
+      {
+        "value": 60000
+      }
+    ],
+    "scripts.results": [
+      {
+        "value": [
+          {
+            "status": "ok",
+            "output": {
+              "selected": 5,
+              "state": {
+                "cell": 5,
+                "id": "slot-tasks",
+                "movedAt": 1793500105
+              }
+            }
+          },
+          {
+            "status": "ok",
+            "output": {
+              "cast": {
+                "a": "Fable 5.2",
+                "b": "Sonnet 5.5",
+                "c": "Haiku 5.5"
+              },
+              "conversations": {
+                "session.ask": [
+                  "{a} joined the game",
+                  [
+                    "a",
+                    "Hey {me}!!"
+                  ]
+                ],
+                "session.answer": [
+                  [
+                    "me",
+                    [
+                      "hi! working on {session}",
+                      "hi! busy rn"
+                    ]
+                  ],
+                  [
+                    "a",
+                    "what are you building?"
+                  ],
+                  [
+                    "me",
+                    [
+                      "{project}. it's going well",
+                      "a status bar. in a terminal"
+                    ]
+                  ]
+                ],
+                "branch.answer": [
+                  [
+                    "me",
+                    "{branch}"
+                  ],
+                  [
+                    "a",
+                    "nice biome"
+                  ]
+                ],
+                "effort.ask": [
+                  "{b} joined the game",
+                  [
+                    "b",
+                    "did someone say hotbar"
+                  ],
+                  [
+                    "b",
+                    "{me} what's your effort level?"
+                  ]
+                ],
+                "fast.answer": [
+                  [
+                    "me",
+                    "fast mode {fast}"
+                  ]
+                ],
+                "ctx.ask": [
+                  [
+                    "b",
+                    "how full is your head?"
+                  ]
+                ],
+                "ctx.answer": [
+                  [
+                    "me",
+                    [
+                      "context {ctx}% full, out of {window}",
+                      "context {ctx}% full"
+                    ]
+                  ]
+                ],
+                "lines.answer": [
+                  [
+                    "b",
+                    "anyone got diamonds?"
+                  ],
+                  [
+                    "a",
+                    "i have 3 and a stick"
+                  ],
+                  [
+                    "me",
+                    [
+                      "{added} blocks placed, {removed} mined",
+                      "{added} blocks placed"
+                    ]
+                  ],
+                  [
+                    {
+                      "text": "{me}",
+                      "role": "me"
+                    },
+                    {
+                      "text": " has made the advancement ",
+                      "role": "text"
+                    },
+                    {
+                      "text": "[Getting an Upgrade]",
+                      "role": "accent"
+                    }
+                  ],
+                  [
+                    "b",
+                    "flex"
+                  ]
+                ],
+                "cost.ask": [
+                  [
+                    "a",
+                    "how much did that cost?"
+                  ]
+                ],
+                "cost.answer": [
+                  [
+                    "me",
+                    "{cost}. worth it"
+                  ]
+                ],
+                "limit5h.ask": [
+                  "{c} joined the game",
+                  [
+                    "c",
+                    "whats the seed?"
+                  ],
+                  [
+                    "a",
+                    "its always the seed"
+                  ],
+                  [
+                    "c",
+                    "{me} how many hearts have you got?"
+                  ]
+                ],
+                "limit5h.answer": [
+                  [
+                    "me",
+                    [
+                      "5h limit at {p5}%, refills in {reset5h}",
+                      "5h limit at {p5}%"
+                    ]
+                  ]
+                ],
+                "limit7d.answer": [
+                  [
+                    "me",
+                    [
+                      "and the week is at {p7}%. resets in {reset7d}",
+                      "and the week is at {p7}%"
+                    ]
+                  ],
+                  [
+                    "a",
+                    "that's your XP bar right?"
+                  ],
+                  [
+                    "me",
+                    "yep. level {p7}"
+                  ],
+                  [
+                    "b",
+                    "creeper behind you"
+                  ],
+                  [
+                    "me",
+                    "no thats a linter warning"
+                  ],
+                  [
+                    "c",
+                    "same thing tbh"
+                  ]
+                ],
+                "agents.answer": [
+                  [
+                    "me",
+                    "working alone today"
+                  ]
+                ],
+                "task.ask": [
+                  [
+                    "c",
+                    "what are you doing now?"
+                  ]
+                ],
+                "next.ask": [
+                  [
+                    "c",
+                    "and after that?"
+                  ]
+                ],
+                "done.answer": [
+                  [
+                    {
+                      "text": "{me}",
+                      "role": "me"
+                    },
+                    {
+                      "text": " has made the advancement ",
+                      "role": "text"
+                    },
+                    {
+                      "text": "[Monster Hunter]",
+                      "role": "accent"
+                    }
+                  ],
+                  [
+                    "me",
+                    "just finished: {doneTask}"
+                  ]
+                ],
+                "errors.ask": [
+                  [
+                    {
+                      "text": "{a}",
+                      "role": "text"
+                    },
+                    {
+                      "text": " has made the advancement ",
+                      "role": "text"
+                    },
+                    {
+                      "text": "[Stone Age]",
+                      "role": "accent"
+                    }
+                  ],
+                  [
+                    "b",
+                    "any errors?"
+                  ]
+                ],
+                "errors.answer": [
+                  [
+                    "me",
+                    "{errors}. creepers got me"
+                  ],
+                  [
+                    "a",
+                    "respawn and try again"
+                  ]
+                ],
+                "push.ask": [
+                  [
+                    "c",
+                    "did you push yet?"
+                  ]
+                ],
+                "pr.answer": [
+                  [
+                    "me",
+                    "pull request {pr} is open"
+                  ],
+                  [
+                    "b",
+                    "ooh a trade"
+                  ]
+                ],
+                "cpu.ask": [
+                  [
+                    "c",
+                    "brb mining"
+                  ],
+                  "{c} left the game",
+                  [
+                    "b",
+                    "{me} how's the CPU?"
+                  ]
+                ],
+                "uptime.answer": [
+                  [
+                    "a",
+                    "who put lava next to the chest"
+                  ],
+                  [
+                    "b",
+                    "not me"
+                  ],
+                  [
+                    "me",
+                    "we've been at it for {uptime}"
+                  ]
+                ],
+                "clock.answer": [
+                  [
+                    "b",
+                    "it's {clock}, i should sleep"
+                  ],
+                  [
+                    "a",
+                    "skip the night pls"
+                  ]
+                ],
+                "goodbye": [
+                  [
+                    "me",
+                    "one more task first"
+                  ],
+                  [
+                    "b",
+                    "you said that an hour ago"
+                  ],
+                  [
+                    "me",
+                    "it was a big task"
+                  ],
+                  "{b} left the game",
+                  [
+                    "a",
+                    "afk, crafting a sword"
+                  ],
+                  [
+                    "me",
+                    [
+                      "ok. back to {project}",
+                      "ok. i'll keep coding"
+                    ]
+                  ],
+                  "{a} left the game"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "files": {
+    "runtime/gamebar_adv_session-1.json": {
+      "before": false,
+      "after": false
+    },
+    "runtime/gamebar_cpu.json": {
+      "before": true,
+      "after": true
+    },
+    "runtime/gamebar_session-1.json": {
+      "before": true,
+      "after": true
+    },
+    "runtime/gamebar_session-1.json.jsonl": {
+      "before": true,
+      "after": true
+    },
+    "runtime/gamebar_ratehealth_global.json": {
+      "before": true,
+      "after": true
+    },
+    "runtime/pool_session-1.json": {
+      "before": true,
+      "after": true
+    },
+    "runtime/savings_session-1.json": {
+      "before": false,
+      "after": false
+    },
+    "user/models.json": {
+      "before": true,
+      "after": true
+    },
+    "user/skins/minecraft/minecraft.toml": {
+      "before": false,
+      "after": false
+    }
+  },
+  "scriptState": {
+    "before": [
+      [
+        "bar/hud/hotbar",
+        {
+          "stamp": "{package}\\src\\games\\minecraft\\minecraft.toml@4296:1796672544530.204|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@2632:1796672544454.4043",
+          "state": {
+            "cell": 2,
+            "id": "slot-changes",
+            "movedAt": 1793500104
+          },
+          "last": {
+            "selected": 2,
+            "state": {
+              "cell": 2,
+              "id": "slot-changes",
+              "movedAt": 1793500104
+            }
+          },
+          "lastAt": 1793500104
+        }
+      ]
+    ],
+    "after": [
+      [
+        "bar/hud/hotbar",
+        {
+          "stamp": "{package}\\src\\games\\minecraft\\minecraft.toml@4296:1796672544530.204|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@2632:1796672544454.4043",
+          "state": {
+            "cell": 5,
+            "id": "slot-tasks",
+            "movedAt": 1793500105
+          },
+          "last": {
+            "selected": 5,
+            "state": {
+              "cell": 5,
+              "id": "slot-tasks",
+              "movedAt": 1793500105
+            }
+          },
+          "lastAt": 1793500105
+        }
+      ]
+    ]
+  },
+  "tags": [
+    "conversations",
+    "scripts"
+  ],
+  "unrestorable": 0
+}

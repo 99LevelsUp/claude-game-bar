@@ -1,0 +1,6 @@
+{"ts":1793500060,"name":"git","ev":{"git":{"br":"branch-1","lr":"1\t2","st":" M file-1\n?? file-2\n","cwd":"C:\\work\\project"}}}
+{"ts":1793500070,"name":"PreToolUse","ev":{"tool_name":"Agent","tool_input":{"subagent_type":"Explore","description":"map the read sites"}}}
+{"ts":1793500071,"name":"SubagentStart","ev":{"agent_id":"a1","agent_type":"Explore"}}
+{"ts":1793500080,"name":"TaskCreated","ev":{"task_id":"1","task_subject":"record renders"}}
+{"ts":1793500081,"name":"TaskCreated","ev":{"task_id":"2","task_subject":"sanitise cases"}}
+{"ts":1793500082,"name":"TaskCreated","ev":{"task_id":"3","task_subject":"harvest the corpus"}}

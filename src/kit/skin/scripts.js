@@ -57,6 +57,7 @@ import { GAME_PREFIX, leadsOutside } from "../../platform/assets.js";
 import { facts } from "../chat/metrics-library.js";
 import { makeWarning } from "../warning.js";
 import { isPlainObject } from "../is.js";
+import { observe, tag } from "../../platform/record.js";
 
 export { CALL_BUDGET_MS };
 export const PASS_BUDGET_MS = 200;
@@ -127,9 +128,14 @@ export function runScripts(fit, { file = null, host, pass = createScriptPass(), 
     pl.kids.forEach(walk);
   };
   if (fit.tree) walk(fit.tree);
+  if (nodes.length) tag("scripts");
+  if (talkers.length) tag("conversations");
   if (!nodes.length && !talkers.length) return { scripts: {}, warnings };
 
-  const skinKey = `${file}@${stampOf(file)}`;
+  // The files' stamps (size and time), what is left of the pass and what the scripts returned
+  // depend on this machine and this moment: a recorded render keeps them (src/platform/record.js).
+  const stamp = (f) => observe("scripts.stamp", () => stampOf(f));
+  const skinKey = `${file}@${stamp(file)}`;
   const warn = (pl, cause, subject, message) => warnings.push(makeWarning({
     key: [file, pl.r.path, cause, subject].join("|"), cause, skin: file, element: pl.r.id, subject, message,
   }));
@@ -145,10 +151,10 @@ export function runScripts(fit, { file = null, host, pass = createScriptPass(), 
     const ref = pl.r.p.script;
     const scriptFile = fileOf(pl, ref, "script");
     if (!scriptFile) continue;
-    const stamp = `${skinKey}|${scriptFile}@${stampOf(scriptFile)}`;
+    const key = `${skinKey}|${scriptFile}@${stamp(scriptFile)}`;
     const kept = state.get(pl.r.path);
-    const own = kept && kept.stamp === stamp ? kept.state : {};
-    runs.push({ pl, ref, file: scriptFile, stamp });
+    const own = kept && kept.stamp === key ? kept.state : {};
+    runs.push({ pl, ref, file: scriptFile, stamp: key });
     calls.push({
       script: scriptFile, skin: skinKey,
       input: {
@@ -173,14 +179,14 @@ export function runScripts(fit, { file = null, host, pass = createScriptPass(), 
   const scripts = {};
   const heard = new Map();
   if (calls.length) {
-    const left = pass.left();
+    const left = observe("scripts.left", () => pass.left());
     let results = calls.map(() => ({ status: "skipped" }));
     if (left > 0) {
       const started = performance.now();
       // A host that throws costs this pass its scripts, nothing more: every node draws its
       // default, nothing is turned off and the bar is still drawn.
       try {
-        results = (host ?? sharedScriptHost()).runBatch(calls, { deadlineMs: Math.min(left, pass.callBudgetMs * calls.length) });
+        results = observe("scripts.results", () => (host ?? sharedScriptHost()).runBatch(calls, { deadlineMs: Math.min(left, pass.callBudgetMs * calls.length) }));
       } catch {
         results = calls.map(() => ({ status: "skipped" }));
       } finally {

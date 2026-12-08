@@ -7,6 +7,7 @@ import path from "node:path";
 import { runtimeDir, writeAtomic, readLearned, oldStateFile, FILE_PREFIX, OLD_FILE_PREFIX } from "../platform/runtime.js";
 import { envGet } from "../platform/env.js";
 import { accountKey } from "../platform/account.js";
+import { observe, stateFile, wallClock } from "../platform/record.js";
 
 // The account-wide files, one per Claude account (src/platform/account.js): <name>_<key>.json, or
 // <name>_global.json, the one file every account shared before accounts were told apart, when the
@@ -81,7 +82,9 @@ export function rateHeadroom(prev, cur) {
 // left broken heals within a minute.
 const UNREAD_KEEP_MS = 60 * 1000;
 const keepUnread = (file) => {
-  try { return Date.now() - statSync(file).mtimeMs < UNREAD_KEEP_MS; } catch { return false; }
+  return observe("ratehealth.unread", () => {
+    try { return Date.now() - statSync(file).mtimeMs < UNREAD_KEEP_MS; } catch { return false; }
+  });
 };
 
 // I/O wrapper: pull the rate-limit percentages from the payload, fold the persisted accumulator
@@ -109,7 +112,12 @@ export function rateHealthValue(data, env = process.env) {
   const file = path.join(runtimeDir(), accountFileName("ratehealth", key));
   const globalFile = path.join(runtimeDir(), accountFileName("ratehealth", null));
   const oldGlobal = () => oldStateFile(`${OLD_FILE_PREFIX}ratehealth_global.json`);
-  const { text: raw, old } = readLearned(file, () => (key && existsSync(globalFile) ? globalFile : oldGlobal()));
+  stateFile(file);
+  const { text: raw, old } = readLearned(file, () => {
+    const from = key && existsSync(globalFile) ? globalFile : oldGlobal();
+    stateFile(from);
+    return from;
+  });
   let prev = null;
   try { prev = JSON.parse(raw); } catch { /* no accumulator yet, or one that cannot be read now */ }
   if (prev !== null && (typeof prev !== "object" || Array.isArray(prev))) prev = null;
@@ -182,7 +190,7 @@ const isReading = (w) => w && typeof w === "object" && typeof w.used_percentage 
 // whose window has already reset is real, only old; fresherWindow handles it.
 const WINDOW_S = { five_hour: 5 * 3600, seven_day: 7 * 86400 };
 const AHEAD_MARGIN_S = 3600;
-export function plausibleReading(k, w, now = Date.now() / 1000) {
+export function plausibleReading(k, w, now = wallClock() / 1000) {
   if (!isReading(w) || !Number.isFinite(w.used_percentage) || w.used_percentage < 0) return null;
   const r = w.resets_at;
   if (r != null && (typeof r !== "number" || !Number.isFinite(r) || r > now + WINDOW_S[k] + AHEAD_MARGIN_S)) return null;
@@ -261,9 +269,10 @@ function rateLimitsFiles(env) {
 
 // I/O wrapper: read the shared snapshot, merge, write it back if anything got fresher.
 // Throw-proof: the render path has no top-level catch, so failures keep the session's own.
-export function syncRateLimits(mine, env, sid = null, now = Date.now() / 1000) {
+export function syncRateLimits(mine, env, sid = null, now = wallClock() / 1000) {
   const { file, oldFileOf } = rateLimitsFiles(env);
-  const { text, old } = readLearned(file, oldFileOf);
+  stateFile(file);
+  const { text, old } = readLearned(file, oldFileOf && (() => { const f = oldFileOf(); stateFile(f); return f; }));
   let shared = null;
   try { shared = JSON.parse(text); } catch { /* first reading */ }
   if (!shared || typeof shared !== "object" || Array.isArray(shared)) shared = null;

@@ -7,6 +7,7 @@ import path from "node:path";
 import { foldBatch } from "../platform/journal.js";
 import { statePaths, writeAtomic } from "../platform/runtime.js";
 import { envGet } from "../platform/env.js";
+import { observe, stateFile } from "../platform/record.js";
 
 // Claude Code keeps each session's task list on disk (~/.claude/tasks/<list id>/<task id>.json),
 // and that survives a reboot and `claude --resume`; our journal in the runtime directory doesn't. The
@@ -21,7 +22,11 @@ export function tasksDir(sessionId, env = process.env) {
   return path.join(home, "tasks", String(listId));
 }
 
-export function readDiskTasks(dir) {
+// The list is Claude Code's, outside the bar's directories: a recorded render keeps what is read
+// from it (src/platform/record.js).
+export const readDiskTasks = (dir) => observe("tasks", () => readTaskFiles(dir));
+
+function readTaskFiles(dir) {
   let names;
   try { names = readdirSync(dir); } catch { return null; }
   const out = {};
@@ -80,6 +85,8 @@ export function mergeDiskTasks(st, disk) {
 // so the reducer's push/increment ops never double-count across renders.
 export function loadState(data, env = process.env) {
   const { checkpoint, journal } = statePaths(data.session_id, env);
+  stateFile(checkpoint);
+  stateFile(journal);
 
   let size = -1;
   try { size = statSync(journal).size; } catch { /* no journal yet */ }

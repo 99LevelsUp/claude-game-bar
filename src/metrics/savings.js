@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { sessionPaths, readLearned, oldStateFile } from "../platform/runtime.js";
 import { envGet } from "../platform/env.js";
+import { observe, stateFile } from "../platform/record.js";
 
 const eventsPath = (env) => envGet("EVENTS", env) || path.join(os.homedir(), ".lean-ctx", "events.jsonl");
 const llmlinguaPath = (env) => envGet("LLMLINGUA", env) || path.join(os.homedir(), ".llmlingua-stats.json");
@@ -37,6 +38,47 @@ function savingsStatePaths(sid, env) {
   return { file, oldFileOf: envGet("STATE", env) ? null : () => oldStateFile(path.basename(file), env) };
 }
 
+// The lean-ctx log `events` read past `offset`: { size: -1 } when there is no log, else its size
+// and the offset and the saved and original totals once the complete lines past `offset` whose
+// path is under `cwdN` are added to `saved` and `original`.
+function readEvents(events, offset, saved, original, cwdN) {
+  let size = -1;
+  try { size = statSync(events).size; } catch { /* no log */ }
+  if (size < 0) return { size };
+
+  if (offset === null) offset = size; // first sight of this session: count from now on
+  // Log shrank -> lean-ctx rotated it (old events go to archives/, the restarted log holds only
+  // NEW events). Keep the running total and re-read from 0: prior total + new events = correct.
+  // (An in-place truncate-and-rewrite retaining old content would double-count, but an append-only
+  // log doesn't do that.)
+  if (offset > size) offset = 0;
+
+  if (size > offset) {
+    let chunk = "";
+    try {
+      const fd = openSync(events, "r");
+      const buf = Buffer.alloc(size - offset);
+      readSync(fd, buf, 0, buf.length, offset);
+      closeSync(fd);
+      chunk = buf.toString("utf8");
+    } catch { chunk = ""; }
+    const lastNl = chunk.lastIndexOf("\n"); // consume complete lines only; keep any partial tail
+    if (lastNl >= 0) {
+      for (const ln of chunk.slice(0, lastNl).split("\n")) {
+        if (!ln) continue;
+        let o; try { o = JSON.parse(ln); } catch { continue; }
+        const ev = o.kind;
+        if (!ev || ev.type !== "ToolCall" || !ev.path) continue;
+        if (!normPath(ev.path).startsWith(cwdN)) continue; // cwdN ends in "/" -> boundary-safe
+        saved += ev.tokens_saved || 0;
+        original += ev.tokens_original || 0;
+      }
+      offset += Buffer.byteLength(chunk.slice(0, lastNl + 1), "utf8");
+    }
+  }
+  return { size, offset, saved, original };
+}
+
 // Per-session lean-ctx savings. lean-ctx's mcp-live.json is a single global file clobbered
 // by every concurrent session, so it can't be per-session. events.jsonl is append-only and
 // each ToolCall carries the file path it compressed — so we sum tokens_saved over NEW events
@@ -51,44 +93,17 @@ function leanCtxSavings(cwd, sid, env) {
   const { file: sp, oldFileOf } = savingsStatePaths(sid, env);
   const events = eventsPath(env);
   let st = { offset: null, saved: 0, original: 0 };
-  const { text, old } = readLearned(sp, oldFileOf);
+  stateFile(sp);
+  const { text, old } = readLearned(sp, oldFileOf && (() => { const f = oldFileOf(); stateFile(f); return f; }));
   try { st = { ...st, ...JSON.parse(text) }; } catch { /* fresh session */ }
   const before = old ? null : JSON.stringify(st);
 
-  let size = -1;
-  try { size = statSync(events).size; } catch { /* no log */ }
-  if (size < 0) return st.saved > 0 ? leanResult(st) : null; // log gone -> keep prior total
-
-  if (st.offset === null) st.offset = size; // first sight of this session: count from now on
-  // Log shrank -> lean-ctx rotated it (old events go to archives/, the restarted log holds only
-  // NEW events). Keep the running total and re-read from 0: prior total + new events = correct.
-  // (An in-place truncate-and-rewrite retaining old content would double-count, but an append-only
-  // log doesn't do that.)
-  if (st.offset > size) st.offset = 0;
-
-  if (size > st.offset) {
-    let chunk = "";
-    try {
-      const fd = openSync(events, "r");
-      const buf = Buffer.alloc(size - st.offset);
-      readSync(fd, buf, 0, buf.length, st.offset);
-      closeSync(fd);
-      chunk = buf.toString("utf8");
-    } catch { chunk = ""; }
-    const lastNl = chunk.lastIndexOf("\n"); // consume complete lines only; keep any partial tail
-    if (lastNl >= 0) {
-      for (const ln of chunk.slice(0, lastNl).split("\n")) {
-        if (!ln) continue;
-        let o; try { o = JSON.parse(ln); } catch { continue; }
-        const ev = o.kind;
-        if (!ev || ev.type !== "ToolCall" || !ev.path) continue;
-        if (!normPath(ev.path).startsWith(cwdN)) continue; // cwdN ends in "/" -> boundary-safe
-        st.saved += ev.tokens_saved || 0;
-        st.original += ev.tokens_original || 0;
-      }
-      st.offset += Buffer.byteLength(chunk.slice(0, lastNl + 1), "utf8");
-    }
-  }
+  // The log is lean-ctx's, outside the bar's directories: a recorded render keeps only the sums.
+  const log = observe("savings.leanctx", () => readEvents(events, st.offset, st.saved, st.original, cwdN));
+  if (log.size < 0) return st.saved > 0 ? leanResult(st) : null; // log gone -> keep prior total
+  st.offset = log.offset;
+  st.saved = log.saved;
+  st.original = log.original;
   const after = JSON.stringify(st);
   if (after !== before) {
     try { writeFileSync(sp, after); } catch { /* ignore */ }
@@ -121,7 +136,8 @@ export function statsValues(data, cwd, env = process.env) {
     if (lean.share !== null) v["save.leanctx.share"] = lean.share;
   }
   // smart-read keys sessions[] by the RAW CLAUDE_CODE_SESSION_ID -> look up with the unsanitized id.
-  const ling = linguaSavings(rawSid, env);
+  // The stats file is smart-read's, outside the bar's directories: a recorded render keeps only this.
+  const ling = observe("savings.lingua", () => linguaSavings(rawSid, env));
   if (ling) {
     v["save.lingua"] = ling.count;
     if (ling.share !== null) v["save.lingua.share"] = ling.share;

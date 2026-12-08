@@ -1,0 +1,182 @@
+{
+  "version": 1,
+  "now": 1793500000,
+  "tick": 1793500000,
+  "utcOffset": 3600,
+  "platform": "win32",
+  "payload": {
+    "session_id": "session-1"
+  },
+  "blank": false,
+  "session": null,
+  "scripts": "kept",
+  "warningStore": "memory",
+  "env": {
+    "CLAUDE_CODE_TASK_LIST_ID": null,
+    "CLAUDE_CONFIG_DIR": "{runtime}",
+    "COLUMNS": "104",
+    "DOOMBAR_COLLECT_MS": null,
+    "DOOMBAR_INDENT": null,
+    "DOOMBAR_MAX_ROWS": null,
+    "DOOMBAR_PRESET": null,
+    "DOOMBAR_RATELIMITS_SHARE": null,
+    "DOOMBAR_TASKS_DIR": null,
+    "GAMEBAR_COLLECT_MS": null,
+    "GAMEBAR_GLYPHS": "octant",
+    "GAMEBAR_INDENT": null,
+    "GAMEBAR_LLMLINGUA": "{runtime}\\llmlingua.json",
+    "GAMEBAR_MAX_ROWS": null,
+    "GAMEBAR_PRESET": null,
+    "GAMEBAR_RATELIMITS": "{runtime}\\pool_session-1.json",
+    "GAMEBAR_RATELIMITS_SHARE": null,
+    "GAMEBAR_RUNTIME_DIR": "{runtime}",
+    "GAMEBAR_SKIN": "doom-line",
+    "GAMEBAR_STATE": null,
+    "GAMEBAR_TASKS_DIR": null,
+    "GAMEBAR_USER_DIR": "{user}",
+    "LINES": null,
+    "MUGSHOT_STATE": null
+  },
+  "observed": {
+    "clock.wall": [
+      {
+        "value": 1796675946241
+      },
+      {
+        "value": 1796675946246
+      },
+      {
+        "value": 1796675946246
+      }
+    ],
+    "tasks": [
+      {
+        "value": null
+      }
+    ],
+    "sys.ram": [
+      {
+        "value": 43
+      }
+    ],
+    "sys.cpu": [
+      {
+        "value": {
+          "now": 1796675946244,
+          "cores": [
+            {
+              "total": 30890483,
+              "idle": 22159968
+            },
+            {
+              "total": 30472952,
+              "idle": 24958578
+            },
+            {
+              "total": 30511248,
+              "idle": 21713953
+            },
+            {
+              "total": 30457546,
+              "idle": 24668937
+            },
+            {
+              "total": 30495185,
+              "idle": 22910984
+            },
+            {
+              "total": 30455170,
+              "idle": 24926609
+            },
+            {
+              "total": 30488623,
+              "idle": 23121937
+            },
+            {
+              "total": 30448842,
+              "idle": 24657281
+            },
+            {
+              "total": 30504560,
+              "idle": 23298734
+            },
+            {
+              "total": 30460857,
+              "idle": 25329531
+            },
+            {
+              "total": 30468623,
+              "idle": 24244843
+            },
+            {
+              "total": 30458889,
+              "idle": 25052375
+            }
+          ]
+        }
+      }
+    ],
+    "sys.disk": [
+      {
+        "value": {
+          "blocks": 69068484,
+          "bfree": 6999350
+        }
+      }
+    ],
+    "sys.clock": [
+      {
+        "value": 12400
+      }
+    ],
+    "savings.lingua": [
+      {
+        "value": null
+      }
+    ],
+    "advisor": [
+      {
+        "value": [
+          null,
+          null
+        ]
+      }
+    ]
+  },
+  "files": {
+    "runtime/gamebar_adv_session-1.json": {
+      "before": false,
+      "after": false
+    },
+    "runtime/gamebar_cpu.json": {
+      "before": true,
+      "after": true
+    },
+    "runtime/gamebar_session-1.json": {
+      "before": false,
+      "after": false
+    },
+    "runtime/gamebar_session-1.json.jsonl": {
+      "before": false,
+      "after": false
+    },
+    "runtime/pool_session-1.json": {
+      "before": false,
+      "after": true
+    },
+    "user/models.json": {
+      "before": true,
+      "after": true
+    },
+    "user/skins/doom-line/doom-line.toml": {
+      "before": false,
+      "after": false
+    }
+  },
+  "scriptState": {
+    "before": [],
+    "after": []
+  },
+  "tags": [],
+  "unrestorable": 0
+}

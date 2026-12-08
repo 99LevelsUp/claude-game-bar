@@ -23,6 +23,7 @@ import { collectValues } from "./metrics/index.js";
 import { buildReaction, calmReaction } from "./metrics/reaction.js";
 import { blankValues } from "./metrics/catalogue.js";
 import { envGet } from "./platform/env.js";
+import { recordRender } from "./platform/record.js";
 import { isPlainObject } from "./kit/is.js";
 
 // When each warning first appeared, for as long as this process lives: the render daemon's store.
@@ -88,7 +89,13 @@ export function rowsOf(env) {
 // warning line, and `ctx.blank` set, so a node that would make something up from those values (the
 // chat) draws nothing. The render daemon shows it to a session that has no frame yet (#35); `data`
 // is not read.
-export function renderSessionWith(runScripts, { data, env = process.env, now = Date.now() / 1000, warningStore = processStore, scripts = {}, session = null, blank = false }) {
+//
+// With GAMEBAR_CAPTURE set, the render is also recorded as a case (src/platform/record.js).
+export function renderSessionWith(runScripts, options) {
+  return recordRender(options, (o) => drawSession(runScripts, o));
+}
+
+function drawSession(runScripts, { data, env = process.env, now = Date.now() / 1000, warningStore = processStore, scripts = {}, session = null, blank = false }) {
   // A shallow copy: the rate-limit merge in collectValues rewrites data.rate_limits, and a caller
   // that keeps the payload between renders must not see it change.
   if (isPlainObject(data)) data = { ...data };

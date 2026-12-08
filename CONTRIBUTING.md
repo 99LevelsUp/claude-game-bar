@@ -42,6 +42,23 @@ both systems; the merge waits for them only once they are made required checks.
 Run the tests locally before pushing: `npm test`, and `npm run test:e2e` on its own (it starts
 real daemons and must not run alongside anything else).
 
+## The conformance corpus
+
+The bar is being rewritten in Rust as 4.0, which must draw exactly what 3.x draws. `corpus/` holds
+the proof's inputs: each case is one 3.x render recorded with everything it read from outside (the
+settings it read, the clock, the payload, outside reads as the values the render derives from them,
+the bar's state files before and after) and the bytes it drew. Corpus files are binary in git.
+
+- `node scripts/harvest-corpus.mjs` rewrites the corpus from the bundled skins, sandboxed. Run it
+  again when a change alters what 3.x draws, and commit the new cases with the change.
+- `GAMEBAR_CAPTURE=<dir>` makes a running bar record every render it draws as a case in `<dir>`
+  (capped at 256 MiB). Unset, it costs one lookup per render and changes nothing.
+- `node scripts/sanitize-capture.mjs --out corpus <case dir>...` admits a recorded case only when it replays to its own bytes,
+  replaces paths, names and ids, and rejects the case when anything still identifies the machine
+  or its user. Every case passes it before it enters `corpus/`.
+- `node scripts/export-widths.mjs` freezes the display width of every character the corpus draws
+  (`corpus/widths.json`).
+
 ## Adding a game
 
 A game is data, scripts and assets. It brings no layout code: the bar is a tree of the platform's

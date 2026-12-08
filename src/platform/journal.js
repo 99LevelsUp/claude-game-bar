@@ -6,6 +6,8 @@
 // shape as before (spans, squad, pending, tasks, tasks_ts, expr, ts, errors, mode, git),
 // so every downstream consumer (activityValues, the tests) is unchanged.
 
+import { wallClock } from "./record.js";
+
 export const GEIGER_WINDOW = 30.0; // seconds of tool-run history kept for the sparkline
 export const MAX_RUN = 300.0; // drop an unclosed span after this (assume the Post was lost)
 // A subagent can run far longer than one tool call (a review takes ten minutes and more), so the
@@ -37,7 +39,7 @@ export function expression(name, tool) {
   if (["PostToolUseFailure", "StopFailure", "PermissionDenied"].includes(name)) return "ouch";
   if (["Stop", "TaskCompleted"].includes(name)) return "evl";
   if (name === "PostToolUse") {
-    if (READ_TOOLS.has(b)) return Math.floor((Date.now() / 1000) * 2) % 2 === 0 ? "tl" : "tr";
+    if (READ_TOOLS.has(b)) return Math.floor((wallClock() / 1000) * 2) % 2 === 0 ? "tl" : "tr";
     if (WRITE_TOOLS.has(b)) return "kill";
   }
   return null;
