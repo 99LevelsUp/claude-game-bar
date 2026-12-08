@@ -399,8 +399,14 @@ row up to 10 min). `crates/gamebar-core/tests/script_data.rs` checks every bundl
 its JavaScript, with expected outputs produced by running the JavaScript with Node through JSON, as
 the script worker runs it (`crates/gamebar-core/tests/fixtures/scripts/expected.json`), and
 `crates/gamebar-core/tests/corpus_data.rs` replays every corpus case that runs scripts with the data
-engine in place of the recorded results. After a change to either file, produce the expectations
-again from the JavaScript and make the data form match them.
+engine in place of the recorded results. `test/games/script-data-fixture.test.mjs` (part of
+`npm test`) replays every input of that fixture through the JavaScript, so a change to the
+JavaScript alone fails it. After a change to either file, write the expectations again from the
+JavaScript and make the data form match them:
+
+```bash
+UPDATE_SCRIPT_FIXTURE=1 node test/games/script-data-fixture.test.mjs
+```
 
 A data form's `kind` names one of three programs. Text in a frame may name an input field in
 braces, printed as JavaScript prints it (`{reaction.hp}`; `undefined` and `null` print as words).
