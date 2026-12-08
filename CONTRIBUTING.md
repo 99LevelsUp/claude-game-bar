@@ -249,7 +249,8 @@ detached Node process and compares the integrity npm recorded with the pin. The 
 (`crates/gamebar/src/assets/`) needs no Node or npm: it fetches the tarball from the npm registry
 over HTTPS (rustls with bundled roots), checks that the whole file hashes to the pinned sha512
 before decompressing anything, and unpacks only plain files and folders below `package/` into a
-temporary folder of the store, which it renames into place. Both keep the same store, lock, retry
+temporary folder of the store, which it renames into place. The 4.0 binary refuses an asset package
+whose tarball is larger than 50 MiB. Both keep the same store, lock, retry
 marker and usage records, so they share one store. With `GAMEBAR_INERT=1` the 4.0 store fetches
 nothing and writes nothing.
 

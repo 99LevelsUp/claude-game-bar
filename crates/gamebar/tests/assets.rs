@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use gamebar::assets::fetch::integrity_of;
+use gamebar::assets::fetch::{MAX_DOWNLOAD, integrity_of};
 use gamebar::assets::{FailureKind, Found, Install, Pin, Store, pin_of_manifest};
 use tar::{EntryType, Header};
 
@@ -387,6 +387,58 @@ fn a_network_failure_is_a_fetch_failure_not_corruption() {
             other => panic!("{other:?}"),
         }
         assert_eq!(names_in(store.dir()), ["doom@1.0.0.retry"]);
+    }
+}
+
+#[test]
+fn a_download_over_the_size_cap_is_a_fetch_failure_that_names_the_size() {
+    let user = tempfile::tempdir().unwrap();
+    let registry = Registry::start();
+    let pin = pin_for("1.0.0", &good_tarball());
+    registry.serve(&url_path("1.0.0"), &vec![0u8; MAX_DOWNLOAD as usize + 1]);
+    let store = Store::new(user.path(), false).with_registry(registry.base());
+
+    match store.install(&pin, NOW, false) {
+        Install::Failed(f) => {
+            assert_eq!(f.kind, FailureKind::Fetch, "{}", f.reason);
+            assert!(
+                f.reason.starts_with("the download is larger than"),
+                "{}",
+                f.reason
+            );
+            assert_eq!(retry_marker(&store, &pin)["reason"], f.reason.as_str());
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(names_in(store.dir()), ["doom@1.0.0.retry"]);
+}
+
+#[test]
+fn a_verified_tarball_that_cannot_be_unpacked_is_an_unpack_failure() {
+    let cases: [(&str, Vec<u8>, &str); 2] = [
+        ("empty", tgz(&[Entry::Dir("package/")]), "it holds no files"),
+        (
+            "not gzip",
+            b"hash matches but this is not gzip".to_vec(),
+            "the tarball cannot be read",
+        ),
+    ];
+    for (name, tarball, reason) in cases {
+        let user = tempfile::tempdir().unwrap();
+        let registry = Registry::start();
+        let pin = pin_for("1.0.0", &tarball);
+        registry.serve(&url_path("1.0.0"), &tarball);
+        let store = Store::new(user.path(), false).with_registry(registry.base());
+
+        match store.install(&pin, NOW, false) {
+            Install::Failed(f) => {
+                assert_eq!(f.kind, FailureKind::Unpack, "{name}: {}", f.reason);
+                assert!(f.reason.starts_with(reason), "{name}: {}", f.reason);
+                assert_eq!(retry_marker(&store, &pin)["reason"], f.reason.as_str());
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+        assert_eq!(names_in(store.dir()), ["doom@1.0.0.retry"], "{name}");
     }
 }
 

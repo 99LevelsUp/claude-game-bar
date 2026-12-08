@@ -285,6 +285,8 @@ mod tests {
             let text = std::fs::read_to_string(games_dir().join(name).join("game.toml")).unwrap();
             assert_eq!(pin_of_manifest(&text).as_ref(), pin(name), "{name}");
         }
+        assert!(pin("doom").is_some());
+        assert!(pin("minecraft").is_some());
         assert!(pin("default").is_none());
         for p in pins() {
             assert_eq!(p.package, format!("{ASSET_SCOPE}{}", p.game));

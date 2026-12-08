@@ -81,10 +81,13 @@ fn plain_segment(s: &str) -> bool {
     }
     let stem = s.split('.').next().unwrap_or("").trim_end();
     let upper = stem.to_ascii_uppercase();
+    // COM and LPT take one digit, and the superscript digits count as digits there.
+    let numbered = |c: char| matches!(c, '1'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}');
+    let mut chars = upper.chars();
     let device = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ((upper.starts_with("COM") || upper.starts_with("LPT"))
-            && upper.len() == 4
-            && upper.as_bytes()[3].is_ascii_digit());
+        || (matches!(upper.get(..3), Some("COM" | "LPT"))
+            && upper.chars().count() == 4
+            && chars.nth(3).is_some_and(numbered));
     !device
 }
 
@@ -123,6 +126,8 @@ mod tests {
             b"package/NUL",
             b"package/con.txt",
             b"package/com1",
+            "package/COM\u{00B9}".as_bytes(),
+            "package/lpt\u{00B2}.txt".as_bytes(),
             b"package/a\x00b",
             b"package/\xff",
         ] {
