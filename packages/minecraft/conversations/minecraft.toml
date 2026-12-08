@@ -1,0 +1,230 @@
+# The Minecraft chat's conversation library, as data: the same library as minecraft.js next to this
+# file. 3.x runs the JavaScript; 4.0 reads this file instead and must return the same cast and
+# conversations for every set of facts (crates/gamebar-core/tests/scripts.rs checks the two against
+# each other). Change both together.
+#
+# The facts, the conversation keys of the platform's metrics library and the line forms are listed
+# at the top of src/kit/chat/metrics-library.js. Each [[conversation]] below plays under its `key`
+# when its `when` holds (no `when`: always), in this order. A line is
+#   "text"                         a plain line
+#   ["role", "text"]               a message; a text that starts with "=" is an expression
+#   ["role", ["text", "backup"]]   a message with backups
+#   [{ text, role }, ...]          parts in their own colours
+#   { when = "...", line = ... }   a line said only when its condition holds
+# Conditions and expressions are written in the skin expression language; `$fact` reads a fact and
+# `has($fact)` is true while it is known. {placeholders} stay in the text: the chat fills them in.
+kind = "conversations"
+
+# The other players are three of the model family (the `family` fact, or `fallback` for a bar too
+# old to give it), never the running model (the `model` fact), cast in order as these roles.
+[cast]
+roles = ["a", "b", "c"]
+fallback = ["Fable 5.2", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"]
+
+# Values worked out once from the facts, read like facts ($night).
+[let]
+night = "has($hour) and ($hour >= 21 or $hour < 6)"
+
+[[conversation]]
+key = "session.ask"
+when = "$session or $project"
+lines = ["{a} joined the game", ["a", "Hey {me}!!"]]
+
+[[conversation]]
+key = "session.answer"
+when = "$session or $project"
+lines = [
+  ["me", ["hi! working on {session}", "hi! busy rn"]],
+  ["a", "what are you building?"],
+  ["me", ["{project}. it's going well", "a status bar. in a terminal"]],
+]
+
+[[conversation]]
+key = "branch.answer"
+when = "$branch"
+lines = [["me", "{branch}"], ["a", "nice biome"]]
+
+[[conversation]]
+key = "effort.ask"
+when = "$effort"
+lines = ["{b} joined the game", ["b", "did someone say hotbar"], ["b", "{me} what's your effort level?"]]
+
+[[conversation]]
+key = "fast.answer"
+when = "$fast"
+lines = [["me", "fast mode {fast}"], { when = "$fast = 'on'", line = ["a", "zoom zoom"] }]
+
+[[conversation]]
+key = "permission.answer"
+when = "$permission in ('plan', 'auto', 'bypass')"
+lines = [
+  ["me", "= case when $permission = 'plan' then 'plan mode. just looking, not touching' when $permission = 'auto' then 'auto mode. no questions asked' else 'bypass mode. living dangerously' end"],
+]
+
+[[conversation]]
+key = "advisor.answer"
+when = "$advisor"
+lines = [["me", "my advisor is {advisor}"], ["a", "wise choice"]]
+
+[[conversation]]
+key = "ctx.ask"
+when = "has($ctx)"
+lines = [["b", "how full is your head?"]]
+
+[[conversation]]
+key = "ctx.answer"
+when = "has($ctx)"
+lines = [
+  ["me", ["context {ctx}% full, out of {window}", "context {ctx}% full"]],
+  { when = "$ctxLeft > 75", line = ["me", "plenty of food left"] },
+]
+
+[[conversation]]
+key = "ctx.low"
+when = "has($ctxLeft) and $ctxLeft <= 25"
+lines = [["a", "{me} eat something, you're down to {ctxLeft}% food"]]
+
+[[conversation]]
+key = "lines.answer"
+when = "has($added)"
+lines = [
+  ["b", "anyone got diamonds?"],
+  ["a", "i have 3 and a stick"],
+  ["me", ["{added} blocks placed, {removed} mined", "{added} blocks placed"]],
+  [{ text = "{me}", role = "me" }, { text = " has made the advancement ", role = "text" }, { text = "[Getting an Upgrade]", role = "accent" }],
+  ["b", "flex"],
+]
+
+[[conversation]]
+key = "cost.ask"
+when = "$cost"
+lines = [["a", "how much did that cost?"]]
+
+[[conversation]]
+key = "cost.answer"
+when = "$cost"
+lines = [["me", "{cost}. worth it"]]
+
+[[conversation]]
+key = "limit5h.ask"
+when = "has($p5)"
+lines = [
+  "{c} joined the game",
+  ["c", "whats the seed?"],
+  ["a", "its always the seed"],
+  ["c", "{me} how many hearts have you got?"],
+]
+
+[[conversation]]
+key = "limit5h.answer"
+when = "has($p5)"
+lines = [
+  ["me", ["5h limit at {p5}%, refills in {reset5h}", "5h limit at {p5}%"]],
+  { when = "$p5 >= 80", line = ["c", "drink a potion!!"] },
+]
+
+[[conversation]]
+key = "limit7d.answer"
+when = "has($p7)"
+lines = [
+  ["me", ["and the week is at {p7}%. resets in {reset7d}", "and the week is at {p7}%"]],
+  ["a", "that's your XP bar right?"],
+  ["me", "yep. level {p7}"],
+  ["b", "creeper behind you"],
+  ["me", "no thats a linter warning"],
+  ["c", "same thing tbh"],
+]
+
+[[conversation]]
+key = "agents.answer"
+lines = [["me", "= case when $agents > 0 then '{agents} helpers working for me' else 'working alone today' end"]]
+
+[[conversation]]
+key = "agent.answer"
+when = "$agent"
+lines = [
+  ["me", ["one is doing: {agent} ({agentTime})", "one is doing: {agent}"]],
+  { when = "$agents > 0", line = ["a", "do they need food?"] },
+  { when = "$agents > 0", line = ["me", "just tokens"] },
+]
+
+[[conversation]]
+key = "task.ask"
+lines = [["c", "what are you doing now?"]]
+
+[[conversation]]
+key = "next.ask"
+when = "$nextTask"
+lines = [["c", "and after that?"]]
+
+[[conversation]]
+key = "done.answer"
+when = "$doneTask"
+lines = [
+  [{ text = "{me}", role = "me" }, { text = " has made the advancement ", role = "text" }, { text = "[Monster Hunter]", role = "accent" }],
+  ["me", "just finished: {doneTask}"],
+]
+
+[[conversation]]
+key = "errors.ask"
+when = "has($errors)"
+lines = [
+  [{ text = "{a}", role = "text" }, { text = " has made the advancement ", role = "text" }, { text = "[Stone Age]", role = "accent" }],
+  ["b", "any errors?"],
+]
+
+[[conversation]]
+key = "errors.answer"
+when = "has($errors)"
+lines = [
+  ["me", "= case when $errors > 0 then '{errors}. creepers got me' else '{errors}. clean run' end"],
+  { when = "$errors > 0", line = ["a", "respawn and try again"] },
+]
+
+[[conversation]]
+key = "push.ask"
+when = "has($ahead)"
+lines = [["c", "did you push yet?"]]
+
+[[conversation]]
+key = "pr.answer"
+when = "$pr"
+lines = [["me", "pull request {pr} is open"], ["b", "ooh a trade"]]
+
+[[conversation]]
+key = "cpu.ask"
+when = "has($cpu)"
+lines = [["c", "brb mining"], "{c} left the game", ["b", "{me} how's the CPU?"]]
+
+[[conversation]]
+key = "processes.answer"
+when = "$processes > 0"
+lines = [
+  ["me", "{processes} zombies outside"],
+  { when = "$processes >= 5", line = ["a", "close the door!!"] },
+]
+
+[[conversation]]
+key = "uptime.answer"
+when = "$uptime"
+lines = [["a", "who put lava next to the chest"], ["b", "not me"], ["me", "we've been at it for {uptime}"]]
+
+[[conversation]]
+key = "clock.answer"
+when = "$clock"
+lines = [
+  ["b", "= case when $night then 'it''s {clock}, i should sleep' when has($hour) then 'it''s {clock}, still daytime' else 'it''s {clock}' end"],
+  { when = "$night", line = ["a", "skip the night pls"] },
+]
+
+[[conversation]]
+key = "goodbye"
+lines = [
+  ["me", "one more task first"],
+  ["b", "you said that an hour ago"],
+  ["me", "it was a big task"],
+  "{b} left the game",
+  ["a", "afk, crafting a sword"],
+  ["me", ["ok. back to {project}", "ok. i'll keep coding"]],
+  "{a} left the game",
+]

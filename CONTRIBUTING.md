@@ -254,6 +254,10 @@ how the node looks this render. A `sprite` needs one to pick its frame; DOOM's
 mugshot (`packages/doom/scripts/mugshot.js`) and Minecraft's hotbar highlight
 (`packages/minecraft/scripts/hotbar-highlight.js`) are working examples.
 
+The Rust 4.0 bar runs no JavaScript: it reads each script's data form, a TOML file next to it by
+name (`mugshot.toml` next to `mugshot.js`; see *Script data forms* below). Skins keep naming the
+`.js` file, and 3.x keeps running it, so a bundled script changes in both files at once.
+
 A script is a plain JavaScript file, a classic script rather than a module (no `import` or
 `export`), that defines a global function `render(input)`. It runs in a context of its own with the
 language's built-ins only: no timers, no `require`, no `eval`, no WebAssembly, no `console`. It
@@ -319,7 +323,8 @@ library (`src/kit/chat/metrics-library.js`) always plays, the one-shot status li
 adds libraries in the chat's `libraries` parameter; each is a script, found like any other, that
 defines `conversations(facts)` instead of `render`. Same budgets and failure rules; a library that
 fails is left out of the chat with a warning. `packages/minecraft/conversations/minecraft.js` is
-a working example.
+a working example; 4.0 reads its data form, `minecraft.toml` next to it (*Script data forms*
+below).
 
 `facts` holds every fact the chat can say (model, effort, context, rate limits, branch, tasks, CPU
 and more), as strings and numbers, `null` when unknown; a value the bar formats (the cost, the
@@ -367,6 +372,89 @@ me: time to wrap up
 """
 greeting = "a: hi {me}!"
 ```
+
+### Script data forms
+
+The Rust 4.0 bar has no script VM. It runs a script or conversation library from its data form: a
+TOML file next to the JavaScript file, with the same name and `.toml` in place of `.js`. A script
+without a data form has no engine in 4.0. The data engine is
+`crates/gamebar-core/src/script/`; `crates/gamebar-core/tests/script_data.rs` checks every bundled data
+form against its JavaScript, with expected outputs produced by running the JavaScript with Node
+through JSON, as the script worker runs it (`crates/gamebar-core/tests/fixtures/scripts/expected.json`).
+After a change to either file, produce the expectations again from the JavaScript and make the
+data form match them.
+
+A data form's `kind` names one of three programs. Text in a frame may name an input field in
+braces, printed as JavaScript prints it (`{reaction.hp}`; `undefined` and `null` print as words).
+
+`kind = "frame"` returns `{ frame }` for a `sprite` (`packages/doom/scripts/mugshot.toml`):
+
+```toml
+kind = "frame"
+key = "reaction.flash"        # the input field that picks a frame
+other = "STFST{reaction.hp}1" # a key that is set but has no frame; also no `now` to idle by
+
+[frames]                      # the key's value -> its frame
+dead = "STFDEAD0"
+ouch = "STFOUCH{reaction.hp}"
+
+[idle]                        # the key unset: {pick} is hash(floor(now / every)) % choices
+every = 2
+choices = 3
+frame = "STFST{reaction.hp}{pick}"
+```
+
+`kind = "select"` returns `{ selected, state: { cell, id, movedAt } }` for a `grid`, or `{}` while
+it draws no child (`packages/minecraft/scripts/hotbar-highlight.toml`). A recent reaction selects
+the child of the id it maps to; otherwise the hash of the clock picks one. `movedAt` stays the
+stored state's own while the same child stays selected:
+
+```toml
+kind = "select"
+
+[react]               # while `age` is a number under `hold`, the reaction's child by its id
+key = "reaction.expr"
+age = "reaction.exprAge"
+hold = 6
+ids = { ouch = "slot-errors", kill = "slot-added", evl = "slot-tasks" }
+
+[idle]                # else hash(floor(now / every)) % the number of children
+every = 7
+```
+
+The hash is the 32-bit mix both 3.x scripts use (`Math.imul` by `0x9e3779b1`, `x ^ x >>> 15`,
+`Math.imul` by `0x85ebca77`, `x ^ x >>> 13`).
+
+`kind = "conversations"` returns `{ cast, conversations }` for a chat
+(`packages/minecraft/conversations/minecraft.toml`). The cast is the `family` fact's names, or
+`fallback` while it has none, without the running model, given to `roles` in order. Each
+`[[conversation]]` plays under its `key` while its `when` holds (no `when`: always), in file order.
+`when`, the values of `[let]` and a message text that starts with `=` are written in the skin
+expression language (*Variables and expressions*): `$fact` reads a fact or a `[let]` value, and
+`has($fact)` is true while the fact is known.
+
+```toml
+kind = "conversations"
+
+[cast]
+roles = ["a", "b", "c"]
+fallback = ["Fable 5.2", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"]
+
+[let]
+night = "has($hour) and ($hour >= 21 or $hour < 6)"
+
+[[conversation]]
+key = "clock.answer"
+when = "$clock"
+lines = [
+  ["b", "= case when $night then 'it''s {clock}, i should sleep' else 'it''s {clock}' end"],
+  { when = "$night", line = ["a", "skip the night pls"] },
+]
+```
+
+A line is any line form of a library (above), or `{ when = "...", line = ... }`, said only while
+its condition holds. A plain line that an expression computes as null is left out. Placeholders such
+as `{clock}` stay in the text: the chat fills them in.
 
 ## Releasing
 

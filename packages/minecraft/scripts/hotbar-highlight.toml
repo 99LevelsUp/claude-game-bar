@@ -1,0 +1,28 @@
+# The Minecraft hotbar's highlighted cell, as data: the same program as hotbar-highlight.js next to
+# this file. 3.x runs the JavaScript; 4.0 reads this file instead and must select the same cell for
+# every input (crates/gamebar-core/tests/scripts.rs checks the two against each other). Change both
+# together.
+#
+# A select program picks one of the grid's drawn children and returns
+#   { selected: <index>, state: { cell: <index>, id: <the child's id>, movedAt: <seconds> } }
+# or {} when no child is drawn. `movedAt` is when the highlight last moved: the stored state's own
+# while the same child stays selected, else `now`.
+kind = "select"
+
+# What just happened selects the child of its id, while it is recent: `key` names the expression,
+# `age` its age in seconds, and the selection holds while that age is a number under `hold`. An
+# expression without an id below, or whose child is not drawn, leaves the choice to [idle].
+[react]
+key = "reaction.expr"
+age = "reaction.exprAge"
+hold = 6
+
+[react.ids]
+ouch = "slot-errors"
+kill = "slot-added"
+evl = "slot-tasks"
+
+# Otherwise a slot that wanders like a player scrolling: hash(floor(now / every)) % the number of
+# children, so every render in the same 7 seconds agrees.
+[idle]
+every = 7

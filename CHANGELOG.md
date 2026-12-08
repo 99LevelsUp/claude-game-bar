@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Rust core (`crates/gamebar-core`) renders a session byte for byte as 3.x does: metrics,
   reaction, skins, layout, image raster and the skin script pass. `cargo test` replays every corpus
   case against it; `corpus/divergences.md` lists the excused cases (none). Nothing in it ships yet.
+- **Data forms of the game scripts, for 4.0:** DOOM's mugshot, the Minecraft hotbar highlight and
+  the Minecraft conversation library each have a TOML data form next to their JavaScript
+  (`mugshot.toml`, `hotbar-highlight.toml`, `minecraft.toml`). The Rust 4.0 bar runs these through a
+  data engine instead of a script VM; 3.x keeps running the JavaScript, and a test checks that both
+  give the same output. The asset packages `@claude-game-bar/doom` and `@claude-game-bar/minecraft`
+  move to 1.1.0 to carry them (CONTRIBUTING.md, *Script data forms*).
 
 ## [3.1.1] - 2026-11-25
 
