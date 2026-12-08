@@ -12,3 +12,5 @@ publish = false
 indexmap = "2"
 # JavaScript's Number.prototype.toString, which every number the bar prints goes through.
 ryu-js = "1"
+# The short hashes 3.x names files and records by (createHash("sha256")).
+sha2 = "0.10"
