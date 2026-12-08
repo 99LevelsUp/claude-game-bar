@@ -291,6 +291,24 @@ fn a_skin_whose_file_is_missing_has_no_entry() {
 }
 
 #[test]
+fn manifest_vars_and_lines_that_are_no_table_spread_as_3x_spread_them() {
+    let mut host = TestHost::new();
+    let dir = host.at(&["odd-style-game"]);
+    host.put(
+        &host.paths.join(&[&dir, "game.toml"]),
+        "name = \"oddstyle\"
+vars = \"abc\"
+lines = [\"x\", \"y\"]
+",
+    );
+    let game = read_game(&mut host, &dir).unwrap();
+    // 3.x spread them only when they were objects: a string gives nothing, not its characters,
+    // and a list gives its indexes.
+    assert_eq!(game.vars.len(), 0, "{:?}", game.vars);
+    assert_eq!(game.lines.keys(), ["0", "1"]);
+}
+
+#[test]
 fn a_game_with_no_legacy_table_is_a_theme() {
     let mut host = TestHost::new();
     let mut reg = Registry::load(&mut host).unwrap();

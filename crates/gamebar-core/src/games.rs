@@ -65,7 +65,10 @@ pub struct Game {
     pub skins: Vec<SkinRef>,
 }
 
-/// `{ ...v }` of a manifest table: its own properties as an object, {} for anything else.
+/// `typeof v === "object" ? { ...v } : {}` of a manifest table, as 3.x read [vars] and [lines]:
+/// its own properties as an object (a list's indexes for a list), {} for anything else. Unlike
+/// [`crate::metrics::ops::spread`], a string gives {}, not its characters, because 3.x spread only
+/// objects here.
 fn spread(v: &Value) -> Obj {
     match v {
         Value::Obj(o) => o.clone(),
