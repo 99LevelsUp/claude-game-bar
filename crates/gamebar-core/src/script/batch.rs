@@ -21,9 +21,12 @@
 //!   a cut batch still count, as 3.x's host reads their late reply at the next batch: before that
 //!   batch decides which scripts are off, a failure among them turns its script off and a return
 //!   ends its timeout streak. A call started after the cut is not run. When the call running at
-//!   the cut is already past its own budget, the batch is not cut: that call is the timeout and
-//!   the calls after it are skipped (3.x waits a little longer for such a call and restarts a
-//!   worker it cannot stop; neither is modelled, as the data engine's call has already returned).
+//!   the cut is already past its own budget, the cut moves once, as 3.x's host waits once more,
+//!   to that call's start plus its budget, the grace and 1 ms: the call is the timeout, and the
+//!   calls after it run and give their results if the batch ends by then, else the batch is cut
+//!   there. Should that call itself still be running at the moved cut, 3.x pins a hang on it and
+//!   restarts its worker; that is not modelled, as the data engine's call stops within an
+//!   expression of its budget: such a call is the timeout and the calls after it are skipped.
 //!
 //! Every message starts with the script's file and ": ", which the script pass strips. A call is
 //! timed with the host's clock and one that took longer than its budget is reported as stopped,
@@ -381,13 +384,13 @@ impl ScriptRunner {
         };
         let start = (self.clock)();
         // The time the batch is cut at, if it is still running then (3.x's deadline plus grace).
-        let cut_at = start + deadline + GRACE_MS;
+        let mut cut_at = start + deadline + GRACE_MS;
+        // The call (its place in `ran`) the cut was moved for, once it has been.
+        let mut moved_for: Option<usize> = None;
         // The scripts that failed in this batch: their later calls are not run.
         let mut failed: Vec<String> = Vec::new();
         // The calls that ran, in order: index, script, skin and what each gave.
         let mut ran: Vec<(usize, String, String, Ran)> = Vec::new();
-        // When the last call that ran started.
-        let mut last_start = start;
         for &(i, ref script, ref skin) in &send {
             if (self.clock)() > cut_at {
                 // 3.x's worker starts no call once the host has given up on the batch.
@@ -403,17 +406,31 @@ impl ScriptRunner {
                 _ => "render".into(),
             };
             let st = stamp(host, script);
-            last_start = (self.clock)();
+            let call_start = (self.clock)();
             let r = self.run_call(host, script, &st, &f, c.get("input"));
             if !matches!(r, Ran::Ok(_)) {
                 failed.push(script.clone());
             }
             ran.push((i, script.clone(), skin.clone(), r));
+            // Still running at the cut, in a call already past its own budget then: 3.x's host
+            // waits once more, until that call's start plus its budget, the grace and 1 ms. By
+            // then its vm timeout has stopped the call, and the calls after it run meanwhile.
+            if moved_for.is_none()
+                && (self.clock)() > cut_at
+                && cut_at - call_start > CALL_BUDGET_MS
+            {
+                cut_at = call_start + CALL_BUDGET_MS + GRACE_MS + 1.0;
+                moved_for = Some(ran.len() - 1);
+            }
         }
-        // Still running at the cut, and not in a call already past its own budget then: 3.x's
-        // host stops waiting and every call sent is skipped; what the calls gave counts at the
-        // next batch, when 3.x reads the late reply.
-        if (self.clock)() > cut_at && cut_at - last_start <= CALL_BUDGET_MS {
+        // Still running at the cut: 3.x's host stops waiting and every call sent is skipped; what
+        // the calls gave counts at the next batch, when 3.x reads the late reply. The one
+        // exception is the call the cut was moved for, still running at the moved cut, past its
+        // budget plus the grace: 3.x pins that hang on it, restarts its worker and skips the rest.
+        // The data engine's call cannot run that long (it stops within an expression of its
+        // budget), so here that call is the timeout and the calls after it are skipped.
+        let hung = moved_for.is_some_and(|m| m + 1 == ran.len());
+        if (self.clock)() > cut_at && !hung {
             self.pending = std::mem::take(&mut ran)
                 .into_iter()
                 .map(|(_, script, skin, r)| (script, skin, r.ended()))

@@ -655,7 +655,8 @@ fn a_script_past_its_budget_cools_down_longer_each_time_in_a_row() {
 // The deadline tests below replay runs of 3.x's real script host (`src/platform/scripts/host.js`
 // and `worker.js`, `createScriptHost` with the default 20 ms budget and 40 ms grace) on scripts
 // that busy-wait `input.ms`, throw, or loop forever. Each recorded result is quoted next to its
-// replay; `<d>` is the scripts' folder.
+// replay; `<d>` is the scripts' folder. A loop takes 30 ms on the test clock: 3.x's vm timeout
+// stopped a loop on its 20 ms budget after 27 to 37 ms.
 
 /// A host with the scripts of the deadline tests: `slow.js` returns `{ frame: "S<i>" }`, `loop.js`
 /// returns `{ frame: "M" }` (each call takes its input's `ms` on the test clock), and `throw.js`
@@ -800,7 +801,7 @@ fn a_call_past_its_budget_at_the_deadline_is_its_timeout_not_a_cut() {
         &mut host,
         vec![
             timed(&slow, "t.toml@1:2", 15.0, 1.0),
-            timed(&looping, "k@1", 60.0, 0.0),
+            timed(&looping, "k@1", 30.0, 0.0),
         ],
         0.0,
     );
@@ -810,6 +811,100 @@ fn a_call_past_its_budget_at_the_deadline_is_its_timeout_not_a_cut() {
             r#"[{{"status":"ok","output":{{"frame":"S1"}}}},{{"status":"timeout","message":"{}: ran past its 20 ms budget and was stopped","retryMs":2000,"streak":1}}]"#,
             esc(&looping)
         )
+    );
+}
+
+#[test]
+fn the_cut_moves_once_for_a_call_past_its_budget_and_the_calls_after_it_run() {
+    // Each of the five 3.x batches with deadlineMs 0 below gave the same results in 20 runs of
+    // 20, the follow-up batch in 3 of 3. Every call has its own skin, so no timeout cools a later
+    // batch's script.
+    let (mut host, slow, looping, _) = deadline_scripts();
+    let mut runner = clock().runner();
+    let timeout = format!(
+        r#"{{"status":"timeout","message":"{}: ran past its 20 ms budget and was stopped","retryMs":2000,"streak":1}}"#,
+        esc(&looping)
+    );
+    let ok = |i: u32| format!(r#"{{"status":"ok","output":{{"frame":"S{i}"}}}}"#);
+    let mut run = |calls: Vec<Value>| batch(&mut runner, &mut host, calls, 0.0);
+    // 3.x: [slow 15, loop (skin p@1), ok], deadlineMs 0 -> the loop, started at 15 ms, is past
+    // its budget at the cut (40 ms): the host waits until 15 + 20 + 40 + 1 ms, and the call after
+    // the loop returns by then: [{"status":"ok","output":{"frame":"S1"}},{"status":"timeout",
+    // "message":"<d>/maybe.js: ran past its 20 ms budget and was stopped","retryMs":2000,
+    // "streak":1},{"status":"ok","output":{"frame":"A","n":1}}]
+    let got = run(vec![
+        timed(&slow, "p@0", 15.0, 1.0),
+        timed(&looping, "p@1", 30.0, 0.0),
+        timed(&slow, "p@2", 0.0, 3.0),
+    ]);
+    assert_eq!(got, format!("[{},{timeout},{}]", ok(1), ok(3)));
+    // 3.x: [slow 15, loop (skin q@1), slow 15] -> [{"status":"ok","output":{"frame":"S1"}},
+    // {"status":"timeout",...},{"status":"ok","output":{"frame":"S3"}}]
+    let got = run(vec![
+        timed(&slow, "q@0", 15.0, 1.0),
+        timed(&looping, "q@1", 30.0, 0.0),
+        timed(&slow, "q@2", 15.0, 3.0),
+    ]);
+    assert_eq!(got, format!("[{},{timeout},{}]", ok(1), ok(3)));
+    // 3.x: [slow 14, loop, slow 15] -> [{"status":"ok","output":{"frame":"S1"}},
+    // {"status":"timeout",...},{"status":"ok","output":{"frame":"S3"}}]
+    let got = run(vec![
+        timed(&slow, "r@0", 14.0, 1.0),
+        timed(&looping, "r@1", 30.0, 0.0),
+        timed(&slow, "r@2", 15.0, 3.0),
+    ]);
+    assert_eq!(got, format!("[{},{timeout},{}]", ok(1), ok(3)));
+    // 3.x: [slow 14, loop, slow 15 x4] -> still running at the moved cut (75 ms), in a call within
+    // its budget: [{"status":"skipped"} x6]
+    let mut calls = vec![
+        timed(&slow, "s@0", 14.0, 1.0),
+        timed(&looping, "s@1", 30.0, 0.0),
+    ];
+    calls.extend((3..=6).map(|i| timed(&slow, &format!("s@{i}"), 15.0, i as f64)));
+    assert_eq!(run(calls), skipped(6));
+    // 3.x: [loop, slow 18] -> the loop returned before the cut, and the call running at it is
+    // within its budget: the cut does not move: [{"status":"skipped"} x2]
+    let got = run(vec![
+        timed(&looping, "u@1", 30.0, 0.0),
+        timed(&slow, "u@2", 18.0, 2.0),
+    ]);
+    assert_eq!(got, skipped(2));
+    // 3.x, after the first batch: [loop (skin p@1), ok], deadlineMs 20 -> the loop cools down:
+    // [{"status":"disabled","cooling":true,"streak":1,"message":"<d>/maybe.js: stopped after
+    // running past its budget; retried in 2 s"},{"status":"ok","output":{"frame":"A","n":2}}]
+    let got = batch(
+        &mut runner,
+        &mut host,
+        vec![
+            timed(&looping, "p@1", 0.0, 0.0),
+            timed(&slow, "p@2", 0.0, 4.0),
+        ],
+        20.0,
+    );
+    assert_eq!(
+        got,
+        format!(
+            r#"[{{"status":"disabled","cooling":true,"streak":1,"message":"{}: stopped after running past its budget; retried in 2 s"}},{}]"#,
+            esc(&looping),
+            ok(4)
+        )
+    );
+    // Not a 3.x recording: the call the cut moved for is itself still running at the moved cut
+    // (15 + 61 ms). 3.x pins a hang on it and restarts its worker; the data engine's call cannot
+    // run that long, and here it is the timeout and the call after it is skipped.
+    let got = batch(
+        &mut runner,
+        &mut host,
+        vec![
+            timed(&slow, "v@0", 15.0, 1.0),
+            timed(&looping, "v@1", 70.0, 0.0),
+            timed(&slow, "v@2", 0.0, 3.0),
+        ],
+        0.0,
+    );
+    assert_eq!(
+        got,
+        format!(r#"[{},{timeout},{{"status":"skipped"}}]"#, ok(1))
     );
 }
 
