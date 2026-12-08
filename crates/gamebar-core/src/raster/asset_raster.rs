@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 use sha1::{Digest, Sha1};
 
 use super::glyph_render::convert_image;
-use super::png::{Image, MAX_PIXELS, alloc, decode_png};
+use super::png::{Image, MAX_SIDE, alloc, decode_png};
 use crate::ansi::{RESET, sgr_bg, sgr_fg};
 use crate::dirs::{FACES_PREFIX, runtime_dir, write_atomic};
 use crate::host::{Host, observe};
@@ -141,7 +141,8 @@ fn drop_stale_caches<H: Host + ?Sized>(host: &mut H, own_file: &str) {
 /// `img` on a transparent canvas of `canvas` pixels, centred across and standing on its bottom
 /// edge, so every frame of an animation drawn on the same canvas keeps one scale and one place.
 /// An image as large as the canvas, or larger, is drawn as it is. None when the canvas has more
-/// than [`MAX_PIXELS`] or cannot be allocated: the image is then as unreadable as a broken one.
+/// than [`MAX_SIDE`] pixels on a side or cannot be allocated: the image is then as unreadable as
+/// a broken one.
 pub fn on_canvas(img: &Image, canvas: Option<Canvas>) -> Option<Cow<'_, Image>> {
     let Some(canvas) = canvas else {
         return Some(Cow::Borrowed(img));
@@ -151,8 +152,10 @@ pub fn on_canvas(img: &Image, canvas: Option<Canvas>) -> Option<Cow<'_, Image>> 
     }
     let w = (canvas.width as usize).max(img.width);
     let h = (canvas.height as usize).max(img.height);
-    let pixels = w.checked_mul(h).filter(|&n| n <= MAX_PIXELS)?;
-    let mut rgba = alloc(Some(pixels * 4)).ok()?;
+    if w > MAX_SIDE || h > MAX_SIDE {
+        return None;
+    }
+    let mut rgba = alloc(Some(w * h * 4)).ok()?;
     let (ox, oy) = ((w - img.width) / 2, h - img.height);
     let row = img.width * 4;
     for y in 0..img.height {
@@ -715,22 +718,20 @@ mod tests {
         );
         assert!(rasterize(&mut h, "/f/STFST01.png", 6, "octant", BLACK, canvas).is_none());
         assert!(rasterize(&mut h, "/f/STFST01.png", 6, "octant", BLACK, None).is_some());
-        // The limit itself: a canvas of exactly MAX_PIXELS is drawn on, one with a row more is not.
-        assert_eq!(MAX_PIXELS, 4096 * 4096);
+        // The limit itself: a canvas of MAX_SIDE on both sides is drawn on, one pixel more on
+        // either side is not, however thin it is.
+        assert_eq!(MAX_SIDE, 4096);
         let img = Image {
             width: 1,
             height: 1,
             rgba: vec![9, 9, 9, 255],
         };
-        let canvas = |height: f64| {
-            Some(Canvas {
-                width: 4096.0,
-                height,
-            })
-        };
-        let at = on_canvas(&img, canvas(4096.0)).expect("a canvas at the limit");
+        let canvas = |width: f64, height: f64| Some(Canvas { width, height });
+        let at = on_canvas(&img, canvas(4096.0, 4096.0)).expect("a canvas at the limit");
         assert_eq!((at.width, at.height), (4096, 4096));
-        assert!(on_canvas(&img, canvas(4097.0)).is_none());
+        assert!(on_canvas(&img, canvas(4097.0, 1.0)).is_none());
+        assert!(on_canvas(&img, canvas(1.0, 4097.0)).is_none());
+        assert!(on_canvas(&img, canvas(16_777_216.0, 1.0)).is_none());
     }
 
     /// Every face cache the corpus recorded, drawn again: each case's file after the render is

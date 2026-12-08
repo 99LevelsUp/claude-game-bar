@@ -45,8 +45,8 @@ package, an image or a transcript must never crash it. No corpus case reaches an
   and objects nest more than 512 levels deep is refused like a malformed line, so the reader
   skips it as it skips a torn line. V8's JSON.parse reads any depth; the Rust parser recurses
   once per level, and so do the clone, printing and drop of what it reads.
-- Image size: an image, or the canvas a sprite's frames are drawn on, may have at most 16 Mpx
-  (4096 x 4096), and a PNG's compressed data may inflate to no more than the scanlines its header
+- Image size: an image, or the canvas a sprite's frames are drawn on, may be at most 4096 pixels
+  on either side, and a PNG's compressed data may inflate to no more than the scanlines its header
   declares. A larger image, a canvas taken from a frame's header that is larger, or data that
   inflates further is unreadable, and its element draws its default. 3.x had neither limit: it
   decoded such an image, or threw when an allocation failed, which failed the render and fell

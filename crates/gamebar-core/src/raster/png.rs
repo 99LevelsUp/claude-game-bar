@@ -5,7 +5,7 @@
 //! by the end of the file is read as far as it goes, pixel data that ends early reads as zero, a
 //! palette index past the palette's end gives zero, and an unknown filter type leaves its line
 //! unfiltered. Everything 3.x threw on is an error here, and so, unlike in 3.x, are an image past
-//! [`MAX_PIXELS`] and data that inflates past the scanlines the header declares.
+//! [`MAX_SIDE`] pixels on a side and data that inflates past the scanlines the header declares.
 
 /// A decoded image: 4 bytes (r, g, b, a) per pixel, row by row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,13 +28,15 @@ fn sub(buf: &[u8], from: usize, to: usize) -> &[u8] {
     &buf[from.min(to)..to]
 }
 
-/// The most pixels an image, or a canvas an image is drawn on, may have: 16 Mpx, a 4096 x 4096
-/// image. Every buffer the raster allocates is sized by an image's or canvas's pixels, the largest
-/// being the colour composite at 32 bytes a pixel (512 MiB at this limit), and those sizes come
-/// from the width and height a PNG's header declares, which can be anything up to 2^32 - 1. 3.x
-/// had no limit and threw when an allocation failed, which failed the render; here a larger image
-/// is unreadable and its element draws its default.
-pub const MAX_PIXELS: usize = 16 * 1024 * 1024;
+/// The most pixels an image, or a canvas an image is drawn on, may have on either side. Every
+/// buffer the raster allocates is sized by an image's or canvas's pixels, the largest being the
+/// colour composite at 32 bytes a pixel (512 MiB at 4096 x 4096), and the cells it converts are
+/// as many as the image is wide; those sizes come from the width and height a PNG's header
+/// declares, which can be anything up to 2^32 - 1. Bounding each side bounds both, where bounding
+/// the area alone would let a 16777216 x 1 image through. 3.x had no limit and threw when an
+/// allocation failed, which failed the render; here a larger image is unreadable and its element
+/// draws its default.
+pub const MAX_SIDE: usize = 4096;
 
 const TOO_LARGE: &str = "image too large";
 
@@ -98,18 +100,16 @@ pub fn decode_png(buf: &[u8]) -> Result<Image, String> {
     // The header's size is checked before anything is inflated or allocated, and the stream may
     // inflate to no more than the scanlines that size declares (a filter byte and the pixels of
     // each line), so neither a header nor a zlib bomb can make the decoder allocate without bound.
-    let pixels = width.checked_mul(height).filter(|&n| n <= MAX_PIXELS);
-    let stride = width.checked_mul(ch).ok_or(TOO_LARGE)?;
-    let scanlines = stride
-        .checked_add(1)
-        .and_then(|s| s.checked_mul(height))
-        .filter(|_| pixels.is_some())
-        .ok_or(TOO_LARGE)?;
+    if width > MAX_SIDE || height > MAX_SIDE {
+        return Err(TOO_LARGE.into());
+    }
+    let stride = width * ch;
+    let scanlines = (stride + 1) * height;
     // Node's inflateSync: a zlib stream, its header and checksum checked; bytes after its end
     // are ignored.
     let raw = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&idat, scanlines)
         .map_err(|e| format!("inflate failed: {:?}", e.status))?;
-    let mut px = alloc(stride.checked_mul(height))?;
+    let mut px = alloc(Some(stride * height))?;
     for y in 0..height {
         let start = y * (stride + 1);
         let f = raw.get(start).copied();
@@ -325,9 +325,11 @@ mod tests {
         assert!(decode_png(&tiny(0, &[0; 6], &[])).is_ok());
         assert!(decode_png(&tiny(0, &[0; 7], &[])).is_err());
         assert!(decode_png(&tiny(0, &vec![0; 1 << 20], &[])).is_err());
-        // A header past MAX_PIXELS is refused before anything is inflated or allocated.
+        // A header past MAX_SIDE either way is refused before anything is inflated or allocated.
         let declared = |w: u32, h: u32| decode_png(&png_of(w, h, 0, &[0], &[]));
-        assert_eq!(declared(4097, 4096).unwrap_err(), "image too large");
+        assert!(declared(4096, 1).is_ok() && declared(1, 4096).is_ok());
+        assert_eq!(declared(4097, 1).unwrap_err(), "image too large");
+        assert_eq!(declared(1, 4097).unwrap_err(), "image too large");
         assert_eq!(declared(u32::MAX, u32::MAX).unwrap_err(), "image too large");
         assert!(
             declared(64, 64).is_ok(),
