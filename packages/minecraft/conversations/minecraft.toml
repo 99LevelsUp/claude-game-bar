@@ -1,7 +1,7 @@
 # The Minecraft chat's conversation library, as data: the same library as minecraft.js next to this
 # file. 3.x runs the JavaScript; 4.0 reads this file instead and must return the same cast and
-# conversations for every set of facts (crates/gamebar-core/tests/script_data.rs checks the two against
-# each other). Change both together.
+# conversations for the facts the platform passes (crates/gamebar-core/tests/script_data.rs checks
+# the two against each other). Change both together.
 #
 # The facts, the conversation keys of the platform's metrics library and the line forms are listed
 # at the top of src/kit/chat/metrics-library.js. Each [[conversation]] below plays under its `key`

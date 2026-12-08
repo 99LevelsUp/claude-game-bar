@@ -1,6 +1,7 @@
 # The DOOM mugshot's frame, as data: the same program as mugshot.js next to this file. 3.x runs the
-# JavaScript; 4.0 reads this file instead and must pick the same frame for every input
-# (crates/gamebar-core/tests/script_data.rs checks the two against each other). Change both together.
+# JavaScript; 4.0 reads this file instead and must pick the same frame for the inputs the platform
+# passes (crates/gamebar-core/tests/script_data.rs checks the two against each other). Change both
+# together.
 #
 # A frame program returns { frame }. `{path}` in a frame is a field of the script's input as
 # JavaScript prints it: `{reaction.hp}` is the health row, 0 (healthy) to 4.

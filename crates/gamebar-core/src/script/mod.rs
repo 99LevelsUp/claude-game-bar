@@ -4,7 +4,9 @@
 //! 3.x runs those programs as JavaScript in a worker. 4.0 runs no script VM: each program has a
 //! data form next to its JavaScript file, by name (`mugshot.js` has `mugshot.toml`), which the data
 //! engine ([`data`]) runs. Skins keep naming the `.js` file; 3.x keeps running it, and the two must
-//! give the same output for every input.
+//! give the same output for the inputs the platform passes (its facts, reactions and children as
+//! 3.x builds them; an input outside that contract, such as a number given as text where 3.x
+//! passes a number, may differ).
 //!
 //! The interface is the one 3.x's script pass uses (`src/kit/skin/scripts.js`): a call names its
 //! entry (`render(input)` for a node's script, `conversations(facts)` for a chat's library), gets
