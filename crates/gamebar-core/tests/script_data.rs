@@ -950,3 +950,69 @@ fn a_library_is_refused_past_its_counts_and_runs_at_them_within_its_budget() {
     assert!(took < Duration::from_millis(500), "{took:?}");
     eprintln!("a call at every limit took {took:?}");
 }
+
+/// The idle frame a frame program with `template` as its idle frame draws for `input`.
+fn idle_frame(template: &str, input: Value) -> String {
+    let text = format!(
+        "kind = \"frame\"\nkey = \"k\"\nother = \"X\"\n[frames]\n[idle]\nevery = 2\nchoices = 1\nframe = '{template}'\n"
+    );
+    let s = DataScript::parse(&text).expect("the form parses");
+    let out = s.call(Entry::Render, &input, BUDGET).expect("the call");
+    out.output
+        .get("frame")
+        .as_str()
+        .expect("a frame")
+        .to_string()
+}
+
+#[test]
+fn a_brace_that_opens_no_placeholder_is_text() {
+    let input = || {
+        gamebar_core::obj! {
+            "now" => 1.0, "a" => "A", "b" => "B", "c" => gamebar_core::obj! { "d" => "D" },
+        }
+    };
+    for (template, frame) in [
+        ("{", "{"),
+        ("}", "}"),
+        ("{}", "{}"),
+        ("{a}", "A"),
+        ("{a{b}", "{aB"),
+        ("{{pick}}", "{0}"),
+        ("{{a}", "{A"),
+        ("{a}}", "A}"),
+        ("}{a}{", "}A{"),
+        ("{1a}", "{1a}"),
+        ("{c.d}", "D"),
+        ("{c.}", "{c.}"),
+        ("{c.d{a}", "{c.dA"),
+        ("{ a}", "{ a}"),
+        ("{x}", "undefined"),
+        ("{a", "{a"),
+    ] {
+        assert_eq!(idle_frame(template, input()), frame, "template {template}");
+    }
+}
+
+#[test]
+fn a_template_of_a_million_braces_reads_in_linear_time() {
+    let braces = "{".repeat(1_000_000);
+    let start = std::time::Instant::now();
+    let frame = idle_frame(&braces, gamebar_core::obj! { "now" => 1.0 });
+    let took = start.elapsed();
+    assert!(frame == braces, "the braces are drawn as text");
+    // Linear reading takes milliseconds; the quadratic one took about 30 s in a release build.
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    let mixed = "{a{".repeat(300_000);
+    let start = std::time::Instant::now();
+    let frame = idle_frame(&mixed, gamebar_core::obj! { "now" => 1.0, "a" => "A" });
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(
+        frame == "{a{".repeat(300_000),
+        "no closing brace: every brace is text"
+    );
+}

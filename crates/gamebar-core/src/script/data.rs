@@ -198,7 +198,12 @@ impl Template {
         while let Some(open) = rest.find('{') {
             text.push_str(&rest[..open]);
             let after = &rest[open + 1..];
-            let name = after.find('}').map(|close| &after[..close]);
+            // A name holds no brace, so its end is looked for only up to the next brace: the
+            // read stays linear in a run of braces that close nothing.
+            let name = after
+                .find(['{', '}'])
+                .filter(|&i| after.as_bytes()[i] == b'}')
+                .map(|close| &after[..close]);
             match name {
                 Some(name)
                     if !name.is_empty()
