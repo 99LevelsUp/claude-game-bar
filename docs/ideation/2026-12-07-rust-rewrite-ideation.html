@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ideation: Rewriting claude-game-bar in Rust</title>
+<style>
+  :root {
+    --bg: #fbfaf7; --fg: #1f2328; --muted: #5b636e; --line: #d8d4cc;
+    --card: #ffffff; --chip: #eef1f5; --chip-fg: #2b3440;
+    --accent: #8a3b12; --accent-tint: #f6ebe3; --ok-tint: #e8f2ea; --ok-fg: #1f5a2e;
+    --warn-tint: #fbf1dc; --warn-fg: #6d4c00;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.6 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+  main { max-width: 52rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+  header .eyebrow { text-transform: uppercase; letter-spacing: .08em; font-size: .78rem; color: var(--accent); font-weight: 600; }
+  h1 { font-size: 2rem; line-height: 1.2; margin: .3rem 0 .6rem; }
+  h2 { font-size: 1.45rem; margin: 2.8rem 0 .8rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+  h3 { font-size: 1.15rem; margin: 0 0 .5rem; }
+  h4 { font-size: .95rem; margin: 1rem 0 .3rem; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  p, li, dd { max-width: 72ch; }
+  .meta-line { color: var(--muted); font-size: .95rem; }
+  details.docmeta { margin: 1rem 0 0; font-size: .9rem; color: var(--muted); }
+  details.docmeta dl { display: grid; grid-template-columns: max-content 1fr; gap: .2rem 1rem; margin: .5rem 0 0; }
+  details.docmeta dt { font-family: ui-monospace, Consolas, monospace; }
+  nav.jump { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: .8rem 1.1rem; margin: 0 0 1.5rem; }
+  nav.jump ol { margin: .2rem 0 0; padding-left: 1.3rem; }
+  article.idea { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 1.3rem 1.4rem 1.1rem; margin: 0 0 1.4rem; }
+  .chips { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 .8rem; }
+  .chip { display: inline-block; border-radius: 999px; padding: .1rem .65rem; font-size: .8rem; background: var(--chip); color: var(--chip-fg); }
+  .chip.conf { background: var(--ok-tint); color: var(--ok-fg); }
+  .chip.cx { background: var(--warn-tint); color: var(--warn-fg); }
+  .chip.axis { background: var(--accent-tint); color: var(--accent); }
+  dl.fields { margin: 0; }
+  dl.fields dt { font-weight: 650; margin-top: .7rem; }
+  dl.fields dd { margin: .15rem 0 0; }
+  code { font-family: ui-monospace, Consolas, monospace; font-size: .88em; background: #f1efe9; padding: .05rem .3rem; border-radius: 4px; }
+  figure { margin: 1rem 0; overflow-x: auto; }
+  figure svg { max-width: 100%; height: auto; display: block; }
+  figcaption { font-size: .85rem; color: var(--muted); margin-top: .3rem; }
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: .92rem; }
+  th, td { border: 1px solid var(--line); padding: .45rem .6rem; text-align: left; vertical-align: top; }
+  th { background: #f3f1ec; }
+  ul.grounding li { margin-bottom: .35rem; }
+  footer.composition-signal { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--line); font-size: .85rem; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <div class="eyebrow">Ideation</div>
+  <h1>Ideation: Rewriting claude-game-bar in Rust</h1>
+  <p class="meta-line"><time datetime="2026-12-07">2026-12-07</time></p>
+  <p class="meta-line"><strong>Focus:</strong> rewrite the whole project (Node.js render daemon, bash statusLine client, hooks, installer, tests) in Rust as one unified effort — one analysis, one plan, delivered as many small branches — and open the way to a smooth, continuously animated "Warcraft 3 bar" HUD outside the statusLine. Target platforms: Windows Terminal and Linux terminals (including the Raspberry Pi 5 reached over SSH); macOS is out of scope for 4.0.</p>
+  <details class="docmeta">
+    <summary>Document metadata</summary>
+    <dl>
+      <dt>date</dt><dd>2026-12-07</dd>
+      <dt>topic</dt><dd>rust-rewrite</dd>
+      <dt>mode</dt><dd>repo-grounded</dd>
+    </dl>
+  </details>
+</header>
+
+<section id="grounding-context">
+<h2>Grounding Context</h2>
+<h3>Codebase Context</h3>
+<ul class="grounding">
+  <li><strong>Size.</strong> About 11.1k lines of JavaScript in <code>src/</code>, about 43k lines of tests in 138 files, a 213-line bash client (<code>src/gamebar-client.sh</code>) and a 10-line pre-1.0 shim. The only runtime dependency is <code>smol-toml</code>.</li>
+  <li><strong>Tick path.</strong> Claude Code spawns a shell for every statusLine refresh (1 s; the owner keeps <code>refreshInterval</code> at 1 s). On Windows that shell is Git Bash and cannot be redirected. The client is pure bash builtins: it writes the stdin payload to a file and prints the frame a render daemon prepared, choosing a time slot by deadline and falling back to a greyed copy (<code>src/platform/frame.js:1-19</code>).</li>
+  <li><strong>Daemon.</strong> One render daemon per install on a named pipe or socket, heartbeat, idle exit after 10 minutes (<code>src/daemon.js:39</code>), restarted only by hooks — the cause of the open "offline after idle" bug #85. Supervision, the reaper of stale Git Bash processes, the sweep of dead session files and the frame format add up to about 1.4k lines. Most of it exists only because Node starts too slowly; the reaper answers the MSYS process flood, which comes from Claude Code's own shell wrapper and outlives any rewrite.</li>
+  <li><strong>Hooks.</strong> Written in exec form (<code>command: "node"</code>, <code>src/install/settings.js:214</code>) for eleven events; PreToolUse has no matcher, so Node starts on every tool call (#27). The hook appends to a per-session journal and always exits 0.</li>
+  <li><strong>Skin scripts.</strong> A persistent worker thread runs classic JavaScript scripts with a 20 ms budget per call and a cooldown on timeouts. Only two scripts exist (<code>mugshot.js</code>, 42 lines; <code>hotbar-highlight.js</code>, 50 lines). The interface "is internal and may change between releases" (<code>CONTRIBUTING.md:225</code>). The daemon-less one-shot line runs no scripts (<code>CONTRIBUTING.md:282-283</code>).</li>
+  <li><strong>Games and assets.</strong> Games are data (<code>game.toml</code> plus one skin TOML of named skins); images and scripts live in npm packages <code>@claude-game-bar/&lt;game&gt;</code>, pinned by version and sha512 integrity.</li>
+  <li><strong>Tests.</strong> 43 snapshot files (plus an index) in <code>test/snapshots/</code> are raw ANSI output (truecolor, emoji, legacy-computing glyphs) — a byte-exact, language-neutral oracle. CI runs Ubuntu, Windows and a Node matrix; releases publish through npm OIDC.</li>
+  <li><strong>No surface outside the statusLine exists today.</strong> All animation is pose-to-pose on the 1 Hz tick. WC3-flavoured plans (#28 minimap, #29 console, #30 reel, #32 cadence, #34 XP, #47 game, #75 3D renderer) are open ideas.</li>
+  <li><strong>Outside signal.</strong> The author of another Claude Code statusline reviewed this project and did not adopt it because it needs Node.js, Git Bash and a background daemon; they ported a few ideas into a PowerShell script instead and still find the simple variant clearest for their use.</li>
+  <li><strong>Owner context.</strong> Primary box is Windows with Windows Terminal; the bar also runs on a Raspberry Pi 5 (linux-arm64). A second contributor exists. The owner leans toward Luau for skin scripts.</li>
+</ul>
+<h3>External Context</h3>
+<ul class="grounding">
+  <li>Rust statusLine tools already exist (CCometixLine with release tarballs; claude-code-status-line built from source). None was seen using per-platform npm packages, and none draws a game HUD.</li>
+  <li>The statusLine contract: session JSON on stdin, output shown until the next run; reruns on settings change, the refresh timer and rate-limit resets. Rate-limit windows are independently optional.</li>
+  <li>Native binaries through npm: per-platform packages in <code>optionalDependencies</code> with a GitHub-release fallback (esbuild, Biome, Sentry's guide). Known failures: foreign lockfiles skipping platform packages (npm/cli#4828), <code>--no-optional</code>, Bun skipping postinstall.</li>
+  <li>fish's C++→Rust port kept a working shell at every step and mirrored first, refactored later; it dropped the Cygwin/MSYS2 target. Biome validated against Prettier's conformance corpus.</li>
+  <li>Embedding: official C++ Luau through mlua (interrupt callback; memory cap that can still abort, mlua#488; used by Lune); young pure-Rust Luau ports (ruau, luau-rs, ulua, luaur) with self-reported numbers; Rhai; rquickjs.</li>
+  <li>Some <code>external:</code> references in the ideas below (Gaffer On Games, Valve's networking article, SourceTV, GitHub's Scientist, Test262, WoW's UI API, Unreal's material editor) are cited from general knowledge rather than fetched for this document; the <code>direct:</code> repo citations were checked against the code.</li>
+  <li>Windows Terminal supports Sixel but not the kitty graphics protocol. Its CLI can split a pane and move focus back (<code>wt -w 0 split-pane … ; move-focus previous</code>) but has no pane id; tmux and WezTerm target exact panes.</li>
+</ul>
+</section>
+
+<section id="topic-axes">
+<h2>Topic Axes</h2>
+<ol>
+  <li>Tick path on the statusLine — what runs each second, and the hooks on every tool call.</li>
+  <li>Smooth-animation surface — a continuously animated HUD outside the statusLine.</li>
+  <li>Game and skin extensibility — script language and sandbox, skin and game formats.</li>
+  <li>Shipping and installation — native binaries per platform, settings wiring, migrating 3.x users.</li>
+  <li>Rewrite method and verification — one plan, the test suite, the oracle, what to drop.</li>
+</ol>
+</section>
+
+<section id="ranked-ideas">
+<h2>Ranked Ideas</h2>
+
+<nav class="jump" aria-label="Ranked ideas">
+  <ol>
+    <li><a href="#idea-1">Oracle-first opening: a conformance corpus, a measurement gate and a drop ledger before any port</a></li>
+    <li><a href="#idea-2">A thin native tick in front of one resident, socket-activated daemon that measures shared metrics once</a></li>
+    <li><a href="#idea-3">One state core, many renderers</a></li>
+    <li><a href="#idea-4">Time-sampled skins with interpolation classes</a></li>
+    <li><a href="#idea-5">An opt-in HUD pane that spectates every session</a></li>
+    <li><a href="#idea-6">Animation as data shrinks the script-language question; Luau behind a trait</a></li>
+    <li><a href="#idea-7">Native binaries that reach 3.x users without rewiring their settings</a></li>
+  </ol>
+</nav>
+
+<article class="idea" id="idea-1">
+  <h3>1. Oracle-first opening: a conformance corpus, a measurement gate and a drop ledger before any port</h3>
+  <div class="chips"><span class="chip axis">Axis: Rewrite method and verification</span><span class="chip conf">Confidence 85%</span><span class="chip cx">Complexity Medium</span></div>
+  <dl class="fields">
+    <dt>Description</dt>
+    <dd>The unified plan opens with four branches that change no behaviour. (a) The Node 3.x renderer is instrumented to emit a conformance corpus: each case is session JSON, forwarded env, journal, <code>now</code>, skin and width, plus everything the 3.x render reads from outside — the shared rate-limit pool and the per-account learned files, the tasks directory, transcript-derived values, CPU and RAM, the git snapshot, savings stats, the models file — and the script state before the tick, mapped to the expected ANSI bytes and the expected state after the tick. The instrumented render records those reads instead of sampling them live, the way the snapshot suite already avoids live reads. It is seeded from the existing tests, generalises the 43 snapshots, and adds generated payloads, so the corpus holds thousands of cases. The Rust renderer must pass it byte for byte; tests of plumbing the rewrite deletes (supervision, pipe, script-host timing) are retired with their code instead of being ported. (b) A one-day measurement under Git Bash on Windows and on the Pi 5 compares today's sourced client with a thin native client run per tick against a resident daemon, against thresholds written down in advance for each metric: p95 tick wall time, the count of live MSYS processes and any fork errors (<code>add_item errno 1</code>), with several concurrent sessions over a multi-hour soak on Windows — the flood that froze every bar on 23.11. built up over hours, so start-up latency alone cannot settle it. The result decides the tick form in idea 2. (d) A throwaway split-pane prototype for Windows Terminal and tmux — split at SessionStart, focus moved back, a tab switch during start-up, <code>closeOnExit</code>, a pane closed by hand — judged against a pass threshold written down in advance. Idea 3's published per-session stream and idea 4's dense sampling enter the plan only if it passes; if it fails, the session state stays internal and skins keep 1 Hz pose-to-pose animation. (c) A drop ledger lists what 4.0 does not carry (<code>DOOMBAR_*</code> fallbacks #45, the doombar shim, 2.x skin names, <code>MUGSHOT_STATE</code>, possibly the emoji-font installer and LLMLingua forwarding), reviewed by the second contributor. Before cutover, the Rust renderer shadow-runs on the payload files the 3.x client already writes on the owner's Windows box and the Pi, replaying the external reads the 3.x render recorded for each frame and logging every byte difference. It renders from a read-only snapshot in its own <code>GAMEBAR_RUNTIME_DIR</code> and never writes to the live runtime directory, so it cannot corrupt the shared rate-limit pool the way an unsandboxed scratch render once did (#124).</dd>
+    <dt>Basis</dt>
+    <dd><code>direct:</code> the 43 snapshot files in <code>test/snapshots/</code> are raw ANSI output compared byte for byte; the repo rule "Re-record snapshots with UPDATE_SNAPSHOTS=1 only after the visual diff against the old engine is understood" (<code>CLAUDE.md</code>). <code>direct:</code> the payload file already captures real inputs — "line 1 'gamebar-env' … rest: the stdin JSON exactly as received" (<code>src/gamebar-client.sh:34-47</code>). <code>direct:</code> <code>src/gamebar-client.sh:39-40</code> carries the old names "DOOMBAR_PRESET and so on, MUGSHOT_STATE for GAMEBAR_STATE" in the hot path. <code>external:</code> Biome against Prettier's conformance corpus, Test262 and web-platform-tests as implementation-independent suites, GitHub's Scientist pattern for shadow runs, fish's working-shell-at-every-step port.</dd>
+    <dt>Rationale</dt>
+    <dd>Porting 43k lines of tests is the largest hidden cost, and most of them test layers the rewrite removes. A corpus turns "port the tests" into "run the suite", gives every small branch the same objective finish line, and stays as the spec game authors and the second contributor can extend without writing Rust. The measurement settles the one assumption the whole architecture rests on before anyone builds on it.</dd>
+    <dt>Downsides</dt>
+    <dd>Byte-exactness pins 3.x quirks; each intentional divergence needs a recorded reason. Real-session fixtures must be sanitised (paths, project and branch names, session ids) before entering a public repo. The shadow run compares only the render core, not the process layer.</dd>
+    <dt>Confidence</dt><dd>85%</dd>
+    <dt>Complexity</dt><dd>Medium</dd>
+  </dl>
+</article>
+
+<article class="idea" id="idea-2">
+  <h3>2. A thin native tick in front of one resident, socket-activated daemon that measures shared metrics once</h3>
+  <div class="chips"><span class="chip axis">Axis: Tick path on the statusLine</span><span class="chip conf">Confidence 70%</span><span class="chip cx">Complexity Medium</span></div>
+  <dl class="fields">
+    <dt>Description</dt>
+    <dd>One Rust executable with modes. The daemon stays, by owner decision: several sessions run at once and share most metrics (the account-wide rate-limit pool, git snapshots, system metrics), so they are measured once in one resident process instead of in every session. What goes is everything that kept a Node daemon alive. In statusLine mode the binary is a thin client: it connects to the per-install named pipe or socket, hands over the stdin payload and prints the frame the daemon returns, within a hard self-deadline so a tick process can never outlive its tick. When nothing listens, the tick renders the frame itself, prints it and starts a detached daemon (socket activation), so the tick keeps the daemon alive, hooks supervise nothing, and there is no idle exit to go offline (#85). In hook mode the binary appends one journal line and exits 0 even on panic; on SessionStart in <code>split</code> display mode it also probes the terminal and splits the HUD pane (idea 5). The tick sends its own version in the pipe handshake; a daemon of a different version answers that tick once and exits, so the next tick starts the matching one through the same path — this replaces 3.x's hook check that restarts a daemon whose version differs from the installed package (<code>src/platform/supervise.js:47-51</code>). The daemon runs from a version-named copy of the binary in the runtime directory, never from the npm package directory, so an update can always replace the package while the daemon runs. The reaper of stale Git Bash statusLine wrappers stays: the flood it mitigates comes from Claude Code's shell wrapper, which the rewrite does not change, so it moves from the hooks into the resident daemon as a periodic Windows-only task. The other jobs today's hook does — telling two installs apart so events are not counted twice, sweeping dead session files, SessionEnd cleanup — each get a 4.0 owner (hook or daemon) or an entry in idea 1's drop ledger. The daemon also hosts the script VM, so skin scripts keep their <code>state</code> in memory, and it is the natural host or feed for the HUD pane (idea 5). No bash script runs in the tick on any platform: the statusLine command is only the binary's absolute path plus a mode, written by the installer to a path without spaces and without quotes, so the same command line works in Git Bash, in PowerShell and in <code>/bin/sh</code>. Claude Code itself still decides the shell that parses that line — on Windows "through Git Bash when Git Bash is installed, or through PowerShell when Git Bash is absent", with no statusLine field to override it (code.claude.com/docs/en/statusline) — so the shell's start-up cannot be removed, only everything after it. Routing through <code>pwsh -File</code> would add a second runtime start on top of the shell Claude Code already chose and is rejected. Hooks avoid any shell: they use the exec form (<code>command</code> plus <code>args</code>, "spawned directly … with no shell involved"). Not ported: the bash client, the payload and frame files, the slot/deadline/grey protocol, the claim lock, the heartbeat, the idle exit and hook-driven supervision. Kept, in a new home: the reaper (in the daemon) and the version check (in the tick handshake).</dd>
+    <dt>Basis</dt>
+    <dd><code>direct:</code> the daemon already serves every session of an install from one process — "never the value in the daemon's own environment (which is the environment of whichever session's hook started the daemon)" (<code>src/daemon.js:47-49</code>) — and the rate-limit pool is shared across sessions (#124). <code>direct:</code> <code>const DEFAULT_IDLE_MS = 600000;</code> (<code>src/daemon.js:39</code>) behind #85; hook.js imports <code>superviseDaemon</code> and <code>reapStaleShells, runReaper</code> into every hook (<code>src/hook.js:25-28</code>); the client "never renders and it starts no process" (<code>src/gamebar-client.sh:19-21</code>), so today's tick cannot restart its own server. <code>external:</code> systemd socket activation, where the first request starts the service.</dd>
+    <dt>Rationale</dt>
+    <dd>Keeps what the daemon is good for — one measurement of shared metrics for many sessions, warm script state, one place for the HUD to read — and drops what only Node needed: start-up hiding through files, supervision from hooks and the idle exit. Most of the roughly 1.4k lines of lifecycle code and the stale, dead or misidentified daemon bug class go away — the reaper stays, moved into the daemon; a Rust daemon also costs a few megabytes instead of a Node heap.</dd>
+    <dt>Downsides</dt>
+    <dd>On Windows the tick becomes the shell Claude Code chose plus one native process plus a pipe round trip, whereas today's sourced client starts no process at all; the MSYS flood comes from Claude Code's own shell wrapper (<code>src/install/settings.js:209-210</code>), so a native exe per tick could add to it. The measurement in idea 1 decides whether that is acceptable. If it is not, the only cheaper tick on Windows is a builtins-only script sourced into Git Bash, which conflicts with the goal of no bash in the tick — an owner decision the measurement would force.</dd>
+    <dt>Confidence</dt><dd>70%</dd>
+    <dt>Complexity</dt><dd>Medium</dd>
+  </dl>
+</article>
+
+<article class="idea" id="idea-3">
+  <h3>3. One state core, many renderers</h3>
+  <div class="chips"><span class="chip axis">Axis: Smooth-animation surface</span><span class="chip conf">Confidence 80%</span><span class="chip cx">Complexity Medium</span></div>
+  <dl class="fields">
+    <dt>Description</dt>
+    <dd>Split the Rust workspace into a pure library — journal fold, metrics, reaction, layout and skin engine — and thin front-ends. The library produces one serialisable <code>SessionState</code> snapshot plus a stream of timestamped events. The statusLine, the HUD pane, and later surfaces (an overlay window, an OBS browser source, a kiosk display on the Pi) are each a renderer over that state. The state is also written per session as a versioned, forward-compatible stream, so a surface can tail it without any daemon.</dd>
+    <dt>Basis</dt>
+    <dd><code>direct:</code> "The frame file: what the render daemon prepares and the bash statusLine client prints" (<code>src/platform/frame.js:1</code>) — today's single surface is hard-wired to one process pair; "unknown keys are ignored" (<code>src/platform/frame.js:13-14</code>) shows the project already writes forward-compatible file contracts. <code>reasoned:</code> usage and rate limits arrive only on statusLine stdin while events arrive through hooks; one shared core is the only way both feeds drive the same picture without duplicating metric logic.</dd>
+    <dt>Rationale</dt>
+    <dd>The pane stops being a second product. #28 minimap, #29 console and #34 XP are written once and appear on every surface; a new surface costs one renderer. Tests assert state and bytes, not process plumbing.</dd>
+    <dt>Downsides</dt>
+    <dd>A stream that is "published" becomes a contract to version and keep. Designing the state shape well up front is real work.</dd>
+    <dt>Confidence</dt><dd>80%</dd>
+    <dt>Complexity</dt><dd>Medium</dd>
+  </dl>
+  <figure>
+    <svg viewBox="0 0 640 220" role="img" aria-label="Two inputs feed one state core, which feeds three renderers">
+      <defs><marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#5b636e"/></marker></defs>
+      <rect x="10" y="40" width="160" height="44" rx="6" fill="#eef1f5" stroke="#9aa3ad"/>
+      <text x="90" y="66" font-size="12" text-anchor="middle" fill="#1f2328">statusLine stdin (1 Hz)</text>
+      <rect x="10" y="136" width="160" height="44" rx="6" fill="#eef1f5" stroke="#9aa3ad"/>
+      <text x="90" y="162" font-size="12" text-anchor="middle" fill="#1f2328">hooks (instant events)</text>
+      <rect x="245" y="78" width="170" height="64" rx="8" fill="#f6ebe3" stroke="#8a3b12"/>
+      <text x="330" y="104" font-size="13" font-weight="600" text-anchor="middle" fill="#8a3b12">gamebar-core</text>
+      <text x="330" y="124" font-size="11" text-anchor="middle" fill="#1f2328">SessionState + events</text>
+      <rect x="470" y="14" width="160" height="40" rx="6" fill="#ffffff" stroke="#9aa3ad"/>
+      <text x="550" y="38" font-size="12" text-anchor="middle" fill="#1f2328">statusLine: frame/tick</text>
+      <rect x="470" y="90" width="160" height="40" rx="6" fill="#ffffff" stroke="#9aa3ad"/>
+      <text x="550" y="114" font-size="12" text-anchor="middle" fill="#1f2328">HUD pane: 30-60 fps</text>
+      <rect x="470" y="166" width="160" height="40" rx="6" fill="#ffffff" stroke="#9aa3ad" stroke-dasharray="4 3"/>
+      <text x="550" y="190" font-size="12" text-anchor="middle" fill="#1f2328">overlay / OBS / kiosk</text>
+      <line x1="170" y1="62" x2="243" y2="98" stroke="#5b636e" marker-end="url(#arr)"/>
+      <line x1="170" y1="158" x2="243" y2="122" stroke="#5b636e" marker-end="url(#arr)"/>
+      <line x1="415" y1="98" x2="468" y2="36" stroke="#5b636e" marker-end="url(#arr)"/>
+      <line x1="415" y1="110" x2="468" y2="110" stroke="#5b636e" marker-end="url(#arr)"/>
+      <line x1="415" y1="122" x2="468" y2="184" stroke="#5b636e" marker-end="url(#arr)"/>
+    </svg>
+    <figcaption>Illustrative: both feeds enter one core; every surface is a renderer over the same state (the dashed one is later).</figcaption>
+  </figure>
+</article>
+
+<article class="idea" id="idea-4">
+  <h3>4. Time-sampled skins with interpolation classes</h3>
+  <div class="chips"><span class="chip axis">Axis: Smooth-animation surface</span><span class="chip conf">Confidence 70%</span><span class="chip cx">Complexity Medium</span></div>
+  <dl class="fields">
+    <dt>Description</dt>
+    <dd>Make rendering a pure function of state and time, <code>render(state, now)</code>, and give the skin format a declarative animation layer: tweens, easing, loops and clips triggered by events ("on a failed tool call, play the flinch for 400 ms"). Each metric value type gets an interpolation class: gauges (5h and 7d bars, context fill) are drawn one sample behind and tweened between the last two known values, countdowns to a reset run continuously, discrete hook events play at once. The statusLine samples the same skin once per second and shows a declared poster frame for anything animating faster than it can sample; the pane samples it 30 to 60 times a second. One skin file gives both looks, and the designed-but-unused reel (#30) and per-element cadence (#32) become one feature.</dd>
+    <dt>Basis</dt>
+    <dd><code>direct:</code> the frame format already selects "the last slot whose start &lt;= now" (<code>src/platform/frame.js:16-19</code>), a time-indexed model with a single sampler; the reaction is already event-shaped, with <code>expr</code> and <code>exprAge</code> "what just happened and how many seconds ago" (<code>CONTRIBUTING.md:247</code>). <code>external:</code> game netcode snapshot interpolation (Gaffer On Games "Snapshot Interpolation"; Valve's Source multiplayer networking) renders slightly behind the newest snapshot; fixed-timestep loops separate simulation from rendering. <code>reasoned:</code> a 1 Hz sampler with jitter aliases any animation faster than 0.5 Hz, so slow samplers need a poster frame, as video thumbnails do.</dd>
+    <dt>Rationale</dt>
+    <dd>This is the honest technical answer to "smooth animation on a 1 Hz data feed" without lowering the refresh interval and without inventing rate-limit values. Animation moves out of scripts into data, and the repo's own rule of injecting the clock in tests becomes universal: a sample at t = 0.4 s is a golden.</dd>
+    <dt>Downsides</dt>
+    <dd>Grows the skin format, which game authors must learn. Gauges lag the truth by up to a second on the pane.</dd>
+    <dt>Confidence</dt><dd>70%</dd>
+    <dt>Complexity</dt><dd>Medium</dd>
+  </dl>
+  <figure>
+    <svg viewBox="0 0 640 190" role="img" aria-label="One gauge timeline sampled once per second by the statusLine and densely by the pane">
+      <circle cx="30" cy="20" r="6" fill="#8a3b12"/>
+      <text x="44" y="24" font-size="12" fill="#1f2328">statusLine sample (1 Hz)</text>
+      <circle cx="250" cy="20" r="2.5" fill="#5b636e"/>
+      <text x="262" y="24" font-size="12" fill="#1f2328">pane frame (30-60 fps), tweened between samples</text>
+      <line x1="40" y1="160" x2="600" y2="160" stroke="#9aa3ad"/>
+      <text x="40" y="180" font-size="11" text-anchor="middle" fill="#5b636e">0 s</text>
+      <text x="220" y="180" font-size="11" text-anchor="middle" fill="#5b636e">1 s</text>
+      <text x="400" y="180" font-size="11" text-anchor="middle" fill="#5b636e">2 s</text>
+      <text x="580" y="180" font-size="11" text-anchor="middle" fill="#5b636e">3 s</text>
+      <polyline points="40,120 220,80 400,100 580,62" fill="none" stroke="#c9b8aa" stroke-width="2"/>
+      <g fill="#5b636e">
+        <circle cx="70" cy="113.3" r="2.5"/><circle cx="100" cy="106.7" r="2.5"/><circle cx="130" cy="100" r="2.5"/><circle cx="160" cy="93.3" r="2.5"/><circle cx="190" cy="86.7" r="2.5"/>
+        <circle cx="250" cy="83.3" r="2.5"/><circle cx="280" cy="86.7" r="2.5"/><circle cx="310" cy="90" r="2.5"/><circle cx="340" cy="93.3" r="2.5"/><circle cx="370" cy="96.7" r="2.5"/>
+        <circle cx="430" cy="93.7" r="2.5"/><circle cx="460" cy="87.3" r="2.5"/><circle cx="490" cy="81" r="2.5"/><circle cx="520" cy="74.7" r="2.5"/><circle cx="550" cy="68.3" r="2.5"/>
+      </g>
+      <g fill="#8a3b12"><circle cx="40" cy="120" r="6"/><circle cx="220" cy="80" r="6"/><circle cx="400" cy="100" r="6"/><circle cx="580" cy="62" r="6"/></g>
+    </svg>
+    <figcaption>Illustrative: the same gauge timeline, sampled once a second by the statusLine and continuously by the pane.</figcaption>
+  </figure>
+</article>
+
+<article class="idea" id="idea-5">
+  <h3>5. An opt-in HUD pane that spectates every session</h3>
+  <div class="chips"><span class="chip axis">Axis: Smooth-animation surface</span><span class="chip conf">Confidence 55%</span><span class="chip cx">Complexity High</span></div>
+  <dl class="fields">
+    <dt>Description</dt>
+    <dd>The WC3 bar is a long-lived HUD process that observes the session states from idea 3 rather than a child of one session. It pins one session or follows the one with the freshest events, and it can show party frames: every running Claude session with its own health (context), the shared rate-limit pool as shared mana, subagents as summoned units. Opening it is automatic but opt-in: the SessionStart hook probes the terminal and, if no HUD is attached, splits a pane. Two backends carry the target platforms: <code>wt -w 0 split-pane … ; move-focus previous</code> on Windows Terminal (<code>WT_SESSION</code>), and <code>tmux split-window -d -t $TMUX_PANE</code> on Linux (<code>TMUX_PANE</code>) — tmux is the one path that works in every Linux terminal, including a session on the Raspberry Pi reached over SSH from Windows Terminal, where <code>WT_SESSION</code> does not travel and the hook cannot reach the Windows side. GNOME Terminal and Ptyxis have no split panes at all; native APIs (WezTerm, kitty, Konsole) are optional extras. The probe order is tmux first (it targets exactly, even when tmux runs inside Windows Terminal through WSL or SSH), then Windows Terminal when <code>WT_SESSION</code> is set and <code>wt.exe</code> is available, otherwise no split. Terminals without a pane path keep today's rendering through Claude Code's statusLine. The fallback also holds at run time: on every tick the statusLine checks whether a HUD is alive for its session (for example a per-session heartbeat the HUD writes only for a session it currently draws in full, in the same terminal tab or tmux window as that session; every other session, including one in another tab or one the HUD is not following, keeps its full statusLine skin) and draws a one-row line skin when it is, the full skin when it is not. A failed split command, a HUD that does not report within a few seconds, a pane closed by hand or a crashed HUD therefore all fall back to the full statusLine on the next tick, with no special-case logic. The display mode is a user setting with a matching CLI command (like <code>skin</code> and <code>theme</code> today): <code>statusline</code> keeps today's rendering through Claude Code only and never splits; <code>split</code> opens the HUD pane where a split works and falls back to the statusLine everywhere else. The default is <code>statusline</code>, so the simple bar stays the first experience. The pane draws in text cells (truecolor and glyphs, as today); Sixel pixels are an optional extra where the terminal supports it (Windows Terminal does). A native always-on-top overlay window (egui/winit) stays a Windows-only option: on Linux under Wayland an application cannot make itself always-on-top and click-through (GNOME offers no protocol for it), and over SSH it makes no sense.</dd>
+    <dt>Basis</dt>
+    <dd><code>direct:</code> sessions are already keyed per install in one runtime directory — "&lt;key&gt; is the session id made file-safe" (<code>src/gamebar-client.sh:29</code>); the client already forwards <code>WT_SESSION TERM_PROGRAM TMUX … VTE_VERSION</code> (<code>src/gamebar-client.sh:41-42</code>), so the bar knows its terminal. <code>external:</code> Windows Terminal CLI <code>split-pane</code> size option and <code>move-focus previous</code> (Microsoft Learn); spectator clients with an auto-director (SourceTV/GOTV); SimHub and OBS overlays as separate telemetry windows. <code>reasoned:</code> the open problems listed for a per-session pane (idempotence across <code>/clear</code>, resume and compact; several sessions per tab; a pane outliving its session; Windows Terminal's missing pane id) all come from tying the pane's life to SessionStart; an observer decouples them.</dd>
+    <dt>Rationale</dt>
+    <dd>This is the owner's dream made concrete, and party frames are a game-native view nobody in the crowded statusline field offers. Making the pane an observer decouples its lifetime from SessionStart; creation and placement still happen there, so their races (a tab switch during start-up) remain and are what the prototype in idea 1 has to judge.</dd>
+    <dt>Downsides</dt>
+    <dd>Windows Terminal, the primary platform, is the weakest backend: a tab switch during startup can put the pane in the wrong place, and pane closing depends on its <code>closeOnExit</code> setting — both need a prototype. A pane takes rows from Claude Code's TUI. Multi-session following is scope growth. The overlay window is close to a second product with a GUI dependency.</dd>
+    <dt>Confidence</dt><dd>55%</dd>
+    <dt>Complexity</dt><dd>High</dd>
+  </dl>
+</article>
+
+<article class="idea" id="idea-6">
+  <h3>6. Animation as data shrinks the script-language question; Luau behind a trait</h3>
+  <div class="chips"><span class="chip axis">Axis: Game and skin extensibility</span><span class="chip conf">Confidence 70%</span><span class="chip cx">Complexity Medium</span></div>
+  <dl class="fields">
+    <dt>Description</dt>
+    <dd>Once idea 4 lets skins declare animation, check whether the two existing scripts can become data (frame tables keyed by reaction plus a few expression primitives). Whatever the answer, put scripting behind a narrow <code>SkinScript</code> trait — input in, <code>{params, state}</code> out — so the engine is swappable. With Luau there is no text format at the author's boundary: the host hands the script a native Luau table built from the Rust structs (mlua's serde bridge, <code>to_value</code> and <code>from_value</code>) and reads a table back, minding 1-based arrays and <code>nil</code> erasing table keys. A serialisation format appears only where data leaves memory and the author never sees it — script <code>state</code> persisted between ticks, or a process boundary for isolation — and there a binary serde format (postcard, MessagePack) fits better than JSON or a Lua-literal notation, which would have to be executed or given its own parser. Skins and <code>game.toml</code> stay TOML, readable without starting a VM. Order, by owner decision: the data check runs first. If both scripts convert to frame tables with hash and state primitives, 4.0 ships them as data with no script VM, and the Luau implementation of the trait — the spike, the mlua build on the CI targets, the <code>.d.luau</code> types — arrives in a 4.x minor release as an additive change; Luau enters 4.0 only if the data check fails. Luau stays the leading candidate (the owner's lean, not yet final), to be confirmed by a time-boxed spike: official C++ Luau via mlua must build on the Windows, Linux x64 and arm64 CI targets; if the C++ cross-compile hurts, fall back to a pure-Rust Luau port or Rhai behind the same trait. Calls get an interrupt-based budget plus a wall-clock backstop, and do not rely on the memory cap alone. When Luau lands, port <code>mugshot.js</code> and <code>hotbar-highlight.js</code> as its acceptance corpus, and generate a <code>.d.luau</code> type file from the Rust input and output structs so authors get luau-lsp checking.</dd>
+    <dt>Basis</dt>
+    <dd><code>direct:</code> "This interface is internal and may change between releases" (<code>CONTRIBUTING.md:225</code>); "Input and output travel as JSON" (<code>CONTRIBUTING.md:236-237</code>); only two scripts exist. Both <code>packages/doom/scripts/mugshot.js</code> and <code>packages/minecraft/scripts/hotbar-highlight.js</code> are pure functions of <code>now</code> and the reaction, but rely on a deterministic integer hash (<code>Math.imul</code>, shifts, <code>&gt;&gt;&gt;</code>), so a declarative form needs hash and state primitives and a Luau port must keep the hash bit-exact for the snapshots to hold. <code>external:</code> mlua <code>luau</code> feature and Lune; mlua#488 (memory cap can still abort); ruau, luau-rs, ulua, luaur as young pure-Rust ports; luau-lsp.</dd>
+    <dt>Rationale</dt>
+    <dd>A breaking language change is nearly free now (two scripts, no outside authors) and expensive once a game ecosystem exists. Data-first animation keeps the language off the critical path of 4.0; the trait keeps a young pure-Rust port as a later drop-in instead of a bet made today.</dd>
+    <dt>Downsides</dt>
+    <dd>Pushing too much into the expression language grows it toward a scripting language of its own. Official Luau adds a C++ toolchain to every CI target. With the daemon kept (idea 2) scripts run in a warm VM inside it, but the tick's own fallback render (when no daemon listens yet) runs them cold, so VM start-up cost must be measured.</dd>
+    <dt>Confidence</dt><dd>70%</dd>
+    <dt>Complexity</dt><dd>Medium</dd>
+  </dl>
+</article>
+
+<article class="idea" id="idea-7">
+  <h3>7. Native binaries that reach 3.x users without rewiring their settings</h3>
+  <div class="chips"><span class="chip axis">Axis: Shipping and installation</span><span class="chip conf">Confidence 75%</span><span class="chip cx">Complexity Medium</span></div>
+  <dl class="fields">
+    <dt>Description</dt>
+    <dd>Publish per-platform packages (win-x64, linux-x64, linux-arm64 for the Pi; macOS is out of scope for 4.0) as <code>optionalDependencies</code> of the main package, with a GitHub-release fallback, from one release matrix. For one release, <code>src/gamebar-client.sh</code> and <code>src/hook.js</code> stay at their paths as forwarders to the binary, so existing 3.x settings keep working once the user installs 4.0 (an explicit <code>npm i -g claude-game-bar@latest</code>; an ordinary update may stay within 3.x); <code>install</code> then rewrites the statusLine and hooks to point at the binary (keeping the <code>.bak</code> backup and never touching <code>refreshInterval</code>), and the forwarders are deleted in the following major. The forwarder is the one, one-release exception to idea 2's rule of no bash script in the tick: until <code>install</code> rewrites the statusLine, a 3.x user on Windows still runs a bash script per tick. Game assets no longer go through Node: the binary downloads a game's pinned package tarball from the npm registry over HTTPS and checks its sha512 itself, so no run-time path in 4.0 spawns <code>node</code> or <code>npm</code> (3.x spawns a detached Node process that runs <code>npm install</code>). Because the statusLine command is the binary itself, a missing binary cannot print anything from the tick: <code>install</code> therefore runs the binary once before rewiring the statusLine and hooks, and when that run fails it keeps the previous wiring and prints one actionable line. A binary removed later shows as a blank bar, which <code>claude-game-bar doctor</code> checks wiring, workspace trust, missing rate-limit windows, Git Bash and per-tick spawn cost. Prefer a stable launcher path, so upgrades swap what is behind it instead of rewiring settings.</dd>
+    <dt>Basis</dt>
+    <dd><code>direct:</code> "A package upgrade reaches the client without touching settings.json" (<code>src/gamebar-client.sh:3-4</code>), and the pre-1.0 shim precedent "that file hands the tick to this one in the same shell" (<code>src/gamebar-client.sh:16-17</code>); the installer already re-points stale hooks after an upgrade "so a fix shipped in the hook silently never took effect" (<code>src/install/settings.js:216-224</code>). <code>external:</code> esbuild and Biome per-platform packages; Sentry's guide; failure modes npm/cli#4828, <code>--no-optional</code>, Bun skipping postinstall.</dd>
+    <dt>Rationale</dt>
+    <dd>Without a migration story the rewrite cannot ship to existing users. A native binary trades "Node is slow" for "the binary is missing here", and a silently blank bar is the worst way to learn that. Pointing hooks at a native binary also removes the Node start on every tool call (#27).</dd>
+    <dt>Downsides</dt>
+    <dd>Three platform packages and an OIDC publish flow to rework. A launcher outside <code>node_modules</code> needs an install step that conflicts with <code>--ignore-scripts</code>. Replacing a running exe on Windows (rename-out) is unverified.</dd>
+    <dt>Confidence</dt><dd>75%</dd>
+    <dt>Complexity</dt><dd>Medium</dd>
+  </dl>
+</article>
+</section>
+
+<section id="language-comparison">
+<h2>Language Comparison: Rust vs C++</h2>
+<p>The owner asked to weigh C++ as the rewrite language. Both remove Node and the bash client; the question is which one serves this project better. The comparison is about this codebase's needs, not the languages in general. Library names are cited from general knowledge, not fetched for this document.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Concern</th><th>Rust</th><th>C++</th><th>Edge</th></tr></thead>
+  <tbody>
+    <tr><td>Start-up per tick, per hook</td><td>Native exe, milliseconds</td><td>Native exe, milliseconds</td><td>Even. The Git Bash spawn cost (idea 2) is the same for both.</td></tr>
+    <tr><td>Embedding Luau</td><td>Through mlua (mature, used by Lune) with the C++ sources compiled in; or a young pure-Rust port</td><td>Luau is C++: link it directly, full access to its API, no bridge</td><td>C++, but mlua covers what the script trait (idea 6) needs</td></tr>
+    <tr><td>Builds for win-x64, linux-x64, linux-arm64 (Pi)</td><td>One <code>cargo</code> workflow with targets; cross or zig-based linkers for arm64. Official Luau still brings a C++ toolchain into the build</td><td>CMake per toolchain, cross toolchains per target, more CI wiring</td><td>Rust, smaller if a pure-Rust Luau is chosen</td></tr>
+    <tr><td>Dependencies</td><td>Cargo: TOML, JSON/serde, PNG, Unicode width, terminal, pipes and sockets, file watching are one line each</td><td>vcpkg or Conan plus CMake; good libraries exist (toml++, nlohmann/json, stb_image, FTXUI) but integration is manual</td><td>Rust</td></tr>
+    <tr><td>Untrusted input</td><td>Memory safety by default in the host code that parses session JSON, journals, npm game packages, TOML skins and PNG assets. The script VM is memory-safe only with a pure-Rust Luau port; the official C++ Luau under mlua stays C++ code in either language</td><td>Safe only by discipline and sanitiser runs; a crash in the hook path runs on every tool call</td><td>Rust</td></tr>
+    <tr><td>Tests and the conformance corpus (idea 1)</td><td><code>cargo test</code> built in; snapshot crates (insta) fit the byte oracle</td><td>GoogleTest or Catch2 with CTest; snapshot testing needs more glue</td><td>Rust</td></tr>
+    <tr><td>Native overlay window (idea 5 backend)</td><td>egui/winit, younger</td><td>Dear ImGui with GLFW or SDL, the standard for game overlays</td><td>C++</td></tr>
+    <tr><td>Code written largely with AI help</td><td>The compiler rejects whole classes of mistakes (ownership, data races) before they run</td><td>The same mistakes compile and surface at run time</td><td>Rust</td></tr>
+    <tr><td>Contributors</td><td>Neither is the owner's daily language; Rust has the steeper first weeks</td><td>Familiar syntax to many, but build and tooling setup is a recurring tax</td><td>Even</td></tr>
+  </tbody>
+</table>
+</div>
+<p><strong>Reading.</strong> C++ wins on two points that are central to only part of the project: direct Luau embedding and a mature overlay GUI. Rust wins on the points that span all of it: one build for all targets, dependencies, memory safety in the host code that handles untrusted input, and test tooling for the corpus. Embedding the official C++ Luau through mlua keeps most of C++'s Luau advantage inside a Rust project. C++ becomes the better choice only if deep Luau VM customisation or an ImGui overlay turns out to be the core of the product rather than an option.</p>
+</section>
+
+<section id="rejection-summary">
+<h2>Rejection Summary</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>#</th><th>Idea</th><th>Reason Rejected</th></tr></thead>
+  <tbody>
+    <tr><td>1</td><td>Hot hook path as its own idea (one append, no side effects on PreToolUse)</td><td>Design detail; hook.js already appends, is async and exits 0. The real gain, no Node start per tool call (#27), comes with ideas 2 and 7.</td></tr>
+    <tr><td>2</td><td>Doctor replaces the reaper; never kill processes we did not spawn</td><td>Removes a mitigation that works; the MSYS flood comes from Claude Code's shell wrapper (<code>src/install/settings.js:209-210</code>), which the rewrite does not change. The diagnostic part survives in idea 7's <code>doctor</code>.</td></tr>
+    <tr><td>3</td><td>Print the previous frame, render after closing stdout</td><td>Rests on an unverified premise: that Claude Code shows the bar at stdout end-of-file before the process exits. Not in the statusLine docs.</td></tr>
+    <tr><td>4</td><td>Event-driven game layer with WoW-style handlers and animation groups</td><td>Premature with two scripts: the resident daemon could host a long-lived VM, but no game needs event handlers yet. Its declarative-animation half lives on in idea 4.</td></tr>
+    <tr><td>5</td><td>Compile the TOML expression language to the script VM</td><td>No current need; adds coupling between the expression grammar and the chosen VM.</td></tr>
+    <tr><td>6</td><td>Skin preview with hot reload and snapshot blessing</td><td>Valuable but independent of the rewrite language; better as its own issue next to #49.</td></tr>
+    <tr><td>7</td><td>Bundle the first-party games into the binary</td><td>Drops the transport-agnostic pin and integrity model for little gain; asset size and licensing questions.</td></tr>
+    <tr><td>8</td><td>Port only what has an oracle; redesign the rest</td><td>Duplicate of idea 1's rule.</td></tr>
+    <tr><td>9</td><td>statusLine as telemetry probe (line skin while a pane is open)</td><td>Merged into idea 5.</td></tr>
+    <tr><td>10</td><td>Native overlay window as a separate idea</td><td>Merged into idea 5 as the alternative backend.</td></tr>
+    <tr><td>11</td><td>Drop ledger, measurement gate and shadow run as separate ideas</td><td>Merged into idea 1.</td></tr>
+    <tr><td>12</td><td>Per-platform packages, forwarders and stable launcher path as separate ideas</td><td>Merged into idea 7.</td></tr>
+  </tbody>
+</table>
+</div>
+</section>
+
+<footer class="composition-signal">Composed 2026-12-07 by ce-ideate from the owner's request to rewrite claude-game-bar in Rust (one unified plan, smooth WC3-style HUD, Luau preference).</footer>
+</main>
+</body>
+</html>
