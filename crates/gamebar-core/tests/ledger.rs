@@ -283,19 +283,16 @@ fn minecraft_draws_as_recorded() {
 }
 
 #[test]
-#[ignore = "the mugshot needs crate::raster, another part of the port"]
 fn doom_draws_as_recorded() {
     check("doom");
 }
 
 #[test]
-#[ignore = "the mugshot needs crate::raster, another part of the port"]
 fn doom_minimal_draws_as_recorded() {
     check("doom-minimal");
 }
 
 #[test]
-#[ignore = "the mugshot needs crate::raster, another part of the port"]
 fn doom_compact_draws_as_recorded() {
     check("doom-compact");
 }

@@ -1,0 +1,186 @@
+//! The conformance corpus: every case the 3.x recorder harvested is drawn again by the core and
+//! must match 3.x byte for byte: the lines drawn, every state file after the render and the
+//! script state. A case that cannot match carries its reason in `corpus/divergences.md`; no
+//! recorded file is ever edited to make a case pass.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use gamebar_core::host::DirEntry;
+use gamebar_core::js::{Obj, Value};
+use gamebar_core::render::{RenderOptions, ScriptState, Scripts, WarningStore, render_session};
+use gamebar_core::replay::{Case, CaseHost, PackageFiles, compare, encode};
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+/// The repository checkout as the bar's package: games, skins and images read in place.
+struct Checkout(PathBuf);
+
+impl PackageFiles for Checkout {
+    fn read(&self, rel: &str) -> Option<Vec<u8>> {
+        let p = self.0.join(rel);
+        if p.is_file() { fs::read(p).ok() } else { None }
+    }
+    fn read_dir(&self, rel: &str) -> Option<Vec<DirEntry>> {
+        let p = self.0.join(rel);
+        if !p.is_dir() {
+            return None;
+        }
+        let mut out: Vec<DirEntry> = fs::read_dir(p)
+            .ok()?
+            .filter_map(Result::ok)
+            .map(|e| DirEntry {
+                name: e.file_name().to_string_lossy().into_owned(),
+                is_dir: e.path().is_dir(),
+            })
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Some(out)
+    }
+}
+
+/// The cases `corpus/divergences.md` excuses, with their reasons: lines of the form
+/// "- `case-name`: reason".
+fn divergences(root: &Path) -> BTreeMap<String, String> {
+    let text = fs::read_to_string(root.join("corpus/divergences.md")).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| {
+            let rest = l.strip_prefix("- `")?;
+            let (name, reason) = rest.split_once('`')?;
+            Some((
+                name.to_string(),
+                reason.trim_start_matches(':').trim().to_string(),
+            ))
+        })
+        .collect()
+}
+
+fn script_state(v: &Value) -> ScriptState {
+    ScriptState(
+        v.as_arr()
+            .map(|a| {
+                a.iter()
+                    .map(|e| (e.idx(0).to_js_string(), e.idx(1).clone()))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    )
+}
+
+fn script_state_value(s: &ScriptState) -> Value {
+    Value::Arr(
+        s.0.iter()
+            .map(|(k, v)| Value::Arr(vec![Value::str(k.clone()), v.clone()]))
+            .collect(),
+    )
+}
+
+/// Draws one case again; its differences, empty when it matches.
+fn replay(dir: &Path, package: &Checkout) -> Vec<String> {
+    let case = Case::load(|rel| fs::read(dir.join(rel)).ok()).expect("a readable case");
+    let mut host = CaseHost::new(&case, package);
+    let record = &case.record;
+    let mut kept = match record.get("scripts").as_str() {
+        Some("kept") => Some(script_state(
+            &host.expand_value(record.get("scriptState").get("before")),
+        )),
+        _ => None,
+    };
+    let scripts = match (&mut kept, record.get("scripts")) {
+        (Some(state), _) => Scripts::Kept(state),
+        (None, Value::Bool(false)) => Scripts::Off,
+        _ => Scripts::Fresh,
+    };
+    let mut memory = Obj::new();
+    let warning_store = match record.get("warningStore").as_str() {
+        Some("memory") | None => WarningStore::Memory(&mut memory),
+        Some(alias) => WarningStore::File(host.file_of(alias)),
+    };
+    let blank = record.get("blank").truthy();
+    let session = match record.get("session") {
+        Value::Null | Value::Undefined => None,
+        s => Some(s.clone()),
+    };
+    let options = RenderOptions {
+        data: if blank {
+            Value::Undefined
+        } else {
+            record.get("payload").clone()
+        },
+        now: record.get("now").to_number(),
+        blank,
+        session,
+        warning_store,
+        scripts,
+    };
+    let (output, mut diverged) = match render_session(&mut host, options) {
+        Ok(lines) => (
+            Some(format!("{}\n", lines.join("\n")).into_bytes()),
+            Vec::new(),
+        ),
+        Err(e) => (None, vec![format!("the render failed: {e}")]),
+    };
+    if output.is_some() {
+        diverged.extend(host.unread());
+    }
+    diverged.extend(host.diverged.iter().cloned());
+    let after = host.after(&case);
+    let mut diffs = compare(&case, output.as_deref(), &after, &diverged);
+    if let Some(state) = &kept {
+        let want = encode(&record.get("scriptState").get("after").clone());
+        let got = encode(&host.alias_value(&script_state_value(state)));
+        if want != got {
+            diffs.push("script state after differs".into());
+        }
+    }
+    diffs
+}
+
+#[test]
+fn every_corpus_case_matches_3x() {
+    let root = repo_root();
+    let package = Checkout(root.clone());
+    let excused = divergences(&root);
+    let mut names: Vec<String> = fs::read_dir(root.join("corpus"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().join("case.json").is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    let mut failed = Vec::new();
+    let mut excused_count = 0;
+    for name in &names {
+        let diffs = replay(&root.join("corpus").join(name), &package);
+        if diffs.is_empty() {
+            assert!(
+                !excused.contains_key(name),
+                "{name} matches now: remove its entry from corpus/divergences.md"
+            );
+            continue;
+        }
+        if excused.contains_key(name) {
+            excused_count += 1;
+            continue;
+        }
+        failed.push(format!("{name}: {}", diffs.join("; ")));
+    }
+    eprintln!(
+        "corpus: {} cases, {} match, {} excused in corpus/divergences.md, {} differ",
+        names.len(),
+        names.len() - excused_count - failed.len(),
+        excused_count,
+        failed.len()
+    );
+    assert!(
+        failed.is_empty(),
+        "cases that differ from 3.x:\n{}",
+        failed.join("\n")
+    );
+}
