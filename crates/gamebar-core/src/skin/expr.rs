@@ -1073,7 +1073,17 @@ impl Eval<'_> {
         let a = self.ev(a);
         let b = self.ev(b);
         if op == "||" {
-            Value::Str(text(&a) + &text(&b))
+            // The left text is extended in place, not copied: a chain `a || b || c ...` is read
+            // left to right, so copying it at every step would take time quadratic in its length.
+            let mut s = match a {
+                Value::Str(s) => s,
+                a => text(&a),
+            };
+            match &b {
+                Value::Str(t) => s.push_str(t),
+                b => s.push_str(&text(b)),
+            }
+            Value::Str(s)
         } else {
             arith(op, &a, &b)
         }

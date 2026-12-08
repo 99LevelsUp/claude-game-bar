@@ -1053,3 +1053,95 @@ fn a_hostile_data_form_is_refused_without_overflowing_the_stack() {
     let err = parse_on_small_stack(deep).expect("a 100000-deep array is refused");
     assert!(err.contains("max recursion depth"), "{err}");
 }
+
+/// A library whose `[let]` values are `lets` (name, expression) and whose one conversation says
+/// `lines`.
+fn library_of(lets: &[(String, String)], lines: &[String]) -> String {
+    let mut t =
+        String::from("kind = \"conversations\"\n[cast]\nroles = []\nfallback = []\n[let]\n");
+    for (name, e) in lets {
+        t.push_str(&format!("{name} = \"{e}\"\n"));
+    }
+    let lines: Vec<String> = lines.iter().map(|l| format!("\"={l}\"")).collect();
+    t.push_str(&format!(
+        "[[conversation]]\nkey = \"k\"\nlines = [{}]\n",
+        lines.join(", ")
+    ));
+    t
+}
+
+#[test]
+fn a_library_text_past_its_limit_fails_the_call() {
+    use gamebar_core::script::data::{MAX_LETS, MAX_TEXT};
+    let call = |t: &str| {
+        DataScript::parse(t)
+            .expect("the form parses")
+            .call(Entry::Conversations, &gamebar_core::obj! {}, BUDGET)
+            .map(|o| json(o.output.get("conversations")))
+    };
+    // Each value joins the one before to itself: without a limit, 64 values make a text of
+    // 2^63 bytes. The value of 1024 bytes is the last one allowed.
+    let mut lets = vec![("v0".to_string(), "'x'".to_string())];
+    for i in 1..MAX_LETS {
+        lets.push((format!("v{i}"), format!("$v{0} || $v{0}", i - 1)));
+    }
+    let err = call(&library_of(&lets, &["len($v63)".into()])).unwrap_err();
+    assert_eq!(err, "let.v11: a text of 2048 bytes, over the limit of 1024");
+    assert_eq!(
+        call(&library_of(&lets[..11], &["len($v10)".into()])),
+        Ok(format!(r#"{{"k":[{MAX_TEXT}]}}"#))
+    );
+    // A line is held to the limit too.
+    let err = call(&library_of(&lets[..11], &["$v10 || 'x'".into()])).unwrap_err();
+    assert_eq!(
+        err,
+        "conversation k: a text of 1025 bytes, over the limit of 1024"
+    );
+}
+
+#[test]
+fn a_library_call_stops_once_past_its_budget() {
+    // A value of 1024 bytes joined to itself 999 times in each line builds 1 MB a line, though the
+    // line itself is only a number. The joins are linear and the call stops after the line during
+    // which it ran past its budget.
+    let mut lets = vec![("v0".to_string(), "'xxxxxxxx'".to_string())];
+    lets.push(("v1".into(), vec!["$v0"; 128].join(" || ")));
+    let line = format!("len({})", vec!["$v1"; 999].join(" || "));
+    let t = library_of(&lets, &vec![line; 32]);
+    assert!(
+        t.len() as u64 <= script::MAX_DATA_FORM_BYTES,
+        "{} bytes",
+        t.len()
+    );
+    let s = DataScript::parse(&t).expect("the form parses");
+    // One line: the joins take linear time (quadratic, this line took about 0.5 s in a release
+    // build).
+    let one = DataScript::parse(&library_of(
+        &lets,
+        &[format!("len({})", vec!["$v1"; 999].join(" || "))],
+    ))
+    .expect("the form parses");
+    let start = std::time::Instant::now();
+    let out = one
+        .call(
+            Entry::Conversations,
+            &gamebar_core::obj! {},
+            Duration::from_secs(10),
+        )
+        .expect("the call");
+    assert_eq!(json(out.output.get("conversations")), r#"{"k":[1022976]}"#);
+    let line_took = start.elapsed();
+    assert!(line_took < Duration::from_millis(150), "{line_took:?}");
+    // All 32 lines take longer than a 1 ms budget: the call stops after the line that ran past it.
+    let start = std::time::Instant::now();
+    let r = s.call(
+        Entry::Conversations,
+        &gamebar_core::obj! {},
+        Duration::from_millis(1),
+    );
+    let took = start.elapsed();
+    eprintln!("one line of 1 MB joins: {line_took:?}; 32 lines on a 1 ms budget: {took:?}");
+    assert_eq!(r.err().as_deref(), Some("ran past its 1 ms budget"));
+    // The budget plus one line, with room for a debug build on a loaded machine.
+    assert!(took < Duration::from_millis(300), "{took:?}");
+}

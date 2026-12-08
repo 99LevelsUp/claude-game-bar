@@ -19,7 +19,7 @@
 //! truthiness, 32-bit integer arithmetic), so a data form gives the same output as its JavaScript
 //! for the inputs the platform passes.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{Entry, Outcome, SkinScript};
 use crate::js::{Obj, Value, imul, num_to_string, to_int32};
@@ -81,10 +81,12 @@ impl SkinScript for DataScript {
         entry == self.entry()
     }
 
-    /// The data engine's work is bounded by the limits on a data form (its size,
-    /// [`MAX_CONVERSATIONS`], [`MAX_LINES`], [`MAX_LETS`]): a call at every limit at once takes
-    /// under 2 ms in a release build, far below any budget, so the budget is not checked.
-    fn call(&self, entry: Entry, input: &Value, _budget: Duration) -> Result<Outcome, String> {
+    /// A frame or select program does a fixed amount of work per call. A conversation library's
+    /// work is bounded by the limits on its data form (its size, [`MAX_CONVERSATIONS`],
+    /// [`MAX_LINES`], [`MAX_LETS`]) and on the texts it computes ([`MAX_TEXT`]), and it stops
+    /// after the expression during which it ran past `budget`, failing the call; the script host
+    /// reports such a call as a timeout.
+    fn call(&self, entry: Entry, input: &Value, budget: Duration) -> Result<Outcome, String> {
         if entry != self.entry() {
             return Err(format!(
                 "{}() is not defined: the data form is a {} program",
@@ -95,7 +97,7 @@ impl SkinScript for DataScript {
         let output = match &self.program {
             Program::Frame(p) => p.run(input),
             Program::Select(p) => p.run(input),
-            Program::Conversations(p) => p.run(input),
+            Program::Conversations(p) => p.run(input, budget)?,
         };
         Ok(Outcome::of(output))
     }
@@ -410,6 +412,10 @@ pub const MAX_LINES: usize = 2_000;
 /// The most `[let]` values a library holds. Each expression's lookup scans them, so with the line
 /// limit they bound a call's work. Minecraft's has 1.
 pub const MAX_LETS: usize = 64;
+/// The longest text, in bytes, any expression of a library may compute (a value, a condition, a
+/// line). A `[let]` value can join the one before it to itself, so without this limit 64 values
+/// could double a text 63 times. Minecraft's longest line is under 100 bytes.
+pub const MAX_TEXT: usize = 1024;
 
 #[derive(Clone, Debug)]
 struct Library {
@@ -469,10 +475,10 @@ impl Cond {
         }
     }
 
-    fn holds(&self, scope: &Facts) -> bool {
+    fn holds(&self, scope: &Facts, guard: &Guard, what: &str) -> Result<bool, String> {
         match self {
-            Cond::Fixed(b) => *b,
-            Cond::Expr(e) => expr::truthy(&expr::evaluate(e, scope).0),
+            Cond::Fixed(b) => Ok(*b),
+            Cond::Expr(e) => Ok(expr::truthy(&guard.eval(e, scope, what)?)),
         }
     }
 }
@@ -509,22 +515,51 @@ impl Line {
         }
     }
 
-    /// The line to say, or None when it is left out.
-    fn say(&self, scope: &Facts) -> Option<Value> {
-        match self {
+    /// The line to say, or None when it is left out; `what` names the conversation.
+    fn say(&self, scope: &Facts, guard: &Guard, what: &str) -> Result<Option<Value>, String> {
+        Ok(match self {
             Line::Fixed(v) => Some(v.clone()),
-            Line::Plain(e) => Some(expr::evaluate(e, scope).0).filter(|v| !v.is_nullish()),
+            Line::Plain(e) => Some(guard.eval(e, scope, what)?).filter(|v| !v.is_nullish()),
             Line::Message(role, e) => {
-                Some(Value::Arr(vec![role.clone(), expr::evaluate(e, scope).0]))
+                Some(Value::Arr(vec![role.clone(), guard.eval(e, scope, what)?]))
             }
             Line::When(c, line) => {
-                if c.holds(scope) {
-                    line.say(scope)
+                if c.holds(scope, guard, what)? {
+                    line.say(scope, guard, what)?
                 } else {
                     None
                 }
             }
+        })
+    }
+}
+
+/// Watches a library call's work: no value an expression computes may be a text longer than
+/// [`MAX_TEXT`], and the call stops after the expression during which it ran past its budget.
+/// Together with the limits on a library's size and counts this bounds a call.
+struct Guard {
+    start: Instant,
+    budget: Duration,
+}
+
+impl Guard {
+    fn eval(&self, e: &Expr, scope: &Facts, what: &str) -> Result<Value, String> {
+        let v = expr::evaluate(e, scope).0;
+        if let Value::Str(s) = &v
+            && s.len() > MAX_TEXT
+        {
+            return Err(format!(
+                "{what}: a text of {} bytes, over the limit of {MAX_TEXT}",
+                s.len()
+            ));
         }
+        if self.start.elapsed() > self.budget {
+            return Err(format!(
+                "ran past its {} ms budget",
+                self.budget.as_millis()
+            ));
+        }
+        Ok(v)
     }
 }
 
@@ -657,22 +692,30 @@ impl Library {
         Value::Obj(cast)
     }
 
-    fn run(&self, facts: &Value) -> Value {
+    fn run(&self, facts: &Value, budget: Duration) -> Result<Value, String> {
+        let guard = Guard {
+            start: Instant::now(),
+            budget,
+        };
         let mut scope = Facts {
             facts,
             lets: Vec::new(),
         };
         for (name, e) in &self.lets {
-            let v = expr::evaluate(e, &scope).0;
+            let v = guard.eval(e, &scope, &format!("let.{name}"))?;
             scope.lets.push((name.clone(), v));
         }
         let mut said = Obj::new();
         for c in &self.conversations {
-            if c.when.holds(&scope) {
-                let lines = c.lines.iter().filter_map(|l| l.say(&scope)).collect();
+            let what = format!("conversation {}", c.key);
+            if c.when.holds(&scope, &guard, &what)? {
+                let mut lines = Vec::new();
+                for l in &c.lines {
+                    lines.extend(l.say(&scope, &guard, &what)?);
+                }
                 said.set(c.key.clone(), Value::Arr(lines));
             }
         }
-        crate::obj! { "cast" => self.cast(facts), "conversations" => Value::Obj(said) }
+        Ok(crate::obj! { "cast" => self.cast(facts), "conversations" => Value::Obj(said) })
     }
 }
