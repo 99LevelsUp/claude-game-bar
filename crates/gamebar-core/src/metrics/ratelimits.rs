@@ -1,0 +1,513 @@
+//! Rate limits: the rate-based mugshot health, and the account-wide rate limits pooled across
+//! sessions.
+
+use std::cmp::Ordering;
+
+use crate::dirs::{FILE_PREFIX, read_learned, runtime_dir, write_atomic};
+use crate::host::{FsError, Host, env_get, observe};
+use crate::js::{Obj, Value, json_parse, json_stringify};
+
+use super::account::account_key;
+use super::ops::{js_add, js_max, js_min, or_empty, sha256_hex, spread};
+use super::wall_clock;
+
+/// The account-wide files, one per Claude account: `<name>_<key>.json`, or `<name>_global.json`,
+/// the one file every account shared before accounts were told apart, when the account is not
+/// known.
+pub fn account_file_name(name: &str, key: &Value) -> String {
+    let key = if key.truthy() {
+        key.to_js_string()
+    } else {
+        "global".to_string()
+    };
+    format!("{FILE_PREFIX}{name}_{key}.json")
+}
+
+// --- Rate-based mugshot health -------------------------------------------------------------
+// Health is the distance to the FIRST rate-limit wall, in units of the 5h budget. Anthropic
+// exposes only used_percentage per window (no caps, no absolutes), but the ratio of how fast the
+// two percentages climb IS the ratio of their caps:
+//
+//   the same usage is a bigger %-step of the smaller cap, so   k = d(p5)/d(p7) = cap7d / cap5h
+//
+// k is a stable property of the plan, so summing positive per-sample deltas converges on it within
+// a few measurements, and summing only positive steps is reset-robust (a window rollover is a
+// negative step that is skipped). With cap5h normalised to 100 health points the 7d window holds
+// k*100, so the remaining 7d budget in 5h units is (100 - p7) * k.
+//
+// Until enough 7d signal is seen k is unknown and the 5h clip alone counts: guessing k=1 would
+// wrongly penalise the long window during a cold start. Death is the exception: a fully exhausted
+// window kills whatever k is.
+
+/// Percentage points of 7d movement before the cap ratio is trusted.
+const K_MIN_SIGNAL: f64 = 1.0;
+/// The clamp of the cap-ratio estimate. k = cap7d / cap5h is physically >= 1 (the weekly allowance
+/// exceeds one 5h session's), so the floor is a physical one; it also masks the gross-sum
+/// estimator's bias: 5h resets far more often than 7d, and each reset that straddles two samples
+/// drops the new window's first climb, so the raw ratio can fall below 1.
+const K_LO: f64 = 1.0;
+const K_HI: f64 = 100.0;
+
+/// `rateHeadroom(prev, cur)`: `prev` is `{ p5, p7, sum5, sum7 }` or null (the last percents and the
+/// accumulated positive deltas), `cur_p5`/`cur_p7` the percents now (numbers or null). Returns the
+/// headroom (0..100) and the state to keep.
+pub fn rate_headroom(prev: &Value, cur_p5: &Value, cur_p7: &Value) -> (f64, Obj) {
+    let start = |k: &str| {
+        let v = prev.get(k);
+        if prev.truthy() && v.truthy() {
+            v.clone()
+        } else {
+            Value::Num(0.0)
+        }
+    };
+    let mut sum5 = start("sum5");
+    let mut sum7 = start("sum7");
+    if prev.truthy() && !prev.get("p5").is_nullish() && !cur_p5.is_nullish() {
+        let d = cur_p5.to_number() - prev.get("p5").to_number();
+        if d > 0.0 {
+            sum5 = js_add(&sum5, &Value::Num(d));
+        }
+    }
+    if prev.truthy() && !prev.get("p7").is_nullish() && !cur_p7.is_nullish() {
+        let d = cur_p7.to_number() - prev.get("p7").to_number();
+        if d > 0.0 {
+            sum7 = js_add(&sum7, &Value::Num(d));
+        }
+    }
+
+    let rem = |p: &Value| {
+        if p.is_nullish() {
+            100.0
+        } else {
+            100.0 - p.to_number()
+        }
+    };
+    let rem5 = rem(cur_p5);
+    let rem7 = rem(cur_p7);
+
+    let (s5, s7) = (sum5.to_number(), sum7.to_number());
+    let known = s7 >= K_MIN_SIGNAL && s5 > 0.0;
+    let k = if known {
+        js_max(K_LO, js_min(K_HI, s5 / s7))
+    } else {
+        1.0
+    };
+
+    let headroom = if rem5 == 0.0 || rem7 == 0.0 {
+        0.0
+    } else if known {
+        js_min(rem7 * k, rem5)
+    } else {
+        rem5
+    };
+    let headroom = js_max(0.0, js_min(100.0, headroom));
+
+    let mut state = Obj::new();
+    state.set("p5", cur_p5.clone());
+    state.set("p7", cur_p7.clone());
+    state.set("sum5", sum5);
+    state.set("sum7", sum7);
+    (headroom, state)
+}
+
+/// How long a health file that is there but cannot be read or parsed is left alone before it is
+/// replaced: long enough to outlast another process's write in flight, short enough that a file
+/// left broken heals within a minute.
+const UNREAD_KEEP_MS: f64 = 60.0 * 1000.0;
+
+fn keep_unread<H: Host + ?Sized>(host: &mut H, file: &str) -> Result<bool, String> {
+    let kept = observe(host, "ratehealth.unread", |h| {
+        let now = h
+            .live("clock.wall", &Value::Undefined)
+            .map(|v| v.to_number());
+        Ok(Value::Bool(match (now, h.stat(file)) {
+            (Ok(now), Ok(s)) => now - s.mtime_ms < UNREAD_KEEP_MS,
+            _ => false,
+        }))
+    })?;
+    Ok(kept.truthy())
+}
+
+/// `rateHealthValue`: the rate-limit percentages from the payload folded through the account's
+/// accumulator (kept in a file), and the headroom; None when there are no rate limits (the health
+/// row then falls back to the context).
+pub fn rate_health_value<H: Host + ?Sized>(
+    host: &mut H,
+    data: &Value,
+) -> Result<Option<f64>, String> {
+    let rl = or_empty(data.get("rate_limits"));
+    // Numbers only, and the accumulator is the account's, shared like the pool: a reading that
+    // cannot be real stays out of it too, also when sharing is off.
+    let pct = |host: &mut H, k: &str| -> Result<Value, String> {
+        let now = wall_clock(host)? / 1000.0;
+        Ok(match plausible_reading(k, rl.get(k), now) {
+            Some(w) => w.get("used_percentage").clone(),
+            None => Value::Null,
+        })
+    };
+    let p5 = pct(host, "five_hour")?;
+    let p7 = pct(host, "seven_day")?;
+    if p5.is_nullish() && p7.is_nullish() {
+        return Ok(None); // no rate limits: the context fallback
+    }
+    // Rate limits, and so the cap ratio k, are account-wide: every session samples the same
+    // used_percentage. One file per account means one shared k, so identical accounts show
+    // identical health, and movement made while a session was not sampling still counts.
+    // An account's first file starts from the shared one (the k learned before accounts were told
+    // apart), read until the account's own exists.
+    let key = account_key(host)?;
+    let rt = runtime_dir(host);
+    let file = host
+        .paths()
+        .join(&[&rt, &account_file_name("ratehealth", &key)]);
+    let global = host
+        .paths()
+        .join(&[&rt, &account_file_name("ratehealth", &Value::Null)]);
+    let (raw, old) = match host.read_text(&file) {
+        Ok(t) => (Some(t), false),
+        Err(FsError::NotFound) if key.truthy() && host.exists(&global) => {
+            match host.read_text(&global) {
+                Ok(t) => (Some(t), true),
+                Err(_) => (None, false),
+            }
+        }
+        Err(_) => (None, false),
+    };
+    let prev = match raw.as_deref().map(json_parse) {
+        Some(Ok(v @ Value::Obj(_))) => v,
+        _ => Value::Null,
+    };
+    let (headroom, mut state) = rate_headroom(&prev, &p5, &p7);
+    // A window whose reading was dropped keeps the last real one, so the next real reading's climb
+    // is still counted.
+    for (p, k, cur) in [("p5", "five_hour", &p5), ("p7", "seven_day", &p7)] {
+        if cur.is_nullish()
+            && is_reading(rl.get(k))
+            && prev.truthy()
+            && prev.get(p).as_num().is_some()
+        {
+            state.set(p, prev.get(p).clone());
+        }
+    }
+    // Every session of the account reads and writes this file. A write is atomic, and a file that
+    // is there but cannot be read or parsed right now is left alone, since writing over it would
+    // restart the learned sums; only one that stayed unreadable for a while is replaced.
+    let text = json_stringify(&Value::Obj(state), "").unwrap_or_default();
+    if (old || raw.as_deref() != Some(text.as_str()))
+        && (!matches!(prev, Value::Null) || !keep_unread(host, &file)?)
+    {
+        let _ = write_atomic(host, &file, &text); // the next render retries
+    }
+    Ok(Some(headroom))
+}
+
+// --- Account-wide rate limits, shared across sessions --------------------------------------
+// Rate limits belong to the account, but Claude Code refreshes a session's copy only when that
+// session talks to the API, so an idle chat kept showing old numbers. Every render pools what it
+// sees into one shared file and renders the freshest reading any session has seen.
+//
+// A window is identified by its resets_at: a later one wins (a new window started), an earlier one
+// is stale. Within one window usage only rises, except when the account's usage is reset by hand:
+// the percentage then drops while resets_at stays. So each reading carries `at`, when the session
+// that reported it last saw its own reading change, and within one window the reading that changed
+// last wins; without `at` on either side the higher one does. A session whose 5-hour window is
+// older than the pool's has not talked to the API since that window started: its readings are
+// stale (`at` 0).
+//
+// A reading whose window has already reset is stale whatever its percentage, and a reading that
+// names its window beats one that does not.
+
+/// resets_at readings this close are the same window (rounding jitter).
+const SAME_WINDOW_S: f64 = 60.0;
+
+fn is_reading(w: &Value) -> bool {
+    w.get("used_percentage").as_num().is_some()
+}
+
+/// The fresher of two readings of one window (`{ used_percentage, resets_at }`), or None. `now` is
+/// in seconds, like resets_at.
+pub fn fresher_window(a: &Value, b: &Value, now: f64) -> Option<Value> {
+    if !is_reading(a) {
+        return is_reading(b).then(|| b.clone());
+    }
+    if !is_reading(b) {
+        return Some(a.clone());
+    }
+    let ra = a.get("resets_at").as_num();
+    let rb = b.get("resets_at").as_num();
+    let over_a = ra.is_some_and(|r| r <= now);
+    let over_b = rb.is_some_and(|r| r <= now);
+    let pick = |first: bool| Some(if first { a.clone() } else { b.clone() });
+    if over_a != over_b {
+        return pick(!over_a); // a window that has reset is stale
+    }
+    if ra.is_none() != rb.is_none() {
+        return pick(ra.is_some()); // a known window beats an unknown one
+    }
+    if let (Some(ra), Some(rb)) = (ra, rb)
+        && (ra - rb).abs() > SAME_WINDOW_S
+    {
+        return pick(ra > rb); // the newer window
+    }
+    // The same window (or both unknown): the reading that changed last, else the higher one.
+    let ta = a.get("at").as_num().unwrap_or(0.0);
+    let tb = b.get("at").as_num().unwrap_or(0.0);
+    if ta != tb {
+        return pick(ta > tb);
+    }
+    let (pa, pb) = (
+        a.get("used_percentage").to_number(),
+        b.get("used_percentage").to_number(),
+    );
+    // `b > a ? b : a`: a NaN keeps `a`.
+    pick(pb.partial_cmp(&pa) != Some(Ordering::Greater))
+}
+
+const WINDOWS: [&str; 2] = ["five_hour", "seven_day"];
+/// A session not seen for longer is forgotten by the pool.
+const SESSION_KEEP_S: f64 = 8.0 * 86400.0;
+const AHEAD_MARGIN_S: f64 = 3600.0;
+
+fn window_s(k: &str) -> f64 {
+    if k == "five_hour" {
+        5.0 * 3600.0
+    } else {
+        7.0 * 86400.0
+    }
+}
+
+/// A reading that cannot be real never enters the pool, and one already in it is dropped: the pool
+/// lets the reading that changed last win, so one made-up reading (a scratch render with a
+/// resets_at centuries ahead) once overrode every real session's. A window resets at most its own
+/// length from now (plus a margin for clock skew), and a percentage is a finite number not below
+/// 0. Above 100 is kept as 100: it can only mean the limit is reached. A reading whose window has
+/// already reset is real, only old; `fresher_window` handles it.
+pub fn plausible_reading(k: &str, w: &Value, now: f64) -> Option<Value> {
+    let up = w.get("used_percentage").as_num()?;
+    if !up.is_finite() || up < 0.0 {
+        return None;
+    }
+    let r = w.get("resets_at");
+    if !r.is_nullish() {
+        match r.as_num() {
+            Some(r) if r.is_finite() && r <= now + window_s(k) + AHEAD_MARGIN_S => {}
+            _ => return None,
+        }
+    }
+    if up > 100.0 {
+        let mut o = spread(w);
+        o.set("used_percentage", Value::Num(100.0));
+        return Some(Value::Obj(o));
+    }
+    Some(w.clone())
+}
+
+/// `rl` (a rate_limits object, or anything else) with each window that cannot be real removed.
+pub fn plausible_rate_limits(rl: &Value, now: f64) -> Value {
+    if !rl.truthy() || rl.type_of() != "object" {
+        return rl.clone();
+    }
+    let mut out = spread(rl);
+    for k in WINDOWS {
+        if !out.has(k) {
+            continue;
+        }
+        match plausible_reading(k, out.at(k), now) {
+            Some(w) => out.set(k, w),
+            None => {
+                out.remove(k);
+            }
+        }
+    }
+    Value::Obj(out)
+}
+
+fn session_key(sid: &Value) -> String {
+    sha256_hex(&sid.to_js_string(), 12)
+}
+
+/// This session's own readings stamped with `at`, and the pool's record of every session's last
+/// readings with this one updated. `shared` is the pool as read (null for none), `sid` the
+/// session's id (none: the readings stay unstamped and nothing is recorded).
+pub fn stamp_readings(mine: &Value, shared: &Value, sid: &Value, now: f64) -> (Value, Obj) {
+    let own = if mine.truthy() && mine.type_of() == "object" {
+        mine.clone()
+    } else {
+        Value::Obj(Obj::new())
+    };
+    let pooled_sessions = shared.get("sessions");
+    let mut sessions =
+        if shared.truthy() && pooled_sessions.type_of() == "object" && pooled_sessions.truthy() {
+            spread(pooled_sessions)
+        } else {
+            Obj::new()
+        };
+    let keys: Vec<String> = sessions.keys().into_iter().cloned().collect();
+    for k in keys {
+        let s = sessions.at(&k);
+        // `!(s.seen >= now - SESSION_KEEP_S)`: a seen that is no number goes too.
+        let recent = matches!(
+            s.get("seen")
+                .to_number()
+                .partial_cmp(&(now - SESSION_KEEP_S)),
+            Some(Ordering::Greater | Ordering::Equal)
+        );
+        if !s.truthy() || !recent {
+            sessions.remove(&k);
+        }
+    }
+    if !sid.truthy() {
+        return (own, sessions);
+    }
+    let key = session_key(sid);
+    let prev = or_empty(sessions.at(&key));
+    let pooled5 = shared.get("five_hour");
+    let own5 = own.get("five_hour");
+    let stale = is_reading(own5)
+        && is_reading(pooled5)
+        && match (
+            pooled5.get("resets_at").as_num(),
+            own5.get("resets_at").as_num(),
+        ) {
+            (Some(p), Some(o)) => p - o > SAME_WINDOW_S,
+            _ => false,
+        };
+    // When the session was last seen, renewed once a day, so the pool is not rewritten on every
+    // render.
+    let seen = match prev.get("seen").as_num() {
+        Some(s) if s >= now - 86400.0 && s <= now => s,
+        _ => now,
+    };
+    let mut stamped = spread(&own);
+    let mut record = Obj::new();
+    record.set("seen", Value::Num(seen));
+    for k in WINDOWS {
+        let w = own.get(k);
+        if !is_reading(w) {
+            continue;
+        }
+        let p = prev.get(k);
+        let same = p.truthy()
+            && p.get("used_percentage").strict_eq(w.get("used_percentage"))
+            && p.get("resets_at").strict_eq(w.get("resets_at"));
+        // Seen for the first time below what the pool holds for the same window: an idle chat with
+        // old numbers, not a reset (a reset shows as a change in a session the pool already knows).
+        // Only a pool that keeps `at` can tell.
+        let pooled = shared.get(k);
+        let behind = !p.truthy()
+            && is_reading(pooled)
+            && pooled.get("at").as_num().is_some_and(|a| a > 0.0)
+            && match (
+                w.get("resets_at").as_num(),
+                pooled.get("resets_at").as_num(),
+            ) {
+                (Some(wr), Some(pr)) => (pr - wr).abs() <= SAME_WINDOW_S,
+                _ => false,
+            }
+            && w.get("used_percentage").to_number() < pooled.get("used_percentage").to_number();
+        let at = if stale || behind {
+            0.0
+        } else if same && let Some(a) = p.get("at").as_num() {
+            a
+        } else {
+            now
+        };
+        let mut entry = Obj::new();
+        entry.set("used_percentage", w.get("used_percentage").clone());
+        entry.set("resets_at", w.get("resets_at").clone());
+        entry.set("at", Value::Num(at));
+        stamped.set(k, Value::Obj(entry.clone()));
+        record.set(k, Value::Obj(entry));
+    }
+    sessions.set(key, Value::Obj(record));
+    (Value::Obj(stamped), sessions)
+}
+
+/// This session's rate_limits merged with the shared ones.
+pub fn merge_rate_limits(mine: &Value, shared: &Value, now: f64) -> Obj {
+    let mut out = if mine.truthy() && mine.type_of() == "object" {
+        spread(mine)
+    } else {
+        Obj::new()
+    };
+    for k in WINDOWS {
+        match fresher_window(out.at(k), shared.get(k), now) {
+            Some(w) => out.set(k, w),
+            None => {
+                out.remove(k);
+            }
+        }
+    }
+    out
+}
+
+/// `{ five_hour: o && o.five_hour, seven_day: o && o.seven_day }`
+fn pick(o: &Value) -> Value {
+    let mut p = Obj::new();
+    for k in WINDOWS {
+        p.set(
+            k,
+            if o.truthy() {
+                o.get(k).clone()
+            } else {
+                o.clone()
+            },
+        );
+    }
+    Value::Obj(p)
+}
+
+/// `syncRateLimits`: reads the account's pool, merges this session's readings into it, writes it
+/// back when anything in it changed, and returns the merged rate limits.
+pub fn sync_rate_limits<H: Host + ?Sized>(
+    host: &mut H,
+    mine: &Value,
+    sid: &Value,
+) -> Result<Value, String> {
+    let now = wall_clock(host)? / 1000.0;
+    // The pool: one file per Claude account, or the shared one without a known account.
+    // GAMEBAR_RATELIMITS names one file for every account.
+    let file = match env_get(host, "RATELIMITS").filter(|s| !s.is_empty()) {
+        Some(set) => set,
+        None => {
+            let key = account_key(host)?;
+            let rt = runtime_dir(host);
+            host.paths()
+                .join(&[&rt, &account_file_name("ratelimits", &key)])
+        }
+    };
+    let text = read_learned(host, &file);
+    let shared = match text.as_deref().map(json_parse) {
+        Some(Ok(v @ Value::Obj(_))) => v,
+        _ => Value::Null,
+    };
+    // Readings that cannot be real: this session's are not pooled, the pool's are dropped and the
+    // file is written without them.
+    let as_read = shared.clone();
+    let shared = plausible_rate_limits(&shared, now);
+    let mine = plausible_rate_limits(mine, now);
+    let (stamped, sessions) = stamp_readings(&mine, &shared, sid, now);
+    let merged = Value::Obj(merge_rate_limits(&stamped, &shared, now));
+    // The pool keeps the freshest reading of each window and each session's last readings; it is
+    // written only when something in it changed.
+    let json = |v: &Value| json_stringify(v, "").unwrap_or_default();
+    let read_sessions = if as_read.truthy() {
+        or_empty(as_read.get("sessions"))
+    } else {
+        Value::Obj(Obj::new())
+    };
+    let sessions = Value::Obj(sessions);
+    let changed =
+        json(&pick(&merged)) != json(&pick(&as_read)) || json(&sessions) != json(&read_sessions);
+    if changed {
+        let mut out = match pick(&merged) {
+            Value::Obj(o) => o,
+            _ => Obj::new(),
+        };
+        out.set("sessions", sessions);
+        // Atomic: concurrent sessions never read a half-written file. A failure is retried by the
+        // next render.
+        let _ = write_atomic(host, &file, &json(&Value::Obj(out)));
+    }
+    Ok(merged)
+}

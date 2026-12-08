@@ -240,6 +240,20 @@ An asset reference is `<game>:<path>`, a path inside that game's assets package
 or for a bundled skin inside its game folder `src/games/<game>/`. A reference naming an npm package
 (`@scope/...`) is refused with a warning; the bar installs only the packages game manifests pin.
 
+A checkout finds a game's assets in its own `packages/<game>/`. Anywhere else the bar installs the
+pinned version into the store, `<user dir>/assets/<game>@<version>/node_modules/@claude-game-bar/<game>/`,
+under the store's `install.lock`; a failed install leaves a `<game>@<version>.retry` marker that
+holds the next attempt back for 10 minutes, and a version no skin drawn within 30 days used is
+removed (`src/platform/assets.js`). 3.x installs by running `npm install --ignore-scripts` in a
+detached Node process and compares the integrity npm recorded with the pin. The 4.0 binary
+(`crates/gamebar/src/assets/`) needs no Node or npm: it fetches the tarball from the npm registry
+over HTTPS (rustls with bundled roots), checks that the whole file hashes to the pinned sha512
+before decompressing anything, and unpacks only plain files and folders below `package/` into a
+temporary folder of the store, which it renames into place. The 4.0 binary refuses an asset package
+whose tarball is larger than 50 MiB. Both keep the same store, lock, retry
+marker and usage records, so they share one store. With `GAMEBAR_INERT=1` the 4.0 store fetches
+nothing and writes nothing.
+
 A `sprite` draws every frame of its `frames` folder on one canvas, the size of the folder's largest
 frame (`frameCanvas` in `src/kit/raster/asset-raster.js`), so frames of different sizes keep one
 scale and never jump; it is as wide as that canvas drawn at its `rows`.

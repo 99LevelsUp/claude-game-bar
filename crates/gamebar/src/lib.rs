@@ -1,7 +1,11 @@
-//! The claude-game-bar binary's modules, as a library so the binary, the integration tests and
-//! the developer tooling (`xtask`) share one implementation.
+//! The claude-game-bar library: everything the binary's modes are built from, shared by the
+//! binary, the integration tests and the developer tooling (`xtask`).
 
+pub mod assets;
 pub mod ipc;
 pub mod probe;
 pub mod reap;
 pub mod spawn;
+
+/// The version this binary was built as.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
