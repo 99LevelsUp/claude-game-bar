@@ -60,7 +60,7 @@ pub const MAX_BUILT: usize = 20000;
 pub const MAX_DRAWN: usize = 2000;
 /// How deep nodes may nest (see the top). The bundled skins nest 6 levels at most.
 ///
-/// The limit is measured, not guessed. Probes built chains of every container kind and of all of
+/// Probes built chains of every container kind and of all of
 /// them mixed, by reference and inline, at a wide and a narrow width (with long siblings that give
 /// way), with nothing, the costliest expression (64 calls around 936 additions, or 64 parentheses
 /// with a syntax error innermost), a 136-link variable chain, a chain of variables that are deeply

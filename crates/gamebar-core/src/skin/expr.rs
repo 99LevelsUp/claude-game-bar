@@ -1222,7 +1222,6 @@ impl Eval<'_> {
     }
 }
 
-/// Gives the units of STACK_BUDGET back however the walk that held them ends.
 struct Held(usize);
 
 impl Drop for Held {
@@ -1231,32 +1230,33 @@ impl Drop for Held {
     }
 }
 
+/// Takes `units` of STACK_BUDGET until the returned guard drops, or None (a refusal for the stack)
+/// when the evaluations around leave no room for them.
+fn charge(units: usize) -> Option<Held> {
+    let base = STACK_IN_USE.get();
+    if base + units > STACK_BUDGET {
+        refuse_for_stack();
+        return None;
+    }
+    STACK_IN_USE.set(base + units);
+    Some(Held(base))
+}
+
 /// Runs `f`, which evaluates one level of a nested list or table in a variable's value, charging
 /// NESTED_UNITS while it runs; None (a refusal for the stack) when the expressions being
 /// evaluated leave no room for it.
 pub fn nested_level<R>(f: impl FnOnce() -> R) -> Option<R> {
-    let base = STACK_IN_USE.get();
-    if base + NESTED_UNITS > STACK_BUDGET {
-        refuse_for_stack();
-        return None;
-    }
-    STACK_IN_USE.set(base + NESTED_UNITS);
-    let _held = Held(base);
+    let _held = charge(NESTED_UNITS)?;
     Some(f())
 }
 
 /// An expression's value against a scope, and the names the scope did not know. A caller keeps the
 /// parameter's default when a name is unknown or the value is null.
 pub fn evaluate(expr: &Expr, scope: &dyn Lookup) -> (Value, Vec<String>) {
-    let base = STACK_IN_USE.get();
-    let need = expr.height + EVAL_UNITS;
-    if base + need > STACK_BUDGET {
-        // Evaluated inside a chain of variables too deep for the stack: null, the default.
-        refuse_for_stack();
+    // Evaluated inside a chain of variables too deep for the stack: null, the default.
+    let Some(_held) = charge(expr.height + EVAL_UNITS) else {
         return (Value::Null, Vec::new());
-    }
-    STACK_IN_USE.set(base + need);
-    let _held = Held(base);
+    };
     let mut e = Eval {
         scope,
         unknown: Vec::new(),
