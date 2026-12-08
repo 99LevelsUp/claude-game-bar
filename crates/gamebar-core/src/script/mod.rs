@@ -9,9 +9,11 @@
 //! The interface is the one 3.x's script pass uses (`src/kit/skin/scripts.js`): a call names its
 //! entry (`render(input)` for a node's script, `conversations(facts)` for a chat's library), gets
 //! the same JSON-shaped input and returns the output as the JavaScript returns it after its JSON
-//! round trip, `state` included. Running past the budget, failing and turning a script off are the
-//! script pass's to report and decide.
+//! round trip, `state` included. [`batch::ScriptRunner`] answers the script pass's `scripts.run`
+//! read with these engines: it times each call, turns a script that fails or runs late off as 3.x's
+//! script host does, and gives the results 3.x gives; the script pass reports them.
 
+pub mod batch;
 pub mod data;
 
 use std::time::Duration;

@@ -6,10 +6,13 @@
 
 mod common;
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use common::{TestHost, repo_root};
 use gamebar_core::js::{Value, json_parse, json_stringify};
+use gamebar_core::script::batch::ScriptRunner;
 use gamebar_core::script::data::{DataScript, hash};
 use gamebar_core::script::{self, Entry, SkinScript, data_form_path};
 
@@ -393,4 +396,274 @@ fn a_call_to_a_function_the_program_does_not_define_fails() {
         .err()
         .unwrap();
     assert!(err.contains("render() is not defined"), "{err}");
+}
+
+// --- the script host: batches answered from data forms -------------------------------------------
+
+/// A clock for the runner: each read returns the time and moves it on by the step.
+#[derive(Clone)]
+struct Clock {
+    time: Rc<Cell<f64>>,
+    step: Rc<Cell<f64>>,
+}
+
+impl Clock {
+    fn new() -> Clock {
+        Clock {
+            time: Rc::new(Cell::new(1000.0)),
+            step: Rc::new(Cell::new(0.0)),
+        }
+    }
+    fn runner(&self) -> ScriptRunner {
+        let c = self.clone();
+        ScriptRunner::new(move || {
+            let t = c.time.get();
+            c.time.set(t + c.step.get());
+            t
+        })
+    }
+}
+
+fn bundled(host: &TestHost, parts: &[&str]) -> String {
+    let root = repo_root();
+    let mut all = vec![root.as_str(), "packages"];
+    all.extend(parts);
+    host.paths.join(&all)
+}
+
+fn call(script: &str, f: Option<&str>, input: Value) -> Value {
+    let mut c = gamebar_core::obj! { "script" => script, "skin" => "t.toml@1:2", "input" => input };
+    if let Some(f) = f {
+        c.as_obj_mut().unwrap().set("fn", Value::str(f));
+    }
+    c
+}
+
+fn batch(
+    runner: &mut ScriptRunner,
+    host: &mut TestHost,
+    calls: Vec<Value>,
+    deadline: f64,
+) -> String {
+    let request = gamebar_core::obj! { "calls" => Value::Arr(calls), "deadlineMs" => deadline };
+    json(&runner.run_batch(host, &request).expect("a batch"))
+}
+
+/// A path as it appears inside a JSON string.
+fn esc(path: &str) -> String {
+    path.replace('\\', "\\\\")
+}
+
+fn calm_face() -> Value {
+    gamebar_core::obj! { "reaction" => calm(0.0), "now" => 5.0 }
+}
+
+#[test]
+fn the_runner_answers_a_batch_as_3x_does() {
+    let mut host = TestHost::new();
+    let face = bundled(&host, &["doom", "scripts", "mugshot.js"]);
+    let library = bundled(&host, &["minecraft", "conversations", "minecraft.js"]);
+    let mut runner = Clock::new().runner();
+    let mut reaction = calm(3.0);
+    reaction
+        .as_obj_mut()
+        .unwrap()
+        .set("flash", Value::str("ouch"));
+    // An age that is Infinity travels as null, as it does through 3.x's worker.
+    reaction
+        .as_obj_mut()
+        .unwrap()
+        .set("exprAge", Value::Num(f64::INFINITY));
+    let facts = gamebar_core::obj! { "family" => Value::Arr(vec![]) };
+    let got = batch(
+        &mut runner,
+        &mut host,
+        vec![
+            call(
+                &face,
+                None,
+                gamebar_core::obj! { "reaction" => reaction, "now" => 5.0 },
+            ),
+            call(&library, Some("conversations"), facts.clone()),
+        ],
+        40.0,
+    );
+    let said = json(
+        &minecraft()
+            .call(Entry::Conversations, &facts, BUDGET)
+            .unwrap()
+            .output,
+    );
+    assert_eq!(
+        got,
+        format!(
+            r#"[{{"status":"ok","output":{{"frame":"STFOUCH3"}}}},{{"status":"ok","output":{said}}}]"#
+        )
+    );
+}
+
+#[test]
+fn a_script_without_a_data_form_fails_and_stays_off_until_one_is_there() {
+    let mut host = TestHost::new();
+    let script = host.at(&["skin", "face.js"]);
+    let form = host.at(&["skin", "face.toml"]);
+    let mut runner = Clock::new().runner();
+    let off = format!(
+        r#"{{"status":"disabled","message":"{}: disabled after an earlier failure"}}"#,
+        esc(&script)
+    );
+    let got = batch(
+        &mut runner,
+        &mut host,
+        vec![
+            call(&script, None, Value::Null),
+            call(&script, None, Value::Null),
+        ],
+        40.0,
+    );
+    assert_eq!(
+        got,
+        format!(
+            r#"[{{"status":"error","message":"{}: Error: cannot load: there is no data form {} next to it"}},{off}]"#,
+            esc(&script),
+            esc(&form)
+        )
+    );
+    let got = batch(
+        &mut runner,
+        &mut host,
+        vec![call(&script, None, Value::Null)],
+        20.0,
+    );
+    assert_eq!(got, format!("[{off}]"));
+    // The data form arrives: its stamp changed, so the script runs again.
+    host.put(
+        &form,
+        "kind = \"frame\"\nkey = \"k\"\nother = \"X\"\n[frames]\n[idle]\nevery = 2\nchoices = 1\nframe = \"I{pick}\"\n",
+    );
+    let got = batch(
+        &mut runner,
+        &mut host,
+        vec![call(&script, None, gamebar_core::obj! { "now" => 1.0 })],
+        20.0,
+    );
+    assert_eq!(got, r#"[{"status":"ok","output":{"frame":"I0"}}]"#);
+}
+
+#[test]
+fn a_call_to_an_entry_the_script_lacks_is_an_error() {
+    let mut host = TestHost::new();
+    let face = bundled(&host, &["doom", "scripts", "mugshot.js"]);
+    let mut runner = Clock::new().runner();
+    let got = batch(
+        &mut runner,
+        &mut host,
+        vec![
+            call(&face, Some("speak"), Value::Null),
+            call(&face, Some("conversations"), Value::Null),
+        ],
+        40.0,
+    );
+    assert_eq!(
+        got,
+        format!(
+            r#"[{{"status":"error","message":"{0}: Error: the script defines no function speak()"}},{{"status":"disabled","message":"{0}: disabled after an earlier failure"}}]"#,
+            esc(&face)
+        )
+    );
+}
+
+#[test]
+fn a_script_past_its_budget_cools_down_longer_each_time_in_a_row() {
+    let mut host = TestHost::new();
+    let face = bundled(&host, &["doom", "scripts", "mugshot.js"]);
+    let clock = Clock::new();
+    let mut runner = clock.runner();
+    let late = |streak: u32, retry: u32| {
+        format!(
+            r#"[{{"status":"timeout","message":"{}: ran past its 20 ms budget and was stopped","retryMs":{retry},"streak":{streak}}}]"#,
+            esc(&face)
+        )
+    };
+    // Every read of the clock is 25 ms later: the call takes longer than its 20 ms budget.
+    clock.step.set(25.0);
+    let got = batch(
+        &mut runner,
+        &mut host,
+        vec![call(&face, None, calm_face())],
+        20.0,
+    );
+    assert_eq!(got, late(1, 2000));
+    // While it cools down it is not called.
+    let got = batch(
+        &mut runner,
+        &mut host,
+        vec![call(&face, None, calm_face())],
+        20.0,
+    );
+    assert_eq!(
+        got,
+        format!(
+            r#"[{{"status":"disabled","cooling":true,"streak":1,"message":"{}: stopped after running past its budget; retried in 2 s"}}]"#,
+            esc(&face)
+        )
+    );
+    clock.time.set(clock.time.get() + 2_000.0);
+    let got = batch(
+        &mut runner,
+        &mut host,
+        vec![call(&face, None, calm_face())],
+        20.0,
+    );
+    assert_eq!(got, late(2, 4000));
+    // A call that returns in time ends the streak.
+    clock.time.set(clock.time.get() + 4_000.0);
+    clock.step.set(0.0);
+    let got = batch(
+        &mut runner,
+        &mut host,
+        vec![call(&face, None, calm_face())],
+        20.0,
+    );
+    assert!(got.starts_with(r#"[{"status":"ok""#), "{got}");
+    clock.step.set(25.0);
+    let got = batch(
+        &mut runner,
+        &mut host,
+        vec![call(&face, None, calm_face())],
+        20.0,
+    );
+    assert_eq!(got, late(1, 2000));
+}
+
+#[test]
+fn calls_not_started_by_the_deadline_are_skipped_and_nothing_is_turned_off() {
+    let mut host = TestHost::new();
+    let face = bundled(&host, &["doom", "scripts", "mugshot.js"]);
+    let clock = Clock::new();
+    let mut runner = clock.runner();
+    // 15 ms a read: the first call returns within its budget, and by the second the batch is
+    // past its deadline and 3.x's 40 ms grace.
+    clock.step.set(15.0);
+    let got = batch(
+        &mut runner,
+        &mut host,
+        vec![
+            call(&face, None, calm_face()),
+            call(&face, None, calm_face()),
+        ],
+        0.0,
+    );
+    assert!(
+        got.starts_with(r#"[{"status":"ok""#) && got.ends_with(r#"{"status":"skipped"}]"#),
+        "{got}"
+    );
+    clock.step.set(0.0);
+    let got = batch(
+        &mut runner,
+        &mut host,
+        vec![call(&face, None, calm_face())],
+        20.0,
+    );
+    assert!(got.starts_with(r#"[{"status":"ok""#), "{got}");
 }

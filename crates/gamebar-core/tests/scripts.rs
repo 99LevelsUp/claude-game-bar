@@ -11,14 +11,17 @@ use gamebar_core::js::{Obj, Value, json_parse, json_stringify};
 use gamebar_core::layout::fit::Fit;
 use gamebar_core::nodes::AssetResolver;
 use gamebar_core::path::Paths;
+use gamebar_core::script::batch::ScriptRunner;
 use gamebar_core::skin::scripts::{Pass, ScriptOptions, ScriptRun, ScriptState, run_scripts};
 
-/// A test host whose script host answers each batch with the next of `results`.
+/// A test host whose script host answers each batch with the next of `results`, or with the data
+/// engine while `runner` is set.
 struct ScriptHost {
     inner: TestHost,
     left: f64,
     results: VecDeque<Value>,
     batches: Vec<Value>,
+    runner: Option<ScriptRunner>,
 }
 
 impl Host for ScriptHost {
@@ -45,7 +48,10 @@ impl Host for ScriptHost {
             "scripts.left" => Ok(Value::Num(self.left)),
             "scripts.run" => {
                 self.batches.push(args.clone());
-                self.results.pop_front().ok_or_else(|| "no batch".into())
+                match &mut self.runner {
+                    Some(runner) => runner.run_batch(&mut self.inner, args),
+                    None => self.results.pop_front().ok_or_else(|| "no batch".into()),
+                }
             }
             _ => Err(format!("no live read {name}")),
         }
@@ -138,6 +144,7 @@ impl Bench {
                 left: 100.0,
                 results: VecDeque::new(),
                 batches: Vec::new(),
+                runner: None,
             },
             fit,
             folder,
@@ -173,6 +180,43 @@ impl Bench {
     fn messages(run: &ScriptRun) -> Vec<String> {
         run.warnings.iter().map(|w| w.message.clone()).collect()
     }
+}
+
+#[test]
+fn a_data_script_past_its_budget_is_skipped_with_the_warning_3x_gives() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let mut b = Bench::new();
+    let form = b.host.inner.paths().join(&[&b.folder, "face.toml"]);
+    b.host.inner.put(
+        &form,
+        "kind = \"frame\"\nkey = \"k\"\nother = \"X\"\n[frames]\n[idle]\nevery = 2\nchoices = 1\nframe = \"I{pick}\"\n",
+    );
+    // The runner's clock: each read is `step` ms after the last.
+    let (time, step) = (Rc::new(Cell::new(0.0)), Rc::new(Cell::new(0.0)));
+    let (t, s) = (time.clone(), step.clone());
+    b.host.runner = Some(ScriptRunner::new(move || {
+        t.set(t.get() + s.get());
+        t.get()
+    }));
+    let run = b.run(100.0, "null");
+    assert_eq!(j(run.scripts.at("row/face")), r#"{"frame":"I0"}"#);
+
+    // Late once: most likely the machine stalling; the node keeps its last output, no warning.
+    step.set(25.0);
+    let run = b.run(101.0, "null");
+    assert_eq!(run.warnings.len(), 1, "only the refused path warns");
+    assert_eq!(j(run.scripts.at("row/face")), r#"{"frame":"I0"}"#);
+
+    // Late again in a row once the cooldown is over: skipped, with 3.x's warning.
+    time.set(time.get() + 2_000.0);
+    let run = b.run(103.0, "null");
+    assert_eq!(
+        Bench::messages(&run)[1],
+        "face: script face.js ran past its 20 ms budget and was stopped; drawn without it for 4 s, then retried"
+    );
+    assert!(run.scripts.at("row/face").is_undefined());
 }
 
 #[test]
