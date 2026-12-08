@@ -310,3 +310,37 @@ fn an_expression_past_the_stack_limits_is_refused_not_a_crash() {
     );
     assert!(too_deep(&nest("min(", &chain(938)[1..], ")", 64)));
 }
+
+/// A scope whose game variables v0, v1, ... each read the next through `body(next)`, the last
+/// being 1.
+fn chain(levels: usize, body: impl Fn(&str) -> String) -> Rc<Scope> {
+    let mut vars = Obj::new();
+    for i in 0..levels {
+        vars.set(format!("v{i}"), Value::Str(body(&format!("$v{}", i + 1))));
+    }
+    vars.set(format!("v{levels}"), n(1.0));
+    Scope::new(Some(&vars), None, None, &Obj::new(), 0.0, 0.0)
+}
+
+#[test]
+fn a_chain_of_variables_too_deep_for_the_stack_reads_as_null() {
+    // Each variable is evaluated inside the one that reads it. 136 plain links still read
+    // through, one more is past the stack the expressions may hold, and a far longer chain is
+    // null rather than a crash.
+    let plain = |next: &str| format!("= {next}");
+    eqv!(val_in("= $v0", &chain(136, plain)), n(1.0), "136 links");
+    eqv!(
+        val_in("= $v0", &chain(137, plain)),
+        Value::Null,
+        "137 links"
+    );
+    eqv!(val_in("= $v0", &chain(20_000, plain)), Value::Null);
+    // Tall variables reach the limit in fewer links: each holds its height while the next is
+    // read, so only one 1000-high variable fits.
+    let tall = |next: &str| format!("= {next}{}", "+1".repeat(999));
+    eqv!(val_in("= $v0", &chain(1, tall)), n(1000.0));
+    eqv!(val_in("= $v0", &chain(3, tall)), Value::Null);
+    let nested = |next: &str| format!("= {}{next}{}", "min(".repeat(64), ")".repeat(64));
+    eqv!(val_in("= $v0", &chain(1, nested)), n(1.0));
+    eqv!(val_in("= $v0", &chain(1000, nested)), Value::Null);
+}

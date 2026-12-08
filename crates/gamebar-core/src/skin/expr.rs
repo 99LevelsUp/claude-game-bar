@@ -18,6 +18,7 @@
 //!
 //! Positions in messages count UTF-16 code units, as the JavaScript did.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 
 use crate::js::{Value, js_trim, math_round, string_to_number, utf16_cmp};
@@ -110,6 +111,8 @@ pub struct Expr {
     pub tree: Node,
     pub refs: Vec<String>,
     pub notes: Vec<String>,
+    /// The operators on the tree's longest path.
+    height: usize,
 }
 
 /// Why an expression did not compile.
@@ -153,6 +156,30 @@ const ROOM: [&str; 2] = ["width", "rows"];
 // its own stack's end; what lies between the two is refused here (corpus/divergences.md).
 const MAX_NESTING: usize = 64;
 const MAX_HEIGHT: usize = 1000;
+
+// Expressions also nest at run time: a variable's value is evaluated when an expression reads it,
+// inside that expression's evaluation, so a chain of variables stacks one evaluation (and the
+// compile of each variable's text) on another. Each thread keeps a meter of the stack the
+// expressions it is evaluating hold, in units of about one level of evaluation (at most 1.1 KiB
+// in an unoptimised build, 0.5 KiB in a release build): an evaluation charges its tree's height
+// and EVAL_UNITS for the frames around it, a level of parentheses while parsing charges
+// PAREN_UNITS (measured at 15 KiB and 4 KiB). What would take the meter past STACK_BUDGET is not
+// evaluated (it gives null, which keeps a parameter's default) or not compiled, and a parse inside
+// a chain builds no tree taller than it could evaluate. One expression on its own always fits, so
+// the meter only ever stops a chain. Probed chains (plain links, links 1000 or 500 tall, links in
+// nested calls, parentheses or cases) needed at most 1.0 MiB of stack in an unoptimised build and
+// 0.4 MiB in a release build.
+const EVAL_UNITS: usize = 8;
+const PAREN_UNITS: usize = 16;
+const STACK_BUDGET: usize = 1100;
+const _: () =
+    assert!(STACK_BUDGET >= MAX_HEIGHT + EVAL_UNITS && STACK_BUDGET >= MAX_NESTING * PAREN_UNITS);
+
+thread_local! {
+    /// The units of STACK_BUDGET the expressions this thread is evaluating hold.
+    static STACK_IN_USE: Cell<usize> = const { Cell::new(0) };
+}
+
 const STACK_MESSAGE: &str = "Maximum call stack size exceeded";
 
 // --- Tokens ---------------------------------------------------------------------------------------
@@ -379,6 +406,11 @@ struct Parser<'a> {
     notes: Vec<String>,
     /// The levels of parentheses, case, function call and "in (...)" the parser is in.
     nesting: usize,
+    /// The units of STACK_BUDGET left to this parse by the evaluations around it.
+    budget: usize,
+    /// The tallest tree this parse may build: MAX_HEIGHT, or less inside a chain of variables, so
+    /// that a tree too tall to evaluate is not built (and dropped) either.
+    max_height: usize,
 }
 
 /// A parsed subtree and its height: the operators on its longest path (a leaf is 0).
@@ -393,17 +425,6 @@ fn leaf(node: Node) -> Tree {
     Tree { node, height: 0 }
 }
 
-/// A node over children whose tallest is `below` high; refused past MAX_HEIGHT.
-fn tree(node: Node, below: usize) -> PResult {
-    if below + 1 > MAX_HEIGHT {
-        return Err(Fail::Stack);
-    }
-    Ok(Tree {
-        node,
-        height: below + 1,
-    })
-}
-
 /// The nodes of `trees` and the height of the tallest.
 fn nodes(trees: Vec<Tree>) -> (Vec<Node>, usize) {
     let height = trees.iter().map(|t| t.height).max().unwrap_or(0);
@@ -411,6 +432,17 @@ fn nodes(trees: Vec<Tree>) -> (Vec<Node>, usize) {
 }
 
 impl Parser<'_> {
+    /// A node over children whose tallest is `below` high; refused past `max_height`.
+    fn tree(&self, node: Node, below: usize) -> PResult {
+        if below + 1 > self.max_height {
+            return Err(Fail::Stack);
+        }
+        Ok(Tree {
+            node,
+            height: below + 1,
+        })
+    }
+
     fn peek(&self) -> &Token {
         &self.toks[self.p]
     }
@@ -448,7 +480,7 @@ impl Parser<'_> {
     /// again.
     fn nested(&mut self) -> PResult {
         self.nesting += 1;
-        if self.nesting > MAX_NESTING {
+        if self.nesting > MAX_NESTING || self.nesting * PAREN_UNITS > self.budget {
             return Err(Fail::Stack);
         }
         let e = self.or_expr()?;
@@ -462,7 +494,7 @@ impl Parser<'_> {
             self.p += 1;
             let b = self.and_expr()?;
             let below = left.height.max(b.height);
-            left = tree(
+            left = self.tree(
                 Node::Logic(LogicOp::Or, Box::new(left.node), Box::new(b.node)),
                 below,
             )?;
@@ -476,7 +508,7 @@ impl Parser<'_> {
             self.p += 1;
             let b = self.not_expr()?;
             let below = left.height.max(b.height);
-            left = tree(
+            left = self.tree(
                 Node::Logic(LogicOp::And, Box::new(left.node), Box::new(b.node)),
                 below,
             )?;
@@ -493,7 +525,7 @@ impl Parser<'_> {
         }
         let mut a = self.comparison()?;
         for _ in 0..nots {
-            a = tree(Node::Not(Box::new(a.node)), a.height)?;
+            a = self.tree(Node::Not(Box::new(a.node)), a.height)?;
         }
         Ok(a)
     }
@@ -506,7 +538,7 @@ impl Parser<'_> {
             self.p += 1;
             let b = self.concat()?;
             let below = left.height.max(b.height);
-            return tree(
+            return self.tree(
                 Node::Cmp(op.to_string(), Box::new(left.node), Box::new(b.node)),
                 below,
             );
@@ -536,12 +568,12 @@ impl Parser<'_> {
         }
         self.take(")")?;
         let (list, tallest) = nodes(list);
-        let node = tree(
+        let node = self.tree(
             Node::In(Box::new(left.node), list),
             left.height.max(tallest),
         )?;
         if negate {
-            tree(Node::Not(Box::new(node.node)), node.height)
+            self.tree(Node::Not(Box::new(node.node)), node.height)
         } else {
             Ok(node)
         }
@@ -557,7 +589,7 @@ impl Parser<'_> {
             self.p += 1;
             let b = next(self)?;
             let below = left.height.max(b.height);
-            left = tree(
+            left = self.tree(
                 Node::Bin(op.to_string(), Box::new(left.node), Box::new(b.node)),
                 below,
             )?;
@@ -590,7 +622,7 @@ impl Parser<'_> {
         }
         let mut a = self.primary()?;
         for _ in 0..negations {
-            a = tree(Node::Neg(Box::new(a.node)), a.height)?;
+            a = self.tree(Node::Neg(Box::new(a.node)), a.height)?;
         }
         Ok(a)
     }
@@ -663,7 +695,7 @@ impl Parser<'_> {
             otherwise = Some(Box::new(o.node));
         }
         self.take("end")?;
-        tree(Node::Case(branches, otherwise), tallest)
+        self.tree(Node::Case(branches, otherwise), tallest)
     }
 
     /// A function call, at its name, which starts at `at`.
@@ -702,11 +734,11 @@ impl Parser<'_> {
             return Err(Fail::Syntax("has() takes a variable".into()));
         }
         let (args, tallest) = nodes(args);
-        tree(Node::Call(name, args), tallest)
+        self.tree(Node::Call(name, args), tallest)
     }
 }
 
-fn parse(src: &str, room: bool, notes: &mut Vec<String>) -> Result<Node, Fail> {
+fn parse(src: &str, room: bool, notes: &mut Vec<String>, budget: usize) -> PResult {
     let units: Vec<u16> = src.encode_utf16().collect();
     let toks = tokenize(&units)?;
     let mut p = Parser {
@@ -716,6 +748,8 @@ fn parse(src: &str, room: bool, notes: &mut Vec<String>) -> Result<Node, Fail> {
         room,
         notes: Vec::new(),
         nesting: 0,
+        budget,
+        max_height: MAX_HEIGHT.min(budget.saturating_sub(EVAL_UNITS)),
     };
     let tree = p.or_expr();
     notes.append(&mut p.notes);
@@ -723,7 +757,7 @@ fn parse(src: &str, room: bool, notes: &mut Vec<String>) -> Result<Node, Fail> {
     if !matches!(p.peek().t, Tok::Eof) {
         return Err(Fail::Syntax(p.unexpected(p.peek().at)));
     }
-    Ok(tree.node)
+    Ok(tree)
 }
 
 /// Every variable path an expression tree reads, in the order the JavaScript walked them.
@@ -774,27 +808,32 @@ pub fn is_computed(v: &Value) -> bool {
 /// are known.
 pub fn compile(text: &str, room: bool) -> Result<Expr, CompileError> {
     let mut notes = Vec::new();
+    let budget = STACK_BUDGET.saturating_sub(STACK_IN_USE.get());
     let tree = if let Some(rest) = text.strip_prefix('=') {
-        parse(rest, room, &mut notes)
+        parse(rest, room, &mut notes, budget)
     } else if is_short_var(text) {
-        parse(text, room, &mut notes)
+        parse(text, room, &mut notes, budget)
     } else {
-        interpolation(text, room, &mut notes).map_err(Fail::Syntax)
+        interpolation(text, room, &mut notes)
+            .map(|node| Tree { node, height: 1 })
+            .map_err(Fail::Syntax)
     };
     let tree = match tree {
-        Ok(t) => t,
+        // Listing the variables walks the tree, as evaluating it does.
+        Ok(t) if t.height + EVAL_UNITS <= budget => t,
+        Ok(_) | Err(Fail::Stack) => return Err(CompileError::Fatal(STACK_MESSAGE.into())),
         Err(Fail::Syntax(e)) => return Err(CompileError::Syntax(e)),
-        Err(Fail::Stack) => return Err(CompileError::Fatal(STACK_MESSAGE.into())),
     };
     let mut all = Vec::new();
-    collect_refs(&tree, &mut all);
+    collect_refs(&tree.node, &mut all);
     let mut seen = HashSet::new();
     let refs = all.into_iter().filter(|r| seen.insert(r.clone())).collect();
     Ok(Expr {
         source: text.to_string(),
-        tree,
+        tree: tree.node,
         refs,
         notes,
+        height: tree.height,
     })
 }
 
@@ -1162,6 +1201,21 @@ impl Eval<'_> {
 /// An expression's value against a scope, and the names the scope did not know. A caller keeps the
 /// parameter's default when a name is unknown or the value is null.
 pub fn evaluate(expr: &Expr, scope: &dyn Lookup) -> (Value, Vec<String>) {
+    /// Gives the units back however the evaluation ends.
+    struct Held(usize);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            STACK_IN_USE.set(self.0);
+        }
+    }
+    let base = STACK_IN_USE.get();
+    let need = expr.height + EVAL_UNITS;
+    if base + need > STACK_BUDGET {
+        // Evaluated inside a chain of variables too deep for the stack: null, the default.
+        return (Value::Null, Vec::new());
+    }
+    STACK_IN_USE.set(base + need);
+    let _held = Held(base);
     let mut e = Eval {
         scope,
         unknown: Vec::new(),

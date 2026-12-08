@@ -35,6 +35,12 @@ package, an image or a transcript must never crash it. No corpus case reaches an
   error only where its stack ran out (about 700 levels of parentheses; a 2000-long unary chain
   still loaded). A stack overflow in Rust aborts the process, so the limits sit where the Rust
   core's own stack is safe (see `crates/gamebar-core/src/skin/expr.rs`).
+- Variable chains: a variable is evaluated inside the expression that reads it, so a chain of
+  variables stacks evaluations. The expressions a render is evaluating at once may hold a fixed
+  budget of stack, which allows 136 plain links (`a = "= $b"`, `b = "= $c"`, ...) or one
+  variable 1000 operators tall inside another short one; a variable read past it is null, so the
+  parameter keeps its default. 3.x read any chain its stack allowed and failed the render with
+  "Maximum call stack size exceeded" past that.
 - JSON depth: a JSON line (a transcript line, a journal line, a state or cache file) whose arrays
   and objects nest more than 512 levels deep is refused like a malformed line, so the reader
   skips it as it skips a torn line. V8's JSON.parse reads any depth; the Rust parser recurses
