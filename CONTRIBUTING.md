@@ -531,9 +531,12 @@ To change a game's assets:
    fails while the two differ. A version is never `0.0.0`, which means "not published".
 2. Merge it. The workflow publishes the new version.
 3. In a second pull request, set `integrity` in `game.toml` to what
-   `npm view @claude-game-bar/<game>@<version> dist.integrity` prints. Until then the bar treats
-   the game as unpublished and a checkout uses its own folder; an installed bar has no assets for
-   the game.
+   `npm view @claude-game-bar/<game>@<version> dist.integrity` prints. Until then `game.toml` pins
+   the new version with the old version's integrity. A checkout is not affected: it uses its own
+   `packages/<game>/` folder. A bar installed from a release cut in that state would fail to
+   install the game's assets (the installed package's "integrity is not the pinned one",
+   `src/platform/assets.js`) and draw the game without them, so no 3.x release may be cut between
+   the two pull requests.
 4. Release the bar as usual. Users get the new assets with that release, never earlier.
 
 #### One-time bootstrap (owner)
@@ -551,5 +554,7 @@ hand:
 5. Pin the published version and its integrity in the manifest, as in step 3 above.
 
 Status: `@claude-game-bar/doom` and `@claude-game-bar/minecraft` were published by hand at 1.0.0
-and are pinned (steps 1, 2 and 5). Steps 3 and 4 are still to do for both, before the first change
-of either package goes through the workflow.
+and pinned (steps 1, 2 and 5). `@claude-game-bar/minecraft` 1.0.1 was published by
+`publish-assets.yml` with provenance on 2026-11-18, so steps 3 and 4 are done for it. Nothing of
+`@claude-game-bar/doom` has gone through the workflow yet: its trusted publisher (step 3) and its
+npm settings (step 4) must be confirmed before the workflow publishes doom for the first time.
