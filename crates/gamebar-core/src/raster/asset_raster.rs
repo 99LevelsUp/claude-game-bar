@@ -56,9 +56,14 @@ fn stamp_of<H: Host + ?Sized>(host: &mut H, file: &str) -> Value {
 
 /// The converter's identity, which names the disk cache: a changed converter never reads images
 /// an older one drew. 3.x hashed the size and time of its converter's source files; this
-/// converter has none, so it hashes the crate's version.
+/// converter hashes the source of the code that draws the cells, compiled into the binary, so any
+/// change to it names a new cache.
 fn converter_stamp() -> String {
-    let parts = ["asset-raster", "gamebar-core", env!("CARGO_PKG_VERSION")];
+    let parts = [
+        include_str!("glyphs.rs"),
+        include_str!("glyph_render.rs"),
+        include_str!("png.rs"),
+    ];
     let digest = Sha1::digest(parts.join("|").as_bytes());
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     hex[..12].to_string()
