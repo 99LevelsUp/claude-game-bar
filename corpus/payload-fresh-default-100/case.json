@@ -2,7 +2,7 @@
   "version": 1,
   "now": 1793500000,
   "tick": 1793500000,
-  "utcOffset": 3600,
+  "utcOffset": 0,
   "platform": "win32",
   "payload": {
     "session_id": "session-1"
@@ -40,13 +40,13 @@
   "observed": {
     "clock.wall": [
       {
-        "value": 1796675945751
+        "value": 1793500000000
       },
       {
-        "value": 1796675945768
+        "value": 1793500000000
       },
       {
-        "value": 1796675945768
+        "value": 1793500000000
       }
     ],
     "tasks": [
@@ -56,61 +56,29 @@
     ],
     "sys.ram": [
       {
-        "value": 43
+        "value": 42
       }
     ],
     "sys.cpu": [
       {
         "value": {
-          "now": 1796675945762,
+          "now": 1793500000000,
           "cores": [
             {
-              "total": 30889998,
-              "idle": 22159937
+              "total": 1000,
+              "idle": 750
             },
             {
-              "total": 30472451,
-              "idle": 24958531
+              "total": 1000,
+              "idle": 650
             },
             {
-              "total": 30510764,
-              "idle": 21713906
+              "total": 1000,
+              "idle": 550
             },
             {
-              "total": 30457061,
-              "idle": 24668890
-            },
-            {
-              "total": 30494702,
-              "idle": 22910953
-            },
-            {
-              "total": 30454670,
-              "idle": 24926578
-            },
-            {
-              "total": 30488139,
-              "idle": 23121890
-            },
-            {
-              "total": 30448342,
-              "idle": 24657234
-            },
-            {
-              "total": 30504060,
-              "idle": 23298671
-            },
-            {
-              "total": 30460358,
-              "idle": 25329453
-            },
-            {
-              "total": 30468139,
-              "idle": 24244781
-            },
-            {
-              "total": 30458404,
-              "idle": 25052343
+              "total": 1000,
+              "idle": 450
             }
           ]
         }
@@ -119,14 +87,14 @@
     "sys.disk": [
       {
         "value": {
-          "blocks": 69068484,
-          "bfree": 6999350
+          "blocks": 1000000,
+          "bfree": 390000
         }
       }
     ],
     "sys.clock": [
       {
-        "value": 12400
+        "value": 8800
       }
     ],
     "savings.lingua": [

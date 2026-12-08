@@ -2,7 +2,7 @@
   "version": 1,
   "now": 1793500104,
   "tick": 1793500104,
-  "utcOffset": 3600,
+  "utcOffset": 0,
   "platform": "win32",
   "payload": {
     "session_id": "session-1",
@@ -90,16 +90,16 @@
   "observed": {
     "clock.wall": [
       {
-        "value": 1796675946946
+        "value": 1793500104000
       },
       {
-        "value": 1796675946948
+        "value": 1793500104000
       },
       {
-        "value": 1796675946951
+        "value": 1793500104000
       },
       {
-        "value": 1796675946951
+        "value": 1793500104000
       }
     ],
     "tasks": [
@@ -114,61 +114,29 @@
     ],
     "sys.ram": [
       {
-        "value": 44
+        "value": 42
       }
     ],
     "sys.cpu": [
       {
         "value": {
-          "now": 1796675946950,
+          "now": 1793500104000,
           "cores": [
             {
-              "total": 30891217,
-              "idle": 22160015
+              "total": 28000,
+              "idle": 21000
             },
             {
-              "total": 30473655,
-              "idle": 24958656
+              "total": 28000,
+              "idle": 18200
             },
             {
-              "total": 30511982,
-              "idle": 21714015
+              "total": 28000,
+              "idle": 15400
             },
             {
-              "total": 30458249,
-              "idle": 24669000
-            },
-            {
-              "total": 30495905,
-              "idle": 22910984
-            },
-            {
-              "total": 30455874,
-              "idle": 24926656
-            },
-            {
-              "total": 30489327,
-              "idle": 23122031
-            },
-            {
-              "total": 30449546,
-              "idle": 24657296
-            },
-            {
-              "total": 30505263,
-              "idle": 23298765
-            },
-            {
-              "total": 30461577,
-              "idle": 25329578
-            },
-            {
-              "total": 30469326,
-              "idle": 24244921
-            },
-            {
-              "total": 30459592,
-              "idle": 25052437
+              "total": 28000,
+              "idle": 12600
             }
           ]
         }
@@ -176,12 +144,15 @@
     ],
     "sys.disk": [
       {
-        "value": null
+        "value": {
+          "blocks": 1000000,
+          "bfree": 390000
+        }
       }
     ],
     "sys.clock": [
       {
-        "value": 12504
+        "value": 8904
       }
     ],
     "savings.leanctx": [
@@ -211,10 +182,10 @@
     ],
     "scripts.stamp": [
       {
-        "value": "4296:1796672544530.204"
+        "value": "4296:1796672550942.319"
       },
       {
-        "value": "2632:1796672544454.4043"
+        "value": "2632:1796672550929.5557"
       }
     ],
     "scripts.left": [
@@ -607,7 +578,7 @@
       [
         "bar/hud/hotbar",
         {
-          "stamp": "{package}\\src\\games\\minecraft\\minecraft.toml@4296:1796672544530.204|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@2632:1796672544454.4043",
+          "stamp": "{package}\\src\\games\\minecraft\\minecraft.toml@4296:1796672550942.319|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@2632:1796672550929.5557",
           "state": {
             "cell": 6,
             "id": "slot-errors",
@@ -629,7 +600,7 @@
       [
         "bar/hud/hotbar",
         {
-          "stamp": "{package}\\src\\games\\minecraft\\minecraft.toml@4296:1796672544530.204|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@2632:1796672544454.4043",
+          "stamp": "{package}\\src\\games\\minecraft\\minecraft.toml@4296:1796672550942.319|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@2632:1796672550929.5557",
           "state": {
             "cell": 2,
             "id": "slot-changes",

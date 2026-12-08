@@ -2,7 +2,7 @@
   "version": 1,
   "now": 1793500000,
   "tick": 1793500000,
-  "utcOffset": 3600,
+  "utcOffset": 0,
   "platform": "win32",
   "payload": {
     "session_id": "session-1"
@@ -171,13 +171,13 @@
   "observed": {
     "scripts.stamp": [
       {
-        "value": "1371:1796672544440.9307"
+        "value": "1371:1796672551023.6694"
       },
       {
-        "value": "1883:1796672544442.9346"
+        "value": "1883:1796672550927.5515"
       },
       {
-        "value": "2632:1796672544454.4043"
+        "value": "2632:1796672550929.5557"
       }
     ],
     "scripts.left": [
@@ -220,7 +220,7 @@
       [
         "bar/mugshot",
         {
-          "stamp": "{user}\\skins\\mixed\\mixed.toml@1371:1796672544440.9307|{package}\\packages\\doom\\scripts\\mugshot.js@1883:1796672544442.9346",
+          "stamp": "{user}\\skins\\mixed\\mixed.toml@1371:1796672551023.6694|{package}\\packages\\doom\\scripts\\mugshot.js@1883:1796672550927.5515",
           "state": {},
           "last": {
             "frame": "STFGOD0"
@@ -231,7 +231,7 @@
       [
         "bar/hotbar",
         {
-          "stamp": "{user}\\skins\\mixed\\mixed.toml@1371:1796672544440.9307|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@2632:1796672544454.4043",
+          "stamp": "{user}\\skins\\mixed\\mixed.toml@1371:1796672551023.6694|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@2632:1796672550929.5557",
           "state": {
             "cell": 2,
             "id": "slot-errors",
@@ -253,7 +253,7 @@
       [
         "bar/mugshot",
         {
-          "stamp": "{user}\\skins\\mixed\\mixed.toml@1371:1796672544440.9307|{package}\\packages\\doom\\scripts\\mugshot.js@1883:1796672544442.9346",
+          "stamp": "{user}\\skins\\mixed\\mixed.toml@1371:1796672551023.6694|{package}\\packages\\doom\\scripts\\mugshot.js@1883:1796672550927.5515",
           "state": {},
           "last": {
             "frame": "STFDEAD0"
@@ -264,7 +264,7 @@
       [
         "bar/hotbar",
         {
-          "stamp": "{user}\\skins\\mixed\\mixed.toml@1371:1796672544440.9307|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@2632:1796672544454.4043",
+          "stamp": "{user}\\skins\\mixed\\mixed.toml@1371:1796672551023.6694|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@2632:1796672550929.5557",
           "state": {
             "cell": 2,
             "id": "slot-errors",

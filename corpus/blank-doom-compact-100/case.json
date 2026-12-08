@@ -2,7 +2,7 @@
   "version": 1,
   "now": 1793500000,
   "tick": 1793500000,
-  "utcOffset": 3600,
+  "utcOffset": 0,
   "platform": "win32",
   "payload": null,
   "blank": true,

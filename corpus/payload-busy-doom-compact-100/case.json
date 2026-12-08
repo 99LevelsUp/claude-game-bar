@@ -2,7 +2,7 @@
   "version": 1,
   "now": 1793500000,
   "tick": 1793500000,
-  "utcOffset": 3600,
+  "utcOffset": 0,
   "platform": "win32",
   "payload": {
     "session_id": "session-1",
@@ -90,13 +90,13 @@
   "observed": {
     "clock.wall": [
       {
-        "value": 1796675946138
+        "value": 1793500000000
       },
       {
-        "value": 1796675946146
+        "value": 1793500000000
       },
       {
-        "value": 1796675946146
+        "value": 1793500000000
       }
     ],
     "tasks": [
@@ -106,61 +106,29 @@
     ],
     "sys.ram": [
       {
-        "value": 43
+        "value": 42
       }
     ],
     "sys.cpu": [
       {
         "value": {
-          "now": 1796675946144,
+          "now": 1793500000000,
           "cores": [
             {
-              "total": 30890389,
-              "idle": 22159968
+              "total": 11000,
+              "idle": 8250
             },
             {
-              "total": 30472858,
-              "idle": 24958578
+              "total": 11000,
+              "idle": 7150
             },
             {
-              "total": 30511155,
-              "idle": 21713953
+              "total": 11000,
+              "idle": 6050
             },
             {
-              "total": 30457452,
-              "idle": 24668937
-            },
-            {
-              "total": 30495092,
-              "idle": 22910984
-            },
-            {
-              "total": 30455077,
-              "idle": 24926609
-            },
-            {
-              "total": 30488530,
-              "idle": 23121937
-            },
-            {
-              "total": 30448749,
-              "idle": 24657281
-            },
-            {
-              "total": 30504466,
-              "idle": 23298718
-            },
-            {
-              "total": 30460764,
-              "idle": 25329515
-            },
-            {
-              "total": 30468530,
-              "idle": 24244828
-            },
-            {
-              "total": 30458795,
-              "idle": 25052375
+              "total": 11000,
+              "idle": 4950
             }
           ]
         }
@@ -168,12 +136,15 @@
     ],
     "sys.disk": [
       {
-        "value": null
+        "value": {
+          "blocks": 1000000,
+          "bfree": 390000
+        }
       }
     ],
     "sys.clock": [
       {
-        "value": 12400
+        "value": 8800
       }
     ],
     "savings.leanctx": [
@@ -203,10 +174,10 @@
     ],
     "scripts.stamp": [
       {
-        "value": "11071:1796672544506.5293"
+        "value": "11071:1796672550940.3152"
       },
       {
-        "value": "1883:1796672544442.9346"
+        "value": "1883:1796672550927.5515"
       }
     ],
     "scripts.left": [
@@ -271,7 +242,7 @@
       [
         "doom-compact.root/compact/compact.2",
         {
-          "stamp": "{package}\\src\\games\\doom\\doom.toml@11071:1796672544506.5293|{package}\\packages\\doom\\scripts\\mugshot.js@1883:1796672544442.9346",
+          "stamp": "{package}\\src\\games\\doom\\doom.toml@11071:1796672550940.3152|{package}\\packages\\doom\\scripts\\mugshot.js@1883:1796672550927.5515",
           "state": {},
           "last": {
             "frame": "STFST20"

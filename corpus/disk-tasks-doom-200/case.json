@@ -2,7 +2,7 @@
   "version": 1,
   "now": 1793500400,
   "tick": 1793500400,
-  "utcOffset": 3600,
+  "utcOffset": 0,
   "platform": "win32",
   "payload": {
     "session_id": "session-1",
@@ -90,13 +90,13 @@
   "observed": {
     "clock.wall": [
       {
-        "value": 1796675947164
+        "value": 1793500400000
       },
       {
-        "value": 1796675947170
+        "value": 1793500400000
       },
       {
-        "value": 1796675947170
+        "value": 1793500400000
       }
     ],
     "tasks": [
@@ -105,91 +105,59 @@
           "1": {
             "title": "task",
             "status": "completed",
-            "ts": 1796675947.1619303,
+            "ts": 1793500300,
             "cleaned": true
           },
           "2": {
             "title": "task",
             "status": "completed",
-            "ts": 1796675947.1619303,
+            "ts": 1793500300,
             "cleaned": true
           },
           "3": {
             "title": "task",
             "status": "completed",
-            "ts": 1796675947.1619303,
+            "ts": 1793500300,
             "cleaned": true
           },
           "4": {
             "title": "port the primitives",
             "status": "in_progress",
-            "ts": 1796675947.1604178
+            "ts": 1793500300
           },
           "5": {
             "title": "shadow run",
             "status": "pending",
-            "ts": 1796675947.1619303
+            "ts": 1793500300
           }
         }
       }
     ],
     "sys.ram": [
       {
-        "value": 44
+        "value": 42
       }
     ],
     "sys.cpu": [
       {
         "value": {
-          "now": 1796675947168,
+          "now": 1793500400000,
           "cores": [
             {
-              "total": 30891435,
-              "idle": 22160046
+              "total": 34000,
+              "idle": 25500
             },
             {
-              "total": 30473873,
-              "idle": 24958718
+              "total": 34000,
+              "idle": 22100
             },
             {
-              "total": 30512201,
-              "idle": 21714046
+              "total": 34000,
+              "idle": 18700
             },
             {
-              "total": 30458468,
-              "idle": 24669000
-            },
-            {
-              "total": 30496124,
-              "idle": 22911000
-            },
-            {
-              "total": 30456092,
-              "idle": 24926718
-            },
-            {
-              "total": 30489546,
-              "idle": 23122078
-            },
-            {
-              "total": 30449764,
-              "idle": 24657328
-            },
-            {
-              "total": 30505482,
-              "idle": 23298812
-            },
-            {
-              "total": 30461795,
-              "idle": 25329640
-            },
-            {
-              "total": 30469546,
-              "idle": 24244937
-            },
-            {
-              "total": 30459811,
-              "idle": 25052500
+              "total": 34000,
+              "idle": 15300
             }
           ]
         }
@@ -197,12 +165,15 @@
     ],
     "sys.disk": [
       {
-        "value": null
+        "value": {
+          "blocks": 1000000,
+          "bfree": 390000
+        }
       }
     ],
     "sys.clock": [
       {
-        "value": 12800
+        "value": 9200
       }
     ],
     "savings.leanctx": [
@@ -235,10 +206,10 @@
     ],
     "scripts.stamp": [
       {
-        "value": "11071:1796672544506.5293"
+        "value": "11071:1796672550940.3152"
       },
       {
-        "value": "1883:1796672544442.9346"
+        "value": "1883:1796672550927.5515"
       }
     ],
     "scripts.left": [
@@ -303,7 +274,7 @@
       [
         "bar/tall/mugshot",
         {
-          "stamp": "{package}\\src\\games\\doom\\doom.toml@11071:1796672544506.5293|{package}\\packages\\doom\\scripts\\mugshot.js@1883:1796672544442.9346",
+          "stamp": "{package}\\src\\games\\doom\\doom.toml@11071:1796672550940.3152|{package}\\packages\\doom\\scripts\\mugshot.js@1883:1796672550927.5515",
           "state": {},
           "last": {
             "frame": "STFST20"

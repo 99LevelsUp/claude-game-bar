@@ -24,15 +24,36 @@
 // Everything runs in a temp directory of its own (the sanitiser's), never the live runtime
 // directory, user directory or Claude Code's config directory.
 
-import { mkdirSync, writeFileSync, appendFileSync, readdirSync, readFileSync, rmSync, cpSync, existsSync } from "node:fs";
+import fs, { mkdirSync, writeFileSync, appendFileSync, readdirSync, readFileSync, rmSync, cpSync, existsSync } from "node:fs";
+import os from "node:os";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 for (const k of Object.keys(process.env)) {
   if (/^(GAMEBAR_|DOOMBAR_|MUGSHOT_)/i.test(k) || /^(CLAUDE_CONFIG_DIR|CLAUDE_CODE_TASK_LIST_ID|COLUMNS|LINES)$/i.test(k)) delete process.env[k];
 }
+
+// The corpus is drawn on a fixed machine, so a harvest writes the same bytes on any host and the
+// corpus carries nothing of the machine it ran on: UTC, four cores whose busy time grows the same
+// way at every reading, RAM 42% used, the disk 61% full, and the wall clock at the case's moment.
+process.env.TZ = "UTC";
+let cpuReadings = 0;
+os.cpus = () => {
+  cpuReadings += 1;
+  return [0, 1, 2, 3].map((i) => ({
+    model: "core", speed: 3000,
+    times: { user: cpuReadings * (200 + 100 * i), nice: 0, sys: cpuReadings * 50, idle: cpuReadings * (750 - 100 * i), irq: 0 },
+  }));
+};
+os.totalmem = () => 16 * 2 ** 30;
+os.freemem = () => 0.58 * 16 * 2 ** 30;
+fs.statfsSync = () => ({ blocks: 1000000, bfree: 390000 });
+syncBuiltinESMExports();
+let wallMs = 0;
+Date.now = () => wallMs;
 // Sandboxes this process before anything else is loaded (see the sanitiser).
-const { admit } = await import("./sanitize-capture.mjs");
+const { admit, PROJECT } = await import("./sanitize-capture.mjs");
 const { decode } = await import("../src/platform/record.js");
 const { renderSession } = await import("../src/render.js");
 const { renderSessionWith } = await import("../src/render-core.js");
@@ -49,7 +70,6 @@ const SNAPSHOTS = path.join(ROOT, "test", "snapshots");
 const SANDBOX = process.env.GAMEBAR_RUNTIME_DIR;
 const CAPTURE = path.join(SANDBOX, "capture");
 const WIN = process.platform === "win32";
-const PROJECT = WIN ? "C:\\work\\project" : "/work/project";
 
 // --- The snapshot test's moments ----------------------------------------------------------------
 const NOW = 1793500000;
@@ -92,6 +112,7 @@ function draw(name, { skin, width, rows = null, payload, now = NOW, session = nu
   };
   const sid = payload.session_id;
   if (!sessions.has(sid)) sessions.set(sid, new Map());
+  wallMs = Math.round(now * 1000);
   // The blank frame is drawn as the render daemon draws it: no payload, no scripts.
   if (blank) renderSessionWith(null, { env, now, blank: true });
   else {
@@ -185,7 +206,7 @@ for (const skin of ["doom", "minecraft"]) {
   const sid = "savings-doom";
   const log = path.join(SANDBOX, "events.jsonl");
   const call = (file, saved, original) => JSON.stringify({ kind: { type: "ToolCall", path: file, tokens_saved: saved, tokens_original: original } }) + "\n";
-  const under = (f) => (WIN ? `C:/work/project/${f}` : `/work/project/${f}`);
+  const under = (f) => `${PROJECT.replaceAll("\\", "/")}/${f}`;
   writeFileSync(log, call(under("old.js"), 999, 1000));
   writeFileSync(path.join(SANDBOX, "llmlingua.json"), JSON.stringify({ sessions: { [sid]: { tokens_saved: 1200, last_saved_pct: 23.08 } } }));
   draw("savings-doom-200-first", { skin: "doom", width: 200, payload: busy(sid), now: NOW + 300 });
@@ -201,6 +222,7 @@ for (const skin of ["doom", "minecraft"]) {
   writeFileSync(path.join(dir, "4.json"), JSON.stringify({ id: "4", subject: "port the primitives", status: "in_progress" }));
   writeFileSync(path.join(dir, "5.json"), JSON.stringify({ id: "5", subject: "shadow run", status: "pending" }));
   writeFileSync(path.join(dir, ".highwatermark"), "3");
+  for (const f of ["4.json", "5.json", ".highwatermark"]) fs.utimesSync(path.join(dir, f), NOW + 300, NOW + 300);
   draw("disk-tasks-doom-200", { skin: "doom", width: 200, payload: busy(sid), now: NOW + 400 });
 }
 host.close();

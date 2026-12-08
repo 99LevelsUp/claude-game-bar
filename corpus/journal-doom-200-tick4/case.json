@@ -2,7 +2,7 @@
   "version": 1,
   "now": 1793500104,
   "tick": 1793500104,
-  "utcOffset": 3600,
+  "utcOffset": 0,
   "platform": "win32",
   "payload": {
     "session_id": "session-1",
@@ -90,16 +90,16 @@
   "observed": {
     "clock.wall": [
       {
-        "value": 1796675946780
+        "value": 1793500104000
       },
       {
-        "value": 1796675946782
+        "value": 1793500104000
       },
       {
-        "value": 1796675946788
+        "value": 1793500104000
       },
       {
-        "value": 1796675946788
+        "value": 1793500104000
       }
     ],
     "tasks": [
@@ -114,61 +114,29 @@
     ],
     "sys.ram": [
       {
-        "value": 43
+        "value": 42
       }
     ],
     "sys.cpu": [
       {
         "value": {
-          "now": 1796675946785,
+          "now": 1793500104000,
           "cores": [
             {
-              "total": 30891045,
-              "idle": 22159968
+              "total": 23000,
+              "idle": 17250
             },
             {
-              "total": 30473498,
-              "idle": 24958609
+              "total": 23000,
+              "idle": 14950
             },
             {
-              "total": 30511826,
-              "idle": 21713984
+              "total": 23000,
+              "idle": 12650
             },
             {
-              "total": 30458093,
-              "idle": 24668937
-            },
-            {
-              "total": 30495732,
-              "idle": 22910984
-            },
-            {
-              "total": 30455718,
-              "idle": 24926609
-            },
-            {
-              "total": 30489171,
-              "idle": 23121953
-            },
-            {
-              "total": 30449389,
-              "idle": 24657296
-            },
-            {
-              "total": 30505108,
-              "idle": 23298750
-            },
-            {
-              "total": 30461420,
-              "idle": 25329546
-            },
-            {
-              "total": 30469171,
-              "idle": 24244875
-            },
-            {
-              "total": 30459435,
-              "idle": 25052390
+              "total": 23000,
+              "idle": 10350
             }
           ]
         }
@@ -176,12 +144,15 @@
     ],
     "sys.disk": [
       {
-        "value": null
+        "value": {
+          "blocks": 1000000,
+          "bfree": 390000
+        }
       }
     ],
     "sys.clock": [
       {
-        "value": 12504
+        "value": 8904
       }
     ],
     "savings.leanctx": [
@@ -211,10 +182,10 @@
     ],
     "scripts.stamp": [
       {
-        "value": "11071:1796672544506.5293"
+        "value": "11071:1796672550940.3152"
       },
       {
-        "value": "1883:1796672544442.9346"
+        "value": "1883:1796672550927.5515"
       }
     ],
     "scripts.left": [
@@ -228,7 +199,7 @@
           {
             "status": "ok",
             "output": {
-              "frame": "STFTR20"
+              "frame": "STFTL20"
             }
           }
         ]
@@ -278,7 +249,7 @@
       [
         "bar/tall/mugshot",
         {
-          "stamp": "{package}\\src\\games\\doom\\doom.toml@11071:1796672544506.5293|{package}\\packages\\doom\\scripts\\mugshot.js@1883:1796672544442.9346",
+          "stamp": "{package}\\src\\games\\doom\\doom.toml@11071:1796672550940.3152|{package}\\packages\\doom\\scripts\\mugshot.js@1883:1796672550927.5515",
           "state": {},
           "last": {
             "frame": "STFOUCH2"
@@ -291,10 +262,10 @@
       [
         "bar/tall/mugshot",
         {
-          "stamp": "{package}\\src\\games\\doom\\doom.toml@11071:1796672544506.5293|{package}\\packages\\doom\\scripts\\mugshot.js@1883:1796672544442.9346",
+          "stamp": "{package}\\src\\games\\doom\\doom.toml@11071:1796672550940.3152|{package}\\packages\\doom\\scripts\\mugshot.js@1883:1796672550927.5515",
           "state": {},
           "last": {
-            "frame": "STFTR20"
+            "frame": "STFTL20"
           },
           "lastAt": 1793500104
         }
