@@ -18,3 +18,5 @@ miniz_oxide = "0.8"
 sha1 = "0.10"
 # The short hashes 3.x names files and records by (createHash("sha256")).
 sha2 = "0.10"
+# Skin files and game manifests, read in document order as 3.x's smol-toml reads them.
+toml = { workspace = true }

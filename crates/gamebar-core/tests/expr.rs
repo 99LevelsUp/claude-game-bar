@@ -1,0 +1,252 @@
+//! The expression language of skin parameters: parsed by its own parser, evaluated against a
+//! scope, never run as code. Ported from test/layout/expr.test.mjs.
+
+mod common;
+
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use common::obj;
+use gamebar_core::js::{Obj, Value};
+use gamebar_core::skin::expr::{compile, evaluate, is_computed, resolve_param};
+use gamebar_core::skin::vars::Scope;
+
+fn game() -> Obj {
+    obj(r##"{"good":"#60c868","warn":"#e0b040","bad":"#e05440","text":"#d0d0d0","race":"orc"}"##)
+}
+
+fn scope_with(values: &str) -> Rc<Scope> {
+    Scope::new(Some(&game()), None, None, &obj(values), 0.0, 0.0)
+}
+
+fn val_in(src: &str, scope: &Scope) -> Value {
+    let c = compile(src, false).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    evaluate(&c, scope).0
+}
+
+fn val(src: &str, values: &str) -> Value {
+    val_in(src, &scope_with(values))
+}
+
+fn v0(src: &str) -> Value {
+    val(src, "{}")
+}
+
+fn s(v: &str) -> Value {
+    Value::str(v)
+}
+
+fn n(x: f64) -> Value {
+    Value::Num(x)
+}
+
+#[test]
+fn choice_text_and_comparison() {
+    let colour =
+        "= case when $context.hp > 80 then $bad when $context.hp > 50 then $warn else $good end";
+    eqv!(
+        val(colour, r#"{"context.hp":90}"#),
+        s("#e05440"),
+        "case picks the first branch at 90"
+    );
+    eqv!(
+        val(colour, r#"{"context.hp":60}"#),
+        s("#e0b040"),
+        "case picks the second branch at 60"
+    );
+    eqv!(
+        val(colour, r#"{"context.hp":10}"#),
+        s("#60c868"),
+        "case falls to else at 10"
+    );
+    eqv!(
+        val(
+            "= case when $context.hp > 80 then 1 end",
+            r#"{"context.hp":10}"#
+        ),
+        Value::Null,
+        "a case without a match and without else is null"
+    );
+    eqv!(
+        val("= 'AGENTS (' || $act.agents || ')'", r#"{"act.agents":2}"#),
+        s("AGENTS (2)"),
+        "|| joins text and numbers"
+    );
+    eqv!(
+        val("= $act.errors = 0", r#"{"act.errors":0}"#),
+        Value::Bool(true)
+    );
+    eqv!(
+        val("= $act.errors = 0", r#"{"act.errors":1}"#),
+        Value::Bool(false)
+    );
+    eqv!(v0("= 'x' in ('a', 'x')"), Value::Bool(true), "in");
+    eqv!(v0("= 3 not in (1, 2)"), Value::Bool(true), "not in");
+    eqv!(v0("= 1 + 2 * 3"), n(7.0));
+    eqv!(v0("= (1 + 2) * 3"), n(9.0));
+    eqv!(v0("= -2 + 7 % 4"), n(1.0), "arithmetic precedence");
+    eqv!(
+        v0("= not 1 > 2 and 2 >= 2 or false"),
+        Value::Bool(true),
+        "logic precedence"
+    );
+    eqv!(v0("= 5 / 0"), Value::Null, "division by zero is null");
+    // Not in the JavaScript's test: a division that is not by zero divides.
+    eqv!(v0("= 7 / 2"), n(3.5), "7 / 2 is 3.5");
+    eqv!(
+        v0("= $ratelimit.5h + 1"),
+        Value::Null,
+        "arithmetic with an absent metric is null"
+    );
+    eqv!(v0("= 'it''s'"), s("it's"), "'' escapes a quote");
+}
+
+#[test]
+fn functions() {
+    eqv!(v0("= has($ratelimit.5h)"), Value::Bool(false));
+    eqv!(
+        val("= has($ratelimit.5h)", r#"{"ratelimit.5h":3}"#),
+        Value::Bool(true),
+        "has() is false when the session does not report the metric"
+    );
+    let xnull = Scope::new(
+        Some(&obj(r#"{"x":null}"#)),
+        None,
+        None,
+        &Obj::new(),
+        0.0,
+        0.0,
+    );
+    eqv!(
+        val_in("= coalesce($x, 5)", &xnull),
+        n(5.0),
+        "coalesce($x, 5) gives 5 when $x is null"
+    );
+    eqv!(
+        v0("= coalesce($git.behind, 5)"),
+        n(5.0),
+        "coalesce over an absent metric"
+    );
+    eqv!(v0("= clamp(140, 0, 100)"), n(100.0));
+    eqv!(v0("= min(3, 1, 2)"), n(1.0));
+    eqv!(v0("= max(3, 1, 2)"), n(3.0));
+    eqv!(v0("= round(2.456, 1)"), n(2.5));
+    eqv!(v0("= floor(2.9)"), n(2.0));
+    eqv!(v0("= len('abc')"), n(3.0));
+    eqv!(
+        v0("= mix('#000000', '#ffffff', 0.5)"),
+        s("#808080"),
+        "mix blends two colours"
+    );
+    eqv!(
+        val("= format($cost.total)", r#"{"cost.total":12.34}"#),
+        s("$12.34"),
+        "format uses the metric's own type"
+    );
+    eqv!(
+        val(
+            "= format($cost.total, 'compact')",
+            r#"{"cost.total":12.34}"#
+        ),
+        s("$12")
+    );
+    let now = Scope::new(None, None, None, &Obj::new(), 7.5, 0.0);
+    eqv!(
+        val_in("= floor($now) % 2", &now),
+        n(1.0),
+        "$now is the time in seconds"
+    );
+}
+
+#[test]
+fn short_forms_and_interpolation() {
+    assert!(is_computed(&s("$good")));
+    assert!(is_computed(&s("= 1")));
+    assert!(is_computed(&s("wc3:frames/${race}")));
+    assert!(!is_computed(&s("plain")));
+    assert!(!is_computed(&s("$5")));
+    eqv!(v0("$good"), s("#60c868"), "\"$name\" alone is the variable");
+    eqv!(
+        v0("wc3:frames/${race}"),
+        s("wc3:frames/orc"),
+        "${{name}} interpolates inside text"
+    );
+}
+
+#[test]
+fn errors_and_unknown_names() {
+    let bad = compile("= 1 +", false);
+    match &bad {
+        Err(gamebar_core::skin::expr::CompileError::Syntax(m)) => assert!(m.contains("end"), "{m}"),
+        other => panic!("\"= 1 +\" must not parse: {other:?}"),
+    }
+    assert!(
+        compile("= process.exit()", false).is_err(),
+        "process.exit() is a parse error"
+    );
+    assert!(compile("= constructor.constructor('return process')()", false).is_err());
+    assert!(
+        compile("= unknownfn(1)", false).is_err(),
+        "an unknown function is a parse error"
+    );
+    assert!(compile("= case end", false).is_err());
+    assert!(compile("= 'open", false).is_err());
+    assert!(
+        compile("= 1 2", false).is_err(),
+        "malformed text is a parse error"
+    );
+
+    let w = compile("= $width > 80", false).expect("compiles");
+    assert_eq!(
+        w.notes.len(),
+        1,
+        "$width outside a switch condition compiles with a note"
+    );
+    let wr = compile("= $width > 80", true).expect("compiles");
+    assert_eq!(wr.notes.len(), 0, "$width in a switch condition is fine");
+    let empty = Scope::new(None, None, None, &Obj::new(), 0.0, 0.0);
+    let room = empty.with_room(Some(100.0), Some(3.0));
+    eqv!(
+        evaluate(&wr, &room).0,
+        Value::Bool(true),
+        "a switch condition reads its room"
+    );
+    let (_, unknown) = evaluate(&w, &*empty);
+    assert!(
+        unknown.iter().any(|u| u == "width"),
+        "$width is unknown outside a switch condition"
+    );
+
+    let mut reported: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    let unk = compile("= $nosuch + 1", false).expect("compiles");
+    let sc = scope_with("{}");
+    let a = resolve_param(&unk, &*sc, Some(&mut seen), &mut |n| {
+        reported.push(n.into())
+    });
+    let b = resolve_param(&unk, &*sc, Some(&mut seen), &mut |n| {
+        reported.push(n.into())
+    });
+    assert!(
+        a.is_none() && b.is_none(),
+        "an unknown name keeps the parameter's default"
+    );
+    assert_eq!(
+        reported,
+        vec!["nosuch".to_string()],
+        "an unknown name is reported once"
+    );
+    let nul = compile("= case when false then 1 end", false).expect("compiles");
+    assert!(
+        resolve_param(&nul, &*sc, None, &mut |_| {}).is_none(),
+        "a null value keeps the default"
+    );
+    let refs = compile("= $a.b + coalesce($c, 1)", false)
+        .expect("compiles")
+        .refs;
+    assert_eq!(
+        refs,
+        vec!["a.b".to_string(), "c".to_string()],
+        "refs lists what an expression reads"
+    );
+}

@@ -1,0 +1,359 @@
+//! The variable dictionary of a render.
+//!
+//! One dictionary of names and values, filled in this order, each layer overriding the one before:
+//!   1. the game's [vars] (game.toml);
+//!   2. the skin entry's [vars] ([skin.<name>] in the game's skin file);
+//!   3. the before script's output (reserved: no 3.0.0 skin has a before script);
+//!   4. `vars` on a node, for that node's subtree only (`Scope::child`).
+//!
+//! A variable's value may itself be an expression ("= 100 - $context.hp") or a list of them
+//! (["$good", "$warn", "$bad"]); it is evaluated when read, against the scope that reads it, so a
+//! node that overrides $accent changes every variable built from $accent inside its subtree.
+//! Inside its own definition a name means the value of the layers beneath it, so a node can write
+//! accent = "= mix($accent, '#000000', 0.5)".
+//!
+//! The metric values sit in the same dictionary under their catalogue ids. A path $a.b.c resolves
+//! to the longest catalogue id that prefixes it, and the remaining segments read fields of that
+//! value: $save.leanctx is one metric and $save.leanctx.share another, $item.time a field. Metric
+//! ids are resolved before variables, so a variable can never hide a metric; a variable named like
+//! the first part of a catalogue id (`context`) is still reported, because $context.hp would then
+//! not read it.
+//!
+//! Built-in names: $now (seconds) and $tick, and $width and $rows in switch conditions only
+//! (`Scope::with_room`).
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use super::expr::{CompileError, Lookup, compile, evaluate, is_computed};
+use crate::js::{Obj, Value};
+use crate::metrics::catalogue::{CATALOGUE, metric};
+
+const RESERVED: [&str; 5] = ["now", "tick", "width", "rows", "item"];
+
+/// `^[A-Za-z_][A-Za-z0-9_]*$`
+fn is_name(s: &str) -> bool {
+    let mut c = s.chars();
+    c.next()
+        .is_some_and(|f| f.is_ascii_alphabetic() || f == '_')
+        && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
+}
+
+/// Reads `segs` as fields of `value`: an object's own property, a list's index.
+fn read_fields(value: &Value, segs: &[String]) -> Value {
+    let mut v = value.clone();
+    for s in segs {
+        if v.is_nullish() {
+            return Value::Null;
+        }
+        v = match &v {
+            Value::Arr(a) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => s
+                .parse::<usize>()
+                .ok()
+                .and_then(|i| a.get(i).cloned())
+                .unwrap_or(Value::Undefined),
+            // An array's own `length`.
+            Value::Arr(a) if s == "length" => Value::Num(a.len() as f64),
+            Value::Obj(o) if o.has(s) => o.at(s).clone(),
+            _ => return Value::Null,
+        };
+    }
+    if v.is_undefined() { Value::Null } else { v }
+}
+
+/// One problem of a [vars] table: the variable's name (None when the table itself is wrong) and
+/// the message.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VarProblem {
+    pub name: Option<String>,
+    pub message: String,
+}
+
+/// The problems of one [vars] table, for the loader to report. `place` names the table in
+/// messages ("the game", "skin doom", "element usage"). Err when a value's expression is too deep
+/// to parse at all (the JavaScript threw past its own errors).
+pub fn check_vars(table: &Value, place: &str) -> Result<Vec<VarProblem>, String> {
+    let mut problems = Vec::new();
+    if table.is_nullish() {
+        return Ok(problems);
+    }
+    let Value::Obj(t) = table else {
+        return Ok(vec![VarProblem {
+            name: None,
+            message: format!("the vars of {place} must be a table"),
+        }]);
+    };
+    fn check_value(
+        name: &str,
+        v: &Value,
+        place: &str,
+        problems: &mut Vec<VarProblem>,
+    ) -> Result<(), String> {
+        if let Value::Arr(a) = v {
+            for x in a {
+                check_value(name, x, place, problems)?;
+            }
+            return Ok(());
+        }
+        let Value::Str(s) = v else { return Ok(()) };
+        if !is_computed(v) {
+            return Ok(());
+        }
+        match compile(s, false) {
+            Err(CompileError::Syntax(e)) => problems.push(VarProblem {
+                name: Some(name.into()),
+                message: format!("variable \"{name}\" of {place} does not parse: {e}"),
+            }),
+            Err(CompileError::Fatal(e)) => return Err(e),
+            Ok(c) => {
+                for n in &c.notes {
+                    problems.push(VarProblem {
+                        name: Some(name.into()),
+                        message: format!("variable \"{name}\" of {place}: {n}"),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+    for (name, v) in t.entries() {
+        if !is_name(name) {
+            problems.push(VarProblem {
+                name: Some(name.clone()),
+                message: format!("\"{name}\" in the vars of {place} is not a variable name"),
+            });
+            continue;
+        }
+        if RESERVED.contains(&name.as_str()) {
+            problems.push(VarProblem {
+                name: Some(name.clone()),
+                message: format!("\"{name}\" in the vars of {place} is a built-in name"),
+            });
+            continue;
+        }
+        let group = CATALOGUE
+            .iter()
+            .any(|m| m.key.split('.').next() == Some(name.as_str()));
+        if group || metric(name).is_some() {
+            problems.push(VarProblem {
+                name: Some(name.clone()),
+                message: format!(
+                    "\"{name}\" in the vars of {place} is a metric's name; give the variable a name of its own"
+                ),
+            });
+            continue;
+        }
+        check_value(name, v, place, &mut problems)?;
+    }
+    Ok(problems)
+}
+
+/// A scope: what expressions read during one render.
+#[derive(Debug)]
+pub struct Scope {
+    /// The [vars] tables of the layers, outermost first (game, skin entry, script output, then
+    /// nodes); None for a layer without one.
+    layers: Vec<Option<Rc<Obj>>>,
+    /// The session's metric values by catalogue id.
+    values: Rc<Obj>,
+    now: f64,
+    tick: f64,
+    /// The room of a switch condition (width, rows), else None.
+    room: Option<(Value, Value)>,
+    cache: RefCell<HashMap<String, Value>>,
+    resolving: RefCell<HashSet<String>>,
+}
+
+fn layer(table: Option<&Obj>) -> Option<Rc<Obj>> {
+    table.map(|t| Rc::new(t.clone()))
+}
+
+impl Scope {
+    /// The scope of one render. `game`, `skin` and `script` are the [vars] tables of the layers
+    /// above (each may be missing); `values` the metric values.
+    pub fn new(
+        game: Option<&Obj>,
+        skin: Option<&Obj>,
+        script: Option<&Obj>,
+        values: &Obj,
+        now: f64,
+        tick: f64,
+    ) -> Rc<Scope> {
+        Rc::new(Scope {
+            layers: vec![layer(game), layer(skin), layer(script)],
+            values: Rc::new(values.clone()),
+            now,
+            tick,
+            room: None,
+            cache: RefCell::new(HashMap::new()),
+            resolving: RefCell::new(HashSet::new()),
+        })
+    }
+
+    fn with(&self, layers: Vec<Option<Rc<Obj>>>, room: Option<(Value, Value)>) -> Scope {
+        Scope {
+            layers,
+            values: self.values.clone(),
+            now: self.now,
+            tick: self.tick,
+            room,
+            cache: RefCell::new(HashMap::new()),
+            resolving: RefCell::new(HashSet::new()),
+        }
+    }
+
+    /// A scope for a node's subtree, with the node's own vars on top.
+    pub fn child(self: &Rc<Self>, vars: Option<&Obj>) -> Rc<Scope> {
+        match vars {
+            Some(v) if !v.is_empty() => {
+                let mut layers = self.layers.clone();
+                layers.push(Some(Rc::new(v.clone())));
+                Rc::new(self.with(layers, self.room.clone()))
+            }
+            _ => self.clone(),
+        }
+    }
+
+    /// A scope for a switch condition, where $width and $rows are the room the switch was given
+    /// (null for a side nothing bounds).
+    pub fn with_room(&self, width: Option<f64>, rows: Option<f64>) -> Scope {
+        let v = |x: Option<f64>| x.map(Value::Num).unwrap_or(Value::Null);
+        self.with(self.layers.clone(), Some((v(width), v(rows))))
+    }
+
+    /// The metric id a path starts with: the longest catalogue id (or reported value key) that is
+    /// a prefix of it, by whole segments. Returns the number of segments it takes, or 0.
+    fn metric_prefix(&self, path: &[String]) -> usize {
+        for k in (1..=path.len()).rev() {
+            let id = path[..k].join(".");
+            if metric(&id).is_some() || self.values.has(&id) {
+                return k;
+            }
+        }
+        0
+    }
+
+    /// Resolves a path; `below` limits the search for a name being defined to the layers beneath
+    /// its own.
+    fn lookup_below(&self, path: &[String], below: Option<(&str, usize)>) -> (bool, Value) {
+        let head = path[0].as_str();
+        if path.len() == 1 {
+            match head {
+                "now" => return (true, Value::Num(self.now)),
+                "tick" => return (true, Value::Num(self.tick)),
+                "width" | "rows" => {
+                    if let Some((w, r)) = &self.room {
+                        return (
+                            true,
+                            if head == "width" {
+                                w.clone()
+                            } else {
+                                r.clone()
+                            },
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        let k = self.metric_prefix(path);
+        if k > 0 {
+            let id = path[..k].join(".");
+            let v = self.values.get(&id).cloned().unwrap_or(Value::Null);
+            return (true, read_fields(&v, &path[k..]));
+        }
+        // Variables, innermost layer first.
+        let top: i64 = match below {
+            Some((name, layer)) if name == head => layer as i64 - 1,
+            _ => self.layers.len() as i64 - 1,
+        };
+        let mut i = top;
+        while i >= 0 {
+            if let Some(t) = &self.layers[i as usize]
+                && t.has(head)
+            {
+                let v = self.var_value(head, i as usize);
+                return (true, read_fields(&v, &path[1..]));
+            }
+            i -= 1;
+        }
+        (false, Value::Null)
+    }
+
+    /// The value of variable `name` as layer `layer` defines it, evaluated.
+    fn var_value(&self, name: &str, layer: usize) -> Value {
+        let key = format!("{name}@{layer}");
+        if let Some(v) = self.cache.borrow().get(&key) {
+            return v.clone();
+        }
+        if self.resolving.borrow().contains(&key) {
+            // A cycle: reported by the loader's check, null here.
+            return Value::Null;
+        }
+        self.resolving.borrow_mut().insert(key.clone());
+        let view = View {
+            scope: self,
+            name,
+            layer,
+        };
+        let raw = self.layers[layer]
+            .as_ref()
+            .map(|t| t.at(name).clone())
+            .unwrap_or_default();
+        let value = eval_value(&raw, &view);
+        self.cache.borrow_mut().insert(key.clone(), value.clone());
+        self.resolving.borrow_mut().remove(&key);
+        value
+    }
+}
+
+/// A variable's raw value: expressions evaluated, lists and tables element by element.
+fn eval_value(v: &Value, view: &dyn Lookup) -> Value {
+    match v {
+        Value::Arr(a) => Value::Arr(a.iter().map(|x| eval_value(x, view)).collect()),
+        Value::Str(s) if is_computed(v) => match compile(s, false) {
+            Ok(c) => evaluate(&c, view).0,
+            Err(_) => Value::Null,
+        },
+        Value::Obj(o) => Value::Obj(
+            o.entries()
+                .into_iter()
+                .map(|(k, x)| (k.clone(), eval_value(x, view)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+impl Lookup for Scope {
+    fn lookup(&self, path: &[String]) -> (bool, Value) {
+        self.lookup_below(path, None)
+    }
+
+    /// The semantic type of the metric a path names whole, or None.
+    fn type_of(&self, path: &[String]) -> Option<&'static str> {
+        let k = self.metric_prefix(path);
+        if k == 0 || k != path.len() {
+            return None;
+        }
+        metric(&path.join(".")).map(|m| m.kind)
+    }
+}
+
+/// A scope as the definition of one variable reads it.
+struct View<'a> {
+    scope: &'a Scope,
+    name: &'a str,
+    layer: usize,
+}
+
+impl Lookup for View<'_> {
+    fn lookup(&self, path: &[String]) -> (bool, Value) {
+        self.scope.lookup_below(path, Some((self.name, self.layer)))
+    }
+
+    fn type_of(&self, path: &[String]) -> Option<&'static str> {
+        self.scope.type_of(path)
+    }
+}
