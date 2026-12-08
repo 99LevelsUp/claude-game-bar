@@ -36,7 +36,7 @@ delete process.env.GAMEBAR_CAPTURE;
 delete process.env.DOOMBAR_CAPTURE;
 process.on("exit", () => { try { rmSync(SANDBOX, { recursive: true, force: true }); } catch { /* left for the sweep */ } });
 
-const { readCase, replayCase, compareReplay, encode } = await import("../src/platform/record.js");
+const { readCase, replayCase, compareReplay, encode, mapStrings } = await import("../src/platform/record.js");
 const { renderSessionWith } = await import("../src/render-core.js");
 const { runScripts } = await import("../src/kit/skin/scripts.js");
 const { fileStore } = await import("../src/kit/skin/warnings.js");
@@ -47,7 +47,8 @@ export const replay = (dir) => replayCase(dir, render, { fileStore });
 
 const WIN = process.platform === "win32";
 const WORK = WIN ? "C:\\work" : "/work";
-const PROJECT = WIN ? "C:\\work\\project" : "/work/project";
+// The project path a sanitised case names; the harvester's payloads use it as it is.
+export const PROJECT = WIN ? "C:\\work\\project" : "/work/project";
 const HOME = WIN ? "C:\\home" : "/home/user";
 const NEW_SID = "session-1";
 
@@ -56,12 +57,6 @@ const walkStrings = (v, fn) => {
   if (typeof v === "string") fn(v);
   else if (Array.isArray(v)) v.forEach((x) => walkStrings(x, fn));
   else if (v && typeof v === "object") Object.entries(v).forEach(([k, x]) => { fn(k); walkStrings(x, fn); });
-};
-const mapStrings = (v, fn) => {
-  if (typeof v === "string") return fn(v);
-  if (Array.isArray(v)) return v.map((x) => mapStrings(x, fn));
-  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [fn(k), mapStrings(x, fn)]));
-  return v;
 };
 const parseJson = (text) => { try { return { ok: true, v: JSON.parse(text) }; } catch { return { ok: false }; } };
 const jsonLines = (text) => text.split("\n").map((l) => (l ? parseJson(l) : { ok: false }));

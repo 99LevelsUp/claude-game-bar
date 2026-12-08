@@ -39,7 +39,7 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { envGet, FORWARDED_ENV } from "./env.js";
+import { bothNames, envGet, FORWARDED_ENV } from "./env.js";
 import { runtimeDir, userDir } from "./runtime.js";
 import { PACKAGE_ROOT } from "../package-root.js";
 
@@ -63,6 +63,10 @@ export const wallClock = () => (active ? active.observe("clock.wall", Date.now) 
 export function stateFile(file) {
   if (active && file) active.stateFile(file);
 }
+
+// `oldFileOf` (the lazy path of a state file's old location, or null) with the old file kept as a
+// state file too when it is asked for.
+export const trackedOldFile = (oldFileOf) => oldFileOf && (() => { const f = oldFileOf(); stateFile(f); return f; });
 
 // Marks the case: the skin ran a script ("scripts") or a conversation library ("conversations").
 export function tag(name) {
@@ -109,7 +113,7 @@ const fileOf = (alias, roots) => {
 };
 
 // Every string inside `v` with the roots written as tokens, or the tokens expanded again.
-function mapStrings(v, fn) {
+export function mapStrings(v, fn) {
   if (typeof v === "string") return fn(v);
   if (Array.isArray(v)) return v.map((x) => mapStrings(x, fn));
   if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [fn(k), mapStrings(x, fn)]));
@@ -120,7 +124,8 @@ const expandDeep = (v, roots) => mapStrings(v, (s) => Object.entries(roots).redu
 
 // --- Recording -------------------------------------------------------------------------------
 const FORWARDED = new Set(FORWARDED_ENV);
-const recordable = (k) => typeof k === "string" && k !== "GAMEBAR_CAPTURE" && k !== "DOOMBAR_CAPTURE"
+const CAPTURE_NAMES = new Set(bothNames("CAPTURE"));
+const recordable = (k) => typeof k === "string" && !CAPTURE_NAMES.has(k)
   && (FORWARDED.has(k) || /^(GAMEBAR|DOOMBAR)_/.test(k) || k === "MUGSHOT_STATE");
 
 const readOrNull = (file) => { try { return readFileSync(file); } catch { return null; } };
@@ -318,7 +323,10 @@ export function replayCase(caseDir, render, { fileStore = null } = {}) {
   mkdirSync(roots.runtime, { recursive: true });
   mkdirSync(roots.user, { recursive: true });
   const saved = {};
-  const moved = { GAMEBAR_RUNTIME_DIR: roots.runtime, DOOMBAR_RUNTIME_DIR: roots.runtime, GAMEBAR_USER_DIR: roots.user, DOOMBAR_USER_DIR: roots.user };
+  const moved = Object.fromEntries([
+    ...bothNames("RUNTIME_DIR").map((k) => [k, roots.runtime]),
+    ...bothNames("USER_DIR").map((k) => [k, roots.user]),
+  ]);
   try {
     for (const [alias, bytes] of before) {
       const p = fileOf(alias, roots);

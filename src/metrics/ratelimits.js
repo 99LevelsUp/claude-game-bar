@@ -7,7 +7,7 @@ import path from "node:path";
 import { runtimeDir, writeAtomic, readLearned, oldStateFile, FILE_PREFIX, OLD_FILE_PREFIX } from "../platform/runtime.js";
 import { envGet } from "../platform/env.js";
 import { accountKey } from "../platform/account.js";
-import { observe, stateFile, wallClock } from "../platform/record.js";
+import { observe, stateFile, trackedOldFile, wallClock } from "../platform/record.js";
 
 // The account-wide files, one per Claude account (src/platform/account.js): <name>_<key>.json, or
 // <name>_global.json, the one file every account shared before accounts were told apart, when the
@@ -113,11 +113,7 @@ export function rateHealthValue(data, env = process.env) {
   const globalFile = path.join(runtimeDir(), accountFileName("ratehealth", null));
   const oldGlobal = () => oldStateFile(`${OLD_FILE_PREFIX}ratehealth_global.json`);
   stateFile(file);
-  const { text: raw, old } = readLearned(file, () => {
-    const from = key && existsSync(globalFile) ? globalFile : oldGlobal();
-    stateFile(from);
-    return from;
-  });
+  const { text: raw, old } = readLearned(file, trackedOldFile(() => (key && existsSync(globalFile) ? globalFile : oldGlobal())));
   let prev = null;
   try { prev = JSON.parse(raw); } catch { /* no accumulator yet, or one that cannot be read now */ }
   if (prev !== null && (typeof prev !== "object" || Array.isArray(prev))) prev = null;
@@ -272,7 +268,7 @@ function rateLimitsFiles(env) {
 export function syncRateLimits(mine, env, sid = null, now = wallClock() / 1000) {
   const { file, oldFileOf } = rateLimitsFiles(env);
   stateFile(file);
-  const { text, old } = readLearned(file, oldFileOf && (() => { const f = oldFileOf(); stateFile(f); return f; }));
+  const { text, old } = readLearned(file, trackedOldFile(oldFileOf));
   let shared = null;
   try { shared = JSON.parse(text); } catch { /* first reading */ }
   if (!shared || typeof shared !== "object" || Array.isArray(shared)) shared = null;

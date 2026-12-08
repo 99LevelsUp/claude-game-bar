@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { sessionPaths, readLearned, oldStateFile } from "../platform/runtime.js";
 import { envGet } from "../platform/env.js";
-import { observe, stateFile } from "../platform/record.js";
+import { observe, stateFile, trackedOldFile } from "../platform/record.js";
 
 const eventsPath = (env) => envGet("EVENTS", env) || path.join(os.homedir(), ".lean-ctx", "events.jsonl");
 const llmlinguaPath = (env) => envGet("LLMLINGUA", env) || path.join(os.homedir(), ".llmlingua-stats.json");
@@ -94,7 +94,7 @@ function leanCtxSavings(cwd, sid, env) {
   const events = eventsPath(env);
   let st = { offset: null, saved: 0, original: 0 };
   stateFile(sp);
-  const { text, old } = readLearned(sp, oldFileOf && (() => { const f = oldFileOf(); stateFile(f); return f; }));
+  const { text, old } = readLearned(sp, trackedOldFile(oldFileOf));
   try { st = { ...st, ...JSON.parse(text) }; } catch { /* fresh session */ }
   const before = old ? null : JSON.stringify(st);
 

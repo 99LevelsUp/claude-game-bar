@@ -51,9 +51,10 @@ export function terminalClass(env = {}) {
 // The steps the user confirmed, by terminal class: { class: step }, empty when none.
 export const glyphsFile = (env = {}) => path.join(userDir(env), "glyphs.json");
 export function confirmedSteps(env = {}) {
-  stateFile(glyphsFile(env));
+  const file = glyphsFile(env);
+  stateFile(file);
   try {
-    const steps = JSON.parse(readFileSync(glyphsFile(env), "utf8")).steps;
+    const steps = JSON.parse(readFileSync(file, "utf8")).steps;
     return steps && typeof steps === "object" && !Array.isArray(steps) ? steps : {};
   } catch { return {}; }
 }

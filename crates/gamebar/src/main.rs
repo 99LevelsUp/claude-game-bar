@@ -1,4 +1,4 @@
-//! The claude-game-bar binary. It only answers `--version` until the modes land.
+//! The claude-game-bar binary.
 
 use std::process::ExitCode;
 
