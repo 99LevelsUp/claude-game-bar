@@ -279,6 +279,11 @@ impl Paths {
                 format!("{p}{}{acc}", self.sep())
             };
             if self.is_absolute(p) {
+                // A Windows path rooted without a drive (`\x`) takes the current directory's drive.
+                if self.platform == Platform::Win32 && Self::win_root(&acc).2.is_empty() {
+                    let device = Self::win_root(&self.cwd).2;
+                    acc = format!("{device}{acc}");
+                }
                 return self.strip_trailing(&self.normalize(&acc));
             }
         }
@@ -424,6 +429,7 @@ mod tests {
         assert_eq!(p.extname("C:\\a\\b\\c.json"), ".json");
         assert_eq!(p.resolve(&["x\\y"]), "C:\\work\\x\\y");
         assert_eq!(p.resolve(&["C:\\a\\", "b"]), "C:\\a\\b");
+        assert_eq!(p.resolve(&["\\x"]), "C:\\x");
         assert_eq!(p.relative("C:\\a", "C:\\a\\b\\c"), "b\\c");
         assert_eq!(p.relative("C:\\a", "C:\\d"), "..\\d");
         assert!(p.is_absolute("C:\\a"));
