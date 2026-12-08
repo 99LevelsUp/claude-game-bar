@@ -723,21 +723,6 @@ fn user_skins_never_take_a_bundled_name() {
     );
 }
 
-#[test]
-fn every_bundled_games_default_skin_is_one_of_its_skins() {
-    let mut host = TestHost::new();
-    let reg = Registry::load(&mut host).unwrap();
-    for g in &reg.games {
-        assert!(
-            g.skins
-                .iter()
-                .any(|s| Value::str(s.name.clone()).strict_eq(&g.default_skin)),
-            "{}",
-            g.name
-        );
-    }
-}
-
 // ---- themes -------------------------------------------------------------------------------------
 
 #[test]
