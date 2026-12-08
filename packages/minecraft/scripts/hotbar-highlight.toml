@@ -1,6 +1,6 @@
 # The Minecraft hotbar's highlighted cell, as data: the same program as hotbar-highlight.js next to
 # this file. 3.x runs the JavaScript; 4.0 reads this file instead and must select the same cell for
-# every input (crates/gamebar-core/tests/scripts.rs checks the two against each other). Change both
+# every input (crates/gamebar-core/tests/script_data.rs checks the two against each other). Change both
 # together.
 #
 # A select program picks one of the grid's drawn children and returns
