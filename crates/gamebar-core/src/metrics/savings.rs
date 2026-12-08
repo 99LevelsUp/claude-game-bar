@@ -75,7 +75,6 @@ fn read_events<H: Host + ?Sized>(
     if size < 0.0 {
         return Value::Obj(out);
     }
-    // First sight of this session: count from now on.
     let mut offset = if matches!(offset, Value::Null) {
         Value::Num(size)
     } else {
@@ -153,7 +152,6 @@ fn lean_ctx_savings<H: Host + ?Sized>(
     st.set("offset", Value::Null);
     st.set("saved", Value::Num(0.0));
     st.set("original", Value::Num(0.0));
-    // (The pre-1.0.0 place of this file is not read in 4.0.)
     if let Some(Ok(parsed)) = read_learned(host, &sp).map(|t| json_parse(&t))
         && !matches!(parsed, Value::Null)
     {
@@ -242,7 +240,6 @@ pub fn stats_values<H: Host + ?Sized>(
     } else {
         "default".to_string()
     };
-    // the file-system-safe state-file key
     let sid = sid_key(&Value::Str(raw_sid.clone()));
     let lean = lean_ctx_savings(host, cwd, &sid)?;
     if lean.truthy() {

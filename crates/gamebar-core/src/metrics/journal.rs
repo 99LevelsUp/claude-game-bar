@@ -147,7 +147,6 @@ pub fn fold_activity(st: &mut Obj, name: &str, ev: &Value, now: f64) {
             pending.drain(..from);
         }
     } else if ["PostToolUse", "PostToolUseFailure", "PermissionDenied"].contains(&name) {
-        // close the most recent open span
         for span in arr_mut(st, "spans").iter_mut().rev() {
             if let Value::Arr(s) = span
                 && s.len() > 1
@@ -227,7 +226,6 @@ pub fn fold_activity(st: &mut Obj, name: &str, ev: &Value, now: f64) {
         }
     }
 
-    // prune: closed spans out of the window, orphaned open spans
     let win = now - GEIGER_WINDOW;
     let spans = arr_mut(st, "spans");
     spans.retain(|s| {

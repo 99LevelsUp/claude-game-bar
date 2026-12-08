@@ -33,16 +33,11 @@ pub fn account_file_name(name: &str, key: &Value) -> String {
 // k is a stable property of the plan, so summing positive per-sample deltas converges on it within
 // a few measurements, and summing only positive steps is reset-robust (a window rollover is a
 // negative step that is skipped). With cap5h normalised to 100 health points the 7d window holds
-// k*100, so the remaining 7d budget in 5h units is (100 - p7) * k. Health is the nearer wall:
+// k*100, so the remaining 7d budget in 5h units is (100 - p7) * k.
 //
-//   rem5 = 100 - p5 ,  rem7 = 100 - p7
-//   health = rem5 === 0 || rem7 === 0  ? 0                      // either wall hit -> death
-//          : k known                   ? min( rem7 * k , rem5 ) // nearer wall in 5h units
-//          :                             rem5                   // k unknown -> 5h only
-//
-// It declines as usage is consumed and is flat when idle. Until enough 7d signal is seen k is
-// unknown and the 5h clip alone counts: guessing k=1 would wrongly penalise the long window during
-// a cold start. Death is the exception: a fully exhausted window kills whatever k is.
+// Until enough 7d signal is seen k is unknown and the 5h clip alone counts: guessing k=1 would
+// wrongly penalise the long window during a cold start. Death is the exception: a fully exhausted
+// window kills whatever k is.
 
 /// Percentage points of 7d movement before the cap ratio is trusted.
 const K_MIN_SIGNAL: f64 = 1.0;
@@ -176,7 +171,6 @@ pub fn rate_health_value<H: Host + ?Sized>(
                 Err(_) => (None, false),
             }
         }
-        // (The pre-1.0.0 file, mugshot_ratehealth_global.json, is not read in 4.0.)
         Err(_) => (None, false),
     };
     let prev = match raw.as_deref().map(json_parse) {

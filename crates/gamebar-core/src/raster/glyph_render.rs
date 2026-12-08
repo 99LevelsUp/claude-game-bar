@@ -98,7 +98,6 @@ pub fn convert_image(
         for r in 0..size.rows as usize {
             let mut line = Vec::new();
             for c in 0..size.cols as usize {
-                // Sample the cell's 8x8 sub-pixels.
                 let (mut sr, mut sg, mut sb, mut sq) = (0.0, 0.0, 0.0, 0.0);
                 for sy in 0..GRID {
                     let fy =

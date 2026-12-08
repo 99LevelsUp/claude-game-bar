@@ -117,7 +117,6 @@ fn read_advisor<H: Host + ?Sized>(host: &mut H, p: &Value) -> Result<Value, Stri
     let Ok(bytes) = host.read(p) else {
         return Ok(none());
     };
-    // The last 64 KiB.
     let end = (st.size as usize).min(bytes.len());
     let start = end.saturating_sub(65536);
     let chunk = String::from_utf8_lossy(&bytes[start..end]);
@@ -384,7 +383,6 @@ pub fn build_values<H: Host + ?Sized>(host: &H, data: &Value, git: &Value, now: 
         v.set("session.name", Value::Str(clip(&sname, 60)));
     }
     if data.get("session_name").truthy() {
-        // a real name only, never the id
         v.set(
             "session.title",
             Value::Str(clip(data.get("session_name"), 60)),
