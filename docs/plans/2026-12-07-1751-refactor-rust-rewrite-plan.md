@@ -40,6 +40,7 @@ The stack also limits reach. Another statusline author passed on the project bec
 ### Key Decisions
 
 - **Rust, not C++.** Rust wins on one build for all targets, dependencies, memory safety in host code that parses untrusted input, and test tooling for the corpus; C++ wins only on direct Luau embedding and an ImGui overlay, neither central to 4.0. (session-settled: user-approved — chosen over C++: the comparison in the ideation was shown and the owner kept Rust)
+- **As few programming languages as possible: Rust, plus Luau for skin scripts only if data cannot express them.** Tooling, tests, measurement, release helpers and CI logic are Rust (an `xtask` crate for helpers); CI workflow files hold one-line commands only. Two permanent exceptions: the bootstrap installers, PowerShell on Windows and POSIX sh on Linux, because a fresh machine has nothing else and a browser-downloaded unsigned exe carries the Mark of the Web that Smart App Control blocks; and the npm root package's command shim in JavaScript, because npm exposes a command only from the directly installed package while the binary sits in a platform package. JavaScript that must run inside 3.x (the recorder, harvest, sanitiser, width export and the one-release forwarders) leaves with 3.x. Data formats (TOML, JSON, YAML, Markdown) do not count. Governs R25, R26, R34. (session-settled: user-directed — the owner set the language rule on 07.12.2026; both exceptions user-approved on 07.12.2026 over dropping the installer scripts and over dropping the npm channel or its command)
 - **One unified rewrite.** One analysis and one plan cover everything; delivery is many small branches. Governs R34, R35. (session-settled: user-directed — chosen over an incremental strangler: the owner wants one plan, not a sequence of separately decided steps)
 - **Targets are Windows Terminal and Linux terminals only.** Binaries for win-x64, linux-x64 and linux-arm64 (the owner's Raspberry Pi 5). Governs R1, R26, R33. (session-settled: user-approved — chosen over keeping macOS: the bar runs on the owner's Windows box and the Pi, and a third platform adds a build target and CI job nobody uses)
 - **The resident daemon stays.** Several sessions run at once and share the rate-limit pool, git and system metrics, which are measured once. Governs R6, R7, R9. (session-settled: user-directed — chosen over a daemon-less single-process render: shared metrics must not be measured per session)
@@ -102,7 +103,7 @@ The stack also limits reach. Another statusline author passed on the project bec
 **Installation and updates**
 
 - R25. On Windows (PowerShell) and Linux (sh), an install script with no Node dependency downloads the platform binary from the GitHub release, verifies it (R30) and runs `claude-game-bar install`.
-- R26. `npm i -g claude-game-bar` keeps working and delivers the platform binary for win-x64, linux-x64 or linux-arm64, after which nothing runs Node. `install` wires the tick and hooks to a version-named folder outside the npm package, and a newer version reaches the settings only by one atomic switch to a new folder (R29), so an npm upgrade never replaces a file a tick or hook is running.
+- R26. `npm i -g claude-game-bar` keeps working and delivers the platform binary for win-x64, linux-x64 or linux-arm64, after which nothing Claude Code runs (statusLine, hooks, daemon) starts Node; only the npm command shim does, when a user types `claude-game-bar` from an npm install. `install` wires the tick and hooks to a version-named folder outside the npm package, and a newer version reaches the settings only by one atomic switch to a new folder (R29), so an npm upgrade never replaces a file a tick or hook is running.
 - R27. `install` runs the binary once before rewiring settings; if that run fails it keeps the previous wiring, prints one actionable line, and in every case keeps the `.bak` copy of the settings file.
 - R28. For one release, the 3.x client and hook paths stay as forwarders to the binary, so a 3.x settings file keeps working until `install` rewires it; moving an npm install to 4.0 takes an explicit `@latest`. A binary reached through a forwarder rewires the settings once through R27's path, so no settings file still names a forwarder when the next major deletes them.
 - R29. A standalone install updates itself in the background: the daemon checks for a release, downloads and verifies it into a new version-named folder, self-checks it, and only then switches the settings to it in one atomic write; a failed check never switches, and the tick and hook targets are never missing, because a missing hook binary blocks every Claude Code tool.
@@ -230,7 +231,7 @@ Product Contract preservation: restructured, no scope change. R7, R8, R13, R26, 
 - KTD15. **Redirected directories always, one inert switch by default.** Every black-box test, the corpus runner and the replay redirect the runtime, user and Claude config directories, as `test/_sandbox-env.mjs` does for 3.x. `GAMEBAR_INERT=1` turns off reaping, updates, promotion, detached starts, settings writes and network access; the corpus runner and the replay always set it, and a black-box test sets it unless it exercises one of those behaviours. Together they close the #124 class of accidents (R14).
 - KTD16. **Settings are rewritten in place, in order.** Read, change only the keys this install owns, keep key order, write a temp file next to the real target (following a symlink to it) and rename it over; keep the first `.bak` as the pre-install copy (R27).
 - KTD17. **Two installs side by side stay distinguishable, across 3.x and 4.0.** Every tick refreshes a marker in 3.x's payload form, `gamebar_payload_<install-id>_<sidKey>.json`, which 3.x hooks already recognise; hooks of any other install, 3.x or 4.0, step aside when they find a fresh marker that is not theirs. The `gamebar4-` prefix is used only for the endpoint and for files 3.x must not see. A `gamebar4-` marker was rejected because a 3.x checkout next to a 4.0 install would never step aside and every event would land in the journal twice (R10, R28).
-- KTD18. **Tests move with the code.** Black-box tests take the engine as a parameter, so the same file checks `node src/hook.js` and `claude-game-bar hook` until cutover; in-process JavaScript tests become Rust unit tests with the same cases; tests of deleted plumbing retire with it (R34).
+- KTD18. **Tests move with the code, into Rust.** Black-box cases are ported into Rust integration tests under `crates/gamebar/tests/`, whose harness takes the engine command as a parameter, so until cutover the same Rust test checks `node src/hook.js` and `claude-game-bar hook`; at cutover the Node engine drops out of the harness and no JavaScript test survives. In-process JavaScript tests become Rust unit tests with the same cases; tests of deleted plumbing retire with it (R34).
 
 ### High-Level Technical Design
 
@@ -346,7 +347,9 @@ crates/
     tests/  (black-box mode tests)
 corpus/  (harvested cases, raw byte goldens, divergences.md)
 npm/  (per-platform package manifests)
-scripts/  (harvest-corpus.mjs, sanitize-capture.mjs, export-widths.mjs, measure-native.mjs, installers/)
+  xtask/  (measure, generate-installers: developer and release helpers in Rust)
+scripts/  (harvest-corpus.mjs, sanitize-capture.mjs, export-widths.mjs: 3.x-side, removed at cutover)
+installers/  (install.ps1.tmpl, install.sh.tmpl)
 docs/4.0-drop-ledger.md
 docs/measurements/  (gate, prototype and shadow-run results)
 ```
@@ -384,7 +387,7 @@ The cutover PR rewrites `README.md` (install paths, settings, runtime files), `d
 | U1 | Workspace, toolchain and CI | `Cargo.toml`, `crates/*`, `.github/workflows/rust.yml` | none |
 | U2 | 3.x recorder: corpus harvest and capture mode | `src/platform/record.js`, `scripts/harvest-corpus.mjs`, `corpus/` | none |
 | U3 | Drop ledger | `docs/4.0-drop-ledger.md` | none |
-| U4 | Measurement gate with native IPC and spawn | `crates/gamebar/src/{ipc,spawn,reap}/`, `scripts/measure-native.mjs`, `docs/measurements/` | U1 |
+| U4 | Measurement gate with native IPC and spawn | `crates/gamebar/src/{ipc,spawn,reap}/`, `crates/xtask/` (measure), `docs/measurements/` | U1 |
 | U5 | Throwaway pane prototype | `lab/hud-pane/`, `docs/measurements/hud-pane-prototype.md` | none |
 | U6 | Core foundations: settings, dirs, games, skins, expressions | `crates/gamebar-core/src/{settings,dirs,games,skin,expr}` | U1, U2 |
 | U7 | Metrics, reaction, journal fold, state files | `crates/gamebar-core/src/{metrics,reaction,journal,state}` | U6 |
@@ -501,7 +504,7 @@ Waits on: PR1 (needed before this group can start: it measures the binaries U1's
 
 **Files:**
 - `crates/gamebar/src/ipc/{mod,windows,unix}.rs`, `crates/gamebar/src/spawn/{mod,windows,unix}.rs`, `crates/gamebar/src/reap/{mod,windows}.rs` (native process enumeration, count and termination with the new selector, KTD11), `crates/gamebar/src/probe.rs` (probe tick and probe daemon that echo a fixed frame over the real IPC; the probe daemon runs the reaper)
-- `scripts/measure-native.mjs` (soak driver beside `scripts/measure-client.mjs`)
+- `crates/xtask/` with its `measure` command (the soak driver, in Rust; `scripts/measure-client.mjs` is the 3.x reference it mirrors)
 - `docs/measurements/2026-12-measurement-gate.md` (thresholds committed first, results after)
 - `crates/gamebar/tests/ipc.rs`
 
@@ -763,7 +766,7 @@ Waits on: PR2 (needed before this group can start: the gate result decides wheth
 
 **Dependencies:** U11.
 
-**Files:** `crates/gamebar/src/tick.rs`, `crates/gamebar/tests/tick.rs`; black-box cases from `test/smoke.test.mjs` and `test/games/render-session.test.mjs` re-pointed through the engine parameter (KTD18).
+**Files:** `crates/gamebar/src/tick.rs`, `crates/gamebar/tests/tick.rs`; black-box cases from `test/smoke.test.mjs` and `test/games/render-session.test.mjs` ported into the Rust black-box harness and run against both engines (KTD18).
 
 **Approach:** read stdin, connect within a fixed budget, take the daemon's frame or self-render (KTD6), write the per-session drawn marker (KTD17), start a daemon when none exists (throttled), and exit through a watchdog if anything overruns.
 
@@ -801,7 +804,7 @@ Waits on: PR2 (needed before this group can start: the gate result decides wheth
 - A hook of an install that does not draw the session appends nothing.
 - With 3.x and 4.0 both wired to one session, each event lands in the journal exactly once.
 
-**Verification:** the re-pointed hook tests pass against both engines.
+**Verification:** the ported hook tests pass against both engines.
 
 ### PR7: Asset store
 
@@ -882,7 +885,7 @@ Waits on: PR8 (merge order only). Owner gates before merge: the platform package
 **Dependencies:** U15.
 
 **Files:**
-- `scripts/installers/{install.ps1.tmpl,install.sh.tmpl}`
+- `installers/{install.ps1.tmpl,install.sh.tmpl}` (kept minimal: detect platform, download, check the pinned SHA-256, run `install`), `crates/xtask/` `generate-installers` command that fills the templates with the release's sums
 - `.github/workflows/release.yml` (build matrix, minisign signing in the protected environment, immutable release, generated installers with pinned SHA-256)
 - `crates/gamebar/src/update/verify.rs` (signature, target and version verification with the embedded current and next keys)
 - `RELEASING.md`
@@ -939,13 +942,13 @@ Waits on: PR13 and PR14 (merge order only; PR14's ledger must be approved in its
 - `crates/gamebar/src/replay.rs`, `docs/measurements/shadow-run.md`
 - `src/gamebar-client.sh`, `src/hook.js` (become one-release forwarders per KTD20)
 - `package.json` (optionalDependencies pinned to exact versions, root `os`/`cpu` refusing other platforms, a small `bin` shim that only starts the CLI a user types), `.github/workflows/publish-platform.yml` (root publish job), `test/install/package-files.test.mjs` (becomes a check of the published package set)
-- removal of the rest of `src/` (the game data moves to `games/`), `bin/cli.js`, the Node test files the ledger retires, `scripts/run-tests.mjs`
+- removal of the rest of `src/` (the game data moves to `games/`), `bin/cli.js`, every Node test file (ported cases already live in Rust), and every `scripts/*.mjs`; the only JavaScript left is the npm command shim, plus the hook forwarder for its one release
 - `README.md`, `docs/architecture.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `RELEASING.md`, `.github/workflows/test.yml`, `.github/workflows/oneshot-cost.yml`
 
 **Approach:**
 1. Capture mode is switched on only in the owner's bars that are wired to a checkout (on Windows the repository's own project settings, on the Pi the global settings pointing at its clone), and only after those checkouts carry PR13's pins, so every capture names asset versions that carry the data forms. A bar running the npm 3.x install is not captured, so no 3.x release is needed. The replay rejects a capture naming an asset version without data forms.
 2. Replay the sanitised captures with the inert switch and redirected runtime, user and config dirs; every difference is fixed or recorded.
-3. Turn the 3.x client and hook paths into forwarders (R28); switch the root manifest to the platform packages, and add the root publish as the last job of `publish-platform.yml`, running only after its three platform packages for the same tag are on npm (`publish.yml` stays for `v3.*.*` patches until 3.x is retired); remove what the ledger retires; move game data to `games/`; switch CI to the Rust jobs plus the surviving black-box tests.
+3. Turn the 3.x client and hook paths into forwarders (R28); switch the root manifest to the platform packages, and add the root publish as the last job of `publish-platform.yml`, running only after its three platform packages for the same tag are on npm (`publish.yml` stays for `v3.*.*` patches until 3.x is retired); remove what the ledger retires; move game data to `games/`; switch CI to the Rust jobs alone.
 4. Align the Cargo version, the root `package.json` version and the tag (KTD19), then release 4.0 through the release PR flow in `RELEASING.md`.
 
 **Test scenarios:**
@@ -1027,7 +1030,7 @@ Waits on: PR8 (merge order only) and PR3 (needed before this group can start: th
 | Rust tests | `cargo test --workspace` on windows, linux x64 musl, linux arm64 musl | every PR from PR1 |
 | Corpus parity | `cargo test -p gamebar-core --test corpus` (inert, all three targets) | script-free cases from PR4, all cases from PR5 |
 | 3.x suite | `npm test` and `npm run test:e2e` | every PR until PR10 |
-| Dual-engine black-box tests | the re-pointed test files run once per engine | PR6 onward until PR10 |
+| Dual-engine black-box tests | the Rust black-box tests run once per engine (`node src/hook.js` and the binary) | PR6 onward until PR10 |
 | Measurement gate | `docs/measurements/2026-12-measurement-gate.md` shows pass | before PR6 starts |
 | Pane prototype | `docs/measurements/hud-pane-prototype.md` shows pass | before PR12 starts |
 | Shadow run | `docs/measurements/shadow-run.md` shows zero unexplained differences | PR10 |
@@ -1064,9 +1067,8 @@ Waits on: PR8 (merge order only) and PR3 (needed before this group can start: th
 
 **From the plan review (open, 07.12.2026)**
 
-Owner decisions:
+Owner decision:
 - 3.x patch window. Between PR5 (skins read scripts as data) and PR13 (asset pins carrying the data forms) a 3.x patch that touches game assets cannot ship, because an installed 3.x bar fetches assets only by pin. Recommendation: accept this short window as an exception to R34 and merge PR13 right after PR5. If unchanged: a 3.x asset fix found in that window waits for PR13.
-- npm command shim. The npm package's `bin` entry is a small JS file, so typing `claude-game-bar ...` after an npm install still starts Node once; the bar, hooks and daemon never do. Recommendation: accept, and say in R26 that "without Node" covers what Claude Code runs, not the npm channel's command shim. If unchanged: R26 reads stricter than the npm channel delivers.
 
 Proposed fixes (one reviewer only, not applied):
 - U11: retire a daemon only when the daemon itself is no longer the current version, not when any newer install exists.
