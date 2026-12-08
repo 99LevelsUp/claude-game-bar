@@ -6,6 +6,7 @@
 //! so recorded 3.x inputs can be replayed exactly.
 
 pub mod ansi;
+pub mod assets;
 pub mod dirs;
 pub mod host;
 pub mod js;
