@@ -17,7 +17,10 @@ use gamebar_core::script::batch::ScriptRunner;
 use gamebar_core::script::data::{DataScript, hash};
 use gamebar_core::script::{self, Entry, SkinScript, data_form_path};
 
-const BUDGET: Duration = Duration::from_millis(20);
+/// The budget probe of a call on a clock that does not move: never past its budget.
+fn never() -> bool {
+    false
+}
 
 fn expected() -> Value {
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -54,7 +57,7 @@ fn json(v: &Value) -> String {
 }
 
 fn render(s: &dyn SkinScript, input: &Value) -> Value {
-    s.call(Entry::Render, input, BUDGET)
+    s.call(Entry::Render, input, &mut never)
         .expect("the call")
         .output
 }
@@ -69,7 +72,7 @@ fn differential(s: &dyn SkinScript, entry: Entry, cases: &Value, input_key: &str
     let mut failed = Vec::new();
     for case in cases {
         let input = case.get(input_key);
-        let got = json(&s.call(entry, input, BUDGET).expect("the call").output);
+        let got = json(&s.call(entry, input, &mut never).expect("the call").output);
         let want = json(case.get("output"));
         if got != want {
             failed.push(format!("{}\n  got  {got}\n  want {want}", json(input)));
@@ -251,7 +254,7 @@ fn hotbar_keeps_its_cell_across_ticks_from_the_state_it_returned() {
                 "the state the JavaScript was given"
             );
             input.as_obj_mut().unwrap().set("state", state.clone());
-            let out = s.call(Entry::Render, &input, BUDGET).expect("the call");
+            let out = s.call(Entry::Render, &input, &mut never).expect("the call");
             assert_eq!(
                 json(&out.output),
                 json(step.get("output")),
@@ -299,7 +302,7 @@ fn hotbar_jumps_to_what_just_happened_while_it_is_recent() {
     assert_eq!(at("tl", 0.0), idle);
 
     let none = gamebar_core::obj! { "children" => Value::Arr(vec![]), "now" => 5.0 };
-    let out = s.call(Entry::Render, &none, BUDGET).unwrap();
+    let out = s.call(Entry::Render, &none, &mut never).unwrap();
     assert_eq!(json(&out.output), "{}");
     assert!(out.state.is_none(), "no state: the kept one stays");
 }
@@ -341,7 +344,7 @@ fn minecraft_casts_three_of_the_family_without_the_running_model() {
         "family" => Value::Arr(["Fable 5.2", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"].iter().map(|m| Value::str(*m)).collect()),
         "model" => "Sonnet 5.5",
     };
-    let out = s.call(Entry::Conversations, &facts, BUDGET).unwrap();
+    let out = s.call(Entry::Conversations, &facts, &mut never).unwrap();
     assert_eq!(
         json(out.output.get("cast")),
         r#"{"a":"Fable 5.2","b":"Opus 5.5","c":"Haiku 5.5"}"#
@@ -388,12 +391,12 @@ fn a_data_form_names_its_mistakes() {
 #[test]
 fn a_call_to_a_function_the_program_does_not_define_fails() {
     let err = mugshot()
-        .call(Entry::Conversations, &gamebar_core::obj!(), BUDGET)
+        .call(Entry::Conversations, &gamebar_core::obj!(), &mut never)
         .err()
         .unwrap();
     assert!(err.contains("conversations() is not defined"), "{err}");
     let err = minecraft()
-        .call(Entry::Render, &gamebar_core::obj!(), BUDGET)
+        .call(Entry::Render, &gamebar_core::obj!(), &mut never)
         .err()
         .unwrap();
     assert!(err.contains("render() is not defined"), "{err}");
@@ -467,7 +470,7 @@ fn the_runner_answers_a_batch_as_3x_does() {
     );
     let said = json(
         &minecraft()
-            .call(Entry::Conversations, &facts, BUDGET)
+            .call(Entry::Conversations, &facts, &mut never)
             .unwrap()
             .output,
     );
@@ -935,13 +938,13 @@ fn a_library_is_refused_past_its_counts_and_runs_at_them_within_its_budget() {
     assert!(parse(&nested(MAX_LINES + 1)).is_err());
 
     // At every limit at once a call stays well inside its 20 ms budget in a release build; the
-    // bound here is loose, for a debug build on a loaded machine. The call itself gets a budget it
-    // cannot reach, so a slow run fails the bound below with its time, never the call.
+    // bound here is loose, for a debug build on a loaded machine. The call runs on a clock that
+    // does not move, so a slow run fails the bound below with its time, never the call.
     let s = DataScript::parse(&at_caps).unwrap();
     let facts = gamebar_core::obj! { "n" => 1.0 };
     let start = std::time::Instant::now();
     let out = s
-        .call(Entry::Conversations, &facts, Duration::from_secs(60))
+        .call(Entry::Conversations, &facts, &mut never)
         .expect("the call");
     let took = start.elapsed();
     assert_eq!(
@@ -958,7 +961,7 @@ fn idle_frame(template: &str, input: Value) -> String {
         "kind = \"frame\"\nkey = \"k\"\nother = \"X\"\n[frames]\n[idle]\nevery = 2\nchoices = 1\nframe = '{template}'\n"
     );
     let s = DataScript::parse(&text).expect("the form parses");
-    let out = s.call(Entry::Render, &input, BUDGET).expect("the call");
+    let out = s.call(Entry::Render, &input, &mut never).expect("the call");
     out.output
         .get("frame")
         .as_str()
@@ -1077,7 +1080,7 @@ fn a_library_text_past_its_limit_fails_the_call() {
     let call = |t: &str| {
         DataScript::parse(t)
             .expect("the form parses")
-            .call(Entry::Conversations, &gamebar_core::obj! {}, BUDGET)
+            .call(Entry::Conversations, &gamebar_core::obj! {}, &mut never)
             .map(|o| json(o.output.get("conversations")))
     };
     // Each value joins the one before to itself: without a limit, 64 values make a text of
@@ -1124,25 +1127,97 @@ fn a_library_call_stops_once_past_its_budget() {
     .expect("the form parses");
     let start = std::time::Instant::now();
     let out = one
-        .call(
-            Entry::Conversations,
-            &gamebar_core::obj! {},
-            Duration::from_secs(10),
-        )
+        .call(Entry::Conversations, &gamebar_core::obj! {}, &mut never)
         .expect("the call");
     assert_eq!(json(out.output.get("conversations")), r#"{"k":[1022976]}"#);
     let line_took = start.elapsed();
+    eprintln!("one line of 1 MB joins: {line_took:?}");
     assert!(line_took < Duration::from_millis(150), "{line_took:?}");
-    // All 32 lines take longer than a 1 ms budget: the call stops after the line that ran past it.
-    let start = std::time::Instant::now();
-    let r = s.call(
-        Entry::Conversations,
-        &gamebar_core::obj! {},
-        Duration::from_millis(1),
+    // The probe says the call is past its budget from its third ask on: after the two values and
+    // the first line. The call stops there and does not say the other 31 lines.
+    let mut asks = 0;
+    let r = s.call(Entry::Conversations, &gamebar_core::obj! {}, &mut || {
+        asks += 1;
+        asks >= 3
+    });
+    assert_eq!(r.err().as_deref(), Some("ran past its budget"));
+    assert_eq!(asks, 3);
+}
+
+/// A host with a conversation library at `skin/lib.toml` saying `lines`; returns the host and the
+/// library's script path.
+fn library_host(lines: &[String]) -> (TestHost, String) {
+    let mut host = TestHost::new();
+    host.put(&host.at(&["skin", "lib.toml"]), &library_of(&[], lines));
+    let script = host.at(&["skin", "lib.js"]);
+    (host, script)
+}
+
+#[test]
+fn a_library_call_on_a_clock_that_does_not_move_runs_to_its_end() {
+    // 32 lines of 1 MB joins take longer than 20 ms of real time, in a release build too, but the
+    // budget is measured on the runner's clock alone, as 3.x's host takes its `now`.
+    let mut lets = vec![("v0".to_string(), "'xxxxxxxx'".to_string())];
+    lets.push(("v1".into(), vec!["$v0"; 128].join(" || ")));
+    let line = format!("len({})", vec!["$v1"; 999].join(" || "));
+    let mut host = TestHost::new();
+    host.put(
+        &host.at(&["skin", "lib.toml"]),
+        &library_of(&lets, &vec![line; 32]),
     );
-    let took = start.elapsed();
-    eprintln!("one line of 1 MB joins: {line_took:?}; 32 lines on a 1 ms budget: {took:?}");
-    assert_eq!(r.err().as_deref(), Some("ran past its 1 ms budget"));
-    // The budget plus one line, with room for a debug build on a loaded machine.
-    assert!(took < Duration::from_millis(300), "{took:?}");
+    let script = host.at(&["skin", "lib.js"]);
+    let mut runner = ScriptRunner::new(|| 0.0);
+    let got = batch(
+        &mut runner,
+        &mut host,
+        vec![call(&script, Some("conversations"), gamebar_core::obj! {})],
+        20.0,
+    );
+    assert_eq!(
+        got,
+        format!(
+            r#"[{{"status":"ok","output":{{"cast":{{}},"conversations":{{"k":[{}]}}}}}}]"#,
+            vec!["1022976"; 32].join(",")
+        )
+    );
+}
+
+#[test]
+fn a_library_call_past_its_budget_on_the_runners_clock_is_a_timeout() {
+    // A clock that moves 1 ms each time it is read: only the probe reads it while the call runs,
+    // once after each line, so the call is past its 20 ms budget during its 21st line or so. It
+    // stops there and the runner reports a timeout and cools the library down, as 3.x does for a
+    // script its vm timeout stops.
+    let (mut host, script) = library_host(&vec!["1".to_string(); 64]);
+    let mut t = 1000.0;
+    let mut runner = ScriptRunner::new(move || {
+        t += 1.0;
+        t
+    });
+    let got = batch(
+        &mut runner,
+        &mut host,
+        vec![call(&script, Some("conversations"), gamebar_core::obj! {})],
+        1000.0,
+    );
+    assert_eq!(
+        got,
+        format!(
+            r#"[{{"status":"timeout","message":"{}: ran past its 20 ms budget and was stopped","retryMs":2000,"streak":1}}]"#,
+            esc(&script)
+        )
+    );
+    let got = batch(
+        &mut runner,
+        &mut host,
+        vec![call(&script, Some("conversations"), gamebar_core::obj! {})],
+        1000.0,
+    );
+    assert_eq!(
+        got,
+        format!(
+            r#"[{{"status":"disabled","cooling":true,"streak":1,"message":"{}: stopped after running past its budget; retried in 2 s"}}]"#,
+            esc(&script)
+        )
+    );
 }

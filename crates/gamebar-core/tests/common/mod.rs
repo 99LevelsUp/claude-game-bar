@@ -6,7 +6,6 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
-use std::time::Duration;
 
 use gamebar_core::host::{DirEntry, FileStat, FsError, Host};
 use gamebar_core::js::{Obj, Value, json_parse};
@@ -479,10 +478,15 @@ impl SkinScript for Timed {
     fn defines(&self, entry: Entry) -> bool {
         self.inner.defines(entry)
     }
-    fn call(&self, entry: Entry, input: &Value, budget: Duration) -> Result<Outcome, String> {
+    fn call(
+        &self,
+        entry: Entry,
+        input: &Value,
+        expired: &mut dyn FnMut() -> bool,
+    ) -> Result<Outcome, String> {
         let ms = input.get("ms").as_num().unwrap_or(self.clock.cost.get());
         self.clock.time.set(self.clock.time.get() + ms);
-        self.inner.call(entry, input, budget)
+        self.inner.call(entry, input, expired)
     }
 }
 

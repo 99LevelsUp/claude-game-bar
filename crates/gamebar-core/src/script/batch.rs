@@ -25,18 +25,19 @@
 //!   the calls after it are skipped (3.x waits a little longer for such a call and restarts a
 //!   worker it cannot stop; neither is modelled, as the data engine's call has already returned).
 //!
-//! Every message starts with the script's file and ": ", which the script pass strips. The data
-//! engine cannot be stopped in the middle of a call as 3.x's vm timeout stops a script: a call is
+//! Every message starts with the script's file and ": ", which the script pass strips. A call is
 //! timed with the host's clock and one that took longer than its budget is reported as stopped,
-//! its output dropped. Only the run is timed: a data form is read and parsed before, and kept
-//! until it changes, as 3.x's worker keeps a loaded script and its vm timeout does not cover
-//! reading and compiling one. The clock is given, as 3.x's script host takes its `now`, so a
+//! its output dropped. 3.x's vm timeout stops a script at its budget; the data engine instead
+//! asks the host's clock as it goes: a frame or select call does a fixed amount of work, and a
+//! conversation library call stops after the expression during which it ran past its budget
+//! (`SkinScript::call`), so no call runs far past it. Only the run is timed: a data form is read
+//! and parsed before, and kept until it changes, as 3.x's worker keeps a loaded script and its vm
+//! timeout does not cover reading and compiling one. The clock is given, as 3.x's script host takes its `now`, so a
 //! replay or a test can fix it; a test that wraps each loaded program
 //! ([`ScriptRunner::wrap_programs`]) can move the clock while a call runs, as time passes in 3.x.
 
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Duration;
 
 use super::{Entry, SkinScript, data_form_path, load};
 use crate::host::Host;
@@ -313,7 +314,9 @@ impl ScriptRunner {
 
     /// Runs one call from the script's data form, whose stamp is `st`, and times it. Reading and
     /// parsing the data form is not timed, as 3.x's vm timeout does not cover reading and
-    /// compiling a script; only the run is.
+    /// compiling a script; only the run is. The engine is told when the call has run past its
+    /// budget on this runner's clock, the clock that then reports the call as a timeout, so an
+    /// engine that stops itself early is always a timeout here and never a failure.
     fn run_call<H: Host + ?Sized>(
         &mut self,
         host: &mut H,
@@ -324,15 +327,14 @@ impl ScriptRunner {
     ) -> Ran {
         let program = self.program(host, script, st);
         let start = (self.clock)();
+        let clock = &mut self.clock;
         let ran = match program {
             Err(e) => Err(e),
             Ok(program) => match Entry::from_name(f).filter(|&e| program.defines(e)) {
                 None => Err(format!("the script defines no function {f}()")),
-                Some(entry) => program.call(
-                    entry,
-                    &through_json(input),
-                    Duration::from_millis(CALL_BUDGET_MS as u64),
-                ),
+                Some(entry) => program.call(entry, &through_json(input), &mut || {
+                    clock() - start > CALL_BUDGET_MS
+                }),
             },
         };
         if (self.clock)() - start > CALL_BUDGET_MS {

@@ -19,8 +19,6 @@
 //! truthiness, 32-bit integer arithmetic), so a data form gives the same output as its JavaScript
 //! for the inputs the platform passes.
 
-use std::time::{Duration, Instant};
-
 use super::{Entry, Outcome, SkinScript};
 use crate::js::{Obj, Value, imul, num_to_string, to_int32};
 use crate::skin::expr::{self, Expr, Lookup};
@@ -83,10 +81,16 @@ impl SkinScript for DataScript {
 
     /// A frame or select program does a fixed amount of work per call. A conversation library's
     /// work is bounded by the limits on its data form (its size, [`MAX_CONVERSATIONS`],
-    /// [`MAX_LINES`], [`MAX_LETS`]) and on the texts it computes ([`MAX_TEXT`]), and it stops
-    /// after the expression during which it ran past `budget`, failing the call; the script host
-    /// reports such a call as a timeout.
-    fn call(&self, entry: Entry, input: &Value, budget: Duration) -> Result<Outcome, String> {
+    /// [`MAX_LINES`], [`MAX_LETS`]) and on the texts it computes ([`MAX_TEXT`]). It asks
+    /// `expired` after every expression and stops after the one during which the call ran past
+    /// its budget, failing the call; the script host, whose clock `expired` reads, reports such a
+    /// call as a timeout. On a clock that does not move the call never stops early.
+    fn call(
+        &self,
+        entry: Entry,
+        input: &Value,
+        expired: &mut dyn FnMut() -> bool,
+    ) -> Result<Outcome, String> {
         if entry != self.entry() {
             return Err(format!(
                 "{}() is not defined: the data form is a {} program",
@@ -97,7 +101,7 @@ impl SkinScript for DataScript {
         let output = match &self.program {
             Program::Frame(p) => p.run(input),
             Program::Select(p) => p.run(input),
-            Program::Conversations(p) => p.run(input, budget)?,
+            Program::Conversations(p) => p.run(input, expired)?,
         };
         Ok(Outcome::of(output))
     }
@@ -475,7 +479,7 @@ impl Cond {
         }
     }
 
-    fn holds(&self, scope: &Facts, guard: &Guard, what: &str) -> Result<bool, String> {
+    fn holds(&self, scope: &Facts, guard: &mut Guard, what: &str) -> Result<bool, String> {
         match self {
             Cond::Fixed(b) => Ok(*b),
             Cond::Expr(e) => Ok(expr::truthy(&guard.eval(e, scope, what)?)),
@@ -516,7 +520,7 @@ impl Line {
     }
 
     /// The line to say, or None when it is left out; `what` names the conversation.
-    fn say(&self, scope: &Facts, guard: &Guard, what: &str) -> Result<Option<Value>, String> {
+    fn say(&self, scope: &Facts, guard: &mut Guard, what: &str) -> Result<Option<Value>, String> {
         Ok(match self {
             Line::Fixed(v) => Some(v.clone()),
             Line::Plain(e) => Some(guard.eval(e, scope, what)?).filter(|v| !v.is_nullish()),
@@ -535,15 +539,15 @@ impl Line {
 }
 
 /// Watches a library call's work: no value an expression computes may be a text longer than
-/// [`MAX_TEXT`], and the call stops after the expression during which it ran past its budget.
-/// Together with the limits on a library's size and counts this bounds a call.
-struct Guard {
-    start: Instant,
-    budget: Duration,
+/// [`MAX_TEXT`], and the call stops after the expression during which it ran past its budget, as
+/// `expired` (a probe of the script host's clock) tells. Together with the limits on a library's
+/// size and counts this bounds a call.
+struct Guard<'a> {
+    expired: &'a mut dyn FnMut() -> bool,
 }
 
-impl Guard {
-    fn eval(&self, e: &Expr, scope: &Facts, what: &str) -> Result<Value, String> {
+impl Guard<'_> {
+    fn eval(&mut self, e: &Expr, scope: &Facts, what: &str) -> Result<Value, String> {
         let v = expr::evaluate(e, scope).0;
         if let Value::Str(s) = &v
             && s.len() > MAX_TEXT
@@ -553,11 +557,8 @@ impl Guard {
                 s.len()
             ));
         }
-        if self.start.elapsed() > self.budget {
-            return Err(format!(
-                "ran past its {} ms budget",
-                self.budget.as_millis()
-            ));
+        if (self.expired)() {
+            return Err("ran past its budget".into());
         }
         Ok(v)
     }
@@ -692,11 +693,8 @@ impl Library {
         Value::Obj(cast)
     }
 
-    fn run(&self, facts: &Value, budget: Duration) -> Result<Value, String> {
-        let guard = Guard {
-            start: Instant::now(),
-            budget,
-        };
+    fn run(&self, facts: &Value, expired: &mut dyn FnMut() -> bool) -> Result<Value, String> {
+        let mut guard = Guard { expired };
         let mut scope = Facts {
             facts,
             lets: Vec::new(),
@@ -708,10 +706,10 @@ impl Library {
         let mut said = Obj::new();
         for c in &self.conversations {
             let what = format!("conversation {}", c.key);
-            if c.when.holds(&scope, &guard, &what)? {
+            if c.when.holds(&scope, &mut guard, &what)? {
                 let mut lines = Vec::new();
                 for l in &c.lines {
-                    lines.extend(l.say(&scope, &guard, &what)?);
+                    lines.extend(l.say(&scope, &mut guard, &what)?);
                 }
                 said.set(c.key.clone(), Value::Arr(lines));
             }

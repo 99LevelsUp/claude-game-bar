@@ -18,8 +18,6 @@
 pub mod batch;
 pub mod data;
 
-use std::time::Duration;
-
 use crate::host::{FsError, Host};
 use crate::js::{Obj, Value};
 
@@ -81,10 +79,17 @@ pub trait SkinScript {
     fn defines(&self, entry: Entry) -> bool;
 
     /// Runs `entry` on `input` (a node's script input, or the session's facts for
-    /// [`Entry::Conversations`]) within `budget`, this call's share of the script pass. An engine
-    /// that cannot finish in time returns an error naming the overrun; the script pass decides
-    /// what follows. An error is what 3.x reports for a script that throws.
-    fn call(&self, entry: Entry, input: &Value, budget: Duration) -> Result<Outcome, String>;
+    /// [`Entry::Conversations`]). `expired` tells whether the call has run past its budget, on the
+    /// clock of the script host that times it (the engine reads no clock of its own): an engine
+    /// whose work can grow asks it as it goes and, once it says so, stops and returns an error
+    /// naming the overrun. The script host, reading the same clock, reports such a call as a
+    /// timeout. Any other error is what 3.x reports for a script that throws.
+    fn call(
+        &self,
+        entry: Entry,
+        input: &Value,
+        expired: &mut dyn FnMut() -> bool,
+    ) -> Result<Outcome, String>;
 }
 
 /// The path of a script file's data form: `<dir>/<name>.toml` for `<dir>/<name>.js`, or None for a
