@@ -9,3 +9,14 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+indexmap = "2"
+# JavaScript's Number.prototype.toString, which every number the bar prints goes through.
+ryu-js = "1"
+# The zlib stream inside a PNG's IDAT chunks, as Node's inflateSync reads it.
+miniz_oxide = "0.8"
+# The face cache's file name carries a SHA-1 of the converter's identity.
+sha1 = "0.10"
+# The short hashes 3.x names files and records by (createHash("sha256")).
+sha2 = "0.10"
+# Skin files and game manifests, read in document order as 3.x's smol-toml reads them.
+toml = { workspace = true }
