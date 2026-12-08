@@ -10,7 +10,10 @@
 // After a change to one of the three programs, write the fixture again from the JavaScript and
 // make the data form match it:
 //
-//   UPDATE_SCRIPT_FIXTURE=1 node test/games/script-data-fixture.test.mjs
+//   node test/games/script-data-fixture.test.mjs --update
+//
+// (an argument, not a variable, so a variable left set in a shell cannot turn npm test into a
+// rewrite that always passes)
 
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -235,7 +238,7 @@ async function build() {
   };
 }
 
-if (process.env.UPDATE_SCRIPT_FIXTURE === "1") {
+if (process.argv.includes("--update")) {
   const out = await build();
   writeFileSync(FIXTURE, JSON.stringify(out) + "\n");
   console.log(`wrote ${path.relative(ROOT, FIXTURE)}: mugshot ${out.mugshot.idle.count} idle buckets x 5, ${out.mugshot.cases.length} cases; hotbar ${out.hotbar.cases.length} cases, ${out.hotbar.sequences.length} sequences; minecraft ${out.minecraft.cases.length} cases`);

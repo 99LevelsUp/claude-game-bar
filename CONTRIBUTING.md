@@ -405,7 +405,7 @@ JavaScript alone fails it. After a change to either file, write the expectations
 JavaScript and make the data form match them:
 
 ```bash
-UPDATE_SCRIPT_FIXTURE=1 node test/games/script-data-fixture.test.mjs
+node test/games/script-data-fixture.test.mjs --update
 ```
 
 The engine refuses a data form over 256 KiB, and a conversation library with more than 500
