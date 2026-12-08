@@ -762,11 +762,22 @@ pub fn json_quote(out: &mut String, s: &str) {
     out.push('"');
 }
 
-/// `JSON.parse(text)`: an error for text that is not JSON.
+/// How deep arrays and objects may nest in [`json_parse`]. The parser recurses once per level,
+/// and so do the clone, printing and drop of the value it gives, so text nested deeper is refused
+/// like malformed text instead of overflowing the stack (an abort nothing can catch); V8's
+/// JSON.parse has no such limit. Measured with probes: parsing, cloning, printing and dropping
+/// 512 levels (arrays, and objects within arrays) needs at most 0.9 MiB of stack in an
+/// unoptimised build and 0.25 MiB in a release build, against the 2 MiB of a test thread and the
+/// 1 MiB of a Windows main thread.
+pub const MAX_JSON_DEPTH: usize = 512;
+
+/// `JSON.parse(text)`: an error for text that is not JSON, or that nests deeper than
+/// [`MAX_JSON_DEPTH`].
 pub fn json_parse(text: &str) -> Result<Value, String> {
     let mut p = JsonParser {
         s: text.as_bytes(),
         i: 0,
+        depth: 0,
     };
     p.ws();
     let v = p.value()?;
@@ -783,6 +794,8 @@ pub fn json_parse(text: &str) -> Result<Value, String> {
 struct JsonParser<'a> {
     s: &'a [u8],
     i: usize,
+    /// The arrays and objects the parser is in.
+    depth: usize,
 }
 
 impl JsonParser<'_> {
@@ -795,63 +808,89 @@ impl JsonParser<'_> {
         Err(format!("Unexpected token in JSON at position {}", self.i))
     }
     fn value(&mut self) -> Result<Value, String> {
-        match self.s.get(self.i) {
-            Some(b'{') => {
-                self.i += 1;
-                let mut o = Obj::new();
-                self.ws();
-                if self.s.get(self.i) == Some(&b'}') {
+        let open = self.s.get(self.i).copied();
+        if !matches!(open, Some(b'{' | b'[')) {
+            return self.scalar();
+        }
+        // A refusal ends the parse, so only a level that succeeds is left again.
+        self.depth += 1;
+        if self.depth > MAX_JSON_DEPTH {
+            return Err(format!(
+                "JSON nested deeper than {MAX_JSON_DEPTH} levels at position {}",
+                self.i
+            ));
+        }
+        let v = if open == Some(b'{') {
+            self.object()
+        } else {
+            self.array()
+        };
+        self.depth -= 1;
+        v
+    }
+    // Arrays and objects are functions of their own (never inlined), so the frames each level of
+    // nesting goes through hold only what that level needs.
+    #[inline(never)]
+    fn object(&mut self) -> Result<Value, String> {
+        self.i += 1;
+        let mut o = Obj::new();
+        self.ws();
+        if self.s.get(self.i) == Some(&b'}') {
+            self.i += 1;
+            return Ok(Value::Obj(o));
+        }
+        loop {
+            self.ws();
+            if self.s.get(self.i) != Some(&b'"') {
+                return self.err();
+            }
+            let k = self.string()?;
+            self.ws();
+            if self.s.get(self.i) != Some(&b':') {
+                return self.err();
+            }
+            self.i += 1;
+            self.ws();
+            let v = self.value()?;
+            // JSON.parse keeps the last value of a repeated key, at the first key's place.
+            o.set(k, v);
+            self.ws();
+            match self.s.get(self.i) {
+                Some(b',') => self.i += 1,
+                Some(b'}') => {
                     self.i += 1;
                     return Ok(Value::Obj(o));
                 }
-                loop {
-                    self.ws();
-                    if self.s.get(self.i) != Some(&b'"') {
-                        return self.err();
-                    }
-                    let k = self.string()?;
-                    self.ws();
-                    if self.s.get(self.i) != Some(&b':') {
-                        return self.err();
-                    }
-                    self.i += 1;
-                    self.ws();
-                    let v = self.value()?;
-                    // JSON.parse keeps the last value of a repeated key, at the first key's place.
-                    o.set(k, v);
-                    self.ws();
-                    match self.s.get(self.i) {
-                        Some(b',') => self.i += 1,
-                        Some(b'}') => {
-                            self.i += 1;
-                            return Ok(Value::Obj(o));
-                        }
-                        _ => return self.err(),
-                    }
-                }
+                _ => return self.err(),
             }
-            Some(b'[') => {
-                self.i += 1;
-                let mut a = Vec::new();
-                self.ws();
-                if self.s.get(self.i) == Some(&b']') {
+        }
+    }
+    #[inline(never)]
+    fn array(&mut self) -> Result<Value, String> {
+        self.i += 1;
+        let mut a = Vec::new();
+        self.ws();
+        if self.s.get(self.i) == Some(&b']') {
+            self.i += 1;
+            return Ok(Value::Arr(a));
+        }
+        loop {
+            self.ws();
+            a.push(self.value()?);
+            self.ws();
+            match self.s.get(self.i) {
+                Some(b',') => self.i += 1,
+                Some(b']') => {
                     self.i += 1;
                     return Ok(Value::Arr(a));
                 }
-                loop {
-                    self.ws();
-                    a.push(self.value()?);
-                    self.ws();
-                    match self.s.get(self.i) {
-                        Some(b',') => self.i += 1,
-                        Some(b']') => {
-                            self.i += 1;
-                            return Ok(Value::Arr(a));
-                        }
-                        _ => return self.err(),
-                    }
-                }
+                _ => return self.err(),
             }
+        }
+    }
+    #[inline(never)]
+    fn scalar(&mut self) -> Result<Value, String> {
+        match self.s.get(self.i) {
             Some(b'"') => Ok(Value::Str(self.string()?)),
             Some(b't') if self.s[self.i..].starts_with(b"true") => {
                 self.i += 4;
@@ -1078,5 +1117,18 @@ mod tests {
         assert_eq!(utf16_slice("abcdef", 1, Some(3)), "bc");
         assert_eq!(utf16_slice("abcdef", -2, None), "ef");
         assert_eq!(pad_start("7", 2, "0"), "07");
+    }
+
+    #[test]
+    fn json_nested_past_the_limit_is_refused_not_a_crash() {
+        assert!(json_parse(&"[".repeat(100_000)).is_err());
+        assert!(json_parse(&"{\"a\":".repeat(100_000)).is_err());
+        let arrays = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+        let objects = |n: usize| format!("{}1{}", "{\"a\":".repeat(n), "}".repeat(n));
+        assert!(json_parse(&arrays(MAX_JSON_DEPTH)).is_ok());
+        assert!(json_parse(&arrays(MAX_JSON_DEPTH + 1)).is_err());
+        let deepest = json_parse(&objects(MAX_JSON_DEPTH)).unwrap();
+        assert_eq!(json_stringify(&deepest, ""), Some(objects(MAX_JSON_DEPTH)));
+        assert!(json_parse(&objects(MAX_JSON_DEPTH + 1)).is_err());
     }
 }

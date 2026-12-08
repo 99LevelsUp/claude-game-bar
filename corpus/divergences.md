@@ -35,3 +35,7 @@ package, an image or a transcript must never crash it. No corpus case reaches an
   error only where its stack ran out (about 700 levels of parentheses; a 2000-long unary chain
   still loaded). A stack overflow in Rust aborts the process, so the limits sit where the Rust
   core's own stack is safe (see `crates/gamebar-core/src/skin/expr.rs`).
+- JSON depth: a JSON line (a transcript line, a journal line, a state or cache file) whose arrays
+  and objects nest more than 512 levels deep is refused like a malformed line, so the reader
+  skips it as it skips a torn line. V8's JSON.parse reads any depth; the Rust parser recurses
+  once per level, and so do the clone, printing and drop of what it reads.
