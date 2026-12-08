@@ -416,9 +416,12 @@ pub const MAX_LINES: usize = 2_000;
 /// The most `[let]` values a library holds. Each expression's lookup scans them, so with the line
 /// limit they bound a call's work. Minecraft's has 1.
 pub const MAX_LETS: usize = 64;
-/// The longest text, in bytes, any expression of a library may compute (a value, a condition, a
-/// line). A `[let]` value can join the one before it to itself, so without this limit 64 values
-/// could double a text 63 times. Minecraft's longest line is under 100 bytes.
+/// The longest text, in bytes, a library's `[let]` value or line may build. A `[let]` value can
+/// join the one before it to itself, so without this limit 64 values could double a text 63 times.
+/// A text the expression only passes on, one of the facts or values it reads as it is, is not held
+/// to it, nor is a condition's value, which is only tested: some facts are Claude Code's own
+/// identifiers, unclipped, and 3.x said them however long. Minecraft's longest line is under 100
+/// bytes.
 pub const MAX_TEXT: usize = 1024;
 
 #[derive(Clone, Debug)]
@@ -479,10 +482,10 @@ impl Cond {
         }
     }
 
-    fn holds(&self, scope: &Facts, guard: &mut Guard, what: &str) -> Result<bool, String> {
+    fn holds(&self, scope: &Facts, guard: &mut Guard) -> Result<bool, String> {
         match self {
             Cond::Fixed(b) => Ok(*b),
-            Cond::Expr(e) => Ok(expr::truthy(&guard.eval(e, scope, what)?)),
+            Cond::Expr(e) => guard.holds(e, scope),
         }
     }
 }
@@ -523,12 +526,12 @@ impl Line {
     fn say(&self, scope: &Facts, guard: &mut Guard, what: &str) -> Result<Option<Value>, String> {
         Ok(match self {
             Line::Fixed(v) => Some(v.clone()),
-            Line::Plain(e) => Some(guard.eval(e, scope, what)?).filter(|v| !v.is_nullish()),
+            Line::Plain(e) => Some(guard.value(e, scope, what)?).filter(|v| !v.is_nullish()),
             Line::Message(role, e) => {
-                Some(Value::Arr(vec![role.clone(), guard.eval(e, scope, what)?]))
+                Some(Value::Arr(vec![role.clone(), guard.value(e, scope, what)?]))
             }
             Line::When(c, line) => {
-                if c.holds(scope, guard, what)? {
+                if c.holds(scope, guard)? {
                     line.say(scope, guard, what)?
                 } else {
                     None
@@ -538,7 +541,7 @@ impl Line {
     }
 }
 
-/// Watches a library call's work: no value an expression computes may be a text longer than
+/// Watches a library call's work: no `[let]` value or line may build a text longer than
 /// [`MAX_TEXT`], and the call stops after the expression during which it ran past its budget, as
 /// `expired` (a probe of the script host's clock) tells. Together with the limits on a library's
 /// size and counts this bounds a call.
@@ -547,21 +550,43 @@ struct Guard<'a> {
 }
 
 impl Guard<'_> {
-    fn eval(&mut self, e: &Expr, scope: &Facts, what: &str) -> Result<Value, String> {
-        let v = expr::evaluate(e, scope).0;
+    /// A `[let]` value or a line: a text over [`MAX_TEXT`] fails the call, unless the expression
+    /// only passes it on (see [`passes_on`]).
+    fn value(&mut self, e: &Expr, scope: &Facts, what: &str) -> Result<Value, String> {
+        let v = self.eval(e, scope)?;
         if let Value::Str(s) = &v
             && s.len() > MAX_TEXT
+            && !passes_on(e, scope, s)
         {
             return Err(format!(
                 "{what}: a text of {} bytes, over the limit of {MAX_TEXT}",
                 s.len()
             ));
         }
+        Ok(v)
+    }
+
+    /// A condition: only its truth is used, so its value is not held to [`MAX_TEXT`].
+    fn holds(&mut self, e: &Expr, scope: &Facts) -> Result<bool, String> {
+        Ok(expr::truthy(&self.eval(e, scope)?))
+    }
+
+    fn eval(&mut self, e: &Expr, scope: &Facts) -> Result<Value, String> {
+        let v = expr::evaluate(e, scope).0;
         if (self.expired)() {
             return Err("ran past its budget".into());
         }
         Ok(v)
     }
+}
+
+/// Is `text`, the value of `e`, one of the facts or values `e` reads, as it is? Such a text was
+/// passed on, not built: it is no longer than a fact, or than a value already held to the limit.
+fn passes_on(e: &Expr, scope: &Facts, text: &str) -> bool {
+    e.refs.iter().any(|name| {
+        let path: Vec<String> = name.split('.').map(String::from).collect();
+        matches!(scope.lookup(&path).1, Value::Str(s) if s == text)
+    })
 }
 
 /// What a library's expressions read: its own values first, then the facts. Every name is known
@@ -700,13 +725,13 @@ impl Library {
             lets: Vec::new(),
         };
         for (name, e) in &self.lets {
-            let v = guard.eval(e, &scope, &format!("let.{name}"))?;
+            let v = guard.value(e, &scope, &format!("let.{name}"))?;
             scope.lets.push((name.clone(), v));
         }
         let mut said = Obj::new();
         for c in &self.conversations {
             let what = format!("conversation {}", c.key);
-            if c.when.holds(&scope, &mut guard, &what)? {
+            if c.when.holds(&scope, &mut guard)? {
                 let mut lines = Vec::new();
                 for l in &c.lines {
                     lines.extend(l.say(&scope, &mut guard, &what)?);

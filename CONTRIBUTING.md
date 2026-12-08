@@ -411,10 +411,11 @@ node test/games/script-data-fixture.test.mjs --update
 The engine refuses a data form over 256 KiB, and a conversation library with more than 500
 conversations, 2,000 lines (a conditional line and the line it guards count as two) or 64 `[let]`
 values, as it refuses one that does not parse. The bundled forms are far below these limits. A
-library call fails when an expression computes a text over 1 KiB, and stops after the expression
-during which it ran past its 20 ms budget, which the bar reports as a timeout. The budget is
-measured on the script host's clock, the one every call is timed with; the engine reads no clock of
-its own.
+library call fails when a `[let]` value or a line builds a text over 1 KiB (a fact passed on as it
+is, such as a long `$effort`, is said however long, and a condition is only tested), and stops
+after the expression during which it ran past its 20 ms budget, which the bar reports as a
+timeout. The budget is measured on the script host's clock, the one every call is timed with; the
+engine reads no clock of its own.
 
 A data form's `kind` names one of three programs. Text in a frame may name an input field in
 braces, printed as JavaScript prints it (`{reaction.hp}`; `undefined` and `null` print as words).

@@ -55,9 +55,11 @@ package, an image or a transcript must never crash it. No corpus case reaches an
   and only the checksum of the ignored part goes unchecked.
 - Data forms: the skin programs run as data, not JavaScript. A data form over 256 KiB, or a
   conversation library over 500 conversations, 2,000 lines or 64 `[let]` values, fails to load
-  like one that does not parse, and a library expression that computes a text over 1 KiB fails
-  its call. 3.x ran the JavaScript under a vm timeout and a 64 MB worker heap, which stopped such
-  programs in their own way; the bundled forms are far below every limit (see `CONTRIBUTING.md`).
+  like one that does not parse, and a library `[let]` value or line that builds a text over 1 KiB
+  fails its call (a fact passed on as it is and a condition's value are not held to it, so a
+  long fact is still said as 3.x said it). 3.x ran the JavaScript under a vm timeout and a 64 MB
+  worker heap, which stopped such programs in their own way; the bundled forms are far below
+  every limit (see `CONTRIBUTING.md`).
 - Sort order of odd tasks and subagents: a task whose status is none of completed, deleted,
   in_progress and pending is listed after all the known ones, and a task or subagent without a
   time counts as starting at 0. 3.x's comparators gave NaN for these, which makes the order the

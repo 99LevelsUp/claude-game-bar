@@ -1104,6 +1104,42 @@ fn a_library_text_past_its_limit_fails_the_call() {
 }
 
 #[test]
+fn a_fact_over_the_text_limit_is_passed_on_and_only_a_text_built_from_it_fails() {
+    // Claude Code's identifiers (`$effort`, `$advisor`) reach the library unclipped; 3.x said a
+    // long one like any other (the fixture's "effort and advisor over 1 KiB" case). A condition is
+    // only tested, and a value or line that passes a fact on as it is builds nothing.
+    let effort = "e".repeat(1500);
+    let facts = gamebar_core::obj! { "effort" => effort.as_str() };
+    let call = |lets: &str, lines: &str| {
+        let t = format!(
+            "kind = \"conversations\"\n[cast]\nroles = []\nfallback = []\n[let]\n{lets}\n[[conversation]]\nkey = \"k\"\nwhen = \"$effort || $effort\"\nlines = [{lines}]\n"
+        );
+        DataScript::parse(&t)
+            .expect("the form parses")
+            .call(Entry::Conversations, &facts, &mut never)
+            .map(|o| json(o.output.get("conversations")))
+    };
+    assert_eq!(
+        call(
+            "e = \"$effort\"",
+            "\"=$effort\", [\"me\", \"=$e\"], { when = \"$e || 'x'\", line = \"=coalesce($advisor, $effort)\" }"
+        ),
+        Ok(format!(
+            r#"{{"k":["{effort}",["me","{effort}"],"{effort}"]}}"#
+        ))
+    );
+    // A text built from it is held to the limit, as a value and as a line.
+    assert_eq!(
+        call("e = \"'x' || $effort\"", "\"=$e\""),
+        Err("let.e: a text of 1501 bytes, over the limit of 1024".into())
+    );
+    assert_eq!(
+        call("e = \"$effort\"", "[\"me\", \"=$e || '!'\"]"),
+        Err("conversation k: a text of 1501 bytes, over the limit of 1024".into())
+    );
+}
+
+#[test]
 fn a_library_call_stops_once_past_its_budget() {
     // A value of 1024 bytes joined to itself 999 times in each line builds 1 MB a line, though the
     // line itself is only a number. The joins are linear and the call stops after the line during
