@@ -206,17 +206,18 @@ impl ScriptRunner {
             Some(Err(e)) => Err(format!("cannot load: {e}")),
             Some(Ok(program)) => {
                 let entry = match f {
-                    "render" => Ok(Entry::Render),
-                    "conversations" => Ok(Entry::Conversations),
-                    other => Err(format!("the script defines no function {other}()")),
+                    "render" => Some(Entry::Render),
+                    "conversations" => Some(Entry::Conversations),
+                    _ => None,
                 };
-                entry.and_then(|entry| {
-                    program.call(
+                match entry.filter(|&e| program.defines(e)) {
+                    None => Err(format!("the script defines no function {f}()")),
+                    Some(entry) => program.call(
                         entry,
                         &through_json(input),
                         Duration::from_millis(CALL_BUDGET_MS as u64),
-                    )
-                })
+                    ),
+                }
             }
         };
         if (self.clock)() - start > CALL_BUDGET_MS {

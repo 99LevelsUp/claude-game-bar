@@ -469,11 +469,6 @@ fn the_runner_answers_a_batch_as_3x_does() {
         .as_obj_mut()
         .unwrap()
         .set("flash", Value::str("ouch"));
-    // An age that is Infinity travels as null, as it does through 3.x's worker.
-    reaction
-        .as_obj_mut()
-        .unwrap()
-        .set("exprAge", Value::Num(f64::INFINITY));
     let facts = gamebar_core::obj! { "family" => Value::Arr(vec![]) };
     let got = batch(
         &mut runner,
@@ -571,6 +566,42 @@ fn a_call_to_an_entry_the_script_lacks_is_an_error() {
             esc(&face)
         )
     );
+    // A function another kind of program defines is missing alike, in 3.x's words.
+    let got = batch(
+        &mut Clock::new().runner(),
+        &mut host,
+        vec![call(&face, Some("conversations"), Value::Null)],
+        20.0,
+    );
+    assert_eq!(
+        got,
+        format!(
+            r#"[{{"status":"error","message":"{}: Error: the script defines no function conversations()"}}]"#,
+            esc(&face)
+        )
+    );
+}
+
+#[test]
+fn the_input_travels_as_json_as_through_3x_worker() {
+    let mut host = TestHost::new();
+    let script = host.at(&["skin", "age.js"]);
+    host.put(
+        &host.at(&["skin", "age.toml"]),
+        "kind = \"frame\"\nkey = \"k\"\nother = \"X\"\n[frames]\n[idle]\nevery = 2\nchoices = 1\nframe = \"{reaction.exprAge}\"\n",
+    );
+    let input = gamebar_core::obj! {
+        "reaction" => gamebar_core::obj! { "exprAge" => f64::INFINITY },
+        "now" => 1.0,
+    };
+    let got = batch(
+        &mut Clock::new().runner(),
+        &mut host,
+        vec![call(&script, None, input)],
+        20.0,
+    );
+    // An age of Infinity arrives as null.
+    assert_eq!(got, r#"[{"status":"ok","output":{"frame":"null"}}]"#);
 }
 
 #[test]

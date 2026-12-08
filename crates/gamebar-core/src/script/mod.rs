@@ -65,6 +65,10 @@ impl Outcome {
 
 /// A skin program: a node's script or a chat's conversation library.
 pub trait SkinScript {
+    /// Does the program define `entry`? 3.x checks this before a call and fails one to a function
+    /// the script does not define.
+    fn defines(&self, entry: Entry) -> bool;
+
     /// Runs `entry` on `input` (a node's script input, or the session's facts for
     /// [`Entry::Conversations`]) within `budget`, this call's share of the script pass. An engine
     /// that cannot finish in time returns an error naming the overrun; the script pass decides

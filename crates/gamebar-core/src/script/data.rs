@@ -77,6 +77,10 @@ impl DataScript {
 }
 
 impl SkinScript for DataScript {
+    fn defines(&self, entry: Entry) -> bool {
+        entry == self.entry()
+    }
+
     /// The data engine runs in time linear in its input and data, far below any budget, so the
     /// budget is not checked.
     fn call(&self, entry: Entry, input: &Value, _budget: Duration) -> Result<Outcome, String> {
