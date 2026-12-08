@@ -12,7 +12,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use sha2::{Digest, Sha512};
 
-use super::Pin;
+use super::{Pin, SHA512_PREFIX};
 
 /// The registry a tarball is fetched from unless a caller names another.
 pub const NPM_REGISTRY: &str = "https://registry.npmjs.org";
@@ -79,7 +79,7 @@ fn describe(e: ureq::Error) -> String {
 /// Does `bytes` hash to `integrity` (`sha512-<base64>`)?
 pub fn matches_integrity(bytes: &[u8], integrity: &str) -> bool {
     let Some(want) = integrity
-        .strip_prefix("sha512-")
+        .strip_prefix(SHA512_PREFIX)
         .and_then(|b64| STANDARD.decode(b64).ok())
     else {
         return false;
@@ -89,7 +89,7 @@ pub fn matches_integrity(bytes: &[u8], integrity: &str) -> bool {
 
 /// The npm integrity of `bytes`, `sha512-<base64>`.
 pub fn integrity_of(bytes: &[u8]) -> String {
-    format!("sha512-{}", STANDARD.encode(Sha512::digest(bytes)))
+    format!("{SHA512_PREFIX}{}", STANDARD.encode(Sha512::digest(bytes)))
 }
 
 #[cfg(test)]

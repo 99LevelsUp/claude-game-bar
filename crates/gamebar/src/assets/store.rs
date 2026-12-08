@@ -15,28 +15,25 @@
 
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeSet, HashMap};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::hash::{BuildHasher, Hasher};
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::SystemTime;
 
 use serde_json::{Value, json};
 
 use super::fetch::{self, NPM_REGISTRY};
+pub use super::lock::LOCK_STALE_MS;
+use super::lock::{LOCK_FILE, Lock, alive, write_atomic};
 use super::{Pin, checkout_root, is_version_dir, unpack};
 
 /// How long a failed install is held back.
 pub const RETRY_MS: i64 = 10 * 60 * 1000;
-/// When the store's lock counts as abandoned even though its process lives.
-pub const LOCK_STALE_MS: i64 = 10 * 60 * 1000;
 /// How long a version a drawn skin used is kept.
 pub const USAGE_KEEP_MS: i64 = 30 * 24 * 3600 * 1000;
 /// How often one skin's use is written.
 pub const USAGE_EVERY_MS: i64 = 60 * 1000;
 
-const LOCK_FILE: &str = "install.lock";
 const TMP_PREFIX: &str = ".tmp-";
 
 /// A failed install's marker while it holds: retry from `until` (ms since the epoch).
@@ -141,14 +138,13 @@ impl Store {
 
     /// The folder of `pin`'s package in the store, when it is installed.
     pub fn installed_root(&self, pin: &Pin) -> Option<PathBuf> {
-        let dir = package_dir(&self.dir.join(&pin.key), pin);
+        let dir = package_dir(&self.version_dir(&pin.key), pin);
         dir.is_dir().then_some(dir)
     }
 
     /// The retry marker of `pin` while it holds at `now`.
     pub fn retry_state(&self, pin: &Pin, now: i64) -> Option<Retry> {
-        let text = fs::read_to_string(self.retry_file(pin)).ok()?;
-        let marker: Value = serde_json::from_str(&text).ok()?;
+        let marker = read_json(&retry_path(&self.dir, &pin.key))?;
         let until = marker.get("until")?.as_f64().filter(|u| u.is_finite())?;
         if (now as f64) >= until {
             return None;
@@ -203,6 +199,9 @@ impl Store {
         if let Some(root) = self.installed_root(pin) {
             return Install::Present(root);
         }
+        if !ignore_retry && let Some(retry) = self.retry_state(pin, now) {
+            return Install::Retry(retry);
+        }
         if let Err(e) = fs::create_dir_all(&self.dir) {
             return Install::Failed(Failure {
                 kind: FailureKind::Store,
@@ -230,7 +229,7 @@ impl Store {
             RandomState::new().build_hasher().finish()
         ));
         let outcome = self.fetch_into(pin, &tmp).and_then(|()| {
-            let target = self.dir.join(&pin.key);
+            let target = self.version_dir(&pin.key);
             match fs::rename(&tmp, &target) {
                 Ok(()) => Ok(Install::Installed(package_dir(&target, pin))),
                 // Another process stored it first.
@@ -243,18 +242,17 @@ impl Store {
                 }),
             }
         });
-        if tmp.exists() {
-            let _ = fs::remove_dir_all(&tmp);
-        }
+        // Gone already when the fetch failed before creating it.
+        let _ = fs::remove_dir_all(&tmp);
         match outcome {
             Ok(done) => {
-                let _ = fs::remove_file(self.retry_file(pin));
+                let _ = fs::remove_file(retry_path(&self.dir, &pin.key));
                 done
             }
             Err(failure) => {
                 let marker = json!({ "until": now + RETRY_MS, "reason": failure.reason });
                 // A store that cannot be written keeps no marker; the failure stands.
-                let _ = write_atomic(&self.retry_file(pin), &marker.to_string());
+                let _ = write_atomic(&retry_path(&self.dir, &pin.key), &marker.to_string());
                 Install::Failed(failure)
             }
         }
@@ -282,8 +280,8 @@ impl Store {
         }
     }
 
-    fn retry_file(&self, pin: &Pin) -> PathBuf {
-        self.dir.join(format!("{}.retry", pin.key))
+    fn version_dir(&self, key: &str) -> PathBuf {
+        self.dir.join(key)
     }
 
     /// The usage record of the installation whose root hashes to `hash`.
@@ -296,12 +294,7 @@ impl Store {
     /// once a minute per skin, and nothing for a skin that uses no package. Returns whether it
     /// wrote.
     pub fn record_usage(&self, skin: &str, packages: &[String], hash: &str, now: i64) -> bool {
-        if self.inert
-            || hash.is_empty()
-            || !hash
-                .bytes()
-                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-        {
+        if self.inert || !is_usage_hash(hash) {
             return false;
         }
         let list: Vec<String> = packages
@@ -316,15 +309,10 @@ impl Store {
         let file = self.usage_file(hash);
         let sig = list.join(",");
         let memo = format!("{}|{skin}", file.display());
-        let mut written = self.usage_written.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((seen, time)) = written.get(&memo)
-            && fresh(seen, Some(*time as f64), &sig, now)
-        {
+        if self.memo_is_fresh(&memo, &sig, now) {
             return false;
         }
-        let mut data = fs::read_to_string(&file)
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        let mut data = read_json(&file)
             .filter(|d| d.get("skins").is_some_and(Value::is_object))
             .unwrap_or_else(|| json!({ "skins": {} }));
         let Some(skins) = data.get_mut("skins").and_then(Value::as_object_mut) else {
@@ -335,7 +323,7 @@ impl Store {
             if let Some(seen) = cur.get("packages").and_then(Value::as_array) {
                 let seen: Vec<String> = seen.iter().map(js_string).collect();
                 if fresh(&seen.join(","), time, &sig, now) {
-                    written.insert(memo, (sig, time.unwrap_or(0.0) as i64));
+                    self.memo_set(memo, sig, time.unwrap_or(0.0) as i64);
                     return false;
                 }
             }
@@ -346,8 +334,21 @@ impl Store {
         {
             return false;
         }
-        written.insert(memo, (sig, now));
+        self.memo_set(memo, sig, now);
         true
+    }
+
+    /// Did this process write `memo`'s record for `sig` under a minute before `now`?
+    fn memo_is_fresh(&self, memo: &str, sig: &str, now: i64) -> bool {
+        let written = self.usage_written.lock().unwrap_or_else(|e| e.into_inner());
+        written
+            .get(memo)
+            .is_some_and(|(seen, time)| fresh(seen, Some(*time as f64), sig, now))
+    }
+
+    fn memo_set(&self, memo: String, sig: String, time: i64) {
+        let mut written = self.usage_written.lock().unwrap_or_else(|e| e.into_inner());
+        written.insert(memo, (sig, time));
     }
 
     /// Every store version a skin drawn within 30 days of `now` used, by any installation's record.
@@ -364,13 +365,10 @@ impl Store {
             else {
                 continue;
             };
-            if hash.is_empty() || !hash.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
+            if !is_usage_hash(hash) {
                 continue;
             }
-            let Some(data) = fs::read_to_string(entry.path())
-                .ok()
-                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            else {
+            let Some(data) = read_json(&entry.path()) else {
                 continue;
             };
             let Some(skins) = data.get("skins").and_then(Value::as_object) else {
@@ -431,7 +429,7 @@ impl Store {
                 continue;
             }
             if fs::remove_dir_all(entry.path()).is_ok() {
-                let _ = fs::remove_file(self.dir.join(format!("{name}.retry")));
+                let _ = fs::remove_file(retry_path(&self.dir, &name));
                 removed.push(name);
             }
         }
@@ -441,6 +439,21 @@ impl Store {
             skipped: None,
         }
     }
+}
+
+/// The JSON value in the file at `path`, when it reads and parses.
+pub(super) fn read_json(path: &Path) -> Option<Value> {
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+}
+
+/// Is `h` a usable installation hash, as `usage-<hash>.json` names it (lowercase hex)?
+fn is_usage_hash(h: &str) -> bool {
+    !h.is_empty() && h.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The retry marker of the store version `key` (`<game>@<version>`) in `dir`.
+fn retry_path(dir: &Path, key: &str) -> PathBuf {
+    dir.join(format!("{key}.retry"))
 }
 
 /// The folder of `pin`'s package inside a store folder: `<folder>/node_modules/@scope/<game>`.
@@ -476,159 +489,9 @@ fn js_string(v: &Value) -> String {
     }
 }
 
-/// Writes `text` to `file` through a temporary file beside it, as 3.x's `writeAtomic`.
-fn write_atomic(file: &Path, text: &str) -> io::Result<()> {
-    let mut tmp = file.as_os_str().to_owned();
-    tmp.push(format!(".{}.tmp", std::process::id()));
-    let tmp = PathBuf::from(tmp);
-    let result = fs::write(&tmp, text).and_then(|()| fs::rename(&tmp, file));
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
-}
-
-/// The store's lock, held by this process until dropped.
-struct Lock {
-    path: PathBuf,
-}
-
-/// What a lock file says.
-struct Held {
-    pid: Option<u32>,
-    /// The time it names, or for an unreadable file its modification time.
-    time: Option<f64>,
-    unreadable: bool,
-}
-
-impl Lock {
-    /// Takes the lock at `path` for this process, or takes over a stale one: one whose process is
-    /// gone, or one older than [`LOCK_STALE_MS`] at `now`. An unreadable lock (just created and not
-    /// written yet, or broken) is aged by its modification time against the clock. `None` while
-    /// another holds it.
-    fn claim(path: PathBuf, now: i64) -> Option<Lock> {
-        let body = json!({ "pid": std::process::id(), "time": now }).to_string();
-        match write_new(&path, &body) {
-            Ok(()) => return Some(Lock { path }),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(_) => return None,
-        }
-        if let Some(held) = read_lock(&path) {
-            let age = if held.unreadable {
-                held.time.map(|t| super::now_ms() as f64 - t)
-            } else {
-                held.time.map(|t| now as f64 - t)
-            };
-            let holder = held.unreadable || held.pid.is_some_and(alive);
-            if holder && age.is_some_and(|a| a < LOCK_STALE_MS as f64) {
-                return None;
-            }
-        }
-        let _ = fs::remove_file(&path);
-        write_new(&path, &body).ok().map(|()| Lock { path })
-    }
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        if read_lock(&self.path).is_some_and(|h| h.pid == Some(std::process::id())) {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
-}
-
-fn write_new(path: &Path, body: &str) -> io::Result<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    file.write_all(body.as_bytes()).inspect_err(|_| {
-        let _ = fs::remove_file(path);
-    })
-}
-
-fn read_lock(path: &Path) -> Option<Held> {
-    if let Some(v) = fs::read_to_string(path)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-    {
-        return Some(Held {
-            pid: v
-                .get("pid")
-                .and_then(Value::as_u64)
-                .and_then(|p| u32::try_from(p).ok()),
-            time: v.get("time").and_then(Value::as_f64),
-            unreadable: false,
-        });
-    }
-    let modified = fs::metadata(path).ok()?.modified().ok()?;
-    let ms = modified
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_millis() as f64);
-    Some(Held {
-        pid: None,
-        time: Some(ms),
-        unreadable: true,
-    })
-}
-
-/// Is process `pid` alive? A process of another user still counts. Asked of the system directly,
-/// never through a shell or a process listing.
-pub fn alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    alive_os(pid)
-}
-
-#[cfg(unix)]
-fn alive_os(pid: u32) -> bool {
-    let Ok(pid) = i32::try_from(pid) else {
-        return false;
-    };
-    // SAFETY: signal 0 only checks that the process exists and may be signalled.
-    if unsafe { libc::kill(pid, 0) } == 0 {
-        return true;
-    }
-    io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
-
-#[cfg(windows)]
-fn alive_os(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_ACCESS_DENIED, GetLastError, STILL_ACTIVE,
-    };
-    use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    // SAFETY: the handle is checked before use and closed once; the exit code is written into a
-    // local.
-    unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() {
-            return GetLastError() == ERROR_ACCESS_DENIED;
-        }
-        let mut code = 0u32;
-        let ok = GetExitCodeProcess(handle, &mut code);
-        CloseHandle(handle);
-        ok == 0 || code == STILL_ACTIVE as u32
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn this_process_is_alive_and_an_exited_one_is_not() {
-        assert!(alive(std::process::id()));
-        assert!(!alive(0));
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .arg("--list")
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let pid = child.id();
-        child.wait().unwrap();
-        assert!(!alive(pid));
-    }
 
     #[test]
     fn temporary_folders_name_their_process() {
@@ -637,25 +500,5 @@ mod tests {
         assert_eq!(tmp_pid(".tmp-x-1"), None);
         assert_eq!(tmp_pid(".tmp-12"), None);
         assert_eq!(tmp_pid("doom@1.0.0"), None);
-    }
-
-    #[test]
-    fn an_unreadable_lock_is_aged_by_its_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(LOCK_FILE);
-        fs::write(&path, "").unwrap();
-        // Just created: respected, whatever time the caller passes.
-        assert!(Lock::claim(path.clone(), i64::MAX / 2).is_none());
-        let old = SystemTime::now() - std::time::Duration::from_secs(11 * 60);
-        fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
-        let lock = Lock::claim(path.clone(), super::super::now_ms());
-        assert!(lock.is_some());
-        drop(lock);
-        assert!(!path.exists());
     }
 }

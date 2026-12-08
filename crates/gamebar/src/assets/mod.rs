@@ -18,6 +18,7 @@
 //! ([`store`]).
 
 pub mod fetch;
+mod lock;
 pub mod store;
 pub mod unpack;
 
@@ -26,6 +27,9 @@ use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use store::{Failure, FailureKind, Found, Install, Removal, Retry, Store};
+
+/// The prefix of an npm integrity string, `sha512-<base64>`.
+pub const SHA512_PREFIX: &str = "sha512-";
 
 /// The npm scope every game's asset package lives in.
 pub const ASSET_SCOPE: &str = "@claude-game-bar/";
@@ -202,7 +206,7 @@ pub(crate) fn is_version_dir(s: &str) -> bool {
 
 /// `^sha512-[A-Za-z0-9+/]+={0,2}$`
 pub(crate) fn is_integrity(s: &str) -> bool {
-    let Some(b64) = s.strip_prefix("sha512-") else {
+    let Some(b64) = s.strip_prefix(SHA512_PREFIX) else {
         return false;
     };
     let body = b64.trim_end_matches('=');
