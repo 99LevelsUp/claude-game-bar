@@ -4,7 +4,7 @@
 //! 3.x runs those programs as JavaScript in a worker. 4.0 runs no script VM: each program has a
 //! data form next to its JavaScript file, by name (`mugshot.js` has `mugshot.toml`), which the data
 //! engine ([`data`]) runs. Skins keep naming the `.js` file; 3.x keeps running it, and the two must
-//! give the same output for every input. Another engine can come later behind the same trait.
+//! give the same output for every input.
 //!
 //! The interface is the one 3.x's script pass uses (`src/kit/skin/scripts.js`): a call names its
 //! entry (`render(input)` for a node's script, `conversations(facts)` for a chat's library), gets
@@ -35,6 +35,15 @@ impl Entry {
         match self {
             Entry::Render => "render",
             Entry::Conversations => "conversations",
+        }
+    }
+
+    /// The entry a function name names, or None for a function no entry runs.
+    pub fn from_name(name: &str) -> Option<Entry> {
+        match name {
+            "render" => Some(Entry::Render),
+            "conversations" => Some(Entry::Conversations),
+            _ => None,
         }
     }
 }

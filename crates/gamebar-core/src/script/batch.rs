@@ -130,27 +130,28 @@ impl ScriptRunner {
         }
     }
 
-    /// Turns a failed script off: until its data form changes after an error, for a cooldown
-    /// after a timeout. Returns the cooldown and the timeouts in a row.
-    fn disable<H: Host + ?Sized>(
+    /// Turns a script that failed off until its data form changes.
+    fn disable_error<H: Host + ?Sized>(&mut self, host: &mut H, script: &str, skin: &str) {
+        let st = stamp(host, script);
+        self.disabled.insert(
+            key_of(script, skin),
+            OffEntry {
+                stamp: st,
+                off: Off::Error,
+            },
+        );
+    }
+
+    /// Turns a script that ran past its budget off for a cooldown. Returns the cooldown and the
+    /// timeouts in a row.
+    fn disable_timeout<H: Host + ?Sized>(
         &mut self,
         host: &mut H,
         script: &str,
         skin: &str,
-        timeout: bool,
     ) -> (f64, u32) {
         let key = key_of(script, skin);
         let st = stamp(host, script);
-        if !timeout {
-            self.disabled.insert(
-                key,
-                OffEntry {
-                    stamp: st,
-                    off: Off::Error,
-                },
-            );
-            return (f64::INFINITY, 0);
-        }
         let streak = match self.disabled.get(&key) {
             Some(OffEntry {
                 stamp,
@@ -204,21 +205,14 @@ impl ScriptRunner {
                 None => "cannot load: only a .js script has a data form".into(),
             }),
             Some(Err(e)) => Err(format!("cannot load: {e}")),
-            Some(Ok(program)) => {
-                let entry = match f {
-                    "render" => Some(Entry::Render),
-                    "conversations" => Some(Entry::Conversations),
-                    _ => None,
-                };
-                match entry.filter(|&e| program.defines(e)) {
-                    None => Err(format!("the script defines no function {f}()")),
-                    Some(entry) => program.call(
-                        entry,
-                        &through_json(input),
-                        Duration::from_millis(CALL_BUDGET_MS as u64),
-                    ),
-                }
-            }
+            Some(Ok(program)) => match Entry::from_name(f).filter(|&e| program.defines(e)) {
+                None => Err(format!("the script defines no function {f}()")),
+                Some(entry) => program.call(
+                    entry,
+                    &through_json(input),
+                    Duration::from_millis(CALL_BUDGET_MS as u64),
+                ),
+            },
         };
         if (self.clock)() - start > CALL_BUDGET_MS {
             return Ran::Timeout;
@@ -243,13 +237,14 @@ impl ScriptRunner {
             .as_arr()
             .ok_or("calls.forEach is not a function")?;
         let mut out: Vec<Option<Value>> = vec![None; calls.len()];
-        let mut send: Vec<usize> = Vec::new();
+        // The calls to run: index, script and skin.
+        let mut send: Vec<(usize, String, String)> = Vec::new();
         for (i, c) in calls.iter().enumerate() {
             let script = c.get("script").to_js_string();
             let skin = skin_of(c);
             match self.off_entry(host, &script, &skin) {
                 Some(e) => out[i] = Some(self.off_result(&script, &e)),
-                None => send.push(i),
+                None => send.push((i, script, skin)),
             }
         }
         let deadline = match request.get("deadlineMs") {
@@ -259,14 +254,12 @@ impl ScriptRunner {
         let start = (self.clock)();
         // The scripts that failed in this batch: their later calls are not run.
         let mut failed: Vec<String> = Vec::new();
-        for &i in &send {
+        for (i, script, skin) in send {
             if (self.clock)() - start > deadline + GRACE_MS {
                 // Cut short by the deadline, not by the script: nothing is turned off.
                 break;
             }
             let c = &calls[i];
-            let script = c.get("script").to_js_string();
-            let skin = skin_of(c);
             if failed.contains(&script) {
                 out[i] = Some(disabled_result(&script));
                 continue;
@@ -291,7 +284,7 @@ impl ScriptRunner {
                 }
                 Ran::Error(message) => {
                     failed.push(script.clone());
-                    self.disable(host, &script, &skin, false);
+                    self.disable_error(host, &script, &skin);
                     crate::obj! {
                         "status" => "error",
                         "message" => format!("{script}: Error: {message}"),
@@ -299,7 +292,7 @@ impl ScriptRunner {
                 }
                 Ran::Timeout => {
                     failed.push(script.clone());
-                    let (retry, streak) = self.disable(host, &script, &skin, true);
+                    let (retry, streak) = self.disable_timeout(host, &script, &skin);
                     crate::obj! {
                         "status" => "timeout",
                         "message" => format!(
