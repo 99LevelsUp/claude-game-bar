@@ -226,5 +226,6 @@ confirms there is kept in the user directory for that class of terminal and wins
   `2026-11-20-1940-feat-skin-component-system-plan.md` is the skin engine of 3.0.0.
 - `docs/ideation/`: the explorations behind them; `2026-06-06-doom-statusbar-ideation.md` is the
   original idea of the bar, `2026-11-20-skin-component-system.md` the design of the skin engine.
+- `docs/4.0-drop-ledger.md`: what 3.x does that the Rust rewrite, 4.0, does not carry, and why.
 - Open proposals and bugs: [GitHub Issues](https://github.com/99LevelsUp/claude-game-bar/issues).
   `docs/BACKLOG.md` maps the IDs of the old backlog (D-18, G-5, …) to issues.
