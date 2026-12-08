@@ -168,7 +168,13 @@
     "GAMEBAR_USER_DIR": "{user}",
     "LINES": "15"
   },
-  "observed": {},
+  "observed": {
+    "assets.checkout": [
+      {
+        "value": "{package}\\packages\\minecraft"
+      }
+    ]
+  },
   "files": {
     "user/skins/minecraft/minecraft.toml": {
       "before": false,
@@ -180,7 +186,7 @@
       [
         "bar/hud/hotbar",
         {
-          "stamp": "{package}\\src\\games\\minecraft\\minecraft.toml@4296:1796672550942.319|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@2632:1796672550929.5557",
+          "stamp": "{package}\\src\\games\\minecraft\\minecraft.toml@0:1793500000000|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@0:1793500000000",
           "state": {
             "cell": 0,
             "id": "slot-reset",
@@ -202,7 +208,7 @@
       [
         "bar/hud/hotbar",
         {
-          "stamp": "{package}\\src\\games\\minecraft\\minecraft.toml@4296:1796672550942.319|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@2632:1796672550929.5557",
+          "stamp": "{package}\\src\\games\\minecraft\\minecraft.toml@0:1793500000000|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@0:1793500000000",
           "state": {
             "cell": 0,
             "id": "slot-reset",

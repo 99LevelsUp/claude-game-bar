@@ -169,12 +169,20 @@
     "LINES": null
   },
   "observed": {
-    "scripts.stamp": [
+    "assets.checkout": [
       {
-        "value": "11071:1796672550940.3152"
+        "value": "{package}\\packages\\doom"
       },
       {
-        "value": "1883:1796672550927.5515"
+        "value": "{package}\\packages\\doom"
+      }
+    ],
+    "scripts.stamp": [
+      {
+        "value": "0:1793500000000"
+      },
+      {
+        "value": "0:1793500000000"
       }
     ],
     "scripts.left": [
@@ -193,9 +201,24 @@
           }
         ]
       }
+    ],
+    "image.stamp": [
+      {
+        "value": "0@1793500000000"
+      }
+    ],
+    "faces.converter": [
+      {
+        "value": "8ed66d588f01"
+      }
     ]
   },
   "files": {
+    "runtime/gamebar_faces_8ed66d588f01.json": {
+      "before": true,
+      "after": true,
+      "roots": true
+    },
     "user/skins/doom-compact/doom-compact.toml": {
       "before": false,
       "after": false
@@ -206,7 +229,7 @@
       [
         "doom-compact.root/compact/compact.2",
         {
-          "stamp": "{package}\\src\\games\\doom\\doom.toml@11071:1796672550940.3152|{package}\\packages\\doom\\scripts\\mugshot.js@1883:1796672550927.5515",
+          "stamp": "{package}\\src\\games\\doom\\doom.toml@0:1793500000000|{package}\\packages\\doom\\scripts\\mugshot.js@0:1793500000000",
           "state": {},
           "last": {
             "frame": "STFKILL3"
@@ -219,7 +242,7 @@
       [
         "doom-compact.root/compact/compact.2",
         {
-          "stamp": "{package}\\src\\games\\doom\\doom.toml@11071:1796672550940.3152|{package}\\packages\\doom\\scripts\\mugshot.js@1883:1796672550927.5515",
+          "stamp": "{package}\\src\\games\\doom\\doom.toml@0:1793500000000|{package}\\packages\\doom\\scripts\\mugshot.js@0:1793500000000",
           "state": {},
           "last": {
             "frame": "STFGOD0"

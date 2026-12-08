@@ -327,6 +327,28 @@ try {
     }
   }
 
+  // Capture is the session's own too (src/platform/record.js): a session that forwards
+  // GAMEBAR_CAPTURE has its renders recorded there, and one that does not is never recorded, even
+  // when the daemon was started by a session that captured.
+  {
+    const inherited = path.join(SB, "capture-inherited"), own = path.join(SB, "capture-own");
+    const saved = process.env.GAMEBAR_CAPTURE;
+    process.env.GAMEBAR_CAPTURE = inherited;
+    const cases = (dir) => (existsSync(dir) ? readdirSync(dir).filter((n) => !n.startsWith(".")) : []);
+    try {
+      const recorded = session("recorded", { env: { GAMEBAR_CAPTURE: own } });
+      const plain = session("plain");
+      const now = Date.now();
+      runPass(roomyState({ now }), { dir: TMPDIR, hash: HASH, now });
+      ok(frameOf(recorded)?.slots[0].lines.length > 0 && frameOf(plain)?.slots[0].lines.length > 0, "both sessions are drawn");
+      ok(cases(own).length === 1, `the session forwarding GAMEBAR_CAPTURE has its render recorded there (${cases(own).length})`);
+      ok(cases(inherited).length === 0, `nothing is recorded where the daemon's own GAMEBAR_CAPTURE points (${cases(inherited).length})`);
+    } finally {
+      if (saved === undefined) delete process.env.GAMEBAR_CAPTURE; else process.env.GAMEBAR_CAPTURE = saved;
+      for (const k of ["recorded", "plain"]) { try { unlinkSync(payloadFile(k)); } catch {} }
+    }
+  }
+
   // The savings files are the session's own too (S-8): what the daemon inherited, under either
   // name, never reaches a session, and a session's old name is read when it sets only that one.
   {

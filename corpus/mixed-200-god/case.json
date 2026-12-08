@@ -169,15 +169,26 @@
     "LINES": null
   },
   "observed": {
+    "assets.checkout": [
+      {
+        "value": "{package}\\packages\\doom"
+      },
+      {
+        "value": "{package}\\packages\\doom"
+      },
+      {
+        "value": "{package}\\packages\\minecraft"
+      }
+    ],
     "scripts.stamp": [
       {
         "value": "1371:1796672551023.6694"
       },
       {
-        "value": "1883:1796672550927.5515"
+        "value": "0:1793500000000"
       },
       {
-        "value": "2632:1796672550929.5557"
+        "value": "0:1793500000000"
       }
     ],
     "scripts.left": [
@@ -207,9 +218,24 @@
           }
         ]
       }
+    ],
+    "image.stamp": [
+      {
+        "value": "0@1793500000000"
+      }
+    ],
+    "faces.converter": [
+      {
+        "value": "8ed66d588f01"
+      }
     ]
   },
   "files": {
+    "runtime/gamebar_faces_8ed66d588f01.json": {
+      "before": true,
+      "after": true,
+      "roots": true
+    },
     "user/skins/mixed/mixed.toml": {
       "before": true,
       "after": true
@@ -220,7 +246,7 @@
       [
         "bar/mugshot",
         {
-          "stamp": "{user}\\skins\\mixed\\mixed.toml@1371:1796672551023.6694|{package}\\packages\\doom\\scripts\\mugshot.js@1883:1796672550927.5515",
+          "stamp": "{user}\\skins\\mixed\\mixed.toml@1371:1796672551023.6694|{package}\\packages\\doom\\scripts\\mugshot.js@0:1793500000000",
           "state": {},
           "last": {
             "frame": "STFKILL3"
@@ -231,7 +257,7 @@
       [
         "bar/hotbar",
         {
-          "stamp": "{user}\\skins\\mixed\\mixed.toml@1371:1796672551023.6694|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@2632:1796672550929.5557",
+          "stamp": "{user}\\skins\\mixed\\mixed.toml@1371:1796672551023.6694|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@0:1793500000000",
           "state": {
             "cell": 0,
             "id": "slot-added",
@@ -253,7 +279,7 @@
       [
         "bar/mugshot",
         {
-          "stamp": "{user}\\skins\\mixed\\mixed.toml@1371:1796672551023.6694|{package}\\packages\\doom\\scripts\\mugshot.js@1883:1796672550927.5515",
+          "stamp": "{user}\\skins\\mixed\\mixed.toml@1371:1796672551023.6694|{package}\\packages\\doom\\scripts\\mugshot.js@0:1793500000000",
           "state": {},
           "last": {
             "frame": "STFGOD0"
@@ -264,7 +290,7 @@
       [
         "bar/hotbar",
         {
-          "stamp": "{user}\\skins\\mixed\\mixed.toml@1371:1796672551023.6694|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@2632:1796672550929.5557",
+          "stamp": "{user}\\skins\\mixed\\mixed.toml@1371:1796672551023.6694|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@0:1793500000000",
           "state": {
             "cell": 2,
             "id": "slot-errors",

@@ -16,6 +16,7 @@ import { TEMP_SANDBOX } from "../_temp-sandbox.mjs";
 import { spawnSync } from "node:child_process";
 import {
   mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync, cpSync, openSync, ftruncateSync, closeSync, statSync,
+  symlinkSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -42,6 +43,7 @@ const SECRET = "TRANSCRIPT-ONLY-WORDS-7f3a";
 const TOKEN = `ghp_${"A1b2C3d4".repeat(5)}`;
 const COMPUTER = process.env.COMPUTERNAME || "HOST-NEVER-READ-1";
 const USER = os.userInfo().username;
+const WIN = process.platform === "win32";
 
 const render = (o) => renderSessionWith(runScripts, o);
 const replay = (dir) => replayCase(dir, render, { fileStore });
@@ -75,15 +77,16 @@ try {
 } finally { host.close(); }
 process.stdout.write(out);
 `;
-const url = (rel) => pathToFileURL(path.join(ROOT, rel)).href;
+const url = (rel, root = ROOT) => pathToFileURL(path.join(root, rel)).href;
 // A file, not `node -e`: the script host's worker inherits the parent's exec arguments, and with
 // `-e` among them it never starts.
 const CHILD_FILE = path.join(TEMP_SANDBOX, "render-child.mjs");
 writeFileSync(CHILD_FILE, CHILD);
-function renderIn(dir, { renders, env = {} }) {
+// `root` is the copy of the package the renders run from (this checkout by default).
+function renderIn(dir, { renders, env = {}, root = ROOT }) {
   mkdirSync(dir, { recursive: true });
-  const args = { render: url("src/render.js"), scripts: url("src/kit/skin/scripts.js"), host: url("src/platform/scripts/host.js"),
-    reaction: url("src/metrics/reaction.js"), renders };
+  const args = { render: url("src/render.js", root), scripts: url("src/kit/skin/scripts.js", root), host: url("src/platform/scripts/host.js", root),
+    reaction: url("src/metrics/reaction.js", root), renders };
   const r = spawnSync(process.execPath, [CHILD_FILE], {
     encoding: "utf8", env: { ...testEnv(), ...sandboxEnv(dir), ...env, RECORD_TEST_ARGS: JSON.stringify(args) },
   });
@@ -91,8 +94,9 @@ function renderIn(dir, { renders, env = {} }) {
   return r.stdout;
 }
 
-// The session's own files, its project folder and its transcript, in `dir`.
-function setUp(dir) {
+// The session's own files, its project folder and its transcript, in `dir`; `events` are more
+// journal lines after the first three.
+function setUp(dir, events = []) {
   const project = path.join(dir, "work", "proj-recorder");
   mkdirSync(project, { recursive: true });
   const transcript = path.join(dir, "work", "t-0001.jsonl");
@@ -106,6 +110,7 @@ function setUp(dir) {
     { ts: NOW - 5, name: "git", ev: { git: { br: BRANCH, lr: "0\t1", st: " M a.js\n", cwd: project } } },
     { ts: NOW - 3, name: "PreToolUse", ev: { tool_name: "Read" } },
     { ts: NOW - 2, name: "PostToolUse", ev: { tool_name: "Read" } },
+    ...events,
   ].map((o) => JSON.stringify(o)).join("\n") + "\n");
   const payload = {
     session_id: SID, cwd: project, transcript_path: transcript, model: { display_name: "Opus 5.5" },
@@ -165,6 +170,24 @@ try {
   ok(diffs.length === 0, `the case replays through 3.x to the same bytes and state files${diffs.length ? ` (${diffs.join("; ")})` : ""}`);
   ok(again.output && again.output.toString("utf8") === drawn, "the replay draws what the live render drew");
 
+  // The mugshot's face cache is one of the state files, with the bar's directories in it written as
+  // their roots: the image paths it is keyed by are the checkout's.
+  const faces = Object.keys(record.files).find((f) => /^runtime\/gamebar_faces_[0-9a-f]{12}\.json$/.test(f));
+  ok(Boolean(faces), `the face cache is one of the state files (${Object.keys(record.files).join(", ")})`);
+  const facesAfter = faces ? readFileSync(path.join(caseDir, "state", "after", ...faces.split("/")), "utf8") : "";
+  ok(facesAfter.includes("{package}") && !facesAfter.includes(JSON.stringify(ROOT).slice(1, -1)),
+    "the face cache in the case names its images by the {package} root, not where the checkout is");
+
+  // A render that throws while it is replayed is one of the differences, named by its kind.
+  {
+    const saved = process.env.GAMEBAR_RUNTIME_DIR;
+    let re = null, threw = null;
+    try { re = replayCase(caseDir, () => { throw new TypeError(`cannot draw ${os.homedir()}`); }); } catch (e) { threw = e; }
+    ok(!threw && re && re.diverged.some((d) => d.includes("TypeError")) && !re.diverged.join("\n").includes(os.homedir()),
+      `a replay whose render throws returns the error as a difference, without its message (${threw ? `threw ${threw.constructor.name}` : JSON.stringify(re && re.diverged)})`);
+    ok(process.env.GAMEBAR_RUNTIME_DIR === saved, "and the environment is restored after it");
+  }
+
   // The advisor: its model and the time of its last answer, never the transcript's text.
   const advisor = (record.observed.advisor || []).map((e) => e.value);
   ok(advisor.length > 0 && advisor.every((v) => v[0] === "Opus 5.5" && v[1] === "2026-11-30T10:00:00.000Z"),
@@ -218,16 +241,177 @@ try {
     const d = re.skipped ? [re.skipped] : compareReplay(clean, re);
     ok(d.length === 0, `the sanitised case replays byte for byte${d.length ? ` (${d.join("; ")})` : ""}`);
   }
-  {
-    // A case that still names the host's user (here as the output style, which nothing replaces).
-    const named = path.join(TEMP_SANDBOX, "named");
-    const cap = path.join(TEMP_SANDBOX, "named-capture");
+  // A case that still holds something private, here as the output style, which nothing replaces, is
+  // rejected: nothing of it is written, and the reason is printed, never the value. The first check
+  // that matches names the reason, and the user name is checked first, so a host name that holds
+  // the user name is reported as the user name.
+  const userWord = new RegExp(`(?<![A-Za-z0-9])${USER.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9])`, "i");
+  const host = os.hostname();
+  const rejections = [
+    { what: "the host's user name", value: USER, reason: /user name/ },
+    { what: "a token", value: TOKEN, reason: /looks like a token/ },
+    { what: "the host's computer name", value: host, reason: userWord.test(host) ? /user name|computer name/ : /computer name/ },
+    { what: "a path in a user's home", value: WIN ? "notes in C:\\Users\\alice-example\\notes.txt" : "notes in /home/alice-example/notes.txt",
+      reason: /user profile path/, secret: "alice-example" },
+    { what: "a branch name it replaced, in another case", value: BRANCH.toUpperCase(), reason: /original value it replaced/, secret: BRANCH },
+  ];
+  rejections.forEach(({ what, value, reason, secret = value }, i) => {
+    const named = path.join(TEMP_SANDBOX, `named-${i}`);
+    const cap = path.join(TEMP_SANDBOX, `named-${i}-capture`);
     const { payload: p } = setUp(named);
-    renderIn(named, { renders: [{ payload: { ...p, output_style: { name: USER } }, now: NOW }], env: { ...barEnv(named), GAMEBAR_CAPTURE: cap } });
-    const out = path.join(TEMP_SANDBOX, "named-clean");
+    renderIn(named, { renders: [{ payload: { ...p, output_style: { name: value } }, now: NOW }], env: { ...barEnv(named), GAMEBAR_CAPTURE: cap } });
+    const out = path.join(TEMP_SANDBOX, `named-${i}-clean`);
     const r = sanitize(out, ...caseDirs(cap));
-    ok(r.status !== 0 && caseDirs(out).length === 0, "a case that still holds the host's user name is rejected");
-    ok(/user name/.test(r.stdout + r.stderr) && !(r.stdout + r.stderr).includes(USER), "the rejection names the reason, not the value");
+    const said = r.stdout + r.stderr;
+    ok(caseDirs(cap).length === 1 && r.status === 1 && caseDirs(out).length === 0, `a case that still holds ${what} is rejected and not written`);
+    ok(reason.test(said) && !said.toLowerCase().includes(secret.toLowerCase()), `the rejection for ${what} names the reason, not the value (${said.trim()})`);
+  });
+
+  // The session's task titles and subagent descriptions are the model's words about the work: they
+  // become task-N and agent-N, in the journal, the checkpoint, the disk task list and Claude Code's
+  // record of the subagent alike, and the session's state comes out of the sanitised case as it
+  // came out of the captured one.
+  {
+    const TASK = "Fix the invoice export for Example Corp";
+    const AGENT = "Review the payroll import of Example Corp";
+    const dir = path.join(TEMP_SANDBOX, "free-text");
+    const cap = path.join(TEMP_SANDBOX, "free-text-capture");
+    const { payload: p, transcript } = setUp(dir, [
+      { ts: NOW - 1.9, name: "PreToolUse", ev: { tool_name: "Agent", tool_input: { subagent_type: "Explore", description: AGENT } } },
+      { ts: NOW - 1.8, name: "SubagentStart", ev: { agent_id: "a1", agent_type: "Explore" } },
+      { ts: NOW - 1.7, name: "TaskCreated", ev: { task_id: "1", task_subject: TASK } },
+      { ts: NOW - 1.6, name: "TaskCreated", ev: { task_id: "2", task_subject: "task" } },
+    ]);
+    const meta = path.join(path.dirname(transcript), "t-0001", "subagents", "agent-a1.meta.json");
+    mkdirSync(path.dirname(meta), { recursive: true });
+    writeFileSync(meta, JSON.stringify({ description: AGENT }));
+    const tasks = path.join(dir, "tasks", SID);
+    mkdirSync(tasks, { recursive: true });
+    writeFileSync(path.join(tasks, "1.json"), JSON.stringify({ id: "1", subject: TASK, status: "in_progress" }));
+    // Two renders: the second reads the checkpoint the first wrote and the journal lines after it.
+    const { journal } = statePaths(SID, sandboxEnv(dir));
+    renderIn(dir, { renders: [{ payload: p, now: NOW }], env: { ...barEnv(dir), GAMEBAR_CAPTURE: path.join(cap, "first") } });
+    writeFileSync(journal, readFileSync(journal, "utf8") + [
+      { ts: NOW + 0.2, name: "PreToolUse", ev: { tool_name: "Write" } },
+      { ts: NOW + 0.4, name: "PostToolUse", ev: { tool_name: "Write" } },
+      { ts: NOW + 0.5, name: "TaskCompleted", ev: { task_id: "2" } },
+    ].map((o) => JSON.stringify(o) + "\n").join(""));
+    renderIn(dir, { renders: [{ payload: p, now: NOW + 1 }], env: { ...barEnv(dir), GAMEBAR_CAPTURE: path.join(cap, "second") } });
+    const [second] = caseDirs(path.join(cap, "second"));
+    const captured = second ? readCase(second) : null;
+    const observedText = captured ? JSON.stringify(captured.record.observed) : "";
+    ok(observedText.includes(TASK) && observedText.includes(AGENT) && captured.before.size > 0,
+      "the captured case holds the task title and the subagent description (so the next checks can tell)");
+
+    const out = path.join(TEMP_SANDBOX, "free-text-clean");
+    const r = sanitize(out, second);
+    ok(r.status === 0, `a case with task titles and subagent descriptions passes the sanitiser${r.status ? ` (${r.stdout}${r.stderr})` : ""}`);
+    const clean = caseDirs(out)[0];
+    const cleanText = clean ? allText(clean) : "";
+    ok(clean && !cleanText.includes(TASK) && !cleanText.includes(AGENT), "the sanitised case holds neither the task title nor the subagent description");
+    ok(clean && cleanText.includes("task-1") && cleanText.includes("agent-1"), "they are task-1 and agent-1 there");
+    // The checkpoint after the render, titles aside, is the captured one: every journal line after
+    // the checkpoint's offset was folded, none torn by a line of another length.
+    const checkpointOf = (c) => {
+      const f = Object.keys(c.record.files).find((a) => a.startsWith("runtime/") && a.endsWith(".json") && c.after.has(`${a}.jsonl`));
+      const st = f && c.after.get(f) ? JSON.parse(c.after.get(f).toString("utf8")) : {};
+      return JSON.stringify({ tasks: Object.entries(st.tasks || {}).map(([id, t]) => [id, t.status, t.ts]), squad: Object.keys(st.squad || {}),
+        spans: st.spans, errors: st.errors, expr: st.expr, ts: st.ts });
+    };
+    const want = captured ? checkpointOf(captured) : "", got = clean ? checkpointOf(readCase(clean)) : "";
+    ok(clean && want.includes("completed") && got === want, `the sanitised case folds the session as the captured one did (captured ${want}; sanitised ${got})`);
+
+    // A copy of a title anywhere the sanitiser does not rewrite (here the output style) is rejected.
+    const leftCap = path.join(TEMP_SANDBOX, "free-text-left-capture");
+    renderIn(dir, { renders: [{ payload: { ...p, output_style: { name: TASK } }, now: NOW + 2 }], env: { ...barEnv(dir), GAMEBAR_CAPTURE: leftCap } });
+    const leftOut = path.join(TEMP_SANDBOX, "free-text-left-clean");
+    const left = sanitize(leftOut, ...caseDirs(leftCap));
+    ok(left.status === 1 && caseDirs(leftOut).length === 0 && /original task title/.test(left.stdout) && !(left.stdout + left.stderr).includes(TASK),
+      `a case with a copy of a task title left elsewhere is rejected, naming the reason, not the title (${left.stdout.trim()})`);
+
+    // The face cache is shared by every render in the runtime directory: an entry for an image
+    // outside the bar's directories (another installation's, say) is not the case's to publish.
+    const away = WIN ? "D:\\elsewhere-example\\face.png" : "/srv/elsewhere-example/face.png";
+    const facesFile = path.join(dir, readdirSync(dir).find((n) => n.startsWith("gamebar_faces_")));
+    writeFileSync(facesFile, JSON.stringify({ ...JSON.parse(readFileSync(facesFile, "utf8")), [`${away}|1@1|3@octant@0,0,0`]: [[["x", null, null]]] }));
+    const awayCap = path.join(TEMP_SANDBOX, "free-text-away-capture");
+    renderIn(dir, { renders: [{ payload: p, now: NOW + 3 }], env: { ...barEnv(dir), GAMEBAR_CAPTURE: awayCap } });
+    const [awayCase] = caseDirs(awayCap);
+    const awayOut = path.join(TEMP_SANDBOX, "free-text-away-clean");
+    const a = sanitize(awayOut, awayCase);
+    const awayClean = caseDirs(awayOut)[0];
+    ok(awayCase && allText(awayCase).includes("elsewhere-example") && a.status === 0 && awayClean && !allText(awayClean).includes("elsewhere-example"),
+      `a face cache entry for an image outside the bar's directories is left out of the sanitised case${a.status ? ` (${a.stdout}${a.stderr})` : ""}`);
+  }
+
+  // A user's own skin drawing an image from its own folder: the images are kept in the case and
+  // restored for the replay, and the sanitiser keeps their bytes as they are.
+  {
+    const dir = path.join(TEMP_SANDBOX, "own-image");
+    const cap = path.join(TEMP_SANDBOX, "own-image-capture");
+    const skin = path.join(dir, "user", "skins", "own");
+    mkdirSync(path.join(skin, "faces"), { recursive: true });
+    const mugshot = path.join(ROOT, "packages", "doom", "images", "mugshot");
+    for (const f of ["STFST01.png", "STFEVL0.png"]) cpSync(path.join(mugshot, f), path.join(skin, "faces", f));
+    writeFileSync(path.join(skin, "own.toml"), [
+      "version = 2", "", "[skin.own]", 'root = "bar"', "", "[element.bar]", 'kind = "list"', 'children = ["face"]', "",
+      "[element.face]", 'kind = "sprite"', 'frames = "faces"', 'default_frame = "faces/STFST01.png"', "rows = 4",
+      'glyphs = "octant"', 'background = "#000000"', "",
+    ].join("\n"));
+    const drawnOwn = renderIn(dir, { renders: [{ payload: { session_id: SID }, now: NOW, values: RAW_SAMPLE }],
+      env: { ...barEnv(dir), GAMEBAR_SKIN: "own", GAMEBAR_CAPTURE: cap } });
+    const [own] = caseDirs(cap);
+    const ownCase = own ? readCase(own) : null;
+    const images = ownCase ? Object.keys(ownCase.record.files).filter((f) => f.endsWith(".png")).sort() : [];
+    ok(drawnOwn.includes("\x1b[38;2;") && JSON.stringify(images) === JSON.stringify(["user/skins/own/faces/STFEVL0.png", "user/skins/own/faces/STFST01.png"]),
+      `the case keeps the images of the skin's own folder (${images.join(", ")})`);
+    const re = own ? replay(own) : { skipped: "no case" };
+    const d = re.skipped ? [re.skipped] : compareReplay(own, re);
+    ok(d.length === 0, `a case drawing the skin's own image replays byte for byte${d.length ? ` (${d.join("; ")})` : ""}`);
+    const out = path.join(TEMP_SANDBOX, "own-image-clean");
+    const r = sanitize(out, own);
+    const clean = caseDirs(out)[0];
+    const png = (c, stage) => readFileSync(path.join(c, "state", stage, "user", "skins", "own", "faces", "STFST01.png"));
+    ok(r.status === 0 && clean && png(clean, "before").equals(readFileSync(path.join(mugshot, "STFST01.png")))
+      && readFileSync(path.join(clean, "output.txt"), "utf8") === drawnOwn,
+      `the sanitised case keeps the image's bytes and draws it as the live render did${r.status ? ` (${r.stdout}${r.stderr})` : ""}`);
+  }
+
+  // A capture from an installed bar, which has no packages/ folder: the game's assets come from the
+  // asset store in the user directory. The case keeps the store's images and replays from this
+  // checkout as it drew live, from the store and with the installation's usage record, not from
+  // the checkout's packages/.
+  {
+    const installed = path.join(TEMP_SANDBOX, "installed");
+    cpSync(path.join(ROOT, "src"), path.join(installed, "src"), { recursive: true });
+    cpSync(path.join(ROOT, "package.json"), path.join(installed, "package.json"));
+    symlinkSync(path.join(ROOT, "node_modules"), path.join(installed, "node_modules"), "junction");
+    const version = /^version = "([^"]+)"/m.exec(readFileSync(path.join(ROOT, "src", "games", "doom", "game.toml"), "utf8"))[1];
+    const dir = path.join(TEMP_SANDBOX, "store");
+    const cap = path.join(TEMP_SANDBOX, "store-capture");
+    cpSync(path.join(ROOT, "packages", "doom"), path.join(dir, "user", "assets", `doom@${version}`, "node_modules", "@claude-game-bar", "doom"), { recursive: true });
+    const drawnStore = renderIn(dir, { root: installed, renders: [{ payload: { session_id: SID }, now: NOW, values: RAW_SAMPLE }],
+      env: { ...barEnv(dir), GAMEBAR_CAPTURE: cap } });
+    const [stored] = caseDirs(cap);
+    const files = stored ? Object.keys(readCase(stored).record.files) : [];
+    ok(drawnStore.includes("\x1b[38;2;") && files.some((f) => f.startsWith(`user/assets/doom@${version}/`) && f.endsWith(".png"))
+      && files.some((f) => /^user\/usage-[0-9a-f]+\.json$/.test(f)), `the case of an installed bar keeps the store's images and its usage record (${files.filter((f) => !f.endsWith(".png")).join(", ")})`);
+    const re = stored ? replay(stored) : { skipped: "no case" };
+    const d = re.skipped ? [re.skipped] : compareReplay(stored, re);
+    ok(d.length === 0, `the case of an installed bar replays from this checkout byte for byte${d.length ? ` (${d.join("; ")})` : ""}`);
+  }
+
+  // A case the sanitiser cannot replay (its state files are gone) is rejected with the reason, and
+  // the next case is still admitted.
+  {
+    const broken = path.join(TEMP_SANDBOX, "broken", "broken-case");
+    cpSync(caseDir, broken, { recursive: true });
+    rmSync(path.join(broken, "state", "before"), { recursive: true, force: true });
+    const out = path.join(TEMP_SANDBOX, "broken-clean");
+    const r = sanitize(out, broken, caseDir);
+    const said = r.stdout + r.stderr;
+    ok(r.status === 1 && /rejected broken-case: replay failed \(\w+\)/.test(r.stdout) && caseDirs(out).length === 1 && !/\n\s+at /.test(said),
+      `a case whose replay fails is rejected by name, without a stack, and the next one is admitted (${said.trim()})`);
   }
 
   // --- The corpus: harvested cases pass the sanitiser and replay byte for byte -----------------------

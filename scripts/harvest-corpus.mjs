@@ -36,8 +36,25 @@ for (const k of Object.keys(process.env)) {
 
 // The corpus is drawn on a fixed machine, so a harvest writes the same bytes on any host and the
 // corpus carries nothing of the machine it ran on: UTC, four cores whose busy time grows the same
-// way at every reading, RAM 42% used, the disk 61% full, and the wall clock at the case's moment.
+// way at every reading, RAM 42% used, the disk 61% full, the wall clock at the case's moment, and
+// every file of the checkout of one time and size, so what is keyed by them (the face cache's name
+// and its images' stamps) is the same in every checkout, whenever it was made and whatever its
+// line endings. Only the checkout's files: the session's own files keep theirs.
 process.env.TZ = "UTC";
+const CHECKOUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const inCheckout = (p) => {
+  const rel = path.relative(CHECKOUT, path.resolve(String(p)));
+  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+};
+const realStatSync = fs.statSync;
+fs.statSync = function statSync(p, options) {
+  const st = realStatSync(p, options);
+  if (st && typeof st.isFile === "function" && st.isFile() && typeof p === "string" && inCheckout(p)) {
+    st.mtimeMs = 1793500000000;
+    st.size = 0;
+  }
+  return st;
+};
 let cpuReadings = 0;
 os.cpus = () => {
   cpuReadings += 1;
@@ -61,7 +78,7 @@ const { createScriptPass } = await import("../src/kit/skin/scripts.js");
 const { createScriptHost } = await import("../src/platform/scripts/host.js");
 const { buildReaction } = await import("../src/metrics/reaction.js");
 const { bundledSkins } = await import("../src/games/index.js");
-const { statePaths } = await import("../src/platform/runtime.js");
+const { statePaths, FACES_PREFIX } = await import("../src/platform/runtime.js");
 const { RAW_SAMPLE } = await import("../test/_raw-sample.mjs");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -96,6 +113,7 @@ cpSync(path.join(ROOT, "test", "fixtures", "skins-v2", "mixed.toml"), path.join(
 const host = createScriptHost({ callBudgetMs: 2000, graceMs: 2000, startupMs: 10000 });
 const sessions = new Map(); // session id -> its script state, kept between its renders
 const harvested = [];
+let lastSession = null;
 
 function draw(name, { skin, width, rows = null, payload, now = NOW, session = null, blank = false }) {
   const env = {
@@ -112,6 +130,12 @@ function draw(name, { skin, width, rows = null, payload, now = NOW, session = nu
   };
   const sid = payload.session_id;
   if (!sessions.has(sid)) sessions.set(sid, new Map());
+  // Each session starts with no face cache and keeps the one its renders write, so a case holds
+  // the images of its own session only.
+  if (sid !== lastSession) {
+    for (const n of readdirSync(SANDBOX)) if (n.startsWith(FACES_PREFIX)) rmSync(path.join(SANDBOX, n), { force: true });
+    lastSession = sid;
+  }
   wallMs = Math.round(now * 1000);
   // The blank frame is drawn as the render daemon draws it: no payload, no scripts.
   if (blank) renderSessionWith(null, { env, now, blank: true });
@@ -137,8 +161,8 @@ for (const skin of SKINS) {
 }
 
 // Generated payloads. The values a skin's scripts are given (the session's name, the project, the
-// branch) are already what the sanitiser makes of them, so what the scripts returned is what they
-// return for the case as committed.
+// branch, the task titles and subagent descriptions) are already what the sanitiser makes of them,
+// so what the scripts returned is what they return for the case as committed.
 const busy = (sid) => ({
   session_id: sid, session_name: "session", cwd: PROJECT, workspace: { current_dir: PROJECT, repo: { host: "example.com", owner: "owner", name: "project" } },
   model: { display_name: "Opus 5.5" }, effort: { level: "high" }, thinking: { enabled: true }, fast_mode: false, output_style: { name: "default" },
@@ -171,11 +195,11 @@ for (const skin of ["doom", "minecraft"]) {
   const T = NOW + 100;
   const payload = busy(sid);
   const ticks = [
-    [git(T - 40), { ts: T - 30, name: "PreToolUse", ev: { tool_name: "Agent", tool_input: { subagent_type: "Explore", description: "map the read sites" } } },
+    [git(T - 40), { ts: T - 30, name: "PreToolUse", ev: { tool_name: "Agent", tool_input: { subagent_type: "Explore", description: "agent-1" } } },
       { ts: T - 29, name: "SubagentStart", ev: { agent_id: "a1", agent_type: "Explore" } },
-      { ts: T - 20, name: "TaskCreated", ev: { task_id: "1", task_subject: "record renders" } },
-      { ts: T - 19, name: "TaskCreated", ev: { task_id: "2", task_subject: "sanitise cases" } },
-      { ts: T - 18, name: "TaskCreated", ev: { task_id: "3", task_subject: "harvest the corpus" } }],
+      { ts: T - 20, name: "TaskCreated", ev: { task_id: "1", task_subject: "task-1" } },
+      { ts: T - 19, name: "TaskCreated", ev: { task_id: "2", task_subject: "task-2" } },
+      { ts: T - 18, name: "TaskCreated", ev: { task_id: "3", task_subject: "task-3" } }],
     [{ ts: T + 0.5, name: "PreToolUse", ev: { tool_name: "Write" } }, { ts: T + 0.8, name: "PostToolUse", ev: { tool_name: "Write" } }],
     [{ ts: T + 1.5, name: "PreToolUse", ev: { tool_name: "Bash" } }, { ts: T + 1.9, name: "PostToolUseFailure", ev: { tool_name: "Bash" } }],
     [{ ts: T + 2.5, name: "PreToolUse", ev: { tool_name: "Read" } }, { ts: T + 2.7, name: "PostToolUse", ev: { tool_name: "Read" } },
@@ -219,8 +243,8 @@ for (const skin of ["doom", "minecraft"]) {
   const sid = "disk-tasks-doom";
   const dir = path.join(SANDBOX, "tasks", sid);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(path.join(dir, "4.json"), JSON.stringify({ id: "4", subject: "port the primitives", status: "in_progress" }));
-  writeFileSync(path.join(dir, "5.json"), JSON.stringify({ id: "5", subject: "shadow run", status: "pending" }));
+  writeFileSync(path.join(dir, "4.json"), JSON.stringify({ id: "4", subject: "task-4", status: "in_progress" }));
+  writeFileSync(path.join(dir, "5.json"), JSON.stringify({ id: "5", subject: "task-5", status: "pending" }));
   writeFileSync(path.join(dir, ".highwatermark"), "3");
   for (const f of ["4.json", "5.json", ".highwatermark"]) fs.utimesSync(path.join(dir, f), NOW + 300, NOW + 300);
   draw("disk-tasks-doom-200", { skin: "doom", width: 200, payload: busy(sid), now: NOW + 400 });

@@ -10,9 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Capture mode for the 4.0 rewrite:** with `GAMEBAR_CAPTURE` naming a directory, the bar records
-  every render as a replayable case (what it read, its state files before and after, the bytes it
-  drew). Off by default; unset, nothing changes. `corpus/` holds the cases harvested from the
-  bundled skins, sanitised of paths, names and ids (CONTRIBUTING.md, *The conformance corpus*).
+  every render as a replayable case (what it read, its state files before and after, including the
+  face cache and the images a skin draws from the user directory, the bytes it drew). The setting is
+  the session's own: the client forwards it, so the render daemon records only the sessions that
+  set it. Off by default; unset, nothing changes. `corpus/` holds the cases harvested from the
+  bundled skins, sanitised of paths, names, ids, task titles and subagent descriptions
+  (CONTRIBUTING.md, *The conformance corpus*).
 - A Rust workspace (`Cargo.toml`, `crates/`) grows next to the Node code; nothing in it ships yet.
 
 ## [3.1.1] - 2026-11-25

@@ -17,10 +17,15 @@
 //                               model and time from the transcript, never its text; the account
 //                               key, not .claude.json; the disk task list; the savings logs' sums),
 //                               the system readings (RAM, CPU sample, disk, local time of day), the
-//                               wall clock where the render reads it instead of `now`, and what the
-//                               skin's scripts returned
+//                               wall clock where the render reads it instead of `now`, what the
+//                               skin's scripts returned, and what depends on where the bar is
+//                               installed: where a game's assets were found (assets.checkout,
+//                               assets.installed), an install started (assets.install), the
+//                               installation's hash in the usage file's name (assets.usage), the
+//                               images' and the converter's stamps (image.stamp, faces.converter)
 //                    files      each state file of the bar's own directories the render touched:
-//                               whether it was there before and after the render
+//                               whether it was there before and after the render, and `roots`
+//                               when its bytes hold the bar's directories as roots
 //                    scriptState  the session's script state before and after the render
 //                    tags       "scripts" and "conversations" when the skin ran a script or a
 //                               conversation library
@@ -28,11 +33,17 @@
 //   output.txt     the lines drawn, each ended by a newline
 //
 // Paths in the bar's own directories are written with a root in braces ({runtime}, {user},
-// {package}) instead of where they were, and are expanded again at replay.
+// {package}) instead of where they were, and are expanded again at replay: in case.json, and in the
+// bytes of a state file that names files by their paths (files.<alias>.roots), in the form JSON
+// writes them. Other state files keep their bytes as they are: the checkpoint counts the journal's
+// bytes, so the journal's length must not change. The images a skin draws from the user directory
+// (its own folder, the asset store) are kept like state files; those in the bar's own package are
+// not, since a replay reads them where they are. A state file in the package, or outside the bar's
+// directories, cannot be restored: the case is then not replayed.
 //
-// The read sites call observe(), stateFile() and tag(); with no render being recorded or replayed
-// each is a single test of a variable. A capture writes at most CAPTURE_CAP_BYTES into its
-// directory; past that it stops writing and keeps the cases it wrote.
+// The read sites call observe(), stateFile(), assetFile() and tag(); with no render being recorded
+// or replayed each is a single test of a variable. A capture writes at most CAPTURE_CAP_BYTES into
+// its directory; past that it stops writing and keeps the cases it wrote.
 
 import {
   readFileSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, statSync, renameSync, rmSync,
@@ -59,10 +70,21 @@ export function observe(name, read) {
 export const wallClock = () => (active ? active.observe("clock.wall", Date.now) : Date.now());
 
 // A state file of the bar's own directories that the render is about to read or write: its bytes
-// before the render are kept the first time it is named.
-export function stateFile(file) {
-  if (active && file) active.stateFile(file);
+// before the render are kept the first time it is named. With `roots`, a JSON file that names files
+// of the bar's directories by their paths (the face cache): those are kept as roots.
+export function stateFile(file, { roots = false } = {}) {
+  if (active && file) active.stateFile(file, roots);
 }
+
+// A file the render reads and never writes (an image), or a folder of them: kept like a state file
+// (a folder as every file in it), unless it is in the bar's own package.
+export function assetFile(file) {
+  if (active && file) active.assetFile(file);
+}
+
+// Is a render being recorded or replayed? The read sites that keep what they read in memory read
+// it again then, as a new process would, so the case holds every read.
+export const recording = () => active !== null;
 
 // `oldFileOf` (the lazy path of a state file's old location, or null) with the old file kept as a
 // state file too when it is asked for.
@@ -122,6 +144,34 @@ export function mapStrings(v, fn) {
 const aliasDeep = (v, roots) => mapStrings(v, (s) => rootList(roots).reduce((t, [name, dir]) => t.split(dir).join(token(name)), s));
 const expandDeep = (v, roots) => mapStrings(v, (s) => Object.entries(roots).reduce((t, [name, dir]) => t.split(token(name)).join(dir), s));
 
+// The same for a state file's bytes, with each directory in the form JSON writes it.
+function replaceBytes(buf, from, to) {
+  if (!buf || !from.length) return buf;
+  let i = buf.indexOf(from);
+  if (i < 0) return buf;
+  const parts = [];
+  let at = 0;
+  for (; i >= 0; i = buf.indexOf(from, at)) { parts.push(buf.subarray(at, i), to); at = i + from.length; }
+  parts.push(buf.subarray(at));
+  return Buffer.concat(parts);
+}
+const jsonForm = (dir) => Buffer.from(JSON.stringify(dir).slice(1, -1));
+const aliasBytes = (buf, roots) => rootList(roots).reduce((b, [name, dir]) => replaceBytes(b, jsonForm(dir), Buffer.from(token(name))), buf);
+const expandBytes = (buf, roots) => rootList(roots).reduce((b, [name, dir]) => replaceBytes(b, Buffer.from(token(name)), jsonForm(dir)), buf);
+
+// A state file a replay can restore: in the runtime or the user directory, nothing leading out.
+const restorable = (alias) => typeof alias === "string" && /^(runtime|user)\//.test(alias) && !alias.split("/").some((p) => p === ".." || p === "");
+
+// The files `file` names for assetFile: none in the bar's package, every file of a folder.
+function assetFiles(file, roots) {
+  const alias = aliasOf(file, roots);
+  if (alias && alias.startsWith("package/")) return [];
+  let names = null;
+  try { if (statSync(file).isDirectory()) names = readdirSync(file).sort(); } catch { /* not there: named as missing */ }
+  if (!names) return [file];
+  return names.map((n) => path.join(file, n)).filter((f) => { try { return statSync(f).isFile(); } catch { return false; } });
+}
+
 // --- Recording -------------------------------------------------------------------------------
 const FORWARDED = new Set(FORWARDED_ENV);
 const CAPTURE_NAMES = new Set(bothNames("CAPTURE"));
@@ -146,10 +196,13 @@ function captureRecorder(roots) {
       (observed[name] ??= []).push({ value: clone(v) });
       return v;
     },
-    stateFile(file) {
+    stateFile(file, named = false) {
       const alias = aliasOf(file, roots);
-      if (!alias) { unrestorable += 1; return; }
-      if (!files.has(alias)) files.set(alias, { file, before: readOrNull(file) });
+      if (!restorable(alias)) { unrestorable += 1; return; }
+      if (!files.has(alias)) files.set(alias, { file, named, before: named ? aliasBytes(readOrNull(file), roots) : readOrNull(file) });
+    },
+    assetFile(file) {
+      for (const f of assetFiles(file, roots)) this.stateFile(f);
     },
     tag(name) { tags.add(name); },
   };
@@ -226,16 +279,16 @@ function startCase(options, env0) {
   };
   const scriptBefore = scriptStateOf(options.scripts, roots);
   const recorder = captureRecorder(roots);
-  if (storeFile === null) recorder.stateFile(store.file); // a store outside the bar's directories
+  if (storeFile !== undefined && !restorable(storeFile)) recorder.stateFile(store.file); // a store a replay cannot restore
   return { now, env, head, roots, recorder, envRead, scriptBefore };
 }
 
 function writeCase(dir, roots, head, recorder, envRead, scriptBefore, scriptAfter, lines) {
   const files = {};
   const blobs = [];
-  for (const [alias, { file, before }] of [...recorder.files.entries()].sort()) {
-    const after = readOrNull(file);
-    files[alias] = { before: before !== null, after: after !== null };
+  for (const [alias, { file, named, before }] of [...recorder.files.entries()].sort()) {
+    const after = named ? aliasBytes(readOrNull(file), roots) : readOrNull(file);
+    files[alias] = { before: before !== null, after: after !== null, ...(named ? { roots: true } : {}) };
     if (before !== null) blobs.push([`state/before/${alias}`, before]);
     if (after !== null) blobs.push([`state/after/${alias}`, after]);
   }
@@ -301,6 +354,9 @@ function replayRecorder(record, roots, known) {
       const alias = aliasOf(file, roots);
       if (!alias || !known.has(alias)) diverged.push(`state file not in the case: ${alias ?? "outside the bar's directories"}`);
     },
+    assetFile(file) {
+      for (const f of assetFiles(file, roots)) this.stateFile(f);
+    },
     tag() {},
     unread() {
       return Object.entries(observed).filter(([n, l]) => (at[n] ?? 0) < l.length).map(([n, l]) => `${n}: read ${at[n] ?? 0} times, recorded ${l.length}`);
@@ -311,13 +367,18 @@ function replayRecorder(record, roots, known) {
 // Draws the case in `caseDir` again with `render` (renderSessionWith's options -> lines), in a
 // directory of its own under the temp directory, never the live runtime directory: the state files
 // as they were before, the recorded reads, the recorded environment with the bar's directories
-// moved there. Returns { output, after, scriptState, diverged } (after: alias -> bytes or null), or
-// { skipped } for a case that cannot be drawn here (recorded on another platform, or with state
-// outside the bar's directories).
+// moved there. Returns { output, after, scriptState, diverged } (after: alias -> bytes or null;
+// output null when the render threw, the error then one of the differences), or { skipped } for a
+// case that cannot be drawn here (recorded on another platform, or with state outside the runtime
+// and user directories).
 export function replayCase(caseDir, render, { fileStore = null } = {}) {
   const { record, before } = readCase(caseDir);
   if (record.platform !== process.platform) return { skipped: `recorded on ${record.platform}` };
-  if (record.unrestorable) return { skipped: "state outside the bar's directories" };
+  const store = record.warningStore === "memory" ? [] : [record.warningStore];
+  if (record.unrestorable || ![...Object.keys(record.files || {}), ...store].every(restorable)) {
+    return { skipped: "state outside the runtime and user directories" };
+  }
+  const named = (alias) => Boolean(record.files[alias] && record.files[alias].roots);
   const sandbox = mkdtempSync(path.join(os.tmpdir(), "gamebar-replay-"));
   const roots = { runtime: path.join(sandbox, "runtime"), user: path.join(sandbox, "user"), package: PACKAGE_ROOT };
   mkdirSync(roots.runtime, { recursive: true });
@@ -331,7 +392,7 @@ export function replayCase(caseDir, render, { fileStore = null } = {}) {
     for (const [alias, bytes] of before) {
       const p = fileOf(alias, roots);
       mkdirSync(path.dirname(p), { recursive: true });
-      writeFileSync(p, bytes);
+      writeFileSync(p, named(alias) ? expandBytes(bytes, roots) : bytes);
     }
     const env = {};
     for (const [k, v] of Object.entries(expandDeep(record.env || {}, roots))) if (v !== null) env[k] = v;
@@ -342,26 +403,34 @@ export function replayCase(caseDir, render, { fileStore = null } = {}) {
 
     const scripts = record.scripts === false ? false
       : record.scripts === "kept" ? { state: new Map(expandDeep(record.scriptState.before, roots)) } : undefined;
-    const store = record.warningStore === "memory" ? undefined
+    const warningStore = record.warningStore === "memory" ? undefined
       : fileStore ? fileStore(fileOf(record.warningStore, roots)) : undefined;
     const recorder = replayRecorder(record, roots, new Set(Object.keys(record.files || {})));
     active = recorder;
-    let lines;
+    let lines = null;
+    // A render that throws is a difference like any other. Named by its kind only: its message can
+    // be a recorded one, with the paths of the machine the case came from.
+    let threw = null;
     try {
       lines = render({
         data: record.blank ? undefined : record.payload, env, now: record.now, blank: record.blank,
-        session: record.session ?? null, warningStore: store, scripts,
+        session: record.session ?? null, warningStore, scripts,
       });
+    } catch (e) {
+      threw = `the render threw (${e && e.constructor ? e.constructor.name : typeof e})`;
     } finally {
       active = null;
     }
     const after = new Map();
-    for (const alias of Object.keys(record.files || {})) after.set(alias, readOrNull(fileOf(alias, roots)));
+    for (const alias of Object.keys(record.files || {})) {
+      const bytes = readOrNull(fileOf(alias, roots));
+      after.set(alias, named(alias) ? aliasBytes(bytes, roots) : bytes);
+    }
     return {
-      output: Buffer.from(lines.join("\n") + "\n"),
+      output: lines ? Buffer.from(lines.join("\n") + "\n") : null,
       after,
       scriptState: scripts ? aliasDeep(clone([...scripts.state.entries()]), roots) : null,
-      diverged: [...recorder.diverged, ...recorder.unread()],
+      diverged: [...recorder.diverged, ...(threw ? [threw] : recorder.unread())],
     };
   } finally {
     for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
@@ -373,7 +442,7 @@ export function replayCase(caseDir, render, { fileStore = null } = {}) {
 export function compareReplay(caseDir, replay) {
   const { record, output, after } = readCase(caseDir);
   const diffs = [...(replay.diverged || [])];
-  if (!output || !replay.output.equals(output)) diffs.push("output.txt differs");
+  if (!output || !replay.output || !replay.output.equals(output)) diffs.push("output.txt differs");
   for (const alias of Object.keys(record.files || {})) {
     const want = after.get(alias) ?? null, got = replay.after.get(alias) ?? null;
     if ((want === null) !== (got === null) || (want && !want.equals(got))) diffs.push(`state after differs: ${alias}`);

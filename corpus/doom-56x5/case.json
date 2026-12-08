@@ -168,7 +168,16 @@
     "GAMEBAR_USER_DIR": "{user}",
     "LINES": "15"
   },
-  "observed": {},
+  "observed": {
+    "assets.checkout": [
+      {
+        "value": "{package}\\packages\\doom"
+      },
+      {
+        "value": "{package}\\packages\\doom"
+      }
+    ]
+  },
   "files": {
     "user/skins/doom/doom.toml": {
       "before": false,
@@ -180,7 +189,7 @@
       [
         "bar/compact/compact.2",
         {
-          "stamp": "{package}\\src\\games\\doom\\doom.toml@11071:1796672550940.3152|{package}\\packages\\doom\\scripts\\mugshot.js@1883:1796672550927.5515",
+          "stamp": "{package}\\src\\games\\doom\\doom.toml@0:1793500000000|{package}\\packages\\doom\\scripts\\mugshot.js@0:1793500000000",
           "state": {},
           "last": {
             "frame": "STFST30"
@@ -191,7 +200,7 @@
       [
         "bar/tall/mugshot",
         {
-          "stamp": "{package}\\src\\games\\doom\\doom.toml@11071:1796672550940.3152|{package}\\packages\\doom\\scripts\\mugshot.js@1883:1796672550927.5515",
+          "stamp": "{package}\\src\\games\\doom\\doom.toml@0:1793500000000|{package}\\packages\\doom\\scripts\\mugshot.js@0:1793500000000",
           "state": {},
           "last": {
             "frame": "STFST30"
@@ -204,7 +213,7 @@
       [
         "bar/compact/compact.2",
         {
-          "stamp": "{package}\\src\\games\\doom\\doom.toml@11071:1796672550940.3152|{package}\\packages\\doom\\scripts\\mugshot.js@1883:1796672550927.5515",
+          "stamp": "{package}\\src\\games\\doom\\doom.toml@0:1793500000000|{package}\\packages\\doom\\scripts\\mugshot.js@0:1793500000000",
           "state": {},
           "last": {
             "frame": "STFST30"
@@ -215,7 +224,7 @@
       [
         "bar/tall/mugshot",
         {
-          "stamp": "{package}\\src\\games\\doom\\doom.toml@11071:1796672550940.3152|{package}\\packages\\doom\\scripts\\mugshot.js@1883:1796672550927.5515",
+          "stamp": "{package}\\src\\games\\doom\\doom.toml@0:1793500000000|{package}\\packages\\doom\\scripts\\mugshot.js@0:1793500000000",
           "state": {},
           "last": {
             "frame": "STFST30"

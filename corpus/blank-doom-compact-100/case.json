@@ -22,8 +22,32 @@
     "GAMEBAR_USER_DIR": "{user}",
     "LINES": null
   },
-  "observed": {},
+  "observed": {
+    "assets.checkout": [
+      {
+        "value": "{package}\\packages\\doom"
+      },
+      {
+        "value": "{package}\\packages\\doom"
+      }
+    ],
+    "image.stamp": [
+      {
+        "value": "0@1793500000000"
+      }
+    ],
+    "faces.converter": [
+      {
+        "value": "8ed66d588f01"
+      }
+    ]
+  },
   "files": {
+    "runtime/gamebar_faces_8ed66d588f01.json": {
+      "before": false,
+      "after": true,
+      "roots": true
+    },
     "user/skins/doom-compact/doom-compact.toml": {
       "before": false,
       "after": false

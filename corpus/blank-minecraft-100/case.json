@@ -22,7 +22,13 @@
     "GAMEBAR_USER_DIR": "{user}",
     "LINES": null
   },
-  "observed": {},
+  "observed": {
+    "assets.checkout": [
+      {
+        "value": "{package}\\packages\\minecraft"
+      }
+    ]
+  },
   "files": {
     "user/skins/minecraft/minecraft.toml": {
       "before": false,

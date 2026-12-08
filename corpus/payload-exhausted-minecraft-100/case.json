@@ -172,12 +172,17 @@
         "value": null
       }
     ],
+    "assets.checkout": [
+      {
+        "value": "{package}\\packages\\minecraft"
+      }
+    ],
     "scripts.stamp": [
       {
-        "value": "4296:1796672550942.319"
+        "value": "0:1793500000000"
       },
       {
-        "value": "2632:1796672550929.5557"
+        "value": "0:1793500000000"
       }
     ],
     "scripts.left": [
@@ -247,7 +252,7 @@
       [
         "bar/hud/hotbar",
         {
-          "stamp": "{package}\\src\\games\\minecraft\\minecraft.toml@4296:1796672550942.319|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@2632:1796672550929.5557",
+          "stamp": "{package}\\src\\games\\minecraft\\minecraft.toml@0:1793500000000|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@0:1793500000000",
           "state": {
             "cell": 0,
             "id": "slot-reset",
