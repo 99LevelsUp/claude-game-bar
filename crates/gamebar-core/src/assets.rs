@@ -17,6 +17,7 @@ use std::collections::{BTreeSet, HashMap};
 use indexmap::IndexMap;
 
 use crate::dirs::user_dir;
+use crate::games::{Game, Registry};
 use crate::host::{Host, observe};
 use crate::js::{Obj, Value, json_parse, json_stringify};
 use crate::warning::Warning;
@@ -203,7 +204,8 @@ pub enum AssetRef {
 /// is not a game's name), a colon, a path.
 fn game_ref(r: &str) -> Option<(String, String)> {
     let (g, rest) = r.split_once(':')?;
-    if g.chars().count() >= 2 && is_game_name(g) && !rest.contains('\n') && !rest.contains('\r') {
+    // `.` matches no line terminator.
+    if has_game_prefix(r) && !rest.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
         Some((g.to_string(), rest.to_string()))
     } else {
         None
@@ -211,7 +213,7 @@ fn game_ref(r: &str) -> Option<(String, String)> {
 }
 
 pub fn parse_asset_ref(r: &str) -> AssetRef {
-    if r.len() >= 4 && r[..4].eq_ignore_ascii_case("npm:") {
+    if r.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("npm:")) {
         return AssetRef::Package {
             name: r[4..].split(':').next().unwrap_or("").to_string(),
         };
@@ -229,9 +231,10 @@ pub fn parse_asset_ref(r: &str) -> AssetRef {
     }
 }
 
-/// Does the reference start with a game's name and a colon?
+/// Does the reference start with a game's name and a colon (`^[A-Za-z0-9][A-Za-z0-9_-]+:`)?
 pub fn has_game_prefix(r: &str) -> bool {
-    game_ref(r).is_some()
+    r.split_once(':')
+        .is_some_and(|(g, _)| g.len() >= 2 && is_game_name(g))
 }
 
 /// A failed install's retry marker, while it holds: `(until, reason)`.
@@ -316,7 +319,7 @@ impl AssetResolver {
     pub fn need<H: Host + ?Sized>(
         &mut self,
         host: &mut H,
-        lookup: &dyn Fn(&mut H, &str) -> Option<GameRef>,
+        lookup: &dyn Fn(&str) -> Option<GameRef>,
         name: &str,
     ) -> Option<String> {
         if let Some(r) = self.roots.get(name) {
@@ -330,7 +333,7 @@ impl AssetResolver {
                 format!("{name}: assets are named by game (game:path), not by package; not used"),
             ));
         } else {
-            match lookup(host, name) {
+            match lookup(name) {
                 None => self.warn(warning(
                     "unknown-game",
                     name,
@@ -385,11 +388,17 @@ impl AssetResolver {
             ));
             return None;
         }
-        // A recorded read, so a replay never starts an install of its own.
-        if self.install {
-            let args = crate::obj! { "game" => game.name.clone(), "dir" => game.dir.clone(), "key" => pin.key.clone() };
-            let _ = observe(host, "assets.install", |h| h.live("assets.install", &args));
-        }
+        // A recorded read, so a replay never starts an install of its own. The measuring lookups
+        // make the read too, with an install that does nothing.
+        let install = self.install;
+        let args = crate::obj! { "game" => game.name.clone(), "dir" => game.dir.clone(), "key" => pin.key.clone() };
+        let _ = observe(host, "assets.install", |h| {
+            if install {
+                h.live("assets.install", &args)
+            } else {
+                Ok(Value::Undefined)
+            }
+        });
         self.warn(warning(
             "asset-missing",
             &id,
@@ -406,7 +415,7 @@ impl AssetResolver {
     pub fn resolve<H: Host + ?Sized>(
         &mut self,
         host: &mut H,
-        lookup: &dyn Fn(&mut H, &str) -> Option<GameRef>,
+        lookup: &dyn Fn(&str) -> Option<GameRef>,
         r: &str,
     ) -> Option<String> {
         if r.is_empty() {
@@ -457,6 +466,70 @@ impl AssetResolver {
     /// What the bar should say, one warning per package or reference, in the order first met.
     pub fn warnings(&self) -> Vec<Warning> {
         self.warned.values().cloned().collect()
+    }
+}
+
+/// A registry game as the asset lookups need it.
+pub fn game_ref_of(game: &Game) -> GameRef {
+    GameRef {
+        name: game.name.clone(),
+        assets: game.assets.as_ref().map_or(Value::Undefined, |a| {
+            crate::obj! {
+                "package" => a.package.clone(),
+                "version" => a.version.clone(),
+                "integrity" => a.integrity.clone(),
+            }
+        }),
+        dir: game.dir.clone(),
+    }
+}
+
+/// One render's asset lookups with the registry's games: what the fit and the draw resolve a
+/// skin's asset references through.
+pub struct RenderAssets<'a> {
+    pub lookups: AssetResolver,
+    pub registry: &'a Registry,
+}
+
+impl<'a> RenderAssets<'a> {
+    pub fn new(
+        host: &dyn Host,
+        registry: &'a Registry,
+        now_ms: f64,
+        folder: Option<String>,
+        install: bool,
+    ) -> RenderAssets<'a> {
+        RenderAssets {
+            lookups: AssetResolver::new(host, now_ms, folder, install),
+            registry,
+        }
+    }
+
+    /// The folder of game `name`'s assets, starting its install when it is missing.
+    pub fn need(&mut self, host: &mut dyn Host, name: &str) -> Option<String> {
+        let reg = self.registry;
+        let lookup = |n: &str| reg.find_game(n).map(|g| game_ref_of(&g));
+        self.lookups.need(host, &lookup, name)
+    }
+
+    pub fn packages(&self) -> Vec<String> {
+        self.lookups.packages()
+    }
+
+    pub fn warnings(&self) -> Vec<Warning> {
+        self.lookups.warnings()
+    }
+}
+
+impl crate::nodes::AssetResolver for RenderAssets<'_> {
+    fn resolve(&mut self, host: &mut dyn Host, reference: &str) -> Option<String> {
+        let reg = self.registry;
+        let lookup = |n: &str| reg.find_game(n).map(|g| game_ref_of(&g));
+        self.lookups.resolve(host, &lookup, reference)
+    }
+
+    fn report(&mut self, cause: &str, reference: &str) {
+        self.lookups.report(cause, reference);
     }
 }
 

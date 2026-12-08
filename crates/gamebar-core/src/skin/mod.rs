@@ -4,6 +4,7 @@
 pub mod expr;
 pub mod load;
 pub mod resolve;
+pub mod scripts;
 pub mod toml_doc;
 pub mod vars;
 pub mod warnings;
