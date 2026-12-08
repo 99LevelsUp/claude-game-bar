@@ -11,9 +11,11 @@
 //! it. A bar the fit could not fit is cut at the terminal's width instead, its colours reset and an
 //! open hyperlink closed.
 
+use std::borrow::Cow;
+
 use super::fit::{Fit, Placed};
 use crate::ansi::{RESET, TERM_RGB};
-use crate::js::{Obj, Value};
+use crate::js::{Obj, UNDEFINED, Value};
 use crate::nodes::RenderCtx;
 use crate::nodes::containers::{self, Dc};
 use crate::nodes::paint::{
@@ -22,7 +24,7 @@ use crate::nodes::paint::{
 use crate::nodes::schema::{check_value, is_structural, lookup};
 use crate::nodes::visuals::{self, Leaf};
 use crate::skin::resolve::{Mode, RNode, Tree};
-use crate::text::vlen;
+use crate::text::{char_width, vlen};
 
 const CLOSE_LINK: &str = "\x1b]8;;\x1b\\";
 
@@ -83,12 +85,12 @@ pub fn cut_line(line: &str, width: f64) -> String {
             i = end;
             continue;
         }
-        let ch = c[i].to_string();
-        let cw = vlen(&ch) as f64;
+        let ch = c[i];
+        let cw = char_width(ch) as f64;
         if col + cw > width {
             break;
         }
-        out += &ch;
+        out.push(ch);
         col += cw;
         i += 1;
     }
@@ -113,7 +115,7 @@ fn normalize(lines: Vec<String>, w: f64, h: f64) -> Vec<String> {
             if n == w {
                 l
             } else if n < w {
-                l.clone() + &blank(w - n)
+                l + &blank(w - n)
             } else {
                 cut_line(&l, w)
             }
@@ -123,8 +125,8 @@ fn normalize(lines: Vec<String>, w: f64, h: f64) -> Vec<String> {
 
 /// The parameters a node is drawn with: the skin's, with a script's `params` laid over them where
 /// they are valid.
-fn draw_params(r: &RNode, script: Option<&Value>) -> Obj {
-    let mut p = r.p.clone();
+fn draw_params<'r>(r: &'r RNode, script: Option<&Value>) -> Cow<'r, Obj> {
+    let mut p = Cow::Borrowed(&r.p);
     let Some(Value::Obj(own)) = script.map(|s| s.get("params")) else {
         return p;
     };
@@ -136,7 +138,7 @@ fn draw_params(r: &RNode, script: Option<&Value>) -> Obj {
             continue;
         }
         if let Some(c) = check_value(s, v) {
-            p.set(k.clone(), c);
+            p.to_mut().set(k.clone(), c);
         }
     }
     p
@@ -242,15 +244,15 @@ fn draw_node(placed: &Placed, parent_surface: Rgb, env: &mut Env) -> Result<Vec<
         containers::draw(r.kind.id, placed, &mut dc)?
     } else {
         let value = if r.mode == Mode::Blank {
-            Value::Undefined
+            &UNDEFINED
         } else {
-            r.value.clone()
+            &r.value
         };
         let empty = Value::Obj(Obj::new());
         visuals::draw(Leaf {
             r,
             color: &color,
-            value: &value,
+            value,
             params: &params,
             width: placed.w,
             height: placed.h,

@@ -15,6 +15,7 @@
 //! reads and writes are those of a new process.
 
 use std::borrow::Cow;
+use std::sync::OnceLock;
 
 use sha1::{Digest, Sha1};
 
@@ -59,13 +60,18 @@ fn stamp_of<H: Host + ?Sized>(host: &mut H, file: &str) -> Value {
 /// converter hashes the source of the code that draws the cells, compiled into the binary, so any
 /// change to it names a new cache.
 fn converter_stamp() -> String {
-    let parts = [
-        include_str!("glyphs.rs"),
-        include_str!("glyph_render.rs"),
-        include_str!("png.rs"),
-    ];
-    let digest = Sha1::digest(parts.join("|").as_bytes());
-    hex_lower(&digest)[..12].to_string()
+    static STAMP: OnceLock<String> = OnceLock::new();
+    STAMP
+        .get_or_init(|| {
+            let parts = [
+                include_str!("glyphs.rs"),
+                include_str!("glyph_render.rs"),
+                include_str!("png.rs"),
+            ];
+            let digest = Sha1::digest(parts.join("|").as_bytes());
+            hex_lower(&digest)[..12].to_string()
+        })
+        .clone()
 }
 
 /// The disk cache's entries, or none when the file is missing, unreadable or not an object.

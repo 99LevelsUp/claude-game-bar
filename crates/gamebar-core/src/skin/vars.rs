@@ -27,7 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::expr::{CompileError, Lookup, compile, evaluate, is_computed};
-use crate::js::{Obj, Value};
+use crate::js::{Obj, UNDEFINED, Value};
 use crate::metrics::catalogue::{CATALOGUE, metric};
 
 const RESERVED: [&str; 5] = ["now", "tick", "width", "rows", "item"];
@@ -42,24 +42,34 @@ fn is_name(s: &str) -> bool {
 
 /// Reads `segs` as fields of `value`: an object's own property, a list's index.
 fn read_fields(value: &Value, segs: &[String]) -> Value {
-    let mut v = value.clone();
-    for s in segs {
+    let mut v = value;
+    for (n, s) in segs.iter().enumerate() {
         if v.is_nullish() {
             return Value::Null;
         }
-        v = match &v {
+        v = match v {
             Value::Arr(a) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => s
                 .parse::<usize>()
                 .ok()
-                .and_then(|i| a.get(i).cloned())
-                .unwrap_or(Value::Undefined),
-            // An array's own `length`.
-            Value::Arr(a) if s == "length" => Value::Num(a.len() as f64),
-            Value::Obj(o) if o.has(s) => o.at(s).clone(),
+                .and_then(|i| a.get(i))
+                .unwrap_or(&UNDEFINED),
+            // An array's own `length`: a number, which has no fields to read further.
+            Value::Arr(a) if s == "length" => {
+                return if n + 1 == segs.len() {
+                    Value::Num(a.len() as f64)
+                } else {
+                    Value::Null
+                };
+            }
+            Value::Obj(o) if o.has(s) => o.at(s),
             _ => return Value::Null,
         };
     }
-    if v.is_undefined() { Value::Null } else { v }
+    if v.is_undefined() {
+        Value::Null
+    } else {
+        v.clone()
+    }
 }
 
 /// One problem of a [vars] table: the variable's name (None when the table itself is wrong) and
@@ -260,8 +270,8 @@ impl Scope {
         let k = self.metric_prefix(path);
         if k > 0 {
             let id = path[..k].join(".");
-            let v = self.values.get(&id).cloned().unwrap_or(Value::Null);
-            return (true, read_fields(&v, &path[k..]));
+            let v = self.values.get(&id).unwrap_or(&Value::Null);
+            return (true, read_fields(v, &path[k..]));
         }
         // Variables, innermost layer first.
         let top: i64 = match below {
