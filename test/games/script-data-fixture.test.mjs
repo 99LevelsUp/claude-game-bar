@@ -5,7 +5,9 @@
 // forms (crates/gamebar-core/tests/script_data.rs). This replays every input of the fixture
 // through the JavaScript, run as the script worker runs it (src/platform/scripts/worker.js: a vm
 // context without code generation, input and output through JSON), and checks that it still
-// returns what the fixture holds, so a change to the JavaScript alone fails here.
+// returns what the fixture holds, so a change to the JavaScript alone fails here. It also generates
+// the whole fixture again and checks it is the same, so a change to the inputs (or to the facts the
+// metrics library makes) fails here too.
 //
 // After a change to one of the three programs, write the fixture again from the JavaScript and
 // make the data form match it:
@@ -286,6 +288,17 @@ replay("the steps of the sequences, each given the state the step before returne
 
 console.log("the conversation library (packages/minecraft/conversations/minecraft.js):");
 replay("every set of facts", fixture.minecraft.cases, (facts) => minecraft("conversations", facts), (c) => c.facts);
+
+// The inputs themselves: generated again, as --update generates them, they must be the fixture's,
+// so a change to how they are made (or to the metrics library's facts()) fails here until the
+// fixture is written again. Compared through JSON, as the fixture is stored.
+console.log("the fixture's inputs:");
+{
+  const fresh = JSON.parse(JSON.stringify(await build()));
+  const differ = Object.keys({ ...fresh, ...fixture }).filter((k) => text(fresh[k]) !== text(fixture[k]));
+  ok(differ.length === 0,
+    `generated again, the fixture is the same${differ.length ? `; it differs in ${differ.join(", ")} (run with --update after changing the inputs)` : ""}`);
+}
 
 console.log(fails ? `\n${fails} FAILED` : "\nALL PASS");
 process.exit(fails ? 1 : 0);
