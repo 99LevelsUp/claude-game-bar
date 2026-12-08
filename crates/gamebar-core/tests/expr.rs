@@ -344,3 +344,16 @@ fn a_chain_of_variables_too_deep_for_the_stack_reads_as_null() {
     eqv!(val_in("= $v0", &chain(1, nested)), n(1.0));
     eqv!(val_in("= $v0", &chain(1000, nested)), Value::Null);
 }
+
+#[test]
+fn a_null_from_the_stack_limit_is_not_kept_for_a_shallower_read() {
+    // Reading v0 first goes 200 links deep and is refused somewhere along the way; v100 read on
+    // its own is only 100 links deep and still reads through, whichever was read first.
+    let scope = chain(200, |next: &str| format!("= {next}"));
+    eqv!(val_in("= $v0", &scope), Value::Null, "200 links");
+    eqv!(
+        val_in("= $v100", &scope),
+        n(1.0),
+        "100 links after a refused read"
+    );
+}

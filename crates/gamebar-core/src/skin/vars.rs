@@ -311,8 +311,13 @@ impl Scope {
             .as_ref()
             .map(|t| t.at(name).clone())
             .unwrap_or_default();
+        let refusals = crate::skin::expr::stack_refusals();
         let value = eval_value(&raw, &view);
-        self.cache.borrow_mut().insert(key.clone(), value.clone());
+        // A null forced by the stack limit somewhere below depends on how deep this read started,
+        // so it is not kept for a later, shallower read.
+        if crate::skin::expr::stack_refusals() == refusals {
+            self.cache.borrow_mut().insert(key.clone(), value.clone());
+        }
         self.resolving.borrow_mut().remove(&key);
         value
     }

@@ -178,6 +178,19 @@ const _: () =
 thread_local! {
     /// The units of STACK_BUDGET the expressions this thread is evaluating hold.
     static STACK_IN_USE: Cell<usize> = const { Cell::new(0) };
+    /// How many compiles or evaluations this thread refused for the stack.
+    static STACK_REFUSALS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many compiles or evaluations this thread has refused for the stack so far. A value
+/// computed while this count grew depends on how deep in a chain of variables it was read, so a
+/// caller must not cache it.
+pub fn stack_refusals() -> u64 {
+    STACK_REFUSALS.get()
+}
+
+fn refuse_for_stack() {
+    STACK_REFUSALS.set(STACK_REFUSALS.get() + 1);
 }
 
 const STACK_MESSAGE: &str = "Maximum call stack size exceeded";
@@ -821,7 +834,10 @@ pub fn compile(text: &str, room: bool) -> Result<Expr, CompileError> {
     let tree = match tree {
         // Listing the variables walks the tree, as evaluating it does.
         Ok(t) if t.height + EVAL_UNITS <= budget => t,
-        Ok(_) | Err(Fail::Stack) => return Err(CompileError::Fatal(STACK_MESSAGE.into())),
+        Ok(_) | Err(Fail::Stack) => {
+            refuse_for_stack();
+            return Err(CompileError::Fatal(STACK_MESSAGE.into()));
+        }
         Err(Fail::Syntax(e)) => return Err(CompileError::Syntax(e)),
     };
     let mut all = Vec::new();
@@ -1212,6 +1228,7 @@ pub fn evaluate(expr: &Expr, scope: &dyn Lookup) -> (Value, Vec<String>) {
     let need = expr.height + EVAL_UNITS;
     if base + need > STACK_BUDGET {
         // Evaluated inside a chain of variables too deep for the stack: null, the default.
+        refuse_for_stack();
         return (Value::Null, Vec::new());
     }
     STACK_IN_USE.set(base + need);
