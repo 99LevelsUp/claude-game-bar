@@ -152,8 +152,11 @@ const ROOM: [&str; 2] = ["width", "rows"];
 // unoptimised build and 0.4 MiB in a release build, against the 2 MiB of a test thread and the
 // 1 MiB of a Windows main thread. The whole render around an expression needs 0.22 MiB and
 // 0.1 MiB (the corpus replay's smallest passing stack), so at least a third of the stack stays
-// free. 3.x went further (about 700 levels of parentheses, 2000 unary operators) and refused at
-// its own stack's end; what lies between the two is refused here (corpus/divergences.md).
+// free. At the deepest node of a tree nested MAX_DEPTH levels (skin/load.rs), whose levels take
+// stack of their own, the costliest whole render measured 1.3 MiB and 0.57 MiB, which still
+// leaves a third of each stack free. 3.x went further (about 700 levels of parentheses, 2000
+// unary operators) and refused at its own stack's end; what lies between the two is refused here
+// (corpus/divergences.md).
 const MAX_NESTING: usize = 64;
 const MAX_HEIGHT: usize = 1000;
 
@@ -171,9 +174,25 @@ const MAX_HEIGHT: usize = 1000;
 // 0.4 MiB in a release build.
 const EVAL_UNITS: usize = 8;
 const PAREN_UNITS: usize = 16;
+// A variable's value that is a list or a table is evaluated element by element, one level of
+// recursion per level of nesting, inside the evaluation that read it (measured at 2.0 KiB and
+// 1.1 KiB a level): each level charges NESTED_UNITS, so a chain of variables whose values are
+// deeply nested tables stays within the budget too, and a level past it is null. A value that
+// arrives whole (a variable's cached value, a metric's value) is charged for its depth the same
+// way where it is placed into another, so no value nests deeper than DEEPEST_VALUE however it was
+// put together.
+const NESTED_UNITS: usize = 3;
 const STACK_BUDGET: usize = 1100;
+/// The most levels of lists and tables a variable's value can nest: what the budget leaves after
+/// the evaluation that reads it.
+pub const DEEPEST_VALUE: usize = (STACK_BUDGET - EVAL_UNITS) / NESTED_UNITS;
 const _: () =
     assert!(STACK_BUDGET >= MAX_HEIGHT + EVAL_UNITS && STACK_BUDGET >= MAX_NESTING * PAREN_UNITS);
+// What walks a value once it is read (its text, its JSON, clone, drop) recurses once per level, at
+// whatever depth of the tree reads it. The guard tests run those walks on a fixed stack: on values
+// this deep (tests/expr.rs) and on a value 353 levels deep at the deepest node of a tree
+// (tests/load.rs). Measure again before letting values nest deeper.
+const _: () = assert!(DEEPEST_VALUE <= 364);
 
 thread_local! {
     /// The units of STACK_BUDGET the expressions this thread is evaluating hold.
@@ -193,7 +212,7 @@ fn refuse_for_stack() {
     STACK_REFUSALS.set(STACK_REFUSALS.get() + 1);
 }
 
-const STACK_MESSAGE: &str = "Maximum call stack size exceeded";
+pub(crate) const STACK_MESSAGE: &str = "Maximum call stack size exceeded";
 
 // --- Tokens ---------------------------------------------------------------------------------------
 
@@ -1230,25 +1249,41 @@ impl Eval<'_> {
     }
 }
 
+struct Held(usize);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        STACK_IN_USE.set(self.0);
+    }
+}
+
+/// Takes `units` of STACK_BUDGET until the returned guard drops, or None (a refusal for the stack)
+/// when the evaluations around leave no room for them.
+fn charge(units: usize) -> Option<Held> {
+    let base = STACK_IN_USE.get();
+    if base.saturating_add(units) > STACK_BUDGET {
+        refuse_for_stack();
+        return None;
+    }
+    STACK_IN_USE.set(base + units);
+    Some(Held(base))
+}
+
+/// Runs `f`, which evaluates or places `levels` levels of nested lists and tables in a variable's
+/// value, charging NESTED_UNITS a level while it runs; None (a refusal for the stack) when the
+/// expressions being evaluated leave no room for them.
+pub fn nested_levels<R>(levels: usize, f: impl FnOnce() -> R) -> Option<R> {
+    let _held = charge(levels.saturating_mul(NESTED_UNITS))?;
+    Some(f())
+}
+
 /// An expression's value against a scope, and the names the scope did not know. A caller keeps the
 /// parameter's default when a name is unknown or the value is null.
 pub fn evaluate(expr: &Expr, scope: &dyn Lookup) -> (Value, Vec<String>) {
-    /// Gives the units back however the evaluation ends.
-    struct Held(usize);
-    impl Drop for Held {
-        fn drop(&mut self) {
-            STACK_IN_USE.set(self.0);
-        }
-    }
-    let base = STACK_IN_USE.get();
-    let need = expr.height + EVAL_UNITS;
-    if base + need > STACK_BUDGET {
-        // Evaluated inside a chain of variables too deep for the stack: null, the default.
-        refuse_for_stack();
+    // Evaluated inside a chain of variables too deep for the stack: null, the default.
+    let Some(_held) = charge(expr.height + EVAL_UNITS) else {
         return (Value::Null, Vec::new());
-    }
-    STACK_IN_USE.set(base + need);
-    let _held = Held(base);
+    };
     let mut e = Eval {
         scope,
         unknown: Vec::new(),

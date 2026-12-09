@@ -8,10 +8,12 @@ mod common;
 use std::rc::Rc;
 use std::time::Instant;
 
-use common::{TestHost, build};
+use common::{Opts, TestHost, build, draw};
 use gamebar_core::js::{Value, json_parse};
+use gamebar_core::nodes::{Holds, KINDS, Kind, kind_of};
 use gamebar_core::skin::load::{
-    MAX_BUILT, MAX_DRAWN, Node, ParamDef, SkinCache, SkinFile, build_skin_file, game_style,
+    MAX_BUILT, MAX_DEPTH, MAX_DRAWN, Node, ParamDef, SkinCache, SkinFile, build_skin_file,
+    game_style,
 };
 use gamebar_core::skin::toml_doc::parse_toml;
 
@@ -452,4 +454,241 @@ fn the_games_style() {
         .filter(|w| w.cause == "bad-vars" || w.cause == "invalid-key")
         .count();
     assert_eq!(n, 2, "a bad variable and a bad line set are reported");
+}
+
+// ---- how deep a tree may nest -------------------------------------------------------------------
+
+/// 64 calls around 936 additions: the costliest expression the parser accepts (it gives "937").
+fn costliest() -> String {
+    format!(
+        "=format({}{}1{}",
+        "min(".repeat(63),
+        "1+".repeat(936),
+        ")".repeat(64)
+    )
+}
+
+/// A container of `kind` holding `child` (an element id in quotes, or an inline table), the way
+/// the registry says the kind holds its nodes. A kind that holds them some new way does not
+/// compile here until it is added.
+fn holder(kind: &Kind, child: &str) -> String {
+    let name = kind.name;
+    match kind.holds {
+        Holds::Children => format!("kind = \"{name}\"\nchildren = [{child}]"),
+        Holds::Places => {
+            // The centre where there is one: an anchor measures what its side places hold more
+            // than once, so a chain through them takes time exponential in its depth.
+            let places: Vec<&str> = kind
+                .params
+                .iter()
+                .filter(|(_, p)| p.ty == "node")
+                .map(|(k, _)| *k)
+                .collect();
+            let place = places
+                .iter()
+                .find(|p| **p == "center")
+                .or(places.first())
+                .unwrap_or_else(|| panic!("{name} has no place"));
+            format!("kind = \"{name}\"\n{place} = {child}")
+        }
+        Holds::Cases => format!("kind = \"{name}\"\ncases = [{{ node = {child} }}]"),
+        Holds::Nothing => panic!("{name} holds nothing"),
+    }
+}
+
+/// Skin `s`: a chain of `containers` containers of `kind`, each holding the next by reference,
+/// around a label showing `text`, so `containers + 1` nodes deep.
+fn chain(kind: &str, containers: usize, text: &str) -> String {
+    chain_to(
+        kind_of(kind).expect("a kind"),
+        containers,
+        &format!("text = \"{text}\"\n"),
+    )
+}
+
+/// Skin `s`: a chain of `containers` containers of `kind` around a label given by `label` (its
+/// parameters and anything after them in the file).
+fn chain_to(kind: &Kind, containers: usize, label: &str) -> String {
+    let mut t = String::from("[skin.s]\nroot = \"e0\"\n");
+    for i in 0..containers {
+        let child = format!("\"e{}\"", i + 1);
+        t.push_str(&format!("[element.e{i}]\n{}\n", holder(kind, &child)));
+    }
+    t.push_str(&format!(
+        "[element.e{containers}]\nkind = \"label\"\n{label}"
+    ));
+    t
+}
+
+/// A label's vars: v0 = "= $v1" through v135 = "= $v136" and v136 = 1, the longest chain the
+/// stack budget reads through.
+fn longest_chain() -> String {
+    let mut t = String::from("[element.LABEL.vars]\n");
+    for i in 0..136 {
+        t.push_str(&format!("v{i} = \"= $v{}\"\n", i + 1));
+    }
+    t.push_str("v136 = 1\n");
+    t
+}
+
+/// A label's vars: y0 a list 78 levels deep around 1, and y1 to y4 each a list 78 levels deep
+/// around the one before. Read whole, y4 nests nearly as deep as the stack budget lets a value
+/// nest (a level past it is null), and checking the vars walks lists nearly as deep as TOML
+/// reads.
+fn deepest_values() -> String {
+    let list = |leaf: &str| format!("{}{leaf}{}", "[".repeat(78), "]".repeat(78));
+    let mut t = format!("[element.LABEL.vars]\ny0 = {}\n", list("1"));
+    for i in 1..5 {
+        t.push_str(&format!("y{i} = {}\n", list(&format!("\"= $y{}\"", i - 1))));
+    }
+    t
+}
+
+/// `levels` anchors nested inline around `inner`.
+fn anchors(levels: usize, inner: &str) -> String {
+    let mut n = inner.to_string();
+    for _ in 0..levels {
+        n = format!("{{ kind = \"anchor\", center = {n} }}");
+    }
+    n
+}
+
+/// Whether a skin file fails as 3.x failed one that ran its stack out: the whole file, with the
+/// RangeError's message, never a crash.
+fn too_deep(host: &TestHost, toml: &str) -> bool {
+    let data = parse_toml(&format!("version = 2\n{toml}")).expect("valid TOML");
+    matches!(
+        build_skin_file(host, &data, Some("t.toml")),
+        Err(e) if e == "Maximum call stack size exceeded"
+    )
+}
+
+#[test]
+fn a_tree_nests_up_to_the_depth_limit_and_no_further() {
+    // MAX_DEPTH nodes on the path load, and the whole pipeline (build, resolve, fit, draw, drop)
+    // takes them with the costliest the deepest node can be: the costliest expression, the
+    // longest variable chain, and a variable's value nested as deep as the budget lets it, walked
+    // as text and as the JSON of a report. For every container kind, on the guard stack, so a
+    // change that eats the stack's margin fails here.
+    common::on_guard_stack(|| {
+        let mut host = TestHost::new();
+        let label = |text: &str, vars: &str| format!("text = \"{text}\"\n{vars}");
+        let cases = [
+            (label(&costliest(), ""), Some("937")),
+            (label("= $v0 || ''", &longest_chain()), Some("1")),
+            (label("= $y4 || 'x'", &deepest_values()), Some("x")),
+            (label("= $y4", &deepest_values()), None),
+        ];
+        for kind in KINDS.iter().filter(|k| k.container) {
+            let name = kind.name;
+            for (leaf, shows) in &cases {
+                let leaf = leaf.replace("LABEL", &format!("e{}", MAX_DEPTH - 1));
+                let f = build(&host, &chain_to(kind, MAX_DEPTH - 1, &leaf));
+                let d = draw(&mut host, &f, "s", Opts::default());
+                assert!(f.warnings.is_empty(), "{name}: {:?}", causes(&f));
+                let reported: Vec<&str> = d.reports.iter().map(|r| r.cause.as_str()).collect();
+                match shows {
+                    Some(text) => {
+                        assert!(reported.is_empty(), "{name}: {reported:?}");
+                        assert!(
+                            d.text.iter().any(|l| l.contains(text)),
+                            "{name}: {:?}",
+                            d.text
+                        );
+                    }
+                    // A list is no text: the label keeps its default, and the report shows the
+                    // value as JSON, 353 lists deep with null innermost (DEEPEST_VALUE, 364,
+                    // less the evaluations of the four links that hold the budget meanwhile).
+                    None => {
+                        assert_eq!(reported, ["invalid-param"], "{name}");
+                        let json = &d.reports[0].message;
+                        let at = json.find('[').expect("a list");
+                        let levels = json[at..].bytes().take_while(|&b| b == b'[').count();
+                        assert_eq!(levels, 353, "{name}");
+                        assert!(json[at + levels..].starts_with("null]"), "{name}");
+                    }
+                }
+                drop(d);
+                drop(f);
+            }
+            assert!(
+                too_deep(&host, &chain(name, MAX_DEPTH, "x")),
+                "{name}: one node past the limit"
+            );
+        }
+    });
+}
+
+#[test]
+fn a_chain_of_100000_references_fails_its_file_not_the_process() {
+    let host = TestHost::new();
+    assert!(too_deep(&host, &chain("list", 100_000, "x")));
+}
+
+#[test]
+fn every_way_of_placing_a_node_counts_toward_the_depth_limit() {
+    let host = TestHost::new();
+    let label = "{ kind = \"label\", text = \"x\" }";
+    // Inline nodes.
+    let inline = |levels: usize| format!("[skin.s]\nroot = {}\n", anchors(levels, label));
+    assert!(build(&host, &inline(MAX_DEPTH - 1)).entry("s").is_some());
+    assert!(too_deep(&host, &inline(MAX_DEPTH)));
+    // Inline nodes inside referenced elements add up with the references around them.
+    let half = MAX_DEPTH / 2;
+    let split = |inner: usize| {
+        format!(
+            "[skin.s]\nroot = \"a\"\n[element.a]\nkind = \"anchor\"\ncenter = {}\n\
+             [element.b]\nkind = \"anchor\"\ncenter = {}\n",
+            anchors(half - 1, "\"b\""),
+            anchors(inner, label)
+        )
+    };
+    assert!(build(&host, &split(half - 2)).entry("s").is_some());
+    assert!(too_deep(&host, &split(half - 1)));
+    // Copies of a repeat.
+    let repeats = |containers: usize| {
+        let mut t = String::from("[skin.s]\nroot = \"e0\"\n");
+        for i in 0..containers {
+            t.push_str(&format!(
+                "[element.e{i}]\nkind = \"list\"\nchildren = [{{ kind = \"repeat\", template = \"e{}\", items = [{{}}] }}]\n",
+                i + 1
+            ));
+        }
+        t.push_str(&format!(
+            "[element.e{containers}]\nkind = \"label\"\ntext = \"x\"\n"
+        ));
+        t
+    };
+    let f = build(&host, &repeats(MAX_DEPTH - 1));
+    assert!(f.entry("s").is_some(), "{:?}", causes(&f));
+    assert!(too_deep(&host, &repeats(MAX_DEPTH)));
+}
+
+#[test]
+fn a_tree_too_deep_fails_its_whole_file_as_3x_did() {
+    let mut host = TestHost::new();
+    let file = host.at(&["deep.toml"]);
+    let shallow = "[skin.ok]\nroot = { kind = \"label\", text = \"x\" }\n";
+    host.put(
+        &file,
+        &format!("version = 2\n{shallow}{}", chain("list", MAX_DEPTH, "x")),
+    );
+    let f = SkinCache::new().load(&mut host, &file);
+    assert!(
+        f.entries.is_empty(),
+        "no entry, not even the shallow one: the default skin is drawn"
+    );
+    assert_eq!(causes(&f), ["parse-error"]);
+    assert_eq!(
+        f.warnings[0].message,
+        "skin \"deep.toml\" does not parse: Maximum call stack size exceeded"
+    );
+    assert_eq!(f.warnings[0].key, format!("{file}||parse-error|"));
+    // A variable's lists and tables nest no deeper than the TOML parser reads.
+    let vars = format!(
+        "version = 2\n[skin.s]\nroot = \"l\"\nvars = {{ v = {}1{} }}\n",
+        "[".repeat(100_000),
+        "]".repeat(100_000)
+    );
+    assert!(parse_toml(&vars).is_err());
 }
