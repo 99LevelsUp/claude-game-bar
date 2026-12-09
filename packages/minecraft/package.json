@@ -1,6 +1,6 @@
 {
   "name": "@claude-game-bar/minecraft",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Assets of the Minecraft game of claude-game-bar: the hotbar highlight script and the chat's conversation library",
   "files": [
     "conversations",

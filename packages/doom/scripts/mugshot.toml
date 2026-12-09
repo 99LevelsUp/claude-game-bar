@@ -1,0 +1,32 @@
+# The DOOM mugshot's frame, as data: the same program as mugshot.js next to this file. 3.x runs the
+# JavaScript; 4.0 reads this file instead and must pick the same frame for the inputs the platform
+# passes (crates/gamebar-core/tests/script_data.rs checks the two against each other). Change both
+# together.
+#
+# A frame program returns { frame }. `{path}` in a frame is a field of the script's input as
+# JavaScript prints it: `{reaction.hp}` is the health row, 0 (healthy) to 4.
+kind = "frame"
+
+# The input field whose value picks a frame from [frames]: the expression showing now (dead, god,
+# ouch, kill, evl, tl, tr), or null while the face is calm.
+key = "reaction.flash"
+
+# The frame while the key is set but names no frame below (an expression the face has no frame
+# for), and while the face is calm but `now` is not a number.
+other = "STFST{reaction.hp}1"
+
+[frames]
+dead = "STFDEAD0"
+god = "STFGOD0"
+ouch = "STFOUCH{reaction.hp}"
+kill = "STFKILL{reaction.hp}"
+evl = "STFEVL{reaction.hp}"
+tl = "STFTL{reaction.hp}0"
+tr = "STFTR{reaction.hp}0"
+
+# The calm face glances around the room: `{pick}` is hash(floor(now / every)) % choices, so the
+# same 2-second bucket always glances the same way.
+[idle]
+every = 2
+choices = 3
+frame = "STFST{reaction.hp}{pick}"

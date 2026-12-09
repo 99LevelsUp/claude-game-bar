@@ -47,8 +47,10 @@
 //! warning shows. When the pass has no time left for a session, that session's nodes keep their
 //! last output the same way, nothing turned off.
 //!
-//! The script host that runs the code is the binary's. The core reaches it through three outside
-//! reads, each recorded in a case, so a replay gets what the scripts returned when it was recorded:
+//! The script host that runs the code is the binary's; in 4.0 it is
+//! `crate::script::batch::ScriptRunner`, which runs the scripts' data forms. The core reaches it
+//! through three outside reads, each recorded in a case, so a replay gets what the scripts
+//! returned when it was recorded:
 //!
 //!   `scripts.stamp`    a file's stamp, `<size>:<mtime ms>` or "missing", from `Host::stat`
 //!   `scripts.left`     the milliseconds left of the render pass the scripts get: for a session

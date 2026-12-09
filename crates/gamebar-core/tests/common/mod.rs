@@ -1,7 +1,9 @@
 //! What the integration tests share: a host over memory that reads the repository's own files
-//! (games, fixtures, asset packages) from disk, the recorded metric sample, and drawing helpers.
+//! (games, fixtures, asset packages) from disk, the recorded metric sample, drawing helpers and a
+//! clock for the script runner.
 #![allow(dead_code)]
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
@@ -11,6 +13,8 @@ use gamebar_core::layout::draw::draw_fit;
 use gamebar_core::layout::fit::{Fit, Placed, fit_tree};
 use gamebar_core::nodes::{AssetResolver, FitEnv, RenderCtx};
 use gamebar_core::path::{Paths, Platform};
+use gamebar_core::script::batch::ScriptRunner;
+use gamebar_core::script::{Entry, Outcome, SkinScript};
 use gamebar_core::skin::load::{SkinFile, build_skin_file};
 use gamebar_core::skin::resolve::{Report, resolve_tree};
 use gamebar_core::skin::toml_doc::parse_toml;
@@ -452,4 +456,57 @@ pub fn ids(fit: &Fit) -> HashMap<String, Placed> {
         walk(fit, p, &mut out);
     }
     out
+}
+
+/// A clock for the script runner that moves only while a call runs, as time passes in 3.x's
+/// script worker: each call takes its input's `ms` (as a 3.x test script busy-waits `input.ms`),
+/// else `cost`. Reading the clock never moves it, so how often the runner reads it cannot change a
+/// result.
+#[derive(Clone)]
+pub struct CallClock {
+    pub time: Rc<Cell<f64>>,
+    pub cost: Rc<Cell<f64>>,
+}
+
+/// A loaded program whose calls take time on a [`CallClock`].
+struct Timed {
+    inner: Rc<dyn SkinScript>,
+    clock: CallClock,
+}
+
+impl SkinScript for Timed {
+    fn defines(&self, entry: Entry) -> bool {
+        self.inner.defines(entry)
+    }
+    fn call(
+        &self,
+        entry: Entry,
+        input: &Value,
+        expired: &mut dyn FnMut() -> bool,
+    ) -> Result<Outcome, String> {
+        let ms = input.get("ms").as_num().unwrap_or(self.clock.cost.get());
+        self.clock.time.set(self.clock.time.get() + ms);
+        self.inner.call(entry, input, expired)
+    }
+}
+
+impl CallClock {
+    /// A clock at `start` ms whose calls take no time.
+    pub fn new(start: f64) -> CallClock {
+        CallClock {
+            time: Rc::new(Cell::new(start)),
+            cost: Rc::new(Cell::new(0.0)),
+        }
+    }
+
+    /// A runner on this clock, its calls timed by it.
+    pub fn runner(&self) -> ScriptRunner {
+        let (read, timed) = (self.clone(), self.clone());
+        ScriptRunner::new(move || read.time.get()).wrap_programs(move |inner| {
+            Rc::new(Timed {
+                inner,
+                clock: timed.clone(),
+            })
+        })
+    }
 }

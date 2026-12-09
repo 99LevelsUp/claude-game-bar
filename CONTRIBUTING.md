@@ -268,6 +268,10 @@ how the node looks this render. A `sprite` needs one to pick its frame; DOOM's
 mugshot (`packages/doom/scripts/mugshot.js`) and Minecraft's hotbar highlight
 (`packages/minecraft/scripts/hotbar-highlight.js`) are working examples.
 
+The Rust 4.0 bar runs no JavaScript: it reads each script's data form, a TOML file next to it by
+name (`mugshot.toml` next to `mugshot.js`; see *Script data forms* below). Skins keep naming the
+`.js` file, and 3.x keeps running it, so a bundled script changes in both files at once.
+
 A script is a plain JavaScript file, a classic script rather than a module (no `import` or
 `export`), that defines a global function `render(input)`. It runs in a context of its own with the
 language's built-ins only: no timers, no `require`, no `eval`, no WebAssembly, no `console`. It
@@ -333,7 +337,8 @@ library (`src/kit/chat/metrics-library.js`) always plays, the one-shot status li
 adds libraries in the chat's `libraries` parameter; each is a script, found like any other, that
 defines `conversations(facts)` instead of `render`. Same budgets and failure rules; a library that
 fails is left out of the chat with a warning. `packages/minecraft/conversations/minecraft.js` is
-a working example.
+a working example; 4.0 reads its data form, `minecraft.toml` next to it (*Script data forms*
+below).
 
 `facts` holds every fact the chat can say (model, effort, context, rate limits, branch, tasks, CPU
 and more), as strings and numbers, `null` when unknown; a value the bar formats (the cost, the
@@ -382,6 +387,108 @@ me: time to wrap up
 greeting = "a: hi {me}!"
 ```
 
+### Script data forms
+
+The Rust 4.0 bar has no script VM. It runs a script or conversation library from its data form: a
+TOML file next to the JavaScript file, with the same name and `.toml` in place of `.js`. The data
+engine is `crates/gamebar-core/src/script/`, and its script host (`script/batch.rs`) answers the
+render's script batch as 3.x's does: a script without a data form, or whose data form does not
+parse, fails with a warning under the bar and stays off until its data form or its skin changes; a
+call that takes longer than its 20 ms budget is a timeout with 3.x's cooldown (2 s, doubling in a
+row up to 10 min). `crates/gamebar-core/tests/script_data.rs` checks every bundled data form against
+its JavaScript, with expected outputs produced by running the JavaScript with Node through JSON, as
+the script worker runs it (`crates/gamebar-core/tests/fixtures/scripts/expected.json`), and
+`crates/gamebar-core/tests/corpus_data.rs` replays every corpus case that runs scripts with the data
+engine in place of the recorded results. `test/games/script-data-fixture.test.mjs` (part of
+`npm test`) replays every input of that fixture through the JavaScript, so a change to the
+JavaScript alone fails it. After a change to either file, write the expectations again from the
+JavaScript and make the data form match them:
+
+```bash
+node test/games/script-data-fixture.test.mjs --update
+```
+
+The engine refuses a data form over 256 KiB, and a conversation library with more than 500
+conversations, 2,000 lines (a conditional line and the line it guards count as two) or 64 `[let]`
+values, as it refuses one that does not parse. The bundled forms are far below these limits. A
+library call fails when a `[let]` value or a line builds a text over 1 KiB (a fact passed on as it
+is, such as a long `$effort`, is said however long, and a condition is only tested), and stops
+after the expression during which it ran past its 20 ms budget, which the bar reports as a
+timeout. The budget is measured on the script host's clock, the one every call is timed with; the
+engine reads no clock of its own.
+
+A data form's `kind` names one of three programs. Text in a frame may name an input field in
+braces, printed as JavaScript prints it (`{reaction.hp}`; `undefined` and `null` print as words).
+
+`kind = "frame"` returns `{ frame }` for a `sprite` (`packages/doom/scripts/mugshot.toml`):
+
+```toml
+kind = "frame"
+key = "reaction.flash"        # the input field that picks a frame
+other = "STFST{reaction.hp}1" # a key that is set but has no frame; also no `now` to idle by
+
+[frames]                      # the key's value -> its frame
+dead = "STFDEAD0"
+ouch = "STFOUCH{reaction.hp}"
+
+[idle]                        # the key unset: {pick} is hash(floor(now / every)) % choices
+every = 2
+choices = 3
+frame = "STFST{reaction.hp}{pick}"
+```
+
+`kind = "select"` returns `{ selected, state: { cell, id, movedAt } }` for a `grid`, or `{}` while
+it draws no child (`packages/minecraft/scripts/hotbar-highlight.toml`). A recent reaction selects
+the child of the id it maps to; otherwise the hash of the clock picks one. `movedAt` stays the
+stored state's own while the same child stays selected:
+
+```toml
+kind = "select"
+
+[react]               # while `age` is a number under `hold`, the reaction's child by its id
+key = "reaction.expr"
+age = "reaction.exprAge"
+hold = 6
+ids = { ouch = "slot-errors", kill = "slot-added", evl = "slot-tasks" }
+
+[idle]                # else hash(floor(now / every)) % the number of children
+every = 7
+```
+
+The hash is the 32-bit mix both 3.x scripts use (`Math.imul` by `0x9e3779b1`, `x ^ x >>> 15`,
+`Math.imul` by `0x85ebca77`, `x ^ x >>> 13`).
+
+`kind = "conversations"` returns `{ cast, conversations }` for a chat
+(`packages/minecraft/conversations/minecraft.toml`). The cast is the `family` fact's names, or
+`fallback` while it has none, without the running model, given to `roles` in order. Each
+`[[conversation]]` plays under its `key` while its `when` holds (no `when`: always), in file order.
+`when`, the values of `[let]` and a message text that starts with `=` are written in the skin
+expression language (*Variables and expressions*): `$fact` reads a fact or a `[let]` value, and
+`has($fact)` is true while the fact is known.
+
+```toml
+kind = "conversations"
+
+[cast]
+roles = ["a", "b", "c"]
+fallback = ["Fable 5.2", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"]
+
+[let]
+night = "has($hour) and ($hour >= 21 or $hour < 6)"
+
+[[conversation]]
+key = "clock.answer"
+when = "$clock"
+lines = [
+  ["b", "= case when $night then 'it''s {clock}, i should sleep' else 'it''s {clock}' end"],
+  { when = "$night", line = ["a", "skip the night pls"] },
+]
+```
+
+A line is any line form of a library (above), or `{ when = "...", line = ... }`, said only while
+its condition holds. A plain line that an expression computes as null is left out. Placeholders such
+as `{clock}` stay in the text: the chat fills them in.
+
 ## Releasing
 
 A release is published by pushing a `vX.Y.Z` tag: `.github/workflows/publish.yml` runs the tests
@@ -429,9 +536,12 @@ To change a game's assets:
    fails while the two differ. A version is never `0.0.0`, which means "not published".
 2. Merge it. The workflow publishes the new version.
 3. In a second pull request, set `integrity` in `game.toml` to what
-   `npm view @claude-game-bar/<game>@<version> dist.integrity` prints. Until then the bar treats
-   the game as unpublished and a checkout uses its own folder; an installed bar has no assets for
-   the game.
+   `npm view @claude-game-bar/<game>@<version> dist.integrity` prints. Until then `game.toml` pins
+   the new version with the old version's integrity. A checkout is not affected: it uses its own
+   `packages/<game>/` folder. A bar installed from a release cut in that state would fail to
+   install the game's assets (the installed package's "integrity is not the pinned one",
+   `src/platform/assets.js`) and draw the game without them, so no 3.x release may be cut between
+   the two pull requests.
 4. Release the bar as usual. Users get the new assets with that release, never earlier.
 
 #### One-time bootstrap (owner)
@@ -449,5 +559,7 @@ hand:
 5. Pin the published version and its integrity in the manifest, as in step 3 above.
 
 Status: `@claude-game-bar/doom` and `@claude-game-bar/minecraft` were published by hand at 1.0.0
-and are pinned (steps 1, 2 and 5). Steps 3 and 4 are still to do for both, before the first change
-of either package goes through the workflow.
+and pinned (steps 1, 2 and 5). `@claude-game-bar/minecraft` 1.0.1 was published by
+`publish-assets.yml` with provenance on 2026-11-18, so steps 3 and 4 are done for it. Nothing of
+`@claude-game-bar/doom` has gone through the workflow yet: its trusted publisher (step 3) and its
+npm settings (step 4) must be confirmed before the workflow publishes doom for the first time.
