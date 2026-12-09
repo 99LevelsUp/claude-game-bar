@@ -29,4 +29,4 @@ threshold = ["$good", "$warn", "$bad"]
 [assets]
 package = "@claude-game-bar/doom"
 version = "1.1.0"
-integrity = "sha512-m/Mpt9S2N9KqLVxUG8Gnob7ULj3lzpEuWQwS0SMCPFLbRMnCWs8Ie3VtViY0ljOI08sdOy2AY3kuFt9NMwQqAA=="
+integrity = "sha512-fOGHP6ADKWzbQTJ0+P4HQ20xkIY86Lrvxup0o52raaGcMHCleLmJXiYQQj2b1ktmbq5Yknkb6hLtw4UqLbCPcw=="

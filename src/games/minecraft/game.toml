@@ -19,4 +19,4 @@ skins = { "minecraft-compact" = "minecraft" }
 [assets]
 package = "@claude-game-bar/minecraft"
 version = "1.1.0"
-integrity = "sha512-PRnlMLkPGqZdsPLmXPZA3zGz2tDllHjXzMBVcZRnCnqHP1GkkizUxBaQJdkdK7iAQ4+ibKnmwbkv5Nr7gPjOfA=="
+integrity = "sha512-1sUsPlUG69un90hh9R4UGsJHkKznf9B+/rOxRLMTzLCavEjRUwDB6oez81RdpPdXUf6fop6iaiKEJFETmT+dZw=="

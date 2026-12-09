@@ -559,7 +559,6 @@ hand:
 5. Pin the published version and its integrity in the manifest, as in step 3 above.
 
 Status: `@claude-game-bar/doom` and `@claude-game-bar/minecraft` were published by hand at 1.0.0
-and pinned (steps 1, 2 and 5). `@claude-game-bar/minecraft` 1.0.1 was published by
-`publish-assets.yml` with provenance on 2026-11-18, so steps 3 and 4 are done for it. Nothing of
-`@claude-game-bar/doom` has gone through the workflow yet: its trusted publisher (step 3) and its
-npm settings (step 4) must be confirmed before the workflow publishes doom for the first time.
+(steps 1 and 2). Both have a trusted publisher for `publish-assets.yml` (step 3): minecraft since
+1.0.1 (18.11.2026), doom since 1.1.0 (09.12.2026), which the workflow published with provenance
+and the manifests pin (step 5).
