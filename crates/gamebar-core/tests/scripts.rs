@@ -5,20 +5,25 @@ mod common;
 
 use std::collections::VecDeque;
 
-use common::{Opts, TestHost, build, draw};
+use common::{CallClock, Opts, TestHost, build, draw};
 use gamebar_core::host::{DirEntry, FileStat, FsError, Host};
 use gamebar_core::js::{Obj, Value, json_parse, json_stringify};
 use gamebar_core::layout::fit::Fit;
 use gamebar_core::nodes::AssetResolver;
 use gamebar_core::path::Paths;
+use gamebar_core::script::batch::ScriptRunner;
 use gamebar_core::skin::scripts::{Pass, ScriptOptions, ScriptRun, ScriptState, run_scripts};
 
-/// A test host whose script host answers each batch with the next of `results`.
+/// A test host whose script host answers each batch with the next of `results`, or with the data
+/// engine while `runner` is set.
 struct ScriptHost {
     inner: TestHost,
     left: f64,
     results: VecDeque<Value>,
     batches: Vec<Value>,
+    runner: Option<ScriptRunner>,
+    /// The files read through this host, in order.
+    reads: Vec<String>,
 }
 
 impl Host for ScriptHost {
@@ -45,12 +50,16 @@ impl Host for ScriptHost {
             "scripts.left" => Ok(Value::Num(self.left)),
             "scripts.run" => {
                 self.batches.push(args.clone());
-                self.results.pop_front().ok_or_else(|| "no batch".into())
+                match &mut self.runner {
+                    Some(runner) => runner.run_batch(&mut self.inner, args),
+                    None => self.results.pop_front().ok_or_else(|| "no batch".into()),
+                }
             }
             _ => Err(format!("no live read {name}")),
         }
     }
     fn read(&mut self, path: &str) -> Result<Vec<u8>, FsError> {
+        self.reads.push(path.to_string());
         self.inner.read(path)
     }
     fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), FsError> {
@@ -138,6 +147,8 @@ impl Bench {
                 left: 100.0,
                 results: VecDeque::new(),
                 batches: Vec::new(),
+                runner: None,
+                reads: Vec::new(),
             },
             fit,
             folder,
@@ -173,6 +184,84 @@ impl Bench {
     fn messages(run: &ScriptRun) -> Vec<String> {
         run.warnings.iter().map(|w| w.message.clone()).collect()
     }
+}
+
+#[test]
+fn a_data_script_past_its_budget_is_skipped_with_the_warning_3x_gives() {
+    let mut b = Bench::new();
+    let form = b.host.inner.paths().join(&[&b.folder, "face.toml"]);
+    b.host.inner.put(
+        &form,
+        "kind = \"frame\"\nkey = \"k\"\nother = \"X\"\n[frames]\n[idle]\nevery = 2\nchoices = 1\nframe = \"I{pick}\"\n",
+    );
+    // The runner's clock moves only while a call runs: each call takes `cost` ms.
+    let clock = CallClock::new(0.0);
+    let time = clock.time.clone();
+    b.host.runner = Some(clock.runner());
+    let run = b.run(100.0, "null");
+    assert_eq!(j(run.scripts.at("row/face")), r#"{"frame":"I0"}"#);
+
+    // Late once: most likely the machine stalling; the node keeps its last output, no warning.
+    clock.cost.set(25.0);
+    let run = b.run(101.0, "null");
+    assert_eq!(run.warnings.len(), 1, "only the refused path warns");
+    assert_eq!(j(run.scripts.at("row/face")), r#"{"frame":"I0"}"#);
+
+    // Late again in a row once the cooldown is over: skipped, with 3.x's warning.
+    time.set(time.get() + 2_000.0);
+    let run = b.run(103.0, "null");
+    assert_eq!(
+        Bench::messages(&run)[1],
+        "face: script face.js ran past its 20 ms budget and was stopped; drawn without it for 4 s, then retried"
+    );
+    assert!(run.scripts.at("row/face").is_undefined());
+}
+
+#[test]
+fn a_data_form_is_read_again_only_when_its_size_or_mtime_changes() {
+    let mut b = Bench::new();
+    let script = b.host.inner.paths().join(&[&b.folder, "face.js"]);
+    let form = b.host.inner.paths().join(&[&b.folder, "face.toml"]);
+    let program = |a: &str| {
+        format!(
+            "kind = \"frame\"\nkey = \"k\"\nother = \"X\"\n[frames]\na = \"{a}\"\n[idle]\nevery = 2\nchoices = 1\nframe = \"I{{pick}}\"\n"
+        )
+    };
+    b.host.inner.put(&form, &program("A"));
+    let request = gamebar_core::obj! {
+        "calls" => Value::Arr(vec![gamebar_core::obj! {
+            "script" => script.as_str(),
+            "input" => gamebar_core::obj! { "k" => "a" },
+        }]),
+    };
+    let mut runner = ScriptRunner::new(|| 0.0);
+    let mut batch = |b: &mut Bench| {
+        let out = runner.run_batch(&mut b.host, &request).expect("a batch");
+        let reads = b.host.reads.iter().filter(|r| **r == form).count();
+        (j(out.idx(0).get("output").get("frame")), reads)
+    };
+    let frame = |f: &str| format!("\"{f}\"");
+
+    assert_eq!(batch(&mut b), (frame("A"), 1));
+    assert_eq!(batch(&mut b), (frame("A"), 1), "unchanged: not read again");
+
+    // The same size, a later mtime.
+    b.host.inner.put(&form, &program("B"));
+    assert_eq!(batch(&mut b), (frame("B"), 2), "a new mtime: read again");
+    assert_eq!(batch(&mut b), (frame("B"), 2));
+
+    // Another size, the same mtime.
+    let (bytes, _) = b
+        .host
+        .inner
+        .files
+        .iter_mut()
+        .find(|(k, _)| k.ends_with("face.toml"))
+        .map(|(_, f)| f)
+        .expect("the data form");
+    *bytes = program("BB").into_bytes();
+    assert_eq!(batch(&mut b), (frame("BB"), 3), "a new size: read again");
+    assert_eq!(batch(&mut b), (frame("BB"), 3));
 }
 
 #[test]
