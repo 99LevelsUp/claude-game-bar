@@ -63,9 +63,7 @@ const TOP_KEYS: [&str; 4] = ["version", "game", "skin", "element"];
 /// render costs about 0.03 to 0.05 ms per drawn node.
 pub const MAX_BUILT: usize = 20000;
 pub const MAX_DRAWN: usize = 2000;
-/// The bundled skin files copy at most about 0.1 MB, counting each placement's element table whole.
 pub const MAX_BUILT_BYTES: usize = 16 << 20;
-/// What a value costs beyond its text in [`weight`], about the size of a `Value`.
 const VALUE_BYTES: usize = 32;
 /// How deep nodes may nest (see the top). The bundled skins nest 6 levels at most.
 ///
@@ -380,16 +378,12 @@ struct At<'a> {
 struct Builder<'a> {
     elements: &'a Obj,
     built: usize,
-    /// What the file's entries have copied so far (MAX_BUILT_BYTES); not reset per entry.
-    bytes: usize,
+    copied: usize,
     /// The nodes being built, one inside the other.
     depth: usize,
     w: &'a mut Warner,
 }
 
-/// What copying `table` costs, roughly in bytes: its keys and texts plus [`VALUE_BYTES`] per
-/// value. Counting stops once it passes `cap`. Iterative, so a deeply nested table cannot
-/// overflow the stack.
 fn weight(table: &Obj, cap: usize) -> usize {
     let mut total = 0usize;
     let mut tables = vec![table];
@@ -460,24 +454,21 @@ enum Target<'v> {
 // parameters) is done in helpers that are never inlined into them, and built nodes travel boxed,
 // so each level of the tree keeps only small frames on the stack (MAX_DEPTH has the figures).
 impl<'a> Builder<'a> {
-    /// Charges `fixed` bytes and a copy of `table` to the file's meter; false once the meter is
-    /// past MAX_BUILT_BYTES, now or before.
     #[inline(never)]
     fn charge(&mut self, fixed: usize, table: &Obj) -> bool {
         if self.spent() {
             return false;
         }
-        let room = MAX_BUILT_BYTES - self.bytes;
-        self.bytes = self
-            .bytes
+        let room = MAX_BUILT_BYTES - self.copied;
+        self.copied = self
+            .copied
             .saturating_add(fixed)
             .saturating_add(weight(table, room));
         !self.spent()
     }
 
-    /// Has the file copied more than MAX_BUILT_BYTES?
     fn spent(&self) -> bool {
-        self.bytes > MAX_BUILT_BYTES
+        self.copied > MAX_BUILT_BYTES
     }
 
     /// Builds a node from its table. Err past MAX_DEPTH nested nodes, with 3.x's message for a
@@ -1058,7 +1049,6 @@ impl<'a> Builder<'a> {
         let Value::Obj(item) = item else {
             return None;
         };
-        // The copy is charged before it is made; its node is charged again when it is built.
         if !self.charge(0, el) {
             return None;
         }
@@ -1120,7 +1110,7 @@ fn build_file(data: &Obj, w: &mut Warner) -> Result<Vec<(String, Rc<Entry>)>, St
     let mut b = Builder {
         elements,
         built: 0,
-        bytes: 0,
+        copied: 0,
         depth: 0,
         w,
     };
@@ -1187,7 +1177,6 @@ fn build_file(data: &Obj, w: &mut Warner) -> Result<Vec<(String, Rc<Entry>)>, St
                 None
             }
         };
-        // Once the file is past the meter, every later entry stops at its root.
         if b.spent() {
             b.w.add(
                 "too-many-nodes",
