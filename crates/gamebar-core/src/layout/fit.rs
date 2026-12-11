@@ -28,6 +28,13 @@
 //! box's decoration level), `case_idx` (a switch's case) and `centre_gives` (an anchor's centre).
 //! It reports what it finds wrong in the skin in the resolver's form: a switch condition that reads
 //! a name nothing defines.
+//!
+//! No node may be placed larger than MAX_PLACED_COLUMNS wide, MAX_PLACED_ROWS tall or
+//! MAX_PLACED_CELLS in all. A mirrored anchor's side column, a grid's cells and a child placed
+//! wider than its parent can double a size at every level, so a tree within the depth limit could
+//! be placed 2^47 columns wide and its lines would never finish drawing. 3.x drew the same sizes
+//! and failed the render with "Invalid string length" when a line outgrew V8's longest string; an
+//! oversized fit places nothing and the draw fails the render with that message.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -43,6 +50,17 @@ use crate::skin::resolve::{Mode, RNode, Report, Tree};
 
 /// Relief steps per render: a safety net, never reached by a sane skin.
 const LIMIT: usize = 400;
+/// The placed-size caps (see the top).
+pub const MAX_PLACED_COLUMNS: f64 = 65536.0;
+pub const MAX_PLACED_ROWS: f64 = 1024.0;
+pub const MAX_PLACED_CELLS: f64 = 1048576.0;
+/// The error an oversized fit fails its render with, 3.x's RangeError message.
+pub const OVERSIZED: &str = "Invalid string length";
+
+#[inline(never)]
+fn oversized(w: f64, h: f64) -> bool {
+    w > MAX_PLACED_COLUMNS || h > MAX_PLACED_ROWS || w * h > MAX_PLACED_CELLS
+}
 
 /// What a container's draw needs besides its children's sizes. A box's decoration is the large
 /// variant; one is kept per placed container for one render, so it stays inline.
@@ -80,6 +98,8 @@ pub struct Fit {
     /// True when the root takes the whole width by itself (an anchor); otherwise the draw centres
     /// it.
     pub fills: bool,
+    /// True when a node would be placed past the placed-size caps; the draw then fails.
+    pub oversized: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -107,6 +127,7 @@ struct State<'a, 'e> {
     root_room: Room,
     reported: HashSet<String>,
     report: &'a mut dyn FnMut(Report),
+    oversized: bool,
 }
 
 struct Normal<'s, 'a, 'e>(&'s mut State<'a, 'e>);
@@ -877,7 +898,10 @@ impl State<'_, '_> {
             kids: Vec::new(),
             extra: Extra::None,
         };
-        if !self.n(r).kind.container {
+        if oversized(w, h) {
+            self.oversized = true;
+        }
+        if self.oversized || !self.n(r).kind.container {
             return out;
         }
         let id = self.n(r).kind.id;
@@ -919,6 +943,7 @@ pub fn fit_tree(
         },
         reported: HashSet::new(),
         report,
+        oversized: false,
     };
     let root = 0;
     st.set_modes(root);
@@ -965,6 +990,7 @@ pub fn fit_tree(
             rows: 0.0,
             clipped: false,
             fills: false,
+            oversized: false,
         };
     };
     let does_fill = st.fills(root);
@@ -985,5 +1011,6 @@ pub fn fit_tree(
         rows: h,
         clipped,
         fills: does_fill,
+        oversized: st.oversized,
     }
 }

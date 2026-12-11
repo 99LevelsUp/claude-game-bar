@@ -13,7 +13,7 @@
 
 use std::borrow::Cow;
 
-use super::fit::{Fit, Placed};
+use super::fit::{Fit, OVERSIZED, Placed};
 use crate::ansi::{RESET, TERM_RGB};
 use crate::js::{Obj, UNDEFINED, Value};
 use crate::nodes::RenderCtx;
@@ -293,6 +293,9 @@ pub fn draw_fit(
     scripts: &Obj,
     lines: &Obj,
 ) -> Result<Vec<String>, String> {
+    if fit.oversized {
+        return Err(OVERSIZED.into());
+    }
     let Some(placed) = &fit.placed else {
         return Ok(Vec::new());
     };

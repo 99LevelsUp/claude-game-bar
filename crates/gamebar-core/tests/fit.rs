@@ -6,12 +6,13 @@
 mod common;
 
 use std::collections::HashMap;
+use std::time::Instant;
 
-use common::{TestHost, ids, load, obj};
+use common::{Opts, TestHost, ids, load, obj, try_draw};
 use gamebar_core::js::Obj;
-use gamebar_core::layout::fit::{Extra, Fit, Placed, fit_tree};
+use gamebar_core::layout::fit::{Extra, Fit, OVERSIZED, Placed, fit_tree};
 use gamebar_core::nodes::FitEnv;
-use gamebar_core::skin::load::SkinFile;
+use gamebar_core::skin::load::{MAX_DEPTH, SkinFile};
 use gamebar_core::skin::resolve::resolve_tree;
 use gamebar_core::skin::vars::Scope;
 
@@ -382,5 +383,99 @@ fn determinism() {
     assert_eq!(
         a1, a2,
         "the same values and size give an identical placed tree"
+    );
+}
+
+// ---- placed-size caps ----------------------------------------------------------------------------
+
+/// Anchors `depth` deep, each holding the next in `place`, a two-column label at the end.
+fn anchor_chain(place: &str, depth: usize) -> String {
+    let mut t = String::from("[skin.s]\nroot = \"a0\"\n");
+    for i in 0..depth {
+        t += &format!(
+            "[element.a{i}]\nkind = \"anchor\"\n{place} = \"a{}\"\n",
+            i + 1
+        );
+    }
+    t + &format!("[element.a{depth}]\nkind = \"label\"\ntext = \"xy\"\n")
+}
+
+/// Grids `depth` deep, each holding the next and a one-column label in `columns` columns.
+fn grid_chain(columns: u32, depth: usize) -> String {
+    let mut t =
+        String::from("[skin.s]\nroot = \"g0\"\n[element.x]\nkind = \"label\"\ntext = \"x\"\n");
+    for i in 0..depth {
+        t += &format!(
+            "[element.g{i}]\nkind = \"grid\"\ncolumns = {columns}\nchildren = [\"g{}\", \"x\"]\n",
+            i + 1
+        );
+    }
+    t + &format!("[element.g{depth}]\nkind = \"label\"\ntext = \"xy\"\n")
+}
+
+fn draws(host: &mut TestHost, toml: &str, width: f64) -> Result<f64, String> {
+    let f = load(host, toml);
+    let o = Opts {
+        width,
+        rows: f64::INFINITY,
+        ..Opts::default()
+    };
+    try_draw(host, &f, "s", o).map(|d| d.fit.width)
+}
+
+#[test]
+fn a_size_that_doubles_at_every_level_fails_the_render_as_3x_did() {
+    let mut host = TestHost::new();
+    let t = Instant::now();
+    for place in [
+        "top_left",
+        "left",
+        "bottom_left",
+        "top_right",
+        "right",
+        "bottom_right",
+    ] {
+        assert_eq!(
+            draws(&mut host, &anchor_chain(place, MAX_DEPTH - 1), 80.0),
+            Err(OVERSIZED.to_string()),
+            "an anchor chain through {place}"
+        );
+    }
+    for columns in [2, 1] {
+        assert_eq!(
+            draws(&mut host, &grid_chain(columns, MAX_DEPTH - 1), 80.0),
+            Err(OVERSIZED.to_string()),
+            "a grid chain in {columns} columns"
+        );
+    }
+    let took = t.elapsed().as_millis();
+    assert!(took < 5000, "and none of them is drawn ({took} ms)");
+}
+
+#[test]
+fn a_chain_through_the_centre_still_draws() {
+    let mut host = TestHost::new();
+    assert!(draws(&mut host, &anchor_chain("center", MAX_DEPTH - 1), 80.0).is_ok());
+}
+
+#[test]
+fn a_node_may_be_placed_exactly_as_wide_as_the_cap() {
+    let mut host = TestHost::new();
+    // A row of labels 1,000 columns wide (the most a label takes) and one for the rest.
+    let wide = |w: f64| {
+        let w = w as u32;
+        let mut t = String::from("[skin.s]\nroot = \"row\"\n[element.row]\nkind = \"list\"\n");
+        let n = w / 1000;
+        let ids: Vec<String> = (0..=n).map(|i| format!("\"b{i}\"")).collect();
+        t += &format!("children = [{}]\n", ids.join(", "));
+        for i in 0..n {
+            t += &bx(&format!("b{i}"), 1000, 1000, "");
+        }
+        t + &bx(&format!("b{n}"), w % 1000, w % 1000, "")
+    };
+    assert_eq!(draws(&mut host, &wide(65536.0), 80.0), Ok(65536.0));
+    assert_eq!(
+        draws(&mut host, &wide(65537.0), 80.0),
+        Err(OVERSIZED.to_string())
     );
 }
