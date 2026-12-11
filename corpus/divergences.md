@@ -57,6 +57,17 @@ package, an image or a transcript must never crash it. No corpus case reaches an
   drawing and dropping a tree each recurse once per level, so the limit sits where the Rust core's
   own stack is safe (see `MAX_DEPTH` in `crates/gamebar-core/src/skin/load.rs`). The bundled skins
   nest 6 deep.
+- Built bytes: building a skin file's entries may copy at most 16 MiB, counting each placement's
+  path and id with its element's table and each repeat copy's template as its item fills it
+  (measured before the copy is made). Past that the entry being built and every later entry of the
+  file are skipped with a `too-many-nodes` warning (`skin "<name>" builds more than 16 MiB of
+  nodes; skipped`; an entry that passed the 20,000-node cap first keeps that cap's warning), and
+  the build stops at once: the rest of that entry and the later entries are not read, so the
+  warnings they would have given are not given. 3.x shared an element's table between
+  its placements and had no such limit; the Rust core copies the table into every placement, so
+  long ids or a large table placed many times stayed under the 20,000-node cap and still copied
+  gigabytes (see `MAX_BUILT_BYTES` in `crates/gamebar-core/src/skin/load.rs`). The bundled skin
+  files copy at most about 0.1 MB.
 - TOML nesting: the TOML parser reads inline tables and arrays at most 80 levels deep, and a table
   header or a dotted key at most 80 keys long, so a skin file or a game manifest past either does
   not parse (its error names the recursion limit). The three add up: a value under a long header

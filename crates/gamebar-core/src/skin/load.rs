@@ -22,10 +22,16 @@
 //!   unknown-param, invalid-param, bad-expression, room-outside-switch, jumping-param, bad-vars,
 //!   too-many-nodes, too-large
 //!
-//! Two caps keep a skin from stalling the render daemon's one thread, which draws every session:
+//! Three caps keep a skin from stalling the render daemon's one thread, which draws every session:
 //!   MAX_BUILT  the nodes an entry builds, every switch case included. References that fan out
 //!              build a number of nodes that grows with the power of the depth, all at once; past
 //!              the cap the entry is skipped (too-many-nodes).
+//!   MAX_BUILT_BYTES  what the whole file's entries copy while they are built: each placement's
+//!              path and id and its element's table, and each repeat copy's template as its item
+//!              fills it, measured before the copy is made. Long ids or large tables placed many
+//!              times stay under MAX_BUILT and still copy gigabytes; past this cap the entry being
+//!              built and every later entry of the file are skipped (too-many-nodes; an entry past
+//!              MAX_BUILT too keeps that cap's warning), and the build stops at once.
 //!   MAX_DRAWN  the most nodes one render can draw: a switch draws one of its cases, so it counts
 //!              its largest, and every other node counts all its children; past this cap the entry
 //!              is skipped too (too-large).
@@ -58,6 +64,8 @@ const TOP_KEYS: [&str; 4] = ["version", "game", "skin", "element"];
 /// render costs about 0.03 to 0.05 ms per drawn node.
 pub const MAX_BUILT: usize = 20000;
 pub const MAX_DRAWN: usize = 2000;
+pub const MAX_BUILT_BYTES: usize = 16 << 20;
+const VALUE_BYTES: usize = 32;
 /// How deep nodes may nest (see the top). The bundled skins nest 6 levels at most.
 ///
 /// Probes built chains of every container kind and of all of
@@ -293,6 +301,31 @@ fn fill_text(s: &str, item: &Obj) -> String {
     out
 }
 
+/// The length of `fill_text(s, item)`, each item value's text measured once into `lens`.
+fn filled_len<'t>(s: &'t str, item: &Obj, lens: &mut HashMap<&'t str, usize>) -> usize {
+    let mut total = 0usize;
+    let mut rest = s;
+    while let Some(open) = rest.find('{') {
+        let after = &rest[open + 1..];
+        match placeholder(after) {
+            Some(n) => {
+                let k = &after[..n];
+                let len = match item.get(k) {
+                    Some(v) => *lens.entry(k).or_insert_with(|| v.to_js_string().len()),
+                    None => n + 2,
+                };
+                total = total.saturating_add(open).saturating_add(len);
+                rest = &after[n + 1..];
+            }
+            None => {
+                total += open + 1;
+                rest = after;
+            }
+        }
+    }
+    total + rest.len()
+}
+
 /// The first placeholder left in `text`, or None.
 fn first_placeholder(text: &str) -> Option<String> {
     let mut rest = text;
@@ -371,9 +404,42 @@ struct At<'a> {
 struct Builder<'a> {
     elements: &'a Obj,
     built: usize,
+    copied: usize,
     /// The nodes being built, one inside the other.
     depth: usize,
     w: &'a mut Warner,
+}
+
+/// `item` is a repeat item: each string then counts as `fill` would write it, without writing it.
+fn weight(table: &Obj, item: Option<&Obj>, cap: usize) -> usize {
+    let mut total = 0usize;
+    let mut tables = vec![table];
+    let mut values: Vec<&Value> = Vec::new();
+    let mut filled: HashMap<&str, usize> = HashMap::new();
+    while total <= cap {
+        if let Some(o) = tables.pop() {
+            for (k, v) in o.entries() {
+                total += k.len();
+                values.push(v);
+            }
+        } else if let Some(v) = values.pop() {
+            total += VALUE_BYTES;
+            match v {
+                Value::Str(s) => {
+                    total = total.saturating_add(match item {
+                        Some(item) => filled_len(s, item, &mut filled),
+                        None => s.len(),
+                    })
+                }
+                Value::Arr(a) => values.extend(a),
+                Value::Obj(o) => tables.push(o),
+                _ => {}
+            }
+        } else {
+            break;
+        }
+    }
+    total
 }
 
 /// A built node, boxed so that the frames of the recursion pass a pointer rather than the node.
@@ -421,6 +487,23 @@ enum Target<'v> {
 // parameters) is done in helpers that are never inlined into them, and built nodes travel boxed,
 // so each level of the tree keeps only small frames on the stack (MAX_DEPTH has the figures).
 impl<'a> Builder<'a> {
+    #[inline(never)]
+    fn charge(&mut self, fixed: usize, table: &Obj, item: Option<&Obj>) -> bool {
+        if self.spent() {
+            return false;
+        }
+        let room = MAX_BUILT_BYTES - self.copied;
+        self.copied = self
+            .copied
+            .saturating_add(fixed)
+            .saturating_add(weight(table, item, room));
+        !self.spent()
+    }
+
+    fn spent(&self) -> bool {
+        self.copied > MAX_BUILT_BYTES
+    }
+
     /// Builds a node from its table. Err past MAX_DEPTH nested nodes, with 3.x's message for a
     /// skin that ran its stack out.
     fn build_table(&mut self, el: &Obj, id: &str, node_path: &str, ancestors: &[String]) -> Built {
@@ -442,7 +525,7 @@ impl<'a> Builder<'a> {
     #[inline(never)]
     fn head(&mut self, el: &Obj, id: &str, node_path: &str) -> Result<Option<Head>, String> {
         self.built += 1;
-        if self.built > MAX_BUILT {
+        if self.built > MAX_BUILT || !self.charge(node_path.len() + id.len(), el, None) {
             return Ok(None);
         }
         let Value::Str(kind) = el.at("kind") else {
@@ -606,6 +689,9 @@ impl<'a> Builder<'a> {
         };
         let kind = node.kind;
         for (k, v) in structural {
+            if self.spent() {
+                return Ok(());
+            }
             let s = lookup(&kind.schema, k).expect("a structural parameter is in the schema");
             match s.ty {
                 "node" => {
@@ -619,6 +705,9 @@ impl<'a> Builder<'a> {
                         continue;
                     };
                     for spec in specs {
+                        if self.spent() {
+                            return Ok(());
+                        }
                         if let Value::Obj(t) = spec
                             && t.at("kind").as_str() == Some("repeat")
                         {
@@ -637,6 +726,9 @@ impl<'a> Builder<'a> {
                         continue;
                     };
                     for (i, c) in cases.iter().enumerate() {
+                        if self.spent() {
+                            return Ok(());
+                        }
                         let Some((when, spec)) = self.case(id, i + 1, c)? else {
                             continue;
                         };
@@ -909,6 +1001,9 @@ impl<'a> Builder<'a> {
         };
         let mut out = Vec::new();
         for (i, item) in items.iter().enumerate() {
+            if self.spent() {
+                break;
+            }
             let Some((id, table, path, anc)) = self.copy(&t, el, i, item, parent_path, ancestors)
             else {
                 continue;
@@ -996,6 +1091,9 @@ impl<'a> Builder<'a> {
         let Value::Obj(item) = item else {
             return None;
         };
+        if !self.charge(0, el, Some(item)) {
+            return None;
+        }
         let id = match item.at("id") {
             Value::Str(s) if !s.is_empty() => s.clone(),
             _ => format!("{t}.{}", i + 1),
@@ -1021,6 +1119,18 @@ impl<'a> Builder<'a> {
         let path = format!("{parent_path}/{id}");
         Some((id, table, path, anc))
     }
+}
+
+fn too_many_bytes(w: &mut Warner, name: &str) {
+    w.add(
+        "too-many-nodes",
+        None,
+        Some(&format!("skin.{name}")),
+        &format!(
+            "skin \"{name}\" builds more than {} MiB of nodes; skipped",
+            MAX_BUILT_BYTES >> 20
+        ),
+    );
 }
 
 /// Builds every skin entry of a parsed file.
@@ -1054,10 +1164,15 @@ fn build_file(data: &Obj, w: &mut Warner) -> Result<Vec<(String, Rc<Entry>)>, St
     let mut b = Builder {
         elements,
         built: 0,
+        copied: 0,
         depth: 0,
         w,
     };
     for (name, e) in skins.entries() {
+        if b.spent() {
+            too_many_bytes(b.w, name);
+            continue;
+        }
         let Value::Obj(e) = e else {
             b.w.add(
                 "invalid-key",
@@ -1129,6 +1244,10 @@ fn build_file(data: &Obj, w: &mut Warner) -> Result<Vec<(String, Rc<Entry>)>, St
                     "skin \"{name}\" places its elements more than {MAX_BUILT} times; skipped"
                 ),
             );
+            continue;
+        }
+        if b.spent() {
+            too_many_bytes(b.w, name);
             continue;
         }
         let Some(root) = root else {
