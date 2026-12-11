@@ -29,11 +29,18 @@
 //!   MAX_DRAWN  the most nodes one render can draw: a switch draws one of its cases, so it counts
 //!              its largest, and every other node counts all its children; past this cap the entry
 //!              is skipped too (too-large).
+//!
+//! And one limit keeps a skin from overflowing that thread's stack, which aborts the process:
+//!   MAX_DEPTH  the most nodes on a path from an entry's root down, however they are placed (by
+//!              reference, inline, by a repeat or as a case). Building, resolving, fitting, drawing
+//!              and dropping a tree each recurse once per level, so a deeper tree fails the whole
+//!              file with 3.x's "Maximum call stack size exceeded" (parse-error), as 3.x failed it
+//!              when its own stack ran out, and the default skin is drawn.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use super::expr::{CompileError, Expr, compile, is_computed};
+use super::expr::{CompileError, Expr, STACK_MESSAGE, compile, is_computed};
 use super::toml_doc::parse_toml;
 use super::vars::check_vars;
 use crate::host::{FsError, Host};
@@ -51,6 +58,23 @@ const TOP_KEYS: [&str; 4] = ["version", "game", "skin", "element"];
 /// render costs about 0.03 to 0.05 ms per drawn node.
 pub const MAX_BUILT: usize = 20000;
 pub const MAX_DRAWN: usize = 2000;
+/// How deep nodes may nest (see the top). The bundled skins nest 6 levels at most.
+///
+/// Probes built chains of every container kind and of all of
+/// them mixed, by reference and inline, at a wide and a narrow width (with long siblings that give
+/// way), with nothing, the costliest expression (64 calls around 936 additions, or 64 parentheses
+/// with a syntax error innermost), a 136-link variable chain, a chain of variables that are deeply
+/// nested tables or the deepest value TOML can hold at the deepest node, in a parameter, its vars
+/// or a switch case's condition. Each level takes at most 5.9 KiB of stack to build in an
+/// unoptimised build (1.3 KiB in a release build), 6.9 KiB to resolve (2.0), 4.1 KiB to fit (1.5)
+/// and 10.5 KiB to draw, a box (3.4). At 48 levels the costliest whole render needed 1.3 MiB of
+/// stack unoptimised and 0.57 MiB in release, against the 2 MiB of a test thread and the 1 MiB of
+/// a Windows main thread, so a third of the stack stays free. The worst of these run in
+/// `a_tree_nests_up_to_the_depth_limit_and_no_further` (tests/load.rs) on a stack smaller than a
+/// test thread's, so a change that eats into that margin fails a test. 3.x had no limit and ran
+/// out of stack building a chain of about 600 to 870 references (depending on the kinds), which
+/// failed the file with the same message.
+pub const MAX_DEPTH: usize = 48;
 const ENTRY_KEYS: [&str; 3] = ["root", "vars", "before"];
 /// The parameters that name a line set.
 const LINE_PARAMS: [&str; 3] = ["border", "lines", "selected_lines"];
@@ -347,10 +371,17 @@ struct At<'a> {
 struct Builder<'a> {
     elements: &'a Obj,
     built: usize,
+    /// The nodes being built, one inside the other.
+    depth: usize,
     w: &'a mut Warner,
 }
 
-type Built = Result<Option<Node>, String>;
+/// A built node, boxed so that the frames of the recursion pass a pointer rather than the node.
+type Built = Result<Option<Box<Node>>, String>;
+/// A node without its children, places and cases, and the structural parameters that hold them.
+type Head = (Box<Node>, Vec<(String, Value)>);
+/// A checked case: its compiled condition (None for the else) and its node spec.
+type Case<'v> = (Option<Rc<Expr>>, &'v Value);
 
 fn relocate(n: &mut Node, from: &str, to: &str) {
     n.path = format!("{to}{}", &n.path[from.len().min(n.path.len())..]);
@@ -367,21 +398,49 @@ fn relocate(n: &mut Node, from: &str, to: &str) {
 
 /// Keeps the placement paths under one node distinct: a second child at the same path moves to
 /// `path#2`, a third to `path#3`.
-fn unique(taken: &mut HashMap<String, usize>, n: Option<Node>) -> Option<Node> {
-    let mut n = n?;
+fn unique(taken: &mut HashMap<String, usize>, n: &mut Node) {
     let k = taken.get(&n.path).copied().unwrap_or(0);
     taken.insert(n.path.clone(), k + 1);
     if k > 0 {
         let from = n.path.clone();
         let to = format!("{from}#{}", k + 1);
-        relocate(&mut n, &from, &to);
+        relocate(n, &from, &to);
     }
-    Some(n)
 }
 
-impl Builder<'_> {
-    /// Builds a node from its table.
+/// What a child spec names: nothing (skipped, with its warning), an element reference with the
+/// reference's own variables, or an inline node with its id and path.
+enum Target<'v> {
+    Skip,
+    Ref(&'v str, Option<Value>),
+    Inline(&'v Obj, String, String),
+}
+
+// The building recurses once per level of the tree: build_table, structure, build_spec, build_ref
+// and repeat call one another. Everything that does not recurse (the checks, the warnings, the
+// parameters) is done in helpers that are never inlined into them, and built nodes travel boxed,
+// so each level of the tree keeps only small frames on the stack (MAX_DEPTH has the figures).
+impl<'a> Builder<'a> {
+    /// Builds a node from its table. Err past MAX_DEPTH nested nodes, with 3.x's message for a
+    /// skin that ran its stack out.
     fn build_table(&mut self, el: &Obj, id: &str, node_path: &str, ancestors: &[String]) -> Built {
+        if self.depth >= MAX_DEPTH {
+            return Err(STACK_MESSAGE.into());
+        }
+        let Some((mut node, structural)) = self.head(el, id, node_path)? else {
+            return Ok(None);
+        };
+        self.depth += 1;
+        let done = self.structure(&mut node, &structural, id, node_path, ancestors);
+        self.depth -= 1;
+        done?;
+        Ok(Some(node))
+    }
+
+    /// A node from its table without its children, places and cases, and the structural
+    /// parameters that hold them; None when the node is skipped.
+    #[inline(never)]
+    fn head(&mut self, el: &Obj, id: &str, node_path: &str) -> Result<Option<Head>, String> {
         self.built += 1;
         if self.built > MAX_BUILT {
             return Ok(None);
@@ -512,10 +571,7 @@ impl Builder<'_> {
                 params.push((k.to_string(), ParamDef::Lit(s.default.clone())));
             }
         }
-
-        // Children, places and cases. Inline nodes are numbered in the order they are written.
-        let mut inline = 0usize;
-        let mut node = Node {
+        let node = Box::new(Node {
             id: id.to_string(),
             path: node_path.to_string(),
             kind: desc,
@@ -525,7 +581,22 @@ impl Builder<'_> {
             children: Vec::new(),
             places: Vec::new(),
             cases: Vec::new(),
-        };
+        });
+        Ok(Some((node, structural)))
+    }
+
+    /// Builds a node's children, places and cases. Inline nodes are numbered in the order they are
+    /// written.
+    #[inline(never)]
+    fn structure(
+        &mut self,
+        node: &mut Node,
+        structural: &[(String, Value)],
+        id: &str,
+        node_path: &str,
+        ancestors: &[String],
+    ) -> Result<(), String> {
+        let mut inline = 0usize;
         // Child paths under this node, to keep placement paths distinct.
         let mut taken: HashMap<String, usize> = HashMap::new();
         let at = At {
@@ -533,101 +604,45 @@ impl Builder<'_> {
             parent_path: node_path,
             ancestors,
         };
-        for (k, v) in &structural {
-            let s = lookup(schema, k).expect("a structural parameter is in the schema");
+        let kind = node.kind;
+        for (k, v) in structural {
+            let s = lookup(&kind.schema, k).expect("a structural parameter is in the schema");
             match s.ty {
                 "node" => {
-                    let n = self.build_spec(v, &at, &mut inline, k)?;
-                    if let Some(n) = unique(&mut taken, n) {
-                        node.places.push((k.clone(), n));
+                    if let Some(mut n) = self.build_spec(v, &at, &mut inline, k)? {
+                        unique(&mut taken, &mut n);
+                        node.places.push((k.clone(), *n));
                     }
                 }
                 "nodes" => {
-                    let Value::Arr(specs) = v else {
-                        self.w.add(
-                            "invalid-param",
-                            Some(id),
-                            Some(k),
-                            &format!("parameter \"{k}\" must be a list of children; ignored"),
-                        );
+                    let Some(specs) = self.children_of(id, k, v) else {
                         continue;
                     };
                     for spec in specs {
                         if let Value::Obj(t) = spec
                             && t.at("kind").as_str() == Some("repeat")
                         {
-                            for n in self.repeat(t, id, node_path, ancestors)? {
-                                if let Some(n) = unique(&mut taken, Some(n)) {
-                                    node.children.push(n);
-                                }
-                            }
-                        } else {
-                            let n = self.build_spec(spec, &at, &mut inline, k)?;
-                            if let Some(n) = unique(&mut taken, n) {
+                            for mut n in self.repeat(t, id, node_path, ancestors)? {
+                                unique(&mut taken, &mut n);
                                 node.children.push(n);
                             }
+                        } else if let Some(mut n) = self.build_spec(spec, &at, &mut inline, k)? {
+                            unique(&mut taken, &mut n);
+                            node.children.push(*n);
                         }
                     }
                 }
                 "cases" => {
-                    let Value::Arr(cases) = v else {
-                        self.w.add(
-                            "invalid-param",
-                            Some(id),
-                            Some(k),
-                            "parameter \"cases\" must be a list of { when, node }; ignored",
-                        );
+                    let Some(cases) = self.cases_of(id, k, v) else {
                         continue;
                     };
                     for (i, c) in cases.iter().enumerate() {
-                        let n1 = i + 1;
-                        let Value::Obj(c) = c else {
-                            self.w.add(
-                                "invalid-param",
-                                Some(id),
-                                Some(&format!("cases.{n1}")),
-                                &format!("case {n1} must be a table with a node; skipped"),
-                            );
+                        let Some((when, spec)) = self.case(id, i + 1, c)? else {
                             continue;
                         };
-                        if !c.has("node") {
-                            self.w.add(
-                                "invalid-param",
-                                Some(id),
-                                Some(&format!("cases.{n1}")),
-                                &format!("case {n1} must be a table with a node; skipped"),
-                            );
-                            continue;
-                        }
-                        for ck in c.keys() {
-                            if ck != "when" && ck != "node" {
-                                self.w.add(
-                                    "unknown-param",
-                                    Some(id),
-                                    Some(&format!("cases.{n1}.{ck}")),
-                                    &format!("case {n1} has unknown setting \"{ck}\"; ignored"),
-                                );
-                            }
-                        }
-                        let mut when = None;
-                        if c.has("when") {
-                            let cw = c.at("when");
-                            let (Value::Str(src), true) = (cw, is_computed(cw)) else {
-                                self.w.add("invalid-param", Some(id), Some(&format!("cases.{n1}.when")), &format!("case {n1}: \"when\" must be an expression (\"= ...\"); the case is skipped"));
-                                continue;
-                            };
-                            match compile(src, true) {
-                                Ok(e) => when = Some(Rc::new(e)),
-                                Err(CompileError::Syntax(e)) => {
-                                    self.w.add("bad-expression", Some(id), Some(&format!("cases.{n1}.when")), &format!("case {n1}: \"when\" does not parse ({e}); the case is skipped"));
-                                    continue;
-                                }
-                                Err(CompileError::Fatal(e)) => return Err(e),
-                            }
-                        }
-                        let n = self.build_spec(c.at("node"), &at, &mut inline, "cases")?;
-                        if let Some(n) = unique(&mut taken, n) {
-                            node.cases.push(NodeCase { when, node: n });
+                        if let Some(mut n) = self.build_spec(spec, &at, &mut inline, "cases")? {
+                            unique(&mut taken, &mut n);
+                            node.cases.push(NodeCase { when, node: *n });
                         }
                     }
                 }
@@ -635,7 +650,7 @@ impl Builder<'_> {
             }
         }
         // `children` on a switch: cases without when, after any written cases.
-        if desc.holds == Holds::Cases {
+        if node.kind.holds == Holds::Cases {
             for n in std::mem::take(&mut node.children) {
                 node.cases.push(NodeCase {
                     when: None,
@@ -643,13 +658,123 @@ impl Builder<'_> {
                 });
             }
         }
-        Ok(Some(node))
+        Ok(())
+    }
+
+    /// The list of children a "nodes" parameter holds, or None (with its warning).
+    #[inline(never)]
+    fn children_of<'v>(&mut self, id: &str, k: &str, v: &'v Value) -> Option<&'v Vec<Value>> {
+        let Value::Arr(specs) = v else {
+            self.w.add(
+                "invalid-param",
+                Some(id),
+                Some(k),
+                &format!("parameter \"{k}\" must be a list of children; ignored"),
+            );
+            return None;
+        };
+        Some(specs)
+    }
+
+    /// The list of cases a "cases" parameter holds, or None (with its warning).
+    #[inline(never)]
+    fn cases_of<'v>(&mut self, id: &str, k: &str, v: &'v Value) -> Option<&'v Vec<Value>> {
+        let Value::Arr(cases) = v else {
+            self.w.add(
+                "invalid-param",
+                Some(id),
+                Some(k),
+                "parameter \"cases\" must be a list of { when, node }; ignored",
+            );
+            return None;
+        };
+        Some(cases)
+    }
+
+    /// Case `n1` (counted from 1) checked: its compiled condition (None for the else) and its node
+    /// spec, or None when the case is skipped (with its warning).
+    #[inline(never)]
+    fn case<'v>(&mut self, id: &str, n1: usize, c: &'v Value) -> Result<Option<Case<'v>>, String> {
+        let Value::Obj(c) = c else {
+            self.w.add(
+                "invalid-param",
+                Some(id),
+                Some(&format!("cases.{n1}")),
+                &format!("case {n1} must be a table with a node; skipped"),
+            );
+            return Ok(None);
+        };
+        if !c.has("node") {
+            self.w.add(
+                "invalid-param",
+                Some(id),
+                Some(&format!("cases.{n1}")),
+                &format!("case {n1} must be a table with a node; skipped"),
+            );
+            return Ok(None);
+        }
+        for ck in c.keys() {
+            if ck != "when" && ck != "node" {
+                self.w.add(
+                    "unknown-param",
+                    Some(id),
+                    Some(&format!("cases.{n1}.{ck}")),
+                    &format!("case {n1} has unknown setting \"{ck}\"; ignored"),
+                );
+            }
+        }
+        let mut when = None;
+        if c.has("when") {
+            let cw = c.at("when");
+            let (Value::Str(src), true) = (cw, is_computed(cw)) else {
+                self.w.add(
+                    "invalid-param",
+                    Some(id),
+                    Some(&format!("cases.{n1}.when")),
+                    &format!(
+                        "case {n1}: \"when\" must be an expression (\"= ...\"); the case is skipped"
+                    ),
+                );
+                return Ok(None);
+            };
+            match compile(src, true) {
+                Ok(e) => when = Some(Rc::new(e)),
+                Err(CompileError::Syntax(e)) => {
+                    self.w.add(
+                        "bad-expression",
+                        Some(id),
+                        Some(&format!("cases.{n1}.when")),
+                        &format!("case {n1}: \"when\" does not parse ({e}); the case is skipped"),
+                    );
+                    return Ok(None);
+                }
+                Err(CompileError::Fatal(e)) => return Err(e),
+            }
+        }
+        Ok(Some((when, c.at("node"))))
     }
 
     /// Builds the node a child spec names. `place` names the parameter, for warnings.
+    #[inline(never)]
     fn build_spec(&mut self, spec: &Value, at: &At, inline: &mut usize, place: &str) -> Built {
+        match self.target(spec, at, inline, place) {
+            Target::Skip => Ok(None),
+            Target::Ref(r, vars) => self.build_ref(r, vars, at),
+            Target::Inline(t, id, path) => self.build_table(t, &id, &path, at.ancestors),
+        }
+    }
+
+    /// What a child spec names.
+    #[inline(never)]
+    fn target<'v>(
+        &mut self,
+        spec: &'v Value,
+        at: &At,
+        inline: &mut usize,
+        place: &str,
+    ) -> Target<'v> {
         if let Value::Str(r) = spec {
-            return self.build_ref(r, None, at);
+            return Target::Ref(r, None);
         }
         let Value::Obj(t) = spec else {
             self.w.add(
@@ -658,7 +783,7 @@ impl Builder<'_> {
                 Some(place),
                 &format!("a child in \"{place}\" must be an element id or a table; skipped"),
             );
-            return Ok(None);
+            return Target::Skip;
         };
         if t.has("ref") {
             for k in t.keys() {
@@ -678,10 +803,9 @@ impl Builder<'_> {
                     Some(place),
                     "\"ref\" must be an element id; skipped",
                 );
-                return Ok(None);
+                return Target::Skip;
             };
-            let vars = t.get("vars").cloned();
-            return self.build_ref(r, vars, at);
+            return Target::Ref(r, t.get("vars").cloned());
         }
         if t.at("kind").as_str() == Some("repeat") {
             self.w.add(
@@ -690,7 +814,7 @@ impl Builder<'_> {
                 Some(place),
                 "a repeat belongs in a list of children; skipped",
             );
-            return Ok(None);
+            return Target::Skip;
         }
         *inline += 1;
         let generated = format!("{}.{}", at.parent_id.unwrap_or("null"), inline);
@@ -699,11 +823,25 @@ impl Builder<'_> {
             _ => generated,
         };
         let path = format!("{}/{id}", at.parent_path);
-        self.build_table(t, &id, &path, at.ancestors)
+        Target::Inline(t, id, path)
     }
 
     /// Builds the element `r` for one place. `vars` are the reference's own variables.
+    #[inline(never)]
     fn build_ref(&mut self, r: &str, vars: Option<Value>, at: &At) -> Built {
+        let Some((el, path, ancestors)) = self.element(r, at) else {
+            return Ok(None);
+        };
+        match self.build_table(el, r, &path, &ancestors)? {
+            Some(node) => self.with_vars(node, r, vars, at).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// The element `r` names, its placement path and the elements above it with it; None when it
+    /// is missing or contains its place (with its warning).
+    #[inline(never)]
+    fn element(&mut self, r: &str, at: &At) -> Option<(&'a Obj, String, Vec<String>)> {
         let Some(Value::Obj(el)) = self.elements.get(r) else {
             self.w.add(
                 "missing-child",
@@ -711,7 +849,7 @@ impl Builder<'_> {
                 Some(r),
                 &format!("names \"{r}\", which no element has; skipped"),
             );
-            return Ok(None);
+            return None;
         };
         if at.ancestors.iter().any(|a| a == r) {
             self.w.add(
@@ -720,7 +858,7 @@ impl Builder<'_> {
                 Some(r),
                 &format!("names \"{r}\", which contains it; skipped"),
             );
-            return Ok(None);
+            return None;
         }
         let path = if at.parent_path.is_empty() {
             r.to_string()
@@ -729,10 +867,18 @@ impl Builder<'_> {
         };
         let mut ancestors = at.ancestors.to_vec();
         ancestors.push(r.to_string());
-        let node = self.build_table(el, r, &path, &ancestors)?;
-        let Some(mut node) = node else {
-            return Ok(None);
-        };
+        Some((el, path, ancestors))
+    }
+
+    /// A referenced node with the reference's own variables over its own.
+    #[inline(never)]
+    fn with_vars(
+        &mut self,
+        mut node: Box<Node>,
+        r: &str,
+        vars: Option<Value>,
+        at: &At,
+    ) -> Result<Box<Node>, String> {
         if let Some(vars) = vars {
             for p in check_vars(&vars, &format!("the reference to \"{r}\""))? {
                 self.w
@@ -746,10 +892,11 @@ impl Builder<'_> {
                 node.vars = Some(merged);
             }
         }
-        Ok(Some(node))
+        Ok(node)
     }
 
     /// The copies a repeat expands to.
+    #[inline(never)]
     fn repeat(
         &mut self,
         spec: &Obj,
@@ -757,6 +904,31 @@ impl Builder<'_> {
         parent_path: &str,
         ancestors: &[String],
     ) -> Result<Vec<Node>, String> {
+        let Some((t, el, items)) = self.repeated(spec, parent_id, ancestors) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            let Some((id, table, path, anc)) = self.copy(&t, el, i, item, parent_path, ancestors)
+            else {
+                continue;
+            };
+            if let Some(n) = self.build_table(&table, &id, &path, &anc)? {
+                out.push(*n);
+            }
+        }
+        Ok(out)
+    }
+
+    /// A repeat's template (its name and table) and items, or None when the repeat is skipped
+    /// (with its warning).
+    #[inline(never)]
+    fn repeated<'v>(
+        &mut self,
+        spec: &'v Obj,
+        parent_id: &str,
+        ancestors: &[String],
+    ) -> Option<(String, &'a Obj, &'v Vec<Value>)> {
         for k in spec.keys() {
             if !["kind", "template", "items"].contains(&k.as_str()) {
                 self.w.add(
@@ -783,7 +955,7 @@ impl Builder<'_> {
                 Some(&ts),
                 &format!("repeats \"{ts}\", which no element has; skipped"),
             );
-            return Ok(Vec::new());
+            return None;
         };
         let items = match spec.at("items") {
             Value::Arr(a) if a.iter().all(Value::is_plain_object) => a,
@@ -794,7 +966,7 @@ impl Builder<'_> {
                     Some("items"),
                     "a repeat's items must be a list of tables; skipped",
                 );
-                return Ok(Vec::new());
+                return None;
             }
         };
         if ancestors.contains(&t) {
@@ -804,38 +976,50 @@ impl Builder<'_> {
                 Some(&t),
                 &format!("repeats \"{t}\", which contains it; skipped"),
             );
-            return Ok(Vec::new());
+            return None;
         }
-        let mut out = Vec::new();
-        for (i, item) in items.iter().enumerate() {
-            let Value::Obj(item) = item else { continue };
-            let id = match item.at("id") {
-                Value::Str(s) if !s.is_empty() => s.clone(),
-                _ => format!("{t}.{}", i + 1),
-            };
-            let Value::Obj(table) = fill(&Value::Obj(el.clone()), item) else {
-                continue;
-            };
-            if let Some(left) = first_placeholder(
-                &json_stringify(&Value::Obj(table.clone()), "").unwrap_or_default(),
-            ) {
-                self.w.add(
-                    "invalid-param",
-                    Some(&id),
-                    Some(&left),
-                    &format!(
-                        "the repeat's item {} has no \"{left}\" for the template \"{t}\"",
-                        i + 1
-                    ),
-                );
-            }
-            let mut anc = ancestors.to_vec();
-            anc.push(t.clone());
-            if let Some(n) = self.build_table(&table, &id, &format!("{parent_path}/{id}"), &anc)? {
-                out.push(n);
-            }
+        Some((t, el, items))
+    }
+
+    /// Copy `i` of a repeat: its id, its table with the item filled in, its path and the elements
+    /// above it; None for an item that is not a table.
+    #[inline(never)]
+    fn copy(
+        &mut self,
+        t: &str,
+        el: &Obj,
+        i: usize,
+        item: &Value,
+        parent_path: &str,
+        ancestors: &[String],
+    ) -> Option<(String, Obj, String, Vec<String>)> {
+        let Value::Obj(item) = item else {
+            return None;
+        };
+        let id = match item.at("id") {
+            Value::Str(s) if !s.is_empty() => s.clone(),
+            _ => format!("{t}.{}", i + 1),
+        };
+        let Value::Obj(table) = fill(&Value::Obj(el.clone()), item) else {
+            return None;
+        };
+        if let Some(left) =
+            first_placeholder(&json_stringify(&Value::Obj(table.clone()), "").unwrap_or_default())
+        {
+            self.w.add(
+                "invalid-param",
+                Some(&id),
+                Some(&left),
+                &format!(
+                    "the repeat's item {} has no \"{left}\" for the template \"{t}\"",
+                    i + 1
+                ),
+            );
         }
-        Ok(out)
+        let mut anc = ancestors.to_vec();
+        anc.push(t.to_string());
+        let path = format!("{parent_path}/{id}");
+        Some((id, table, path, anc))
     }
 }
 
@@ -870,6 +1054,7 @@ fn build_file(data: &Obj, w: &mut Warner) -> Result<Vec<(String, Rc<Entry>)>, St
     let mut b = Builder {
         elements,
         built: 0,
+        depth: 0,
         w,
     };
     for (name, e) in skins.entries() {
@@ -966,7 +1151,7 @@ fn build_file(data: &Obj, w: &mut Warner) -> Result<Vec<(String, Rc<Entry>)>, St
             name.clone(),
             Rc::new(Entry {
                 name: name.clone(),
-                root,
+                root: *root,
                 vars,
                 built: b.built,
                 drawn,

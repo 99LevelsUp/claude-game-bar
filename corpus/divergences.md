@@ -39,8 +39,30 @@ package, an image or a transcript must never crash it. No corpus case reaches an
   variables stacks evaluations. The expressions a render is evaluating at once may hold a fixed
   budget of stack, which allows 136 plain links (`a = "= $b"`, `b = "= $c"`, ...) or one
   variable 1000 operators tall inside another short one; a variable read past it is null, so the
-  parameter keeps its default. 3.x read any chain its stack allowed and failed the render with
-  "Maximum call stack size exceeded" past that.
+  parameter keeps its default. A variable whose value is a list or a table is evaluated level by
+  level within the same budget: one value nests 364 levels before a level past the budget is null,
+  and a chain of links that are each a deeply nested table runs out sooner (four links of 74
+  levels). A value that arrives whole, a variable's value already evaluated earlier in the render
+  or a metric's value, counts its levels where it is placed into another, so no variable's value
+  nests deeper than 364 levels however it is put together, in whatever order the skin reads it
+  (variables that each wrap the one before in 78 levels read whole up to 312 levels, and past
+  that a level beyond the budget is null). 3.x read any chain its stack allowed and failed the
+  render with "Maximum call stack size
+  exceeded" past that.
+- Tree depth: a skin entry may nest its nodes 48 deep (the most nodes on a path from its root
+  down, however they are placed: by reference, inline, by a repeat or as a switch case); a deeper
+  tree fails the skin file with 3.x's "Maximum call stack size exceeded", so the default skin is
+  drawn. 3.x had no fixed limit and failed the file the same way where its stack ran out (a chain
+  of about 600 to 870 references, depending on the containers). Building, resolving, fitting,
+  drawing and dropping a tree each recurse once per level, so the limit sits where the Rust core's
+  own stack is safe (see `MAX_DEPTH` in `crates/gamebar-core/src/skin/load.rs`). The bundled skins
+  nest 6 deep.
+- TOML nesting: the TOML parser reads inline tables and arrays at most 80 levels deep, and a table
+  header or a dotted key at most 80 keys long, so a skin file or a game manifest past either does
+  not parse (its error names the recursion limit). The three add up: a value under a long header
+  and a long dotted key can still nest about 230 levels. 3.x's parser read inline tables and
+  arrays 1000 levels deep (an inline list of lists 500 lists deep) and headers and dotted keys
+  with no limit of its own.
 - JSON depth: a JSON line (a transcript line, a journal line, a state or cache file) whose arrays
   and objects nest more than 256 levels deep is refused like a malformed line, so the reader
   skips it as it skips a torn line. V8's JSON.parse reads any depth; the Rust parser recurses
@@ -53,6 +75,13 @@ package, an image or a transcript must never crash it. No corpus case reaches an
   aborts the Rust process. A PNG's compressed data is inflated no further than the scanlines its
   header declares; 3.x inflated all of it and ignored the excess, so the drawn pixels are the same
   and only the checksum of the ignored part goes unchecked.
+- Data forms: the skin programs run as data, not JavaScript. A data form over 256 KiB, or a
+  conversation library over 500 conversations, 2,000 lines or 64 `[let]` values, fails to load
+  like one that does not parse, and a library `[let]` value or line that builds a text over 1 KiB
+  fails its call (a fact passed on as it is and a condition's value are not held to it, so a
+  long fact is still said as 3.x said it). 3.x ran the JavaScript under a vm timeout and a 64 MB
+  worker heap, which stopped such programs in their own way; the bundled forms are far below
+  every limit (see `CONTRIBUTING.md`).
 - Sort order of odd tasks and subagents: a task whose status is none of completed, deleted,
   in_progress and pending is listed after all the known ones, and a task or subagent without a
   time counts as starting at 0. 3.x's comparators gave NaN for these, which makes the order the
