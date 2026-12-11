@@ -388,7 +388,6 @@ fn determinism() {
 
 // ---- placed-size caps ----------------------------------------------------------------------------
 
-/// Anchors `depth` deep, each holding the next in `place`, a two-column label at the end.
 fn anchor_chain(place: &str, depth: usize) -> String {
     let mut t = String::from("[skin.s]\nroot = \"a0\"\n");
     for i in 0..depth {
@@ -400,7 +399,6 @@ fn anchor_chain(place: &str, depth: usize) -> String {
     t + &format!("[element.a{depth}]\nkind = \"label\"\ntext = \"xy\"\n")
 }
 
-/// Grids `depth` deep, each holding the next and a one-column label in `columns` columns.
 fn grid_chain(columns: u32, depth: usize) -> String {
     let mut t =
         String::from("[skin.s]\nroot = \"g0\"\n[element.x]\nkind = \"label\"\ntext = \"x\"\n");

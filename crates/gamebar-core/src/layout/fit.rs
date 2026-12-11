@@ -50,14 +50,11 @@ use crate::skin::resolve::{Mode, RNode, Report, Tree};
 
 /// Relief steps per render: a safety net, never reached by a sane skin.
 const LIMIT: usize = 400;
-/// The placed-size caps (see the top).
-pub const MAX_PLACED_COLUMNS: f64 = 65536.0;
-pub const MAX_PLACED_ROWS: f64 = 1024.0;
-pub const MAX_PLACED_CELLS: f64 = 1048576.0;
-/// The error an oversized fit fails its render with, 3.x's RangeError message.
+const MAX_PLACED_COLUMNS: f64 = 65536.0;
+const MAX_PLACED_ROWS: f64 = 1024.0;
+const MAX_PLACED_CELLS: f64 = 1048576.0;
 pub const OVERSIZED: &str = "Invalid string length";
 
-#[inline(never)]
 fn oversized(w: f64, h: f64) -> bool {
     w > MAX_PLACED_COLUMNS || h > MAX_PLACED_ROWS || w * h > MAX_PLACED_CELLS
 }

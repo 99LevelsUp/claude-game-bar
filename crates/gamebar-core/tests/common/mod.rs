@@ -411,15 +411,13 @@ impl Default for Opts<'_> {
 
 /// An entry of a skin file resolved, fitted and drawn.
 pub fn draw(host: &mut TestHost, f: &SkinFile, entry: &str, o: Opts) -> Drawn {
-    let e = f.entry(entry).expect("the entry").clone();
-    draw_root(host, &e.root, o)
+    try_draw(host, f, entry, o).expect("draws")
 }
 
 pub fn draw_root(host: &mut TestHost, root: &gamebar_core::skin::load::Node, o: Opts) -> Drawn {
     try_draw_root(host, root, o).expect("draws")
 }
 
-/// An entry drawn, or the error its draw fails with.
 pub fn try_draw(host: &mut TestHost, f: &SkinFile, entry: &str, o: Opts) -> Result<Drawn, String> {
     let e = f.entry(entry).expect("the entry").clone();
     try_draw_root(host, &e.root, o)
