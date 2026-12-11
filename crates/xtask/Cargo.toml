@@ -1,0 +1,13 @@
+[package]
+name = "xtask"
+description = "Developer and release helpers for claude-game-bar: the measurement soak driver."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+gamebar = { path = "../gamebar" }
+serde_json.workspace = true
