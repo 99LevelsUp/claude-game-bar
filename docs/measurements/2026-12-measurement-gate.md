@@ -127,7 +127,7 @@ platform blocks is designed around, never bypassed.
   then close the Claude Code window. The daemon is still running afterwards, and while the session
   ran the bar refreshed every second (a tick whose output was held open would never finish and the
   bar would stop). Stop the daemon afterwards from Task Manager (or `kill <pid>` on the Pi).
-- [ ] **A spawn loop every 10 ms during a settings switch never fails.** Copy the release binary
+- [x] **A spawn loop every 10 ms during a settings switch never fails.** Copy the release binary
   into two version folders under the user directory, write the first one's path into a text file,
   then run
 
@@ -139,7 +139,7 @@ platform blocks is designed around, never bypassed.
   and rename it over the old one, as a settings switch does). The loop starts the path named in the
   file every 10 ms with `--version` and reports every start that failed or printed something
   else; the check passes with zero failures.
-- [ ] **The binary runs from a user-directory version folder under Defender, and under Smart App
+- [x] **The binary runs from a user-directory version folder under Defender, and under Smart App
   Control where it is available.** Copy the release binary into a version-named folder under the
   user directory (for example `%LOCALAPPDATA%\claude-game-bar\installs\<id>\bin\<version>-<hash>\`),
   run it there with `--version`, with `probe-tick` (stdin from a file) and let that tick start the
@@ -154,4 +154,79 @@ platform blocks is designed around, never bypassed.
 
 ## Results
 
-Pending: no soak has been run yet.
+### Windows soak, 11.12.2026
+
+Commit 67aa38f, release build, on a Windows 11 Enterprise x86_64 desktop that was in ordinary use
+during the soak; Git Bash `C:/Program Files/Git/bin/bash.exe`; 11:43 to 15:45.
+
+Platform `windows-x86_64`, 3 sessions, windows of 900 s, interval 1000 ms, frozen after 10 s, reaper on.
+
+| arm | windows | ticks | live | p50 ms | p95 ms | max ms | fork errors | frozen bars | MSYS max |
+|---|---|---|---|---|---|---|---|---|---|
+| 3x | 8 | 21515 | 21018 | 66.5 | 151.0 | 6281.4 | 0 | 14 | 31 |
+| native | 8 | 21596 | 21477 | 79.4 | 150.1 | 1164.1 | 0 | 0 | 44 |
+
+Verdict: **fail**
+
+- `native_fork_errors_zero`: true
+- `native_frozen_bars_zero`: true
+- `native_p95_at_most_3x_p95`: true
+- `native_p95_at_most_limit`: false
+- `p95_limit_ms`: 150.0
+
+| window | arm | ticks | live | p95 ms | max ms | fork errors | frozen bars | longest gap s | MSYS median / max |
+|---|---|---|---|---|---|---|---|---|---|
+| 0 | 3x | 2700 | 2680 | 166.9 | 568.1 | 0 | 0 | 5.7 | 6 / 31 |
+| 1 | native | 2700 | 2697 | 144.8 | 625.2 | 0 | 0 | 1.3 | 7 / 22 |
+| 2 | 3x | 2700 | 2697 | 107.1 | 258.5 | 0 | 0 | 1.2 | 7 / 21 |
+| 3 | native | 2696 | 2598 | 519.0 | 1164.1 | 0 | 0 | 8.8 | 8 / 44 |
+| 4 | 3x | 2700 | 2697 | 103.7 | 518.2 | 0 | 0 | 1.4 | 7 / 21 |
+| 5 | native | 2700 | 2697 | 155.1 | 730.6 | 0 | 0 | 1.7 | 6 / 26 |
+| 6 | 3x | 2700 | 2697 | 86.6 | 321.3 | 0 | 0 | 1.3 | 5 / 19 |
+| 7 | native | 2700 | 2697 | 99.6 | 307.3 | 0 | 0 | 1.2 | 5 / 11 |
+| 8 | 3x | 2700 | 2697 | 83.2 | 259.5 | 0 | 0 | 1.2 | 5 / 14 |
+| 9 | native | 2700 | 2697 | 102.7 | 292.5 | 0 | 0 | 1.2 | 5 / 14 |
+| 10 | 3x | 2700 | 2697 | 101.6 | 232.0 | 0 | 0 | 1.1 | 5 / 19 |
+| 11 | native | 2700 | 2697 | 105.2 | 293.8 | 0 | 0 | 1.2 | 5 / 18 |
+| 12 | 3x | 2700 | 2697 | 92.0 | 274.9 | 0 | 0 | 1.2 | 5 / 15 |
+| 13 | native | 2700 | 2697 | 149.7 | 387.2 | 0 | 0 | 1.2 | 5 / 19 |
+| 14 | 3x | 2615 | 2156 | 1086.6 | 6281.4 | 0 | 14 | 42.9 | 6 / 24 |
+| 15 | native | 2700 | 2697 | 113.9 | 309.1 | 0 | 0 | 1.2 | 5 / 15 |
+
+**Reading.** The Windows run fails the rule, and not by chance. Over all windows the native p95 is
+over the 150 ms line, and it is under the 3.x p95 only because one 3.x window (14) was a burst of
+machine load. Without the two burst windows the native arm passes the 150 ms line and fails the
+comparison with 3.x. Either way the result is a fail, and a rerun on a quieter machine would most
+likely fail the comparison. The lines are not moved after the fact. What the numbers show beside
+the verdict, recorded for the owner's decision:
+
+- Each arm had one window with a burst of machine load. Window 3 (native) had about seven minutes
+  of ticks up to 1.2 s and 98 ticks that printed the tick's own frame; no bar froze. Window 14 (3x)
+  had about nine minutes of ticks up to 6.3 s, 456 grey frames and 14 frozen bars.
+- Without those two windows the native arm's p95 is 121.7 ms against 104.3 ms for 3.x, and its p50
+  78.3 ms against 65.8 ms. Outside the bursts the native tick is about 13 ms slower in the middle
+  of the distribution.
+- A diagnostic run after the soak (100 Git Bash `-c` starts each, same machine, averages):
+  an empty command 74.0 ms, `cat /dev/null` 92.3 ms, `claude-game-bar.exe --version` 102.1 ms,
+  `cmd.exe /c rem` 106.9 ms. The loop ran from a Git Bash parent, so these averages are not
+  comparable with the soak's p50s, only with each other. Most of a tick is Git Bash's own start,
+  which no arm avoids. An MSYS program started from it adds about 18 ms and a Windows program 28
+  to 33 ms. The 3.x client is sourced into the statusLine's bash and its live-frame path uses only
+  bash builtins (`read`, `printf`, redirections), so the native arm pays one Windows process start
+  that 3.x does not. That start is structural to running a separate binary from the statusLine
+  command, not a cost of the native tick's own work.
+
+### Pi soak, 11.12.2026
+
+Pending: running.
+
+### Platform checks, 11.12.2026
+
+- **Spawn loop:** 12,000 starts in 120 s, every 10 ms, with two settings switches during the run;
+  0 failed, the slowest start 51 ms. Passes.
+- **Defender and Smart App Control:** the binary ran from
+  `%LOCALAPPDATA%\claude-game-bar\installs\<id>\bin\<version>-<hash>\`. `--version` took 73 ms;
+  `probe-tick` three times exited 0 in 77 to 91 ms and started the probe daemon. No Defender prompt,
+  block or delay was seen. Smart App Control is off on this machine.
+- **Detached daemon, changed hook command, changed statusLine command:** pending; these need the
+  owner at a Claude Code window.
