@@ -208,7 +208,14 @@ pub fn stack_refusals() -> u64 {
     STACK_REFUSALS.get()
 }
 
-fn refuse_for_stack() {
+/// The units of the stack budget the expressions this thread is evaluating hold now.
+pub(crate) fn stack_in_use() -> usize {
+    STACK_IN_USE.get()
+}
+
+/// Counts a refusal for the stack: a result that reuses one refused earlier depends on the depth
+/// it was read at, just as the refused one did.
+pub(crate) fn refuse_for_stack() {
     STACK_REFUSALS.set(STACK_REFUSALS.get() + 1);
 }
 

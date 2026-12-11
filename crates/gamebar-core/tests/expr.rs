@@ -8,7 +8,9 @@ use std::rc::Rc;
 
 use common::obj;
 use gamebar_core::js::{Obj, Value};
-use gamebar_core::skin::expr::{CompileError, compile, evaluate, is_computed, resolve_param};
+use gamebar_core::skin::expr::{
+    CompileError, compile, evaluate, is_computed, resolve_param, stack_refusals,
+};
 use gamebar_core::skin::vars::Scope;
 
 fn game() -> Obj {
@@ -361,6 +363,47 @@ fn a_null_from_the_stack_limit_is_not_kept_for_a_shallower_read() {
         n(1.0),
         "100 links after a refused read"
     );
+}
+
+/// Each link reads the next twice.
+fn doubling(next: &str) -> String {
+    format!("= {next} + {next}")
+}
+
+#[test]
+fn a_chain_that_reads_each_link_twice_reads_the_same_within_the_stack() {
+    common::on_guard_stack(|| {
+        eqv!(val_in("= $v0", &chain(22, doubling)), n(4194304.0));
+        eqv!(val_in("= $v0", &chain(100, doubling)), n(2f64.powi(100)));
+    });
+}
+
+#[test]
+fn a_chain_past_the_stack_that_reads_each_link_twice_is_refused_once_per_depth() {
+    // Past the stack budget a link is cut short wherever it is read, and so is never kept; read
+    // twice per link, every second read would run the refused links again, 2^n times. A link
+    // cut short is read again from the same depth only once.
+    common::on_guard_stack(|| {
+        let scope = chain(135, doubling);
+        let before = stack_refusals();
+        eqv!(val_in("= $v0", &scope), Value::Null);
+        let refusals = stack_refusals() - before;
+        assert!(refusals <= 4 * 135, "{refusals} refusals for 135 links");
+    });
+}
+
+#[test]
+fn a_long_chain_that_reads_each_link_twice_finishes() {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        common::on_guard_stack(|| {
+            eqv!(val_in("= $v0", &chain(160, doubling)), Value::Null);
+        });
+        let _ = done.send(());
+    });
+    finished
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("160 links read in time");
 }
 
 /// A table nested `levels` deep under the key "t", with `leaf` innermost.
