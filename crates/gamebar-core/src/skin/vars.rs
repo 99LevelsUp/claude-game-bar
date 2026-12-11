@@ -321,13 +321,14 @@ impl Scope {
             .map(|t| t.at(name).clone())
             .unwrap_or_default();
         let refusals = crate::skin::expr::stack_refusals();
+        let read_at = stack_in_use();
         let value = eval_value(&raw, &view);
         // A null forced by the stack limit somewhere below depends on how deep this read started,
-        // so it is not kept for a later, shallower read: only for a read from the same depth.
+        // so it is not kept for a later, shallower read.
         if crate::skin::expr::stack_refusals() == refusals {
             self.keep(&key, &value);
         } else {
-            self.keep_refused(&key, &value);
+            self.keep_refused(&key, read_at, &value);
         }
         self.resolving.borrow_mut().remove(&key);
         value
@@ -357,22 +358,22 @@ impl Scope {
     /// same depth. Reusing it counts as a refusal, so the reads above it are not kept either.
     #[inline(never)]
     fn refused_here(&self, key: &str) -> Option<Value> {
-        let at = (key.to_string(), stack_in_use());
         let refused = self.refused.borrow();
-        let (v, levels) = refused.get(&at)?;
+        if refused.is_empty() {
+            return None;
+        }
+        let (v, levels) = refused.get(&(key.to_string(), stack_in_use()))?;
         let v = nested_levels(*levels, || v.clone())?;
         refuse_for_stack();
         Some(v)
     }
 
-    /// Keeps a value the stack limit cut short, for reads of `key` from the stack in use now (the
-    /// same as when the read began, every evaluation under it having given its stack back).
+    /// Keeps a value the stack limit cut short, for reads of `key` from the stack in use `read_at`.
     #[inline(never)]
-    fn keep_refused(&self, key: &str, value: &Value) {
-        self.refused.borrow_mut().insert(
-            (key.to_string(), stack_in_use()),
-            (value.clone(), depth(value)),
-        );
+    fn keep_refused(&self, key: &str, read_at: usize, value: &Value) {
+        self.refused
+            .borrow_mut()
+            .insert((key.to_string(), read_at), (value.clone(), depth(value)));
     }
 }
 
