@@ -341,6 +341,34 @@ fn doom_at_80_columns_draws_what_doom_minimal_draws() {
     assert_eq!(doom, minimal);
 }
 
+#[test]
+fn no_bundled_skin_is_placed_past_the_size_caps() {
+    let mut host = TestHost::new();
+    let reg = Registry::load(&mut host).unwrap();
+    let mut cache = SkinCache::new();
+    let skins = [
+        "default",
+        "doom",
+        "doom-minimal",
+        "doom-compact",
+        "doom-line",
+        "minecraft",
+    ];
+    for name in skins {
+        for width in (40..=400).step_by(20) {
+            let o = Opts {
+                width: width as f64,
+                rows: f64::INFINITY,
+                values: common::raw_sample(),
+                now: 1793500000.0,
+                ..Opts::default()
+            };
+            let d = draw_named(&mut host, &reg, &mut cache, name, o);
+            assert!(!d.fit.oversized, "{name} at {width} columns");
+        }
+    }
+}
+
 // ---- registry-v2 --------------------------------------------------------------------------------
 
 /// The registry with the two v2 fixture games, the second of them the default.
