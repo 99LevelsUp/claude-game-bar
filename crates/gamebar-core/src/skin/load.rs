@@ -22,10 +22,15 @@
 //!   unknown-param, invalid-param, bad-expression, room-outside-switch, jumping-param, bad-vars,
 //!   too-many-nodes, too-large
 //!
-//! Two caps keep a skin from stalling the render daemon's one thread, which draws every session:
+//! Three caps keep a skin from stalling the render daemon's one thread, which draws every session:
 //!   MAX_BUILT  the nodes an entry builds, every switch case included. References that fan out
 //!              build a number of nodes that grows with the power of the depth, all at once; past
 //!              the cap the entry is skipped (too-many-nodes).
+//!   MAX_BUILT_BYTES  what the whole file's entries copy while they are built: each placement's
+//!              path and id and its element's table, and each repeat copy's template. Long ids
+//!              or large tables placed many times stay under MAX_BUILT and still copy gigabytes;
+//!              past this cap the entry being built and every later entry of the file are skipped
+//!              (too-many-nodes), and the build stops at once.
 //!   MAX_DRAWN  the most nodes one render can draw: a switch draws one of its cases, so it counts
 //!              its largest, and every other node counts all its children; past this cap the entry
 //!              is skipped too (too-large).
@@ -58,6 +63,10 @@ const TOP_KEYS: [&str; 4] = ["version", "game", "skin", "element"];
 /// render costs about 0.03 to 0.05 ms per drawn node.
 pub const MAX_BUILT: usize = 20000;
 pub const MAX_DRAWN: usize = 2000;
+/// The bundled skin files copy at most about 0.1 MB, counting each placement's element table whole.
+pub const MAX_BUILT_BYTES: usize = 16 << 20;
+/// What a value costs beyond its text in [`weight`], about the size of a `Value`.
+const VALUE_BYTES: usize = 32;
 /// How deep nodes may nest (see the top). The bundled skins nest 6 levels at most.
 ///
 /// Probes built chains of every container kind and of all of
@@ -371,9 +380,39 @@ struct At<'a> {
 struct Builder<'a> {
     elements: &'a Obj,
     built: usize,
+    /// What the file's entries have copied so far (MAX_BUILT_BYTES); not reset per entry.
+    bytes: usize,
     /// The nodes being built, one inside the other.
     depth: usize,
     w: &'a mut Warner,
+}
+
+/// What copying `table` costs, roughly in bytes: its keys and texts plus [`VALUE_BYTES`] per
+/// value. Counting stops once it passes `cap`. Iterative, so a deeply nested table cannot
+/// overflow the stack.
+fn weight(table: &Obj, cap: usize) -> usize {
+    let mut total = 0usize;
+    let mut tables = vec![table];
+    let mut values: Vec<&Value> = Vec::new();
+    while total <= cap {
+        if let Some(o) = tables.pop() {
+            for (k, v) in o.entries() {
+                total += k.len();
+                values.push(v);
+            }
+        } else if let Some(v) = values.pop() {
+            total += VALUE_BYTES;
+            match v {
+                Value::Str(s) => total += s.len(),
+                Value::Arr(a) => values.extend(a),
+                Value::Obj(o) => tables.push(o),
+                _ => {}
+            }
+        } else {
+            break;
+        }
+    }
+    total
 }
 
 /// A built node, boxed so that the frames of the recursion pass a pointer rather than the node.
@@ -421,6 +460,26 @@ enum Target<'v> {
 // parameters) is done in helpers that are never inlined into them, and built nodes travel boxed,
 // so each level of the tree keeps only small frames on the stack (MAX_DEPTH has the figures).
 impl<'a> Builder<'a> {
+    /// Charges `fixed` bytes and a copy of `table` to the file's meter; false once the meter is
+    /// past MAX_BUILT_BYTES, now or before.
+    #[inline(never)]
+    fn charge(&mut self, fixed: usize, table: &Obj) -> bool {
+        if self.spent() {
+            return false;
+        }
+        let room = MAX_BUILT_BYTES - self.bytes;
+        self.bytes = self
+            .bytes
+            .saturating_add(fixed)
+            .saturating_add(weight(table, room));
+        !self.spent()
+    }
+
+    /// Has the file copied more than MAX_BUILT_BYTES?
+    fn spent(&self) -> bool {
+        self.bytes > MAX_BUILT_BYTES
+    }
+
     /// Builds a node from its table. Err past MAX_DEPTH nested nodes, with 3.x's message for a
     /// skin that ran its stack out.
     fn build_table(&mut self, el: &Obj, id: &str, node_path: &str, ancestors: &[String]) -> Built {
@@ -442,7 +501,7 @@ impl<'a> Builder<'a> {
     #[inline(never)]
     fn head(&mut self, el: &Obj, id: &str, node_path: &str) -> Result<Option<Head>, String> {
         self.built += 1;
-        if self.built > MAX_BUILT {
+        if self.built > MAX_BUILT || !self.charge(node_path.len() + id.len(), el) {
             return Ok(None);
         }
         let Value::Str(kind) = el.at("kind") else {
@@ -909,6 +968,9 @@ impl<'a> Builder<'a> {
         };
         let mut out = Vec::new();
         for (i, item) in items.iter().enumerate() {
+            if self.spent() {
+                break;
+            }
             let Some((id, table, path, anc)) = self.copy(&t, el, i, item, parent_path, ancestors)
             else {
                 continue;
@@ -996,6 +1058,10 @@ impl<'a> Builder<'a> {
         let Value::Obj(item) = item else {
             return None;
         };
+        // The copy is charged before it is made; its node is charged again when it is built.
+        if !self.charge(0, el) {
+            return None;
+        }
         let id = match item.at("id") {
             Value::Str(s) if !s.is_empty() => s.clone(),
             _ => format!("{t}.{}", i + 1),
@@ -1054,6 +1120,7 @@ fn build_file(data: &Obj, w: &mut Warner) -> Result<Vec<(String, Rc<Entry>)>, St
     let mut b = Builder {
         elements,
         built: 0,
+        bytes: 0,
         depth: 0,
         w,
     };
@@ -1120,6 +1187,19 @@ fn build_file(data: &Obj, w: &mut Warner) -> Result<Vec<(String, Rc<Entry>)>, St
                 None
             }
         };
+        // Once the file is past the meter, every later entry stops at its root.
+        if b.spent() {
+            b.w.add(
+                "too-many-nodes",
+                None,
+                Some(&format!("skin.{name}")),
+                &format!(
+                    "skin \"{name}\" builds more than {} MiB of nodes; skipped",
+                    MAX_BUILT_BYTES >> 20
+                ),
+            );
+            continue;
+        }
         if b.built > MAX_BUILT {
             b.w.add(
                 "too-many-nodes",
