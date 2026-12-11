@@ -457,6 +457,38 @@ fn a_chain_through_the_centre_still_draws() {
 }
 
 #[test]
+fn nodes_that_each_pass_may_not_cover_too_much_together() {
+    let mut host = TestHost::new();
+    // A column of 1,024 labels 1,000 wide (about a million cells for the column, as much again
+    // for its labels) inside `layers` layers, each as large as the column.
+    let wrapped = |layers: usize| {
+        let ids: Vec<String> = (0..1024).map(|i| format!("\"b{i}\"")).collect();
+        let mut t = format!(
+            "[skin.s]\nroot = \"l0\"\n[element.col]\nkind = \"list\"\ndirection = \"vertical\"\n\
+             children = [{}]\n",
+            ids.join(", ")
+        );
+        for i in 0..1024 {
+            t += &bx(&format!("b{i}"), 1000, 1000, "");
+        }
+        for i in 0..layers {
+            let next = if i + 1 == layers {
+                "col".to_string()
+            } else {
+                format!("l{}", i + 1)
+            };
+            t += &format!("[element.l{i}]\nkind = \"layers\"\nchildren = [\"{next}\"]\n");
+        }
+        t
+    };
+    assert_eq!(draws(&mut host, &wrapped(1), 80.0), Ok(1000.0));
+    assert_eq!(
+        draws(&mut host, &wrapped(3), 80.0),
+        Err(OVERSIZED.to_string())
+    );
+}
+
+#[test]
 fn a_node_may_be_placed_exactly_as_wide_as_the_cap() {
     let mut host = TestHost::new();
     // A row of labels 1,000 columns wide (the most a label takes) and one for the rest.

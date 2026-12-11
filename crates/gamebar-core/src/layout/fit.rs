@@ -30,11 +30,14 @@
 //! a name nothing defines.
 //!
 //! No node may be placed larger than MAX_PLACED_COLUMNS wide, MAX_PLACED_ROWS tall or
-//! MAX_PLACED_CELLS in all. A mirrored anchor's side column, a grid's cells and a child placed
-//! wider than its parent can double a size at every level, so a tree within the depth limit could
-//! be placed 2^47 columns wide and its lines would never finish drawing. 3.x drew the same sizes
-//! and failed the render with "Invalid string length" when a line outgrew V8's longest string; an
-//! oversized fit places nothing and the draw fails the render with that message.
+//! MAX_PLACED_CELLS in all, and the nodes of one fit may not cover more than MAX_TOTAL_CELLS
+//! together. A mirrored anchor's side column, a grid's cells and a child placed wider than its
+//! parent can double a size at every level, so a tree within the depth limit could be placed 2^47
+//! columns wide and its lines would never finish drawing; and the draw holds every node's area at
+//! once along a path (a layer keeps a cell for each of its positions while its children draw), so
+//! nodes that each pass could still take gigabytes together. 3.x drew the same sizes and failed the
+//! render with "Invalid string length" when a line outgrew V8's longest string; an oversized fit
+//! places nothing and the draw fails the render with that message.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -53,10 +56,14 @@ const LIMIT: usize = 400;
 const MAX_PLACED_COLUMNS: f64 = 65536.0;
 const MAX_PLACED_ROWS: f64 = 1024.0;
 const MAX_PLACED_CELLS: f64 = 1048576.0;
+const MAX_TOTAL_CELLS: f64 = 4194304.0;
 pub const OVERSIZED: &str = "Invalid string length";
 
-fn oversized(w: f64, h: f64) -> bool {
-    w > MAX_PLACED_COLUMNS || h > MAX_PLACED_ROWS || w * h > MAX_PLACED_CELLS
+fn oversized(w: f64, h: f64, total: f64) -> bool {
+    w > MAX_PLACED_COLUMNS
+        || h > MAX_PLACED_ROWS
+        || w * h > MAX_PLACED_CELLS
+        || total > MAX_TOTAL_CELLS
 }
 
 /// What a container's draw needs besides its children's sizes. A box's decoration is the large
@@ -125,6 +132,7 @@ struct State<'a, 'e> {
     reported: HashSet<String>,
     report: &'a mut dyn FnMut(Report),
     oversized: bool,
+    placed_cells: f64,
 }
 
 struct Normal<'s, 'a, 'e>(&'s mut State<'a, 'e>);
@@ -895,7 +903,8 @@ impl State<'_, '_> {
             kids: Vec::new(),
             extra: Extra::None,
         };
-        if oversized(w, h) {
+        self.placed_cells += w * h;
+        if oversized(w, h, self.placed_cells) {
             self.oversized = true;
         }
         if self.oversized || !self.n(r).kind.container {
@@ -941,6 +950,7 @@ pub fn fit_tree(
         reported: HashSet::new(),
         report,
         oversized: false,
+        placed_cells: 0.0,
     };
     let root = 0;
     st.set_modes(root);

@@ -69,15 +69,18 @@ package, an image or a transcript must never crash it. No corpus case reaches an
   gigabytes (see `MAX_BUILT_BYTES` in `crates/gamebar-core/src/skin/load.rs`). The bundled skin
   files copy at most about 0.1 MB.
 - Placed size: no node may be placed wider than 65,536 columns, taller than 1,024 rows or larger
-  than 1,048,576 cells; a fit that would place one fails the render with 3.x's "Invalid string
-  length", so the default skin is drawn. A mirrored anchor's side column, a grid's cells and a
-  child placed wider than its parent can double a size at every level, so a tree within the depth
-  limit could be placed 2^47 columns wide. 3.x placed the same sizes and failed the render with
-  that message when a line outgrew V8's longest string (or ran out of heap on too many rows); the
-  Rust core would spend minutes and gigabytes drawing such lines first. A skin that is linear but
-  absurd, such as 66 labels each 1,000 columns wide in one row, now fails where 3.x drew it cut
-  to the terminal (see `MAX_PLACED_COLUMNS` in `crates/gamebar-core/src/layout/fit.rs`). The
-  bundled skins stay far below the caps at every width.
+  than 1,048,576 cells, and the placed nodes of one render may not cover more than 4,194,304 cells
+  together (a layer holds a cell for each of its positions while its children draw, so nested
+  layers that each pass could still take gigabytes); a fit past either fails the render with 3.x's
+  "Invalid string length", so the default skin is drawn. A mirrored anchor's side column, a grid's
+  cells and a child placed wider than its parent can double a size at every level, so a tree
+  within the depth limit could be placed 2^47 columns wide. 3.x placed the same sizes and failed
+  the render with that message when a line outgrew V8's longest string (or ran out of heap on too
+  many rows or layers); the Rust core would spend minutes and gigabytes drawing such lines first.
+  A skin that is linear but absurd, such as 66 labels each 1,000 columns wide in one row, now
+  fails where 3.x drew it cut to the terminal (see `MAX_PLACED_COLUMNS` in
+  `crates/gamebar-core/src/layout/fit.rs`). The bundled skins stay far below the caps at every
+  width.
 - TOML nesting: the TOML parser reads inline tables and arrays at most 80 levels deep, and a table
   header or a dotted key at most 80 keys long, so a skin file or a game manifest past either does
   not parse (its error names the recursion limit). The three add up: a value under a long header
