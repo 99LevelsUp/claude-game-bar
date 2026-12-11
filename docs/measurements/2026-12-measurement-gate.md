@@ -218,7 +218,46 @@ the verdict, recorded for the owner's decision:
 
 ### Pi soak, 11.12.2026
 
-Pending: running.
+Commit 67aa38f, release build, on a Raspberry Pi 5 (aarch64 Linux), ticks through `/bin/sh`;
+about 11:50 to 15:55. Built with Rust 1.100.0, the toolchain installed there, instead of the
+pinned 1.99.1 (the crates' `rust-version` is met).
+
+Platform `linux-aarch64`, 3 sessions, windows of 900 s, interval 1000 ms, frozen after 10 s, reaper on.
+
+| arm | windows | ticks | live | p50 ms | p95 ms | max ms | fork errors | frozen bars | MSYS max |
+|---|---|---|---|---|---|---|---|---|---|
+| 3x | 8 | 21600 | 21576 | 5.8 | 7.2 | 14.7 | 0 | 0 | null |
+| native | 8 | 21600 | 21576 | 1.9 | 3.0 | 7.6 | 0 | 0 | null |
+
+Verdict: **pass**
+
+- `native_fork_errors_zero`: true
+- `native_frozen_bars_zero`: true
+- `native_p95_at_most_3x_p95`: true
+- `native_p95_at_most_limit`: true
+- `p95_limit_ms`: 100.0
+
+| window | arm | ticks | live | p95 ms | max ms | fork errors | frozen bars | longest gap s | MSYS median / max |
+|---|---|---|---|---|---|---|---|---|---|
+| 0 | 3x | 2700 | 2697 | 7.4 | 11.7 | 0 | 0 | 1.0 | n/a |
+| 1 | native | 2700 | 2697 | 3.0 | 5.2 | 0 | 0 | 1.0 | n/a |
+| 2 | 3x | 2700 | 2697 | 7.1 | 14.7 | 0 | 0 | 1.0 | n/a |
+| 3 | native | 2700 | 2697 | 3.0 | 7.6 | 0 | 0 | 1.0 | n/a |
+| 4 | 3x | 2700 | 2697 | 7.3 | 9.9 | 0 | 0 | 1.0 | n/a |
+| 5 | native | 2700 | 2697 | 3.1 | 5.3 | 0 | 0 | 1.0 | n/a |
+| 6 | 3x | 2700 | 2697 | 6.8 | 9.9 | 0 | 0 | 1.0 | n/a |
+| 7 | native | 2700 | 2697 | 3.0 | 3.9 | 0 | 0 | 1.0 | n/a |
+| 8 | 3x | 2700 | 2697 | 6.6 | 9.9 | 0 | 0 | 1.0 | n/a |
+| 9 | native | 2700 | 2697 | 3.0 | 3.7 | 0 | 0 | 1.0 | n/a |
+| 10 | 3x | 2700 | 2697 | 7.1 | 13.3 | 0 | 0 | 1.0 | n/a |
+| 11 | native | 2700 | 2697 | 3.0 | 3.9 | 0 | 0 | 1.0 | n/a |
+| 12 | 3x | 2700 | 2697 | 7.2 | 11.1 | 0 | 0 | 1.0 | n/a |
+| 13 | native | 2700 | 2697 | 3.0 | 4.0 | 0 | 0 | 1.0 | n/a |
+| 14 | 3x | 2700 | 2697 | 7.3 | 11.5 | 0 | 0 | 1.0 | n/a |
+| 15 | native | 2700 | 2697 | 3.1 | 4.4 | 0 | 0 | 1.0 | n/a |
+
+The native tick is two to three times faster than 3.x (p50 1.9 against 5.8 ms, p95 3.0 against 7.2 ms), with no errors and no
+frozen bars; the gap the Windows run shows does not appear here.
 
 ### Platform checks, 11.12.2026
 
