@@ -221,6 +221,57 @@ pub(crate) fn refuse_for_stack() {
 
 pub(crate) const STACK_MESSAGE: &str = "Maximum call stack size exceeded";
 
+// What the expressions of one render build is metered too: the text a concatenation adds, and
+// every copy of a list, table or text read from a variable or a metric, each node counted with an
+// overhead so that a list of numbers costs as well. Variables that double a value at every link
+// stay within the stack budget while the value grows to any size; past MAX_BUILT_VALUE_BYTES what
+// would be built is null instead, and the render fails as 3.x's did when a string outgrew V8's
+// longest (corpus/divergences.md). A script's expressions are metered each on its own: the script
+// host bounds their work, and 3.x ran them in a process of their own.
+/// The most bytes the expressions of one render may build.
+pub const MAX_BUILT_VALUE_BYTES: usize = 16 << 20;
+
+thread_local! {
+    /// The bytes built under this thread's innermost meter, or None outside any.
+    static BUILT: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// Charges `bytes` about to be built; false, and nothing should be built, once the expressions
+/// under the meter have built more than MAX_BUILT_VALUE_BYTES. Nothing is charged outside a meter.
+pub(crate) fn build(bytes: usize) -> bool {
+    let Some(built) = BUILT.get() else {
+        return true;
+    };
+    let total = built.saturating_add(bytes);
+    BUILT.set(Some(total));
+    total <= MAX_BUILT_VALUE_BYTES
+}
+
+/// The bytes this thread's expressions have built under its innermost meter (0 outside any).
+pub fn values_built() -> usize {
+    BUILT.get().unwrap_or(0)
+}
+
+/// Whether the expressions under this thread's innermost meter built more than they may.
+pub fn values_too_large() -> bool {
+    values_built() > MAX_BUILT_VALUE_BYTES
+}
+
+/// Meters what this thread's expressions build, from zero until the returned guard drops; the
+/// meter it was started under, if any, then goes on where it was.
+pub fn meter_values() -> ValueMeter {
+    ValueMeter(BUILT.replace(Some(0)))
+}
+
+/// A meter of built values, ended when dropped.
+pub struct ValueMeter(Option<usize>);
+
+impl Drop for ValueMeter {
+    fn drop(&mut self) {
+        BUILT.set(self.0);
+    }
+}
+
 // --- Tokens ---------------------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq)]
@@ -957,10 +1008,18 @@ fn concat(a: Value, b: &Value) -> Value {
         Value::Str(s) => s,
         a => text(&a),
     };
-    match b {
-        Value::Str(t) => s.push_str(t),
-        b => s.push_str(&text(b)),
+    let b_text;
+    let tail = match b {
+        Value::Str(t) => t,
+        b => {
+            b_text = text(b);
+            &b_text
+        }
+    };
+    if !build(tail.len()) {
+        return Value::Null;
     }
+    s.push_str(tail);
     Value::Str(s)
 }
 

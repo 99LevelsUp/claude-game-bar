@@ -572,7 +572,10 @@ impl Guard<'_> {
     }
 
     fn eval(&mut self, e: &Expr, scope: &Facts) -> Result<Value, String> {
-        let v = expr::evaluate(e, scope).0;
+        let v = {
+            let _meter = expr::meter_values();
+            expr::evaluate(e, scope).0
+        };
         if (self.expired)() {
             return Err("ran past its budget".into());
         }

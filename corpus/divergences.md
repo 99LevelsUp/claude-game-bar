@@ -86,6 +86,17 @@ package, an image or a transcript must never crash it. No corpus case reaches an
   fails where 3.x drew it cut to the terminal (see `MAX_PLACED_COLUMNS` in
   `crates/gamebar-core/src/layout/fit.rs`). The bundled skins stay far below the caps at every
   width.
+- Built values: the expressions of one render may build at most 16 MiB, counting the text each
+  concatenation adds and every copy of a variable's or a metric's value read, each value at 32
+  bytes on top of its text and keys; past that what would be built is null and the render fails
+  with 3.x's "Invalid string length", so the default skin is drawn. Variables that each double the
+  next (`a = "= $b || $b"`, or `a = ["$b", "$b"]`) stay within the stack budget while the value
+  grows without bound: about 35 links ask for 2^35 bytes, and the Rust core would abort when that
+  allocation failed. 3.x failed the text with that message when it outgrew V8's longest string,
+  but shared a variable's list by reference and drew a list of 2^30 numbers, which now fails once
+  its copies pass the 16 MiB, because the Rust core copies a kept value where it is read (see
+  `MAX_BUILT_VALUE_BYTES` in `crates/gamebar-core/src/skin/expr.rs`). The bundled skins build at
+  most 2.4 KB in a render.
 - TOML nesting: the TOML parser reads inline tables and arrays at most 80 levels deep, and a table
   header or a dotted key at most 80 keys long, so a skin file or a game manifest past either does
   not parse (its error names the recursion limit). The three add up: a value under a long header
