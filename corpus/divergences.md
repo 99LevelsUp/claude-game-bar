@@ -96,7 +96,8 @@ package, an image or a transcript must never crash it. No corpus case reaches an
   but shared a variable's list by reference and drew a list of 2^30 numbers, which now fails once
   its copies pass the 16 MiB, because the Rust core copies a kept value where it is read (see
   `MAX_BUILT_VALUE_BYTES` in `crates/gamebar-core/src/skin/expr.rs`). The bundled skins build at
-  most 2.4 KB in a render.
+  most 2.4 KB in a render. A conversation library's expressions are metered each on its own the
+  same way, its facts read as copies, and one past the meter fails the library call.
 - TOML nesting: the TOML parser reads inline tables and arrays at most 80 levels deep, and a table
   header or a dotted key at most 80 keys long, so a skin file or a game manifest past either does
   not parse (its error names the recursion limit). The three add up: a value under a long header

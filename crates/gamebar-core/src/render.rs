@@ -330,6 +330,11 @@ fn render_skin(
         },
         &mut report,
     );
+    // Every expression of the skin is evaluated by now (the scripts meter their own), so a skin
+    // past the meter fails before it installs assets or runs scripts.
+    if values_too_large() {
+        return Err(OVERSIZED.into());
+    }
     warnings.append(&mut reported);
     // Assets come through the asset store: the skin's own references from its folder, a game's
     // from the checkout or the installed package. Every game the whole tree uses is looked up
@@ -358,9 +363,6 @@ fn render_skin(
         let run = run_scripts(host, &fit, options, state, &mut assets)?;
         outputs = run.scripts;
         warnings.extend(run.warnings);
-    }
-    if values_too_large() {
-        return Err(OVERSIZED.into());
     }
     let mut ctx = RenderCtx {
         host,

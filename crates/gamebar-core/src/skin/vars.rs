@@ -72,8 +72,14 @@ fn read_fields(value: &Value, segs: &[String]) -> Value {
     if v.is_undefined() {
         Value::Null
     } else {
-        copy_charged(v, shape(v).1)
+        charged_copy(v)
     }
+}
+
+/// A copy of `v`, charged to what the expressions under the meter build (null once they have
+/// built too much).
+pub(crate) fn charged_copy(v: &Value) -> Value {
+    copy_charged(v, shape(v).1)
 }
 
 /// One problem of a [vars] table: the variable's name (None when the table itself is wrong) and
@@ -295,7 +301,7 @@ impl Scope {
                 && t.has(head)
             {
                 let v = self.var_value(head, i as usize);
-                if path.len() == 1 {
+                if path.len() == 1 && !v.is_undefined() {
                     return (true, v);
                 }
                 return (true, read_fields(&v, &path[1..]));
