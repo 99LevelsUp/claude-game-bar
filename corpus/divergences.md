@@ -48,7 +48,12 @@ package, an image or a transcript must never crash it. No corpus case reaches an
   (variables that each wrap the one before in 78 levels read whole up to 312 levels, and past
   that a level beyond the budget is null). 3.x read any chain its stack allowed and failed the
   render with "Maximum call stack size
-  exceeded" past that.
+  exceeded" past that. A variable read past the budget is not kept for the render, because the
+  same variable read from shallower down reads through; read again from the same depth before the
+  render keeps another value, it gives the value it gave there before, without being evaluated
+  again, so a chain whose links each read
+  the next twice (`a1 = "= $a2 + $a2"`) takes as many evaluations as it has links, not 2^n. 3.x
+  kept every value and evaluated such a chain once per link up to its stack.
 - Tree depth: a skin entry may nest its nodes 48 deep (the most nodes on a path from its root
   down, however they are placed: by reference, inline, by a repeat or as a switch case); a deeper
   tree fails the skin file with 3.x's "Maximum call stack size exceeded", so the default skin is

@@ -26,7 +26,10 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use super::expr::{CompileError, Lookup, compile, evaluate, is_computed, nested_levels};
+use super::expr::{
+    CompileError, Lookup, compile, evaluate, is_computed, nested_levels, refuse_for_stack,
+    stack_in_use,
+};
 use crate::js::{Obj, UNDEFINED, Value};
 use crate::metrics::catalogue::{CATALOGUE, metric};
 
@@ -173,6 +176,10 @@ pub struct Scope {
     room: Option<(Value, Value)>,
     /// The variables evaluated so far, with the levels of lists and tables each value nests.
     cache: RefCell<HashMap<String, (Value, usize)>>,
+    /// The variables whose evaluation the stack limit cut short, by the stack in use when they
+    /// were read: read again from the same depth before the cache takes another value, they would
+    /// be cut short the same way.
+    refused: RefCell<HashMap<(String, usize), (Value, usize)>>,
     resolving: RefCell<HashSet<String>>,
 }
 
@@ -198,6 +205,7 @@ impl Scope {
             tick,
             room: None,
             cache: RefCell::new(HashMap::new()),
+            refused: RefCell::new(HashMap::new()),
             resolving: RefCell::new(HashSet::new()),
         })
     }
@@ -210,6 +218,7 @@ impl Scope {
             tick: self.tick,
             room,
             cache: RefCell::new(HashMap::new()),
+            refused: RefCell::new(HashMap::new()),
             resolving: RefCell::new(HashSet::new()),
         }
     }
@@ -295,7 +304,7 @@ impl Scope {
     /// The value of variable `name` as layer `layer` defines it, evaluated.
     fn var_value(&self, name: &str, layer: usize) -> Value {
         let key = format!("{name}@{layer}");
-        if let Some(v) = self.cached(&key) {
+        if let Some(v) = self.cached(&key).or_else(|| self.refused_here(&key)) {
             return v;
         }
         if self.resolving.borrow().contains(&key) {
@@ -313,11 +322,14 @@ impl Scope {
             .map(|t| t.at(name).clone())
             .unwrap_or_default();
         let refusals = crate::skin::expr::stack_refusals();
+        let read_at = stack_in_use();
         let value = eval_value(&raw, &view);
         // A null forced by the stack limit somewhere below depends on how deep this read started,
         // so it is not kept for a later, shallower read.
         if crate::skin::expr::stack_refusals() == refusals {
             self.keep(&key, &value);
+        } else {
+            self.keep_refused(&key, read_at, &value);
         }
         self.resolving.borrow_mut().remove(&key);
         value
@@ -335,12 +347,40 @@ impl Scope {
         nested_levels(*levels, || v.clone())
     }
 
-    /// Keeps a variable's value for the rest of the render, with the levels it nests.
+    /// Keeps a variable's value for the rest of the render, with the levels it nests. The values
+    /// refused so far are dropped: a read that reaches this one may now finish where it was cut
+    /// short.
     #[inline(never)]
     fn keep(&self, key: &str, value: &Value) {
         self.cache
             .borrow_mut()
             .insert(key.to_string(), (value.clone(), depth(value)));
+        let mut refused = self.refused.borrow_mut();
+        if !refused.is_empty() {
+            refused.clear();
+        }
+    }
+
+    /// The value a read of `key` from the stack in use now was cut short to, read before from the
+    /// same depth. Reusing it counts as a refusal, so the reads above it are not kept either.
+    #[inline(never)]
+    fn refused_here(&self, key: &str) -> Option<Value> {
+        let refused = self.refused.borrow();
+        if refused.is_empty() {
+            return None;
+        }
+        let (v, levels) = refused.get(&(key.to_string(), stack_in_use()))?;
+        let v = nested_levels(*levels, || v.clone())?;
+        refuse_for_stack();
+        Some(v)
+    }
+
+    /// Keeps a value the stack limit cut short, for reads of `key` from the stack in use `read_at`.
+    #[inline(never)]
+    fn keep_refused(&self, key: &str, read_at: usize, value: &Value) {
+        self.refused
+            .borrow_mut()
+            .insert((key.to_string(), read_at), (value.clone(), depth(value)));
     }
 }
 
