@@ -20,7 +20,7 @@
 //! for the inputs the platform passes.
 
 use super::{Entry, Outcome, SkinScript};
-use crate::js::{Obj, Value, imul, num_to_string, to_int32};
+use crate::js::{Obj, UNDEFINED, Value, imul, num_to_string, to_int32};
 use crate::skin::expr::{self, Expr, Lookup};
 use crate::skin::toml_doc::parse_toml;
 
@@ -595,7 +595,7 @@ impl Guard<'_> {
 fn passes_on(e: &Expr, scope: &Facts, text: &str) -> bool {
     e.refs.iter().any(|name| {
         let path: Vec<String> = name.split('.').map(String::from).collect();
-        matches!(scope.lookup(&path).1, Value::Str(s) if s == text)
+        matches!(scope.at(&path), Value::Str(s) if s == text)
     })
 }
 
@@ -606,16 +606,23 @@ struct Facts<'a> {
     lets: Vec<(String, Value)>,
 }
 
-impl Lookup for Facts<'_> {
-    fn lookup(&self, path: &[String]) -> (bool, Value) {
+impl Facts<'_> {
+    /// What `path` names, read in place.
+    fn at(&self, path: &[String]) -> &Value {
         let Some((first, rest)) = path.split_first() else {
-            return (true, Value::Undefined);
+            return &UNDEFINED;
         };
         let base = match self.lets.iter().find(|(n, _)| n == first) {
             Some((_, v)) => v,
             None => self.facts.get(first),
         };
-        (true, crate::skin::vars::charged_copy(at_path(base, rest)))
+        at_path(base, rest)
+    }
+}
+
+impl Lookup for Facts<'_> {
+    fn lookup(&self, path: &[String]) -> (bool, Value) {
+        (true, crate::skin::vars::charged_copy(self.at(path)))
     }
 
     fn type_of(&self, _path: &[String]) -> Option<&'static str> {
