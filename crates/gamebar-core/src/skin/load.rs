@@ -65,7 +65,7 @@ const TOP_KEYS: [&str; 4] = ["version", "game", "skin", "element"];
 pub const MAX_BUILT: usize = 20000;
 pub const MAX_DRAWN: usize = 2000;
 pub const MAX_BUILT_BYTES: usize = 16 << 20;
-const VALUE_BYTES: usize = 32;
+pub(crate) const VALUE_BYTES: usize = 32;
 /// How deep nodes may nest (see the top). The bundled skins nest 6 levels at most.
 ///
 /// Probes built chains of every container kind and of all of

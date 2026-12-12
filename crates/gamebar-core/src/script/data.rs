@@ -572,7 +572,17 @@ impl Guard<'_> {
     }
 
     fn eval(&mut self, e: &Expr, scope: &Facts) -> Result<Value, String> {
-        let v = expr::evaluate(e, scope).0;
+        let v = {
+            let _meter = expr::meter_values();
+            let v = expr::evaluate(e, scope).0;
+            if expr::values_too_large() {
+                return Err(format!(
+                    "an expression builds more than {} MiB",
+                    expr::MAX_BUILT_VALUE_BYTES >> 20
+                ));
+            }
+            v
+        };
         if (self.expired)() {
             return Err("ran past its budget".into());
         }
@@ -605,7 +615,7 @@ impl Lookup for Facts<'_> {
             Some((_, v)) => v,
             None => self.facts.get(first),
         };
-        (true, at_path(base, rest).clone())
+        (true, crate::skin::vars::charged_copy(at_path(base, rest)))
     }
 
     fn type_of(&self, _path: &[String]) -> Option<&'static str> {

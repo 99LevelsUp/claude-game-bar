@@ -27,9 +27,10 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::expr::{
-    CompileError, Lookup, compile, evaluate, is_computed, nested_levels, refuse_for_stack,
+    CompileError, Lookup, build, compile, evaluate, is_computed, nested_levels, refuse_for_stack,
     stack_in_use,
 };
+use super::load::VALUE_BYTES;
 use crate::js::{Obj, UNDEFINED, Value};
 use crate::metrics::catalogue::{CATALOGUE, metric};
 
@@ -71,8 +72,14 @@ fn read_fields(value: &Value, segs: &[String]) -> Value {
     if v.is_undefined() {
         Value::Null
     } else {
-        v.clone()
+        charged_copy(v)
     }
+}
+
+/// A copy of `v`, charged to what the expressions under the meter build (null once they have
+/// built too much).
+pub(crate) fn charged_copy(v: &Value) -> Value {
+    copy_charged(v, shape(v).1)
 }
 
 /// One problem of a [vars] table: the variable's name (None when the table itself is wrong) and
@@ -174,12 +181,12 @@ pub struct Scope {
     tick: f64,
     /// The room of a switch condition (width, rows), else None.
     room: Option<(Value, Value)>,
-    /// The variables evaluated so far, with the levels of lists and tables each value nests.
-    cache: RefCell<HashMap<String, (Value, usize)>>,
+    /// The variables evaluated so far.
+    cache: RefCell<HashMap<String, Kept>>,
     /// The variables whose evaluation the stack limit cut short, by the stack in use when they
     /// were read: read again from the same depth before the cache takes another value, they would
     /// be cut short the same way.
-    refused: RefCell<HashMap<(String, usize), (Value, usize)>>,
+    refused: RefCell<HashMap<(String, usize), Kept>>,
     resolving: RefCell<HashSet<String>>,
 }
 
@@ -294,6 +301,9 @@ impl Scope {
                 && t.has(head)
             {
                 let v = self.var_value(head, i as usize);
+                if path.len() == 1 && !v.is_undefined() {
+                    return (true, v);
+                }
                 return (true, read_fields(&v, &path[1..]));
             }
             i -= 1;
@@ -343,18 +353,16 @@ impl Scope {
     #[inline(never)]
     fn cached(&self, key: &str) -> Option<Value> {
         let cache = self.cache.borrow();
-        let (v, levels) = cache.get(key)?;
-        nested_levels(*levels, || v.clone())
+        cache.get(key)?.place()
     }
 
-    /// Keeps a variable's value for the rest of the render, with the levels it nests. The values
-    /// refused so far are dropped: a read that reaches this one may now finish where it was cut
-    /// short.
+    /// Keeps a variable's value for the rest of the render. The values refused so far are dropped:
+    /// a read that reaches this one may now finish where it was cut short.
     #[inline(never)]
     fn keep(&self, key: &str, value: &Value) {
         self.cache
             .borrow_mut()
-            .insert(key.to_string(), (value.clone(), depth(value)));
+            .insert(key.to_string(), Kept::new(value));
         let mut refused = self.refused.borrow_mut();
         if !refused.is_empty() {
             refused.clear();
@@ -369,8 +377,7 @@ impl Scope {
         if refused.is_empty() {
             return None;
         }
-        let (v, levels) = refused.get(&(key.to_string(), stack_in_use()))?;
-        let v = nested_levels(*levels, || v.clone())?;
+        let v = refused.get(&(key.to_string(), stack_in_use()))?.place()?;
         refuse_for_stack();
         Some(v)
     }
@@ -380,7 +387,36 @@ impl Scope {
     fn keep_refused(&self, key: &str, read_at: usize, value: &Value) {
         self.refused
             .borrow_mut()
-            .insert((key.to_string(), read_at), (value.clone(), depth(value)));
+            .insert((key.to_string(), read_at), Kept::new(value));
+    }
+}
+
+/// A variable's value kept for the render, with the levels of lists and tables it nests and the
+/// bytes a copy of it builds.
+#[derive(Debug)]
+struct Kept {
+    value: Value,
+    levels: usize,
+    bytes: usize,
+}
+
+impl Kept {
+    /// A copy of `value` to keep, charged to what the render's expressions build (null once
+    /// they have built too much).
+    fn new(value: &Value) -> Kept {
+        let (levels, bytes) = shape(value);
+        Kept {
+            value: copy_charged(value, bytes),
+            levels,
+            bytes,
+        }
+    }
+
+    /// A copy of the value placed where it is read. Kept whole, it is not evaluated again, so it
+    /// is charged for its levels here (see `Scope::cached`) and for its bytes; null once the
+    /// render's expressions have built too much.
+    fn place(&self) -> Option<Value> {
+        nested_levels(self.levels, || copy_charged(&self.value, self.bytes))
     }
 }
 
@@ -421,21 +457,48 @@ fn eval_leaf(s: &str, view: &dyn Lookup) -> Value {
     nested_levels(levels, || value).unwrap_or(Value::Null)
 }
 
-/// How many levels of lists and tables `v` nests (0 for anything else). Walked with a list of its
-/// own rather than by recursion, so a value of any depth can be measured.
+/// How many levels of lists and tables `v` nests (0 for anything else).
 fn depth(v: &Value) -> usize {
+    shape(v).0
+}
+
+/// How many levels of lists and tables `v` nests, and the bytes a copy of it builds: each value
+/// VALUE_BYTES, with a text's bytes and a table's keys on top. Walked with a list of its own
+/// rather than by recursion, so a value of any depth can be measured.
+fn shape(v: &Value) -> (usize, usize) {
+    match v {
+        Value::Str(s) => return (0, VALUE_BYTES.saturating_add(s.len())),
+        Value::Arr(_) | Value::Obj(_) => {}
+        _ => return (0, VALUE_BYTES),
+    }
     let mut deepest = 0;
+    let mut bytes = 0usize;
     let mut todo = vec![(v, 0)];
     while let Some((v, above)) = todo.pop() {
-        let inner: Vec<&Value> = match v {
-            Value::Arr(a) => a.iter().collect(),
-            Value::Obj(o) => o.values(),
-            _ => continue,
-        };
-        deepest = deepest.max(above + 1);
-        todo.extend(inner.into_iter().map(|x| (x, above + 1)));
+        bytes = bytes.saturating_add(VALUE_BYTES);
+        match v {
+            Value::Str(s) => bytes = bytes.saturating_add(s.len()),
+            Value::Arr(a) => {
+                deepest = deepest.max(above + 1);
+                todo.extend(a.iter().map(|x| (x, above + 1)));
+            }
+            Value::Obj(o) => {
+                deepest = deepest.max(above + 1);
+                for (k, x) in o.entries() {
+                    bytes = bytes.saturating_add(k.len());
+                    todo.push((x, above + 1));
+                }
+            }
+            _ => {}
+        }
     }
-    deepest
+    (deepest, bytes)
+}
+
+/// A copy of `v`, charged `bytes` to what the render's expressions build; null once they have
+/// built too much.
+fn copy_charged(v: &Value, bytes: usize) -> Value {
+    if build(bytes) { v.clone() } else { Value::Null }
 }
 
 impl Lookup for Scope {

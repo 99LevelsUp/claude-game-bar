@@ -14,10 +14,11 @@ use gamebar_core::games::{Game, Registry, read_game};
 use gamebar_core::js::{Obj, Value, json_parse};
 use gamebar_core::layout::fit::fit_tree;
 use gamebar_core::nodes::FitEnv;
-use gamebar_core::render::WarningStore;
+use gamebar_core::render::{RenderOptions, Scripts, WarningStore, render_session};
 use gamebar_core::select::{
     Skin, find_skin, hidden_user_skins, list_skins, next_skin, save_skin, saved_skin, select_skin,
 };
+use gamebar_core::skin::expr::values_built;
 use gamebar_core::skin::load::SkinCache;
 use gamebar_core::skin::resolve::resolve_tree;
 use gamebar_core::skin::vars::Scope;
@@ -367,6 +368,82 @@ fn no_bundled_skin_is_placed_past_the_size_caps() {
             assert!(!d.fit.oversized, "{name} at {width} columns");
         }
     }
+}
+
+/// A user skin of one label showing the length of `$a0` as text, where each of `links` variables
+/// `a<i>` is `link` of `$a<i+1>` and the last is `last`.
+fn chain_skin(links: usize, link: impl Fn(&str) -> String, last: &str) -> String {
+    let mut vars: Vec<String> = (0..links)
+        .map(|i| format!("a{i} = {}", link(&format!("$a{}", i + 1))))
+        .collect();
+    vars.push(format!("a{links} = {last}"));
+    format!(
+        "version = 2\n\n[skin.zz-chain]\nroot = \"top\"\nvars = {{ {} }}\n\n[element.top]\nkind = \"label\"\ntext = \"= len($a0) || ''\"\n",
+        vars.join(", ")
+    )
+}
+
+/// The lines `render_session` draws for the user skin `zz-chain` written as `text`.
+fn render_chain(text: &str) -> Vec<String> {
+    let mut host = TestHost::new();
+    user_skin_text(&mut host, "zz-chain", text);
+    host.set_env("GAMEBAR_SKIN", "zz-chain");
+    host.set_env("COLUMNS", "300");
+    let mut memory = Obj::new();
+    let session = json_parse(r#"{"values": {}, "reaction": {}}"#).unwrap();
+    render_session(
+        &mut host,
+        RenderOptions {
+            data: Value::Undefined,
+            now: 1793500000.0,
+            blank: false,
+            session: Some(session),
+            warning_store: WarningStore::Memory(&mut memory),
+            scripts: Scripts::Off,
+        },
+    )
+    .expect("a skin is drawn")
+}
+
+#[test]
+fn a_chain_that_builds_a_small_value_draws_it() {
+    let lines = render_chain(&chain_skin(
+        10,
+        |next| format!("\"= {next} || {next}\""),
+        "\"x\"",
+    ));
+    assert!(strip(&lines[0]).contains("1024"), "{lines:?}");
+}
+
+#[test]
+fn a_chain_that_doubles_a_text_past_the_meter_draws_the_default_skin() {
+    // 25 links double one byte to 32 MiB.
+    let lines = render_chain(&chain_skin(
+        25,
+        |next| format!("\"= {next} || {next}\""),
+        "\"x\"",
+    ));
+    let all = strip(&lines.join("\n"));
+    assert!(
+        all.contains("zz-chain failed to draw (Invalid string length)"),
+        "{lines:?}"
+    );
+    assert_eq!(values_built(), 0, "the next render starts afresh");
+}
+
+#[test]
+fn a_chain_that_doubles_a_list_past_the_meter_draws_the_default_skin() {
+    // 20 links double one number to a list of 2^20 numbers.
+    let lines = render_chain(&chain_skin(
+        20,
+        |next| format!("[\"{next}\", \"{next}\"]"),
+        "1",
+    ));
+    let all = strip(&lines.join("\n"));
+    assert!(
+        all.contains("zz-chain failed to draw (Invalid string length)"),
+        "{lines:?}"
+    );
 }
 
 // ---- registry-v2 --------------------------------------------------------------------------------

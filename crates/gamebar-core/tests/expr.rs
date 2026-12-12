@@ -9,7 +9,8 @@ use std::rc::Rc;
 use common::obj;
 use gamebar_core::js::{Obj, Value};
 use gamebar_core::skin::expr::{
-    CompileError, compile, evaluate, is_computed, resolve_param, stack_refusals,
+    CompileError, compile, evaluate, is_computed, meter_values, resolve_param, stack_refusals,
+    values_built,
 };
 use gamebar_core::skin::vars::Scope;
 
@@ -446,6 +447,61 @@ fn a_long_chain_that_keeps_a_value_between_its_two_reads_finishes() {
     finished
         .recv_timeout(std::time::Duration::from_secs(30))
         .expect("160 links read in time");
+}
+
+#[test]
+fn a_concatenation_is_charged_for_the_text_it_adds() {
+    let _meter = meter_values();
+    eqv!(v0("= 'abc' || 'de'"), s("abcde"));
+    assert_eq!(values_built(), 2);
+}
+
+#[test]
+fn nothing_is_charged_outside_a_meter_and_an_inner_meter_counts_apart() {
+    eqv!(v0("= 'abc' || 'de'"), s("abcde"));
+    assert_eq!(values_built(), 0, "outside a meter");
+    let _outer = meter_values();
+    eqv!(v0("= 'abc' || 'de'"), s("abcde"));
+    {
+        let _inner = meter_values();
+        eqv!(v0("= 'a' || 'b'"), s("ab"));
+        assert_eq!(values_built(), 1, "the inner meter");
+    }
+    assert_eq!(values_built(), 2, "the outer meter goes on where it was");
+}
+
+#[test]
+fn a_variable_is_charged_where_it_is_kept_and_each_time_a_copy_is_read() {
+    // A list of two numbers: three values of 32 bytes.
+    let _meter = meter_values();
+    let scope = Scope::new(
+        Some(&obj(r#"{"v":[1,2]}"#)),
+        None,
+        None,
+        &Obj::new(),
+        0.0,
+        0.0,
+    );
+    eqv!(val_in("= len($v)", &scope), n(2.0));
+    assert_eq!(values_built(), 96, "kept");
+    eqv!(val_in("= len($v)", &scope), n(2.0));
+    assert_eq!(values_built(), 192, "read again");
+}
+
+#[test]
+fn a_field_is_charged_for_its_copy() {
+    // The table: 32 bytes and its key; the text: 32 bytes and its 3.
+    let _meter = meter_values();
+    let scope = Scope::new(
+        Some(&obj(r#"{"t":{"a":"xyz"}}"#)),
+        None,
+        None,
+        &Obj::new(),
+        0.0,
+        0.0,
+    );
+    eqv!(val_in("= $t.a", &scope), s("xyz"));
+    assert_eq!(values_built(), 68 + 35);
 }
 
 /// A table nested `levels` deep under the key "t", with `leaf` innermost.
