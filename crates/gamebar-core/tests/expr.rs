@@ -365,6 +365,20 @@ fn a_null_from_the_stack_limit_is_not_kept_for_a_shallower_read() {
     );
 }
 
+#[test]
+fn a_refused_read_reads_through_once_what_it_reads_is_kept() {
+    // v0 is refused 200 links deep; once v100 is kept, v0 is only 100 links from a kept value
+    // and reads through like a first read would.
+    let scope = chain(200, |next: &str| format!("= {next}"));
+    eqv!(val_in("= $v0", &scope), Value::Null, "200 links");
+    eqv!(val_in("= $v100", &scope), n(1.0), "v100 kept");
+    eqv!(
+        val_in("= $v0", &scope),
+        n(1.0),
+        "v0 again, 100 links from v100"
+    );
+}
+
 /// Each link reads the next twice.
 fn doubling(next: &str) -> String {
     format!("= {next} + {next}")
@@ -398,6 +412,34 @@ fn a_long_chain_that_reads_each_link_twice_finishes() {
     std::thread::spawn(move || {
         common::on_guard_stack(|| {
             eqv!(val_in("= $v0", &chain(160, doubling)), Value::Null);
+        });
+        let _ = done.send(());
+    });
+    finished
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("160 links read in time");
+}
+
+#[test]
+fn a_long_chain_that_keeps_a_value_between_its_two_reads_finishes() {
+    // Each link reads a constant of its own between its two reads of the next link, so the cache
+    // takes a value between them every time.
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        common::on_guard_stack(|| {
+            let links = 160;
+            let mut vars = Obj::new();
+            for i in 0..links {
+                let next = format!("$v{}", i + 1);
+                vars.set(
+                    format!("v{i}"),
+                    Value::Str(format!("= {next} + $c{i} + {next}")),
+                );
+                vars.set(format!("c{i}"), n(1.0));
+            }
+            vars.set(format!("v{links}"), n(1.0));
+            let scope = Scope::new(Some(&vars), None, None, &Obj::new(), 0.0, 0.0);
+            eqv!(val_in("= $v0", &scope), Value::Null);
         });
         let _ = done.send(());
     });
