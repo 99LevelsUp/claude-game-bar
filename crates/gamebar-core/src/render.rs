@@ -292,7 +292,6 @@ fn render_skin(
     let now = r.now;
     let width = jmax(0.0, columns_of(host) - indent_of(host));
     let tick = now.floor();
-    // What this skin's expressions build, from here to its draw; a fallback skin starts afresh.
     let _meter = meter_values();
     let scope = Scope::new(
         Some(&style.vars),

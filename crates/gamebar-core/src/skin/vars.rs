@@ -69,10 +69,10 @@ fn read_fields(value: &Value, segs: &[String]) -> Value {
             _ => return Value::Null,
         };
     }
-    if v.is_undefined() || !build(shape(v).1) {
+    if v.is_undefined() {
         Value::Null
     } else {
-        v.clone()
+        copy_charged(v, shape(v).1)
     }
 }
 
@@ -399,13 +399,8 @@ impl Kept {
     /// they have built too much).
     fn new(value: &Value) -> Kept {
         let (levels, bytes) = shape(value);
-        let value = if build(bytes) {
-            value.clone()
-        } else {
-            Value::Null
-        };
         Kept {
-            value,
+            value: copy_charged(value, bytes),
             levels,
             bytes,
         }
@@ -415,13 +410,7 @@ impl Kept {
     /// is charged for its levels here (see `Scope::cached`) and for its bytes; null once the
     /// render's expressions have built too much.
     fn place(&self) -> Option<Value> {
-        nested_levels(self.levels, || {
-            if build(self.bytes) {
-                self.value.clone()
-            } else {
-                Value::Null
-            }
-        })
+        nested_levels(self.levels, || copy_charged(&self.value, self.bytes))
     }
 }
 
@@ -471,29 +460,39 @@ fn depth(v: &Value) -> usize {
 /// VALUE_BYTES, with a text's bytes and a table's keys on top. Walked with a list of its own
 /// rather than by recursion, so a value of any depth can be measured.
 fn shape(v: &Value) -> (usize, usize) {
+    match v {
+        Value::Str(s) => return (0, VALUE_BYTES.saturating_add(s.len())),
+        Value::Arr(_) | Value::Obj(_) => {}
+        _ => return (0, VALUE_BYTES),
+    }
     let mut deepest = 0;
     let mut bytes = 0usize;
     let mut todo = vec![(v, 0)];
     while let Some((v, above)) = todo.pop() {
         bytes = bytes.saturating_add(VALUE_BYTES);
-        let inner: Vec<&Value> = match v {
-            Value::Str(s) => {
-                bytes = bytes.saturating_add(s.len());
-                continue;
+        match v {
+            Value::Str(s) => bytes = bytes.saturating_add(s.len()),
+            Value::Arr(a) => {
+                deepest = deepest.max(above + 1);
+                todo.extend(a.iter().map(|x| (x, above + 1)));
             }
-            Value::Arr(a) => a.iter().collect(),
             Value::Obj(o) => {
-                for (k, _) in o.entries() {
+                deepest = deepest.max(above + 1);
+                for (k, x) in o.entries() {
                     bytes = bytes.saturating_add(k.len());
+                    todo.push((x, above + 1));
                 }
-                o.values()
             }
-            _ => continue,
-        };
-        deepest = deepest.max(above + 1);
-        todo.extend(inner.into_iter().map(|x| (x, above + 1)));
+            _ => {}
+        }
     }
     (deepest, bytes)
+}
+
+/// A copy of `v`, charged `bytes` to what the render's expressions build; null once they have
+/// built too much.
+fn copy_charged(v: &Value, bytes: usize) -> Value {
+    if build(bytes) { v.clone() } else { Value::Null }
 }
 
 impl Lookup for Scope {
