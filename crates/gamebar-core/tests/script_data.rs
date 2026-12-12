@@ -1315,6 +1315,21 @@ fn a_library_call_on_a_clock_that_does_not_move_runs_to_its_end() {
 }
 
 #[test]
+fn facts_passed_on_inside_a_render_are_not_charged_to_it() {
+    // 17 lines each pass on a 1 MiB fact: told whether a long text was only passed on, the check
+    // compares against the fact itself, so nothing is copied after a line's own meter ends.
+    let facts = gamebar_core::obj! { "big" => Value::str("x".repeat(1 << 20)) };
+    let _render = meter_values();
+    let out = DataScript::parse(&library_of(&[], &vec!["$big".to_string(); 17]))
+        .expect("the form parses")
+        .call(Entry::Conversations, &facts, &mut never)
+        .expect("the call succeeds");
+    let lines = out.output.get("conversations").get("k").clone();
+    assert!(matches!(&lines, Value::Arr(a) if a.len() == 17));
+    assert_eq!(values_built(), 0);
+}
+
+#[test]
 fn a_library_expression_past_the_value_meter_fails_the_call() {
     let facts = gamebar_core::obj! { "big" => Value::str("x".repeat(1 << 20)) };
     let call = |line: String| {
