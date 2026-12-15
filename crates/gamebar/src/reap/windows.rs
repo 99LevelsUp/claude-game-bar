@@ -24,6 +24,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::{ProcInfo, is_shell_name, select_stale};
+use crate::ipc::UserId;
 use crate::ipc::windows::{current_user, token_user};
 use crate::win::OwnedHandle;
 
@@ -123,25 +124,22 @@ pub(crate) fn command_line(h: HANDLE) -> Option<String> {
     }
 }
 
-pub fn reap_stale(min_age: Duration) -> usize {
+/// Every Git Bash shell that runs as `user`, and in the same order the handles they were read
+/// through (query and terminate access). A process this user may not open is left out; one that opens is still left
+/// out unless its token runs as `user`, because an elevated or debug-privileged daemon can open
+/// other users' processes too.
+fn open_shells(user: &UserId) -> (Vec<ProcInfo>, Vec<OwnedHandle>) {
     let Ok(list) = snapshot() else {
-        return 0;
+        return (Vec::new(), Vec::new());
     };
-    let Ok(own_user) = current_user() else {
-        return 0;
-    };
-    // SAFETY: plain call.
-    let own = unsafe { GetCurrentProcessId() };
     let now = filetime_now();
-    let mut opened = Vec::new();
     let mut infos = Vec::new();
+    let mut handles = Vec::new();
     for (pid, name) in list {
         if !is_shell_name(&name) {
             continue;
         }
-        // SAFETY: plain call; the handle is owned below. A process this user may not terminate
-        // fails to open; one that opens is still skipped unless it runs as this user, because an
-        // elevated or debug-privileged daemon can open other users' processes too.
+        // SAFETY: plain call; the handle is owned below.
         let h = unsafe {
             OpenProcess(
                 PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
@@ -153,7 +151,7 @@ pub fn reap_stale(min_age: Duration) -> usize {
             continue;
         }
         let h = OwnedHandle(h);
-        if !token_user(h.0).is_ok_and(|user| user == own_user) {
+        if !token_user(h.0).is_ok_and(|owner| &owner == user) {
             continue;
         }
         let Some(created) = creation_time(h.0) else {
@@ -166,13 +164,27 @@ pub fn reap_stale(min_age: Duration) -> usize {
             cmdline: command_line(h.0),
             age,
         });
-        opened.push((pid, h));
+        handles.push(h);
     }
+    (infos, handles)
+}
+
+pub fn shells_of(user: &UserId) -> Vec<ProcInfo> {
+    open_shells(user).0
+}
+
+pub fn reap_stale(min_age: Duration) -> usize {
+    let Ok(own_user) = current_user() else {
+        return 0;
+    };
+    // SAFETY: plain call.
+    let own = unsafe { GetCurrentProcessId() };
+    let (infos, handles) = open_shells(&own_user);
     let stale = select_stale(&infos, min_age, own);
     let mut killed = 0;
-    for (pid, h) in &opened {
+    for (info, h) in infos.iter().zip(&handles) {
         // SAFETY: the handle has terminate access and still refers to the listed process.
-        if stale.contains(pid) && unsafe { TerminateProcess(h.0, 1) } != 0 {
+        if stale.contains(&info.pid) && unsafe { TerminateProcess(h.0, 1) } != 0 {
             killed += 1;
         }
     }

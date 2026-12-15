@@ -132,6 +132,22 @@ pub fn reap_stale(settings: Settings) -> usize {
     }
 }
 
+/// The Git Bash shells the reaper would consider when it ran as `user`: those it can open whose
+/// token runs as `user`. Tests use it to show that another user's shells are never candidates;
+/// it terminates nothing. Empty off Windows.
+#[doc(hidden)]
+pub fn shells_of(user: &crate::ipc::UserId) -> Vec<ProcInfo> {
+    #[cfg(windows)]
+    {
+        windows::shells_of(user)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = user;
+        Vec::new()
+    }
+}
+
 /// The number of live `bash.exe` and `sh.exe` processes; `None` off Windows or when the process
 /// list cannot be read.
 pub fn msys_count() -> Option<usize> {
