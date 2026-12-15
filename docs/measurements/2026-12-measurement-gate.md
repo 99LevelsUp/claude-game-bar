@@ -216,6 +216,19 @@ the verdict, recorded for the owner's decision:
   that 3.x does not. That start is structural to running a separate binary from the statusLine
   command, not a cost of the native tick's own work.
 
+### Owner's decision, 15.12.2026
+
+The owner accepted the Windows result and amended the Windows line to "native p95 at most 150 ms",
+without the comparison with the 3.x arm (#155, option 1). The soak's own lines above stay as they
+were written; this is a decision taken on the failed result, not a rereading of it. Over all
+windows the native p95 of 150.1 ms is still 0.1 ms over the amended line, carried by the load burst
+of window 3; without the two burst windows it is 121.7 ms. The owner accepted the run as it is,
+without a rerun. The native tick
+costs about 13 ms at p50 and 17 ms at p95 more than 3.x on a quiet machine, the price of one
+Windows process start from Git Bash. In return no bar froze under load, Node is gone and the tick
+is native. The tick moves to the native binary on Windows as well, and drawing the bar outside the
+statusLine command (#154) stays the long-term direction for removing Git Bash from the tick.
+
 ### Pi soak, 11.12.2026
 
 Commit 67aa38f, release build, on a Raspberry Pi 5 (aarch64 Linux), ticks through `/bin/sh`;
