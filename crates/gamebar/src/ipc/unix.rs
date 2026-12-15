@@ -107,7 +107,6 @@ impl Server {
         }
         let path = runtime_dir.join(format!("{name}.sock"));
         if fs::symlink_metadata(&path).is_ok() {
-            // Something answers there although the lock was free: leave it alone.
             if UnixStream::connect(&path).is_ok() {
                 return Err(io::Error::new(
                     io::ErrorKind::AddrInUse,
@@ -175,7 +174,6 @@ pub fn connect(name: &str, runtime_dir: &Path, deadline: Instant) -> io::Result<
     let path = runtime_dir.join(format!("{name}.sock"));
     let stream = match UnixStream::connect(&path) {
         Ok(s) => s,
-        // No socket, or a socket nobody listens on: no daemon.
         Err(e)
             if matches!(
                 e.kind(),

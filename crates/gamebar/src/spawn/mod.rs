@@ -124,13 +124,7 @@ fn read_claim(file: &Path) -> Option<u64> {
 }
 
 fn replace_claim(file: &Path, now_ms: u64) -> io::Result<()> {
-    let mut tmp = file.as_os_str().to_owned();
-    tmp.push(format!(".{}.tmp", std::process::id()));
-    let tmp = PathBuf::from(tmp);
-    fs::write(&tmp, claim_text(now_ms))?;
-    fs::rename(&tmp, file).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
-    })
+    crate::assets::write_atomic(file, &claim_text(now_ms))
 }
 
 #[cfg(test)]
@@ -154,7 +148,6 @@ mod tests {
         let w = Duration::from_secs(15);
         assert!(claim_start(&file, 100_000, w).unwrap());
         assert!(!claim_start(&file, 101_000, w).unwrap());
-        // A clock read a little before the claim is still inside the window.
         assert!(!claim_start(&file, 99_000, w).unwrap());
         assert!(claim_start(&file, 116_000, w).unwrap());
         assert!(!claim_start(&file, 117_000, w).unwrap());
@@ -169,8 +162,18 @@ mod tests {
         assert!(claim_start(&file, 100_000, w).unwrap());
         fs::write(lock_path(&file), "").unwrap();
         assert!(!claim_start(&file, 200_000, w).unwrap());
-        // The lock is fresh, so it stays for its holder.
         assert!(lock_path(&file).exists());
+
+        let old = SystemTime::now() - LOCK_STALE - Duration::from_secs(1);
+        fs::File::options()
+            .write(true)
+            .open(lock_path(&file))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert!(!claim_start(&file, 300_000, w).unwrap());
+        assert!(!lock_path(&file).exists());
+        assert!(claim_start(&file, 300_000, w).unwrap());
         fs::remove_dir_all(&dir).unwrap();
     }
 

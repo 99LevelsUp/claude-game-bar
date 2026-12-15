@@ -111,7 +111,7 @@ pub fn install_id() -> String {
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .unwrap_or_default();
     let digest = Sha256::digest(dir.to_string_lossy().as_bytes());
-    digest[..5].iter().map(|b| format!("{b:02x}")).collect()
+    gamebar_core::js::hex_lower(&digest[..5])
 }
 
 /// The file the daemon writes its pid into, next to its endpoint.
@@ -219,7 +219,6 @@ pub fn run_daemon() -> ExitCode {
     }
     let mut server = match ipc::Server::bind(&id, &dir) {
         Ok(s) => s,
-        // Another daemon serves this install already.
         Err(e) if e.kind() == io::ErrorKind::AddrInUse => return ExitCode::SUCCESS,
         Err(_) => return ExitCode::FAILURE,
     };
@@ -257,7 +256,5 @@ pub fn run_daemon() -> ExitCode {
 }
 
 fn write_pid(file: &Path) -> io::Result<()> {
-    let tmp = file.with_extension(format!("pid.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, std::process::id().to_string())?;
-    std::fs::rename(&tmp, file)
+    crate::assets::write_atomic(file, &std::process::id().to_string())
 }

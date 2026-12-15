@@ -43,7 +43,7 @@ pub fn endpoint_name(install_id: &str, runtime_dir: &Path) -> String {
     h.update([0u8]);
     h.update(normalize_dir(runtime_dir).as_bytes());
     let digest = h.finalize();
-    let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let hex = gamebar_core::js::hex_lower(&digest[..8]);
     format!("{ENDPOINT_PREFIX}{hex}")
 }
 

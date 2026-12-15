@@ -61,14 +61,12 @@ pub fn runs_tick(cmdline: &str) -> bool {
     while let Some(off) = line[from..].find(BINARY_NAME) {
         let at = from + off;
         from = at + BINARY_NAME.len();
-        // The name starts a path component or the word.
         if at > 0 && !matches!(bytes[at - 1], b'/' | b'\\' | b'"' | b'\'' | b' ' | b'\t') {
             continue;
         }
         let mut rest = &line[from..];
         rest = rest.strip_prefix(".exe").unwrap_or(rest);
         rest = rest.trim_start_matches(['"', '\'']);
-        // At least one space between the binary and its mode.
         let trimmed = rest.trim_start_matches([' ', '\t']);
         if trimmed.len() == rest.len() {
             continue;

@@ -6,6 +6,8 @@ pub mod ipc;
 pub mod probe;
 pub mod reap;
 pub mod spawn;
+#[cfg(windows)]
+mod win;
 
 /// The version this binary was built as.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

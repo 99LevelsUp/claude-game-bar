@@ -13,7 +13,7 @@ use windows_sys::Wdk::System::Threading::{
     NtQueryInformationProcess, ProcessCommandLineInformation,
 };
 use windows_sys::Win32::Foundation::{
-    CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE, UNICODE_STRING,
+    FILETIME, HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE, UNICODE_STRING,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -24,15 +24,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::{ProcInfo, is_shell_name, select_stale};
-
-struct OwnedHandle(HANDLE);
-
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        // SAFETY: the handle is owned and closed once.
-        unsafe { CloseHandle(self.0) };
-    }
-}
+use crate::win::OwnedHandle;
 
 /// Every process as (pid, parent pid, image name).
 fn snapshot() -> io::Result<Vec<(u32, u32, String)>> {

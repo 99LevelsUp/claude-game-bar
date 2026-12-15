@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use gamebar::probe::{LIVE_HEADER, LOCAL_HEADER};
 use gamebar::reap;
@@ -113,12 +113,6 @@ struct Config {
     node: String,
     out: PathBuf,
     reap: bool,
-}
-
-fn epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
 }
 
 fn default_repo() -> PathBuf {
@@ -243,7 +237,7 @@ impl Config {
             "off" => false,
             other => return Err(format!("--reap: on or off, not {other:?}")),
         };
-        let started = epoch_ms();
+        let started = gamebar::spawn::now_ms();
         let out = args.str("out").map_or_else(
             || {
                 repo.join("target")
@@ -923,7 +917,7 @@ fn run_window(
             Daemon::Native(gamebar::probe::pid_file(&dir, &install_id)),
         ),
     };
-    let started_at = epoch_ms();
+    let started_at = gamebar::spawn::now_ms();
     let start = Instant::now();
     let end = start + cfg.window;
 
@@ -1030,7 +1024,7 @@ pub fn run(argv: &[String]) -> Result<ExitCode, String> {
             "window,arm,session,start_ms,wall_ms,kind,fork_error,exit"
         );
     }
-    let soak_id = epoch_ms();
+    let soak_id = gamebar::spawn::now_ms();
     let soak_start = Instant::now();
     eprintln!(
         "measure: {} windows of {} s, arms {}, {} sessions, results in {}",

@@ -11,8 +11,8 @@ use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING,
-    ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_SEM_TIMEOUT, GetLastError, HANDLE,
+    ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_NO_DATA,
+    ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_SEM_TIMEOUT, GetLastError, HANDLE,
     INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
@@ -44,6 +44,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::{UserId, check_peer};
+use crate::win::OwnedHandle;
 
 /// What is left of `deadline`, in whole milliseconds, rounded up so a wait never spins at zero
 /// while time remains.
@@ -82,22 +83,9 @@ pub struct Access {
 /// One access-control entry.
 #[derive(Debug, PartialEq, Eq)]
 pub struct AccessEntry {
-    /// True for an access-allowed entry.
     pub allowed: bool,
     pub mask: u32,
     pub user: UserId,
-}
-
-struct OwnedHandle(HANDLE);
-
-// SAFETY: a kernel handle is a process-wide value; nothing here is tied to the creating thread.
-unsafe impl Send for OwnedHandle {}
-
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        // SAFETY: the handle is owned and closed once.
-        unsafe { CloseHandle(self.0) };
-    }
 }
 
 fn last_error() -> io::Error {
