@@ -16,7 +16,7 @@ pub const LOCK_STALE_MS: i64 = 10 * 60 * 1000;
 pub(super) const LOCK_FILE: &str = "install.lock";
 
 /// Writes `text` to `file` through a temporary file beside it, as 3.x's `writeAtomic`.
-pub(super) fn write_atomic(file: &Path, text: &str) -> io::Result<()> {
+pub(crate) fn write_atomic(file: &Path, text: &str) -> io::Result<()> {
     let mut tmp = file.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", std::process::id()));
     let tmp = PathBuf::from(tmp);

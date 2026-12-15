@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/gamebar-core", "crates/gamebar"]
+members = ["crates/gamebar-core", "crates/gamebar", "crates/xtask"]
 
 [workspace.package]
 # A 4.0 pre-release until the cutover release, so a 3.x tag never builds or
