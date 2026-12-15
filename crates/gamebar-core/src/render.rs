@@ -13,7 +13,7 @@ use crate::games::{Game, Registry};
 use crate::host::{Host, env_get};
 use crate::js::{Obj, Value, parse_int, string_to_number};
 use crate::layout::draw::draw_fit;
-use crate::layout::fit::fit_tree;
+use crate::layout::fit::{OVERSIZED, fit_tree};
 use crate::metrics::catalogue::blank_values;
 use crate::metrics::ops;
 use crate::metrics::reaction::{build_reaction, calm_reaction};
@@ -21,6 +21,7 @@ use crate::metrics::try_collect_values;
 use crate::nodes::{FitEnv, RenderCtx, jmax, jmin};
 use crate::raster::glyph_level::effective_step;
 use crate::select::{Skin, find_skin, select_skin};
+use crate::skin::expr::{meter_values, values_too_large};
 use crate::skin::load::{GameStyle, SkinCache, game_style};
 use crate::skin::resolve::{Report, resolve_tree};
 use crate::skin::scripts::{Pass, ScriptOptions, run_scripts};
@@ -291,6 +292,7 @@ fn render_skin(
     let now = r.now;
     let width = jmax(0.0, columns_of(host) - indent_of(host));
     let tick = now.floor();
+    let _meter = meter_values();
     let scope = Scope::new(
         Some(&style.vars),
         entry.vars.as_ref(),
@@ -328,6 +330,11 @@ fn render_skin(
         },
         &mut report,
     );
+    // Every expression of the skin is evaluated by now (the scripts meter their own), so a skin
+    // past the meter fails before it installs assets or runs scripts.
+    if values_too_large() {
+        return Err(OVERSIZED.into());
+    }
     warnings.append(&mut reported);
     // Assets come through the asset store: the skin's own references from its folder, a game's
     // from the checkout or the installed package. Every game the whole tree uses is looked up

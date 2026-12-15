@@ -16,6 +16,7 @@ use gamebar_core::js::{Value, json_parse, json_stringify};
 use gamebar_core::script::batch::ScriptRunner;
 use gamebar_core::script::data::{DataScript, hash};
 use gamebar_core::script::{self, Entry, SkinScript, data_form_path};
+use gamebar_core::skin::expr::{meter_values, values_built};
 
 /// The budget probe of a call on a clock that does not move: never past its budget.
 fn never() -> bool {
@@ -1311,6 +1312,68 @@ fn a_library_call_on_a_clock_that_does_not_move_runs_to_its_end() {
             vec!["1022976"; 32].join(",")
         )
     );
+}
+
+#[test]
+fn facts_passed_on_inside_a_render_are_not_charged_to_it() {
+    // 17 lines each pass on a 1 MiB fact: told whether a long text was only passed on, the check
+    // compares against the fact itself, so nothing is copied after a line's own meter ends.
+    let facts = gamebar_core::obj! { "big" => Value::str("x".repeat(1 << 20)) };
+    let _render = meter_values();
+    let out = DataScript::parse(&library_of(&[], &vec!["$big".to_string(); 17]))
+        .expect("the form parses")
+        .call(Entry::Conversations, &facts, &mut never)
+        .expect("the call succeeds");
+    let lines = out.output.get("conversations").get("k").clone();
+    assert!(matches!(&lines, Value::Arr(a) if a.len() == 17));
+    assert_eq!(values_built(), 0);
+}
+
+#[test]
+fn a_library_expression_past_the_value_meter_fails_the_call() {
+    let facts = gamebar_core::obj! { "big" => Value::str("x".repeat(1 << 20)) };
+    let call = |line: String| {
+        DataScript::parse(&library_of(&[], &[line]))
+            .expect("the form parses")
+            .call(Entry::Conversations, &facts, &mut never)
+            .map(|o| json(o.output.get("conversations")))
+    };
+    // Each read of the 1 MiB fact is charged, and so is the text each join adds: 8 reads build
+    // 15 MiB, 9 build 17.
+    assert_eq!(
+        call(format!("len({})", ["$big"; 8].join(" || "))),
+        Ok(format!(r#"{{"k":[{}]}}"#, 8 << 20))
+    );
+    let err = call(format!("len({})", ["$big"; 9].join(" || "))).unwrap_err();
+    assert!(
+        err.contains("an expression builds more than 16 MiB"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_library_call_inside_a_render_is_not_charged_to_the_render() {
+    // 32 lines that each join 1 MB: past the 16 MiB a render's expressions may build together,
+    // but each line on its own is well within it.
+    let mut lets = vec![("v0".to_string(), "'xxxxxxxx'".to_string())];
+    lets.push(("v1".into(), vec!["$v0"; 128].join(" || ")));
+    let line = format!("len({})", vec!["$v1"; 999].join(" || "));
+    let mut host = TestHost::new();
+    host.put(
+        &host.at(&["skin", "lib.toml"]),
+        &library_of(&lets, &vec![line; 32]),
+    );
+    let script = host.at(&["skin", "lib.js"]);
+    let mut runner = ScriptRunner::new(|| 0.0);
+    let _render = meter_values();
+    let got = batch(
+        &mut runner,
+        &mut host,
+        vec![call(&script, Some("conversations"), gamebar_core::obj! {})],
+        20.0,
+    );
+    assert!(got.contains(&vec!["1022976"; 32].join(",")), "{got}");
+    assert_eq!(values_built(), 0);
 }
 
 #[test]

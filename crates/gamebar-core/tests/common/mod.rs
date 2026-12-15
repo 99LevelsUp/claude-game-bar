@@ -411,11 +411,23 @@ impl Default for Opts<'_> {
 
 /// An entry of a skin file resolved, fitted and drawn.
 pub fn draw(host: &mut TestHost, f: &SkinFile, entry: &str, o: Opts) -> Drawn {
-    let e = f.entry(entry).expect("the entry").clone();
-    draw_root(host, &e.root, o)
+    try_draw(host, f, entry, o).expect("draws")
 }
 
 pub fn draw_root(host: &mut TestHost, root: &gamebar_core::skin::load::Node, o: Opts) -> Drawn {
+    try_draw_root(host, root, o).expect("draws")
+}
+
+pub fn try_draw(host: &mut TestHost, f: &SkinFile, entry: &str, o: Opts) -> Result<Drawn, String> {
+    let e = f.entry(entry).expect("the entry").clone();
+    try_draw_root(host, &e.root, o)
+}
+
+pub fn try_draw_root(
+    host: &mut TestHost,
+    root: &gamebar_core::skin::load::Node,
+    o: Opts,
+) -> Result<Drawn, String> {
     let scope: Rc<Scope> = Scope::new(o.game, o.skin_vars, None, &o.values, o.now, o.tick);
     let mut reports = Vec::new();
     let tree = resolve_tree(root, &scope, &o.values, &mut |r| reports.push(r));
@@ -441,14 +453,14 @@ pub fn draw_root(host: &mut TestHost, root: &gamebar_core::skin::load::Node, o: 
         now: o.now,
         blank: false,
     };
-    let lines = draw_fit(&fit, o.width, &o.values, &mut ctx, &o.scripts, &o.lines).expect("draws");
+    let lines = draw_fit(&fit, o.width, &o.values, &mut ctx, &o.scripts, &o.lines)?;
     let text = lines.iter().map(|l| strip(l)).collect();
-    Drawn {
+    Ok(Drawn {
         fit,
         lines,
         text,
         reports,
-    }
+    })
 }
 
 /// A bundled skin by name drawn with its game's vars and line sets, without assets (a sprite keeps

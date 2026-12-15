@@ -392,6 +392,145 @@ fn a_fan_out_of_references() {
     );
 }
 
+/// A file with an entry before and after `middle`'s entry: `[skin.first]`, `[skin.middle]`,
+/// `[skin.last]`, and `elements` besides the small one the outer entries draw.
+fn around(host: &TestHost, middle_root: &str, elements: &str) -> SkinFile {
+    let t = format!(
+        "[skin.first]\nroot = \"x\"\n[skin.middle]\nroot = \"{middle_root}\"\n\
+         [skin.last]\nroot = \"x\"\n[element.x]\nkind = \"label\"\ntext = \"ok\"\n{elements}"
+    );
+    build(host, &t)
+}
+
+fn bytes_tripped(f: &SkinFile) -> Vec<String> {
+    f.warnings
+        .iter()
+        .filter(|w| w.cause == "too-many-nodes")
+        .map(|w| w.message.clone())
+        .collect()
+}
+
+/// A list placing `big` `n` times, `big` a label whose text is `size` bytes long.
+fn placed(n: usize, size: usize) -> String {
+    let refs = vec!["\"big\""; n].join(", ");
+    format!(
+        "[element.wide]\nkind = \"list\"\nchildren = [{refs}]\n\
+         [element.big]\nkind = \"label\"\ntext = \"{}\"\n",
+        "x".repeat(size)
+    )
+}
+
+#[test]
+fn what_a_file_copies_while_it_builds_is_bounded() {
+    let host = TestHost::new();
+    let skipped = |f: &SkinFile, what: &str| {
+        assert!(
+            f.entry("first").is_some(),
+            "{what}: an entry built before still loads"
+        );
+        assert!(f.entry("middle").is_none(), "{what}: the entry is skipped");
+        assert!(
+            f.entry("last").is_none(),
+            "{what}: and so is every later entry"
+        );
+        assert_eq!(
+            bytes_tripped(f),
+            [
+                "skin \"t.toml\" skin \"middle\" builds more than 16 MiB of nodes; skipped",
+                "skin \"t.toml\" skin \"last\" builds more than 16 MiB of nodes; skipped",
+            ],
+            "{what}"
+        );
+    };
+
+    // References that fan out three ways, eight levels deep, under ids 2,000 bytes long: 9,841
+    // nodes, under the node cap, whose paths alone would take about 120 MB.
+    let id = |i: usize| format!("l{i}{}", "x".repeat(2000));
+    let mut fan = String::new();
+    for i in 0..8 {
+        let n = id(i + 1);
+        fan += &format!(
+            "[element.{}]\nkind = \"list\"\nchildren = [\"{n}\", \"{n}\", \"{n}\"]\n",
+            id(i)
+        );
+    }
+    fan += &format!("[element.{}]\nkind = \"label\"\ntext = \"x\"\n", id(8));
+    let t = Instant::now();
+    let f = around(&host, &id(0), &fan);
+    skipped(&f, "long ids");
+    let took = t.elapsed().as_millis();
+    assert!(took < 5000, "and the build stops at the meter ({took} ms)");
+
+    // A 16 KiB text placed 1,100 times.
+    skipped(
+        &around(&host, "wide", &placed(1100, 16 << 10)),
+        "a large literal",
+    );
+
+    // A repeat of 300 copies of a template holding a 64 KiB text.
+    let items = (0..300).map(|_| "{}").collect::<Vec<_>>().join(", ");
+    let repeat = format!(
+        "[element.wide]\nkind = \"list\"\n\
+         children = [{{ kind = \"repeat\", template = \"big\", items = [{items}] }}]\n\
+         [element.big]\nkind = \"label\"\ntext = \"{}\"\n",
+        "x".repeat(64 << 10)
+    );
+    skipped(&around(&host, "wide", &repeat), "a wide repeat");
+}
+
+#[test]
+fn a_file_just_under_the_byte_meter_loads() {
+    let host = TestHost::new();
+    // 900 placements of a 16 KiB text: about 15 MiB.
+    let f = around(&host, "wide", &placed(900, 16 << 10));
+    assert!(bytes_tripped(&f).is_empty(), "{:?}", bytes_tripped(&f));
+    assert_eq!(
+        f.entry("middle").expect("the entry").root.children.len(),
+        900
+    );
+    assert!(f.entry("last").is_some());
+}
+
+#[test]
+fn a_repeat_copy_is_charged_as_filled_before_it_is_filled() {
+    let host = TestHost::new();
+    // A 900 KB template of 300,000 placeholders and an item 4 KiB long would fill to 1.2 GB.
+    let repeat = format!(
+        "[element.wide]\nkind = \"list\"\n\
+         children = [{{ kind = \"repeat\", template = \"big\", items = [{{ x = \"{}\" }}] }}]\n\
+         [element.big]\nkind = \"label\"\ntext = \"{}\"\n",
+        "y".repeat(4 << 10),
+        "{x}".repeat(300_000)
+    );
+    let t = Instant::now();
+    let f = around(&host, "wide", &repeat);
+    let took = t.elapsed().as_millis();
+    assert!(f.entry("middle").is_none());
+    assert_eq!(bytes_tripped(&f).len(), 2, "{:?}", bytes_tripped(&f));
+    assert!(took < 2000, "and the copy is never made ({took} ms)");
+}
+
+#[test]
+fn an_entry_past_both_caps_keeps_the_node_cap_warning() {
+    let host = TestHost::new();
+    // 45,000 copies of a 200-byte text: past the node cap at about 12 MB, then the meter.
+    let items = vec!["{}"; 45_000].join(", ");
+    let repeat = format!(
+        "[element.wide]\nkind = \"list\"\n\
+         children = [{{ kind = \"repeat\", template = \"big\", items = [{items}] }}]\n\
+         [element.big]\nkind = \"label\"\ntext = \"{}\"\n",
+        "x".repeat(200)
+    );
+    let f = around(&host, "wide", &repeat);
+    assert_eq!(
+        bytes_tripped(&f),
+        [
+            "skin \"t.toml\" skin \"middle\" places its elements more than 20000 times; skipped",
+            "skin \"t.toml\" skin \"last\" builds more than 16 MiB of nodes; skipped",
+        ]
+    );
+}
+
 #[test]
 fn what_a_render_can_draw() {
     let mut host = TestHost::new();

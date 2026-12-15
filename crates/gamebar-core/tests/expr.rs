@@ -8,7 +8,10 @@ use std::rc::Rc;
 
 use common::obj;
 use gamebar_core::js::{Obj, Value};
-use gamebar_core::skin::expr::{CompileError, compile, evaluate, is_computed, resolve_param};
+use gamebar_core::skin::expr::{
+    CompileError, compile, evaluate, is_computed, meter_values, resolve_param, stack_refusals,
+    values_built,
+};
 use gamebar_core::skin::vars::Scope;
 
 fn game() -> Obj {
@@ -361,6 +364,144 @@ fn a_null_from_the_stack_limit_is_not_kept_for_a_shallower_read() {
         n(1.0),
         "100 links after a refused read"
     );
+}
+
+#[test]
+fn a_refused_read_reads_through_once_what_it_reads_is_kept() {
+    // v0 is refused 200 links deep; once v100 is kept, v0 is only 100 links from a kept value
+    // and reads through like a first read would.
+    let scope = chain(200, |next: &str| format!("= {next}"));
+    eqv!(val_in("= $v0", &scope), Value::Null, "200 links");
+    eqv!(val_in("= $v100", &scope), n(1.0), "v100 kept");
+    eqv!(
+        val_in("= $v0", &scope),
+        n(1.0),
+        "v0 again, 100 links from v100"
+    );
+}
+
+/// Each link reads the next twice.
+fn doubling(next: &str) -> String {
+    format!("= {next} + {next}")
+}
+
+#[test]
+fn a_chain_that_reads_each_link_twice_reads_the_same_within_the_stack() {
+    common::on_guard_stack(|| {
+        eqv!(val_in("= $v0", &chain(22, doubling)), n(4194304.0));
+        eqv!(val_in("= $v0", &chain(100, doubling)), n(2f64.powi(100)));
+    });
+}
+
+#[test]
+fn a_chain_past_the_stack_that_reads_each_link_twice_is_refused_once_per_depth() {
+    // Past the stack budget a link is cut short wherever it is read, and so is never kept; read
+    // twice per link, every second read would run the refused links again, 2^n times. A link
+    // cut short is read again from the same depth only once.
+    common::on_guard_stack(|| {
+        let scope = chain(135, doubling);
+        let before = stack_refusals();
+        eqv!(val_in("= $v0", &scope), Value::Null);
+        let refusals = stack_refusals() - before;
+        assert!(refusals <= 4 * 135, "{refusals} refusals for 135 links");
+    });
+}
+
+#[test]
+fn a_long_chain_that_reads_each_link_twice_finishes() {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        common::on_guard_stack(|| {
+            eqv!(val_in("= $v0", &chain(160, doubling)), Value::Null);
+        });
+        let _ = done.send(());
+    });
+    finished
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("160 links read in time");
+}
+
+#[test]
+fn a_long_chain_that_keeps_a_value_between_its_two_reads_finishes() {
+    // Each link reads a constant of its own between its two reads of the next link, so the cache
+    // takes a value between them every time.
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        common::on_guard_stack(|| {
+            let links = 160;
+            let mut vars = Obj::new();
+            for i in 0..links {
+                let next = format!("$v{}", i + 1);
+                vars.set(
+                    format!("v{i}"),
+                    Value::Str(format!("= {next} + $c{i} + {next}")),
+                );
+                vars.set(format!("c{i}"), n(1.0));
+            }
+            vars.set(format!("v{links}"), n(1.0));
+            let scope = Scope::new(Some(&vars), None, None, &Obj::new(), 0.0, 0.0);
+            eqv!(val_in("= $v0", &scope), Value::Null);
+        });
+        let _ = done.send(());
+    });
+    finished
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("160 links read in time");
+}
+
+#[test]
+fn a_concatenation_is_charged_for_the_text_it_adds() {
+    let _meter = meter_values();
+    eqv!(v0("= 'abc' || 'de'"), s("abcde"));
+    assert_eq!(values_built(), 2);
+}
+
+#[test]
+fn nothing_is_charged_outside_a_meter_and_an_inner_meter_counts_apart() {
+    eqv!(v0("= 'abc' || 'de'"), s("abcde"));
+    assert_eq!(values_built(), 0, "outside a meter");
+    let _outer = meter_values();
+    eqv!(v0("= 'abc' || 'de'"), s("abcde"));
+    {
+        let _inner = meter_values();
+        eqv!(v0("= 'a' || 'b'"), s("ab"));
+        assert_eq!(values_built(), 1, "the inner meter");
+    }
+    assert_eq!(values_built(), 2, "the outer meter goes on where it was");
+}
+
+#[test]
+fn a_variable_is_charged_where_it_is_kept_and_each_time_a_copy_is_read() {
+    // A list of two numbers: three values of 32 bytes.
+    let _meter = meter_values();
+    let scope = Scope::new(
+        Some(&obj(r#"{"v":[1,2]}"#)),
+        None,
+        None,
+        &Obj::new(),
+        0.0,
+        0.0,
+    );
+    eqv!(val_in("= len($v)", &scope), n(2.0));
+    assert_eq!(values_built(), 96, "kept");
+    eqv!(val_in("= len($v)", &scope), n(2.0));
+    assert_eq!(values_built(), 192, "read again");
+}
+
+#[test]
+fn a_field_is_charged_for_its_copy() {
+    // The table: 32 bytes and its key; the text: 32 bytes and its 3.
+    let _meter = meter_values();
+    let scope = Scope::new(
+        Some(&obj(r#"{"t":{"a":"xyz"}}"#)),
+        None,
+        None,
+        &Obj::new(),
+        0.0,
+        0.0,
+    );
+    eqv!(val_in("= $t.a", &scope), s("xyz"));
+    assert_eq!(values_built(), 68 + 35);
 }
 
 /// A table nested `levels` deep under the key "t", with `leaf` innermost.

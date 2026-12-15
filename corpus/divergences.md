@@ -48,7 +48,12 @@ package, an image or a transcript must never crash it. No corpus case reaches an
   (variables that each wrap the one before in 78 levels read whole up to 312 levels, and past
   that a level beyond the budget is null). 3.x read any chain its stack allowed and failed the
   render with "Maximum call stack size
-  exceeded" past that.
+  exceeded" past that. A variable read past the budget is not kept for the render, because the
+  same variable read from shallower down reads through; read again from the same depth before the
+  render keeps another value, it gives the value it gave there before, without being evaluated
+  again, so a chain whose links each read
+  the next twice (`a1 = "= $a2 + $a2"`) takes as many evaluations as it has links, not 2^n. 3.x
+  kept every value and evaluated such a chain once per link up to its stack.
 - Tree depth: a skin entry may nest its nodes 48 deep (the most nodes on a path from its root
   down, however they are placed: by reference, inline, by a repeat or as a switch case); a deeper
   tree fails the skin file with 3.x's "Maximum call stack size exceeded", so the default skin is
@@ -57,6 +62,42 @@ package, an image or a transcript must never crash it. No corpus case reaches an
   drawing and dropping a tree each recurse once per level, so the limit sits where the Rust core's
   own stack is safe (see `MAX_DEPTH` in `crates/gamebar-core/src/skin/load.rs`). The bundled skins
   nest 6 deep.
+- Built bytes: building a skin file's entries may copy at most 16 MiB, counting each placement's
+  path and id with its element's table and each repeat copy's template as its item fills it
+  (measured before the copy is made). Past that the entry being built and every later entry of the
+  file are skipped with a `too-many-nodes` warning (`skin "<name>" builds more than 16 MiB of
+  nodes; skipped`; an entry that passed the 20,000-node cap first keeps that cap's warning), and
+  the build stops at once: the rest of that entry and the later entries are not read, so the
+  warnings they would have given are not given. 3.x shared an element's table between
+  its placements and had no such limit; the Rust core copies the table into every placement, so
+  long ids or a large table placed many times stayed under the 20,000-node cap and still copied
+  gigabytes (see `MAX_BUILT_BYTES` in `crates/gamebar-core/src/skin/load.rs`). The bundled skin
+  files copy at most about 0.1 MB.
+- Placed size: no node may be placed wider than 65,536 columns, taller than 1,024 rows or larger
+  than 1,048,576 cells, and the placed nodes of one render may not cover more than 4,194,304 cells
+  together (a layer holds a cell for each of its positions while its children draw, so nested
+  layers that each pass could still take gigabytes); a fit past either fails the render with 3.x's
+  "Invalid string length", so the default skin is drawn. A mirrored anchor's side column, a grid's
+  cells and a child placed wider than its parent can double a size at every level, so a tree
+  within the depth limit could be placed 2^47 columns wide. 3.x placed the same sizes and failed
+  the render with that message when a line outgrew V8's longest string (or ran out of heap on too
+  many rows or layers); the Rust core would spend minutes and gigabytes drawing such lines first.
+  A skin that is linear but absurd, such as 66 labels each 1,000 columns wide in one row, now
+  fails where 3.x drew it cut to the terminal (see `MAX_PLACED_COLUMNS` in
+  `crates/gamebar-core/src/layout/fit.rs`). The bundled skins stay far below the caps at every
+  width.
+- Built values: the expressions of one render may build at most 16 MiB, counting the text each
+  concatenation adds and every copy of a variable's or a metric's value read, each value at 32
+  bytes on top of its text and keys; past that what would be built is null and the render fails
+  with 3.x's "Invalid string length", so the default skin is drawn. Variables that each double the
+  next (`a = "= $b || $b"`, or `a = ["$b", "$b"]`) stay within the stack budget while the value
+  grows without bound: about 35 links ask for 2^35 bytes, and the Rust core would abort when that
+  allocation failed. 3.x failed the text with that message when it outgrew V8's longest string,
+  but shared a variable's list by reference and drew a list of 2^30 numbers, which now fails once
+  its copies pass the 16 MiB, because the Rust core copies a kept value where it is read (see
+  `MAX_BUILT_VALUE_BYTES` in `crates/gamebar-core/src/skin/expr.rs`). The bundled skins build at
+  most 2.4 KB in a render. A conversation library's expressions are metered each on its own the
+  same way, its facts read as copies, and one past the meter fails the library call.
 - TOML nesting: the TOML parser reads inline tables and arrays at most 80 levels deep, and a table
   header or a dotted key at most 80 keys long, so a skin file or a game manifest past either does
   not parse (its error names the recursion limit). The three add up: a value under a long header
