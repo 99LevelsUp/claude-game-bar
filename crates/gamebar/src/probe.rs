@@ -20,9 +20,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use sha2::{Digest, Sha256};
-
-use crate::{ipc, reap, spawn};
+use crate::env::{self, inert, runtime_dir};
+use crate::{identity, ipc, reap, spawn};
 
 /// How long the tick gives the daemon, from the tick's own start.
 pub const DEADLINE: Duration = Duration::from_millis(300);
@@ -61,57 +60,10 @@ pub fn frame(live: bool) -> String {
     s
 }
 
-fn env_nonempty(key: &str) -> Option<String> {
-    std::env::var(key).ok().filter(|v| !v.is_empty())
-}
-
-/// `GAMEBAR_INERT=1`: no reaping and no detached starts.
-pub fn inert() -> bool {
-    std::env::var("GAMEBAR_INERT").as_deref() == Ok("1")
-}
-
-/// The runtime directory: `GAMEBAR_RUNTIME_DIR` when set; on Windows the temp directory; else
-/// `$XDG_RUNTIME_DIR/gamebar` when that is an absolute path that is missing or owned by this
-/// user, else `/tmp/gamebar-<euid>` (the rule 3.x uses).
-pub fn runtime_dir() -> PathBuf {
-    if let Some(dir) = env_nonempty("GAMEBAR_RUNTIME_DIR") {
-        return PathBuf::from(dir);
-    }
-    #[cfg(windows)]
-    {
-        std::env::temp_dir()
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        // SAFETY: geteuid cannot fail.
-        let euid = unsafe { libc::geteuid() };
-        if let Some(xdg) = env_nonempty("XDG_RUNTIME_DIR") {
-            let xdg = PathBuf::from(xdg);
-            if xdg.is_absolute() {
-                match std::fs::metadata(&xdg) {
-                    Ok(m) if m.uid() == euid => return xdg.join("gamebar"),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => return xdg.join("gamebar"),
-                    _ => {}
-                }
-            }
-        }
-        PathBuf::from(format!("/tmp/gamebar-{euid}"))
-    }
-}
-
-/// The install id: `GAMEBAR_INSTALL_ID` when set, else the first 10 hex digits of SHA-256 over
-/// the binary's folder.
+/// The install id: `GAMEBAR_INSTALL_ID` as it is when set (any text; the endpoint name hashes
+/// it), else the running binary's install id.
 pub fn install_id() -> String {
-    if let Some(id) = env_nonempty("GAMEBAR_INSTALL_ID") {
-        return id;
-    }
-    let dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .unwrap_or_default();
-    let digest = Sha256::digest(dir.to_string_lossy().as_bytes());
-    gamebar_core::js::hex_lower(&digest[..5])
+    env::env_nonempty("GAMEBAR_INSTALL_ID").unwrap_or_else(|| identity::current().id)
 }
 
 /// The file the daemon writes its pid into, next to its endpoint.
