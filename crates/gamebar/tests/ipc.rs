@@ -274,6 +274,67 @@ fn a_server_of_another_user_is_refused() {
     ipc::check_peer(&me, &me.clone()).unwrap();
 }
 
+/// Both ends of a real connection refuse a peer that does not run as the user they expect. No
+/// second user exists here, so each end is told to expect another user instead.
+#[test]
+fn both_ends_refuse_a_peer_of_another_user() {
+    let other = UserId(vec![9, 9, 9, 9]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+
+    let sb = Sandbox::new("refuse-client");
+    let mut server = Server::bind_expecting(&sb.id, &sb.dir, other.clone()).unwrap();
+    let accepted = std::thread::spawn(move || {
+        server
+            .accept(Some(Duration::from_secs(5)))
+            .map(|conn| conn.is_some())
+    });
+    let client = ipc::connect(&sb.id, &sb.dir, deadline).unwrap();
+    let err = accepted.join().unwrap().unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    drop(client);
+
+    let sb = Sandbox::new("refuse-server");
+    let mut server = Server::bind(&sb.id, &sb.dir).unwrap();
+    let served = std::thread::spawn(move || {
+        let _ = server.accept(Some(Duration::from_secs(5)));
+    });
+    let err = ipc::connect_expecting(&sb.id, &sb.dir, deadline, &other)
+        .err()
+        .expect("the daemon must be refused");
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    served.join().unwrap();
+}
+
+/// A daemon that has stopped accepting, its listen backlog full: a connect still ends by its
+/// deadline instead of waiting for room in the backlog.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_backlog_leaves_the_connect_by_its_deadline() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixListener;
+
+    let sb = Sandbox::new("backlog");
+    let path = sb
+        .dir
+        .join(format!("{}.sock", ipc::endpoint_name(&sb.id, &sb.dir)));
+    let listener = UnixListener::bind(&path).unwrap();
+    // SAFETY: plain call on a listening socket; it shrinks the backlog to one pending client.
+    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+    let mut held = Vec::new();
+    for _ in 0..64 {
+        let started = Instant::now();
+        match ipc::connect(&sb.id, &sb.dir, started + Duration::from_millis(200)) {
+            Ok(conn) => held.push(conn),
+            Err(e) => {
+                assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
+                assert!(started.elapsed() < Duration::from_secs(1));
+                return;
+            }
+        }
+    }
+    panic!("the backlog never filled");
+}
+
 /// A daemon that accepts and never answers: the tick still ends by its deadline with its own
 /// frame, and starts nothing.
 #[test]
@@ -376,7 +437,6 @@ fn an_inert_tick_starts_no_daemon() {
 fn proc(pid: u32, name: &str, cmdline: Option<&str>, age_secs: u64) -> ProcInfo {
     ProcInfo {
         pid,
-        ppid: 1,
         name: name.to_string(),
         cmdline: cmdline.map(str::to_string),
         age: Duration::from_secs(age_secs),
@@ -407,6 +467,13 @@ fn the_reaper_selects_only_stale_statusline_wrappers() {
             "BASH.EXE",
             Some(r#"bash -c "D:/x/CLAUDE-GAME-BAR.EXE tick""#),
             10,
+        ),
+        // A quoted path with a space, its quotes escaped as Windows passes a `bash -c` argument.
+        proc(
+            15,
+            "bash.exe",
+            Some(r#"bash -c "\"C:/Users/A B/x/claude-game-bar.exe\" tick""#),
+            20,
         ),
         // 3.x's statusLine wrappers: selected while 4.0 still forwards from 3.x.
         proc(
@@ -450,6 +517,12 @@ fn the_reaper_selects_only_stale_statusline_wrappers() {
             Some(r#"bash -c "D:/x/claude-game-bar.exe probe-ticker""#),
             600,
         ),
+        proc(
+            29,
+            "bash.exe",
+            Some(r#"bash -c "\"C:/Users/A B/x/claude-game-bar.exe\" hook Stop""#),
+            600,
+        ),
         // Unreadable command line: left alone.
         proc(25, "bash.exe", None, 600),
         // Not a shell: left alone.
@@ -470,5 +543,5 @@ fn the_reaper_selects_only_stale_statusline_wrappers() {
     ];
     let mut picked = reap::select_stale(&procs, reap::DEFAULT_MIN_AGE, 28);
     picked.sort_unstable();
-    assert_eq!(picked, vec![10, 11, 12, 13, 14]);
+    assert_eq!(picked, vec![10, 11, 12, 13, 14, 15]);
 }

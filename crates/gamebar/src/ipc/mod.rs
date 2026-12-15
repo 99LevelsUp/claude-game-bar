@@ -101,7 +101,18 @@ impl Server {
     /// Takes the endpoint for this install and runtime directory. Fails with
     /// [`io::ErrorKind::AddrInUse`] when another daemon already holds it.
     pub fn bind(install_id: &str, runtime_dir: &Path) -> io::Result<Server> {
-        imp::Server::bind(&endpoint_name(install_id, runtime_dir), runtime_dir).map(Server)
+        Server::bind_expecting(install_id, runtime_dir, current_user()?)
+    }
+
+    /// [`Server::bind`], accepting only clients that run as `peer`. Tests use it to drive the
+    /// refusal of another user's client, since no second user exists on a test machine.
+    #[doc(hidden)]
+    pub fn bind_expecting(
+        install_id: &str,
+        runtime_dir: &Path,
+        peer: UserId,
+    ) -> io::Result<Server> {
+        imp::Server::bind(&endpoint_name(install_id, runtime_dir), runtime_dir, peer).map(Server)
     }
 
     /// Waits up to `timeout` (forever with `None`) for a client. `Ok(None)` when the time ran
@@ -123,10 +134,23 @@ impl Server {
 /// when the endpoint belongs to another user, [`io::ErrorKind::TimedOut`] when the deadline
 /// passed while every pipe instance was busy.
 pub fn connect(install_id: &str, runtime_dir: &Path, deadline: Instant) -> io::Result<Conn> {
+    connect_expecting(install_id, runtime_dir, deadline, &current_user()?)
+}
+
+/// [`connect`], accepting only a daemon that runs as `peer`. Tests use it to drive the refusal of
+/// another user's daemon, since no second user exists on a test machine.
+#[doc(hidden)]
+pub fn connect_expecting(
+    install_id: &str,
+    runtime_dir: &Path,
+    deadline: Instant,
+    peer: &UserId,
+) -> io::Result<Conn> {
     imp::connect(
         &endpoint_name(install_id, runtime_dir),
         runtime_dir,
         deadline,
+        peer,
     )
     .map(Conn)
 }

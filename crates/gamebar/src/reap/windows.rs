@@ -24,10 +24,11 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::{ProcInfo, is_shell_name, select_stale};
+use crate::ipc::windows::{current_user, token_user};
 use crate::win::OwnedHandle;
 
-/// Every process as (pid, parent pid, image name).
-fn snapshot() -> io::Result<Vec<(u32, u32, String)>> {
+/// Every process as (pid, image name).
+fn snapshot() -> io::Result<Vec<(u32, String)>> {
     // SAFETY: plain call; the handle is owned below.
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snap == INVALID_HANDLE_VALUE {
@@ -47,7 +48,7 @@ fn snapshot() -> io::Result<Vec<(u32, u32, String)>> {
             .position(|&c| c == 0)
             .unwrap_or(entry.szExeFile.len());
         let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-        out.push((entry.th32ProcessID, entry.th32ParentProcessID, name));
+        out.push((entry.th32ProcessID, name));
         // SAFETY: as above.
         ok = unsafe { Process32NextW(snap.0, &mut entry) };
     }
@@ -57,7 +58,7 @@ fn snapshot() -> io::Result<Vec<(u32, u32, String)>> {
 pub fn msys_count() -> Option<usize> {
     snapshot()
         .ok()
-        .map(|list| list.iter().filter(|(_, _, n)| is_shell_name(n)).count())
+        .map(|list| list.iter().filter(|(_, n)| is_shell_name(n)).count())
 }
 
 fn creation_time(h: HANDLE) -> Option<u64> {
@@ -126,17 +127,21 @@ pub fn reap_stale(min_age: Duration) -> usize {
     let Ok(list) = snapshot() else {
         return 0;
     };
+    let Ok(own_user) = current_user() else {
+        return 0;
+    };
     // SAFETY: plain call.
     let own = unsafe { GetCurrentProcessId() };
     let now = filetime_now();
     let mut opened = Vec::new();
     let mut infos = Vec::new();
-    for (pid, ppid, name) in list {
+    for (pid, name) in list {
         if !is_shell_name(&name) {
             continue;
         }
         // SAFETY: plain call; the handle is owned below. A process this user may not terminate
-        // fails to open and is never touched.
+        // fails to open; one that opens is still skipped unless it runs as this user, because an
+        // elevated or debug-privileged daemon can open other users' processes too.
         let h = unsafe {
             OpenProcess(
                 PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
@@ -148,13 +153,15 @@ pub fn reap_stale(min_age: Duration) -> usize {
             continue;
         }
         let h = OwnedHandle(h);
+        if !token_user(h.0).is_ok_and(|user| user == own_user) {
+            continue;
+        }
         let Some(created) = creation_time(h.0) else {
             continue;
         };
         let age = Duration::from_nanos(now.saturating_sub(created).saturating_mul(100));
         infos.push(ProcInfo {
             pid,
-            ppid,
             name,
             cmdline: command_line(h.0),
             age,
@@ -218,7 +225,7 @@ mod tests {
     fn the_snapshot_lists_this_process() {
         // SAFETY: plain call.
         let own = unsafe { GetCurrentProcessId() };
-        assert!(snapshot().unwrap().iter().any(|(pid, _, _)| *pid == own));
+        assert!(snapshot().unwrap().iter().any(|(pid, _)| *pid == own));
         assert!(msys_count().is_some());
     }
 }

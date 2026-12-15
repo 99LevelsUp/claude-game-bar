@@ -23,7 +23,6 @@ mod windows;
 #[derive(Clone, Debug)]
 pub struct ProcInfo {
     pub pid: u32,
-    pub ppid: u32,
     /// The image name, such as `bash.exe`.
     pub name: String,
     /// The command line; `None` when it could not be read.
@@ -49,7 +48,8 @@ pub fn is_shell_name(name: &str) -> bool {
 const LEGACY_PATTERNS: &[&str] = &["statusline.js", "gamebar-client.sh", "doombar-client.sh"];
 
 /// Whether a command line runs a statusLine tick: the 4.0 binary (a path ending in
-/// `claude-game-bar` or `claude-game-bar.exe`, optionally quoted) followed by a tick mode as the
+/// `claude-game-bar` or `claude-game-bar.exe`, optionally quoted, the quote possibly escaped with a
+/// backslash as Windows quotes a `bash -c` argument) followed by a tick mode as the
 /// next word, or one of 3.x's statusLine commands.
 pub fn runs_tick(cmdline: &str) -> bool {
     let line = cmdline.to_ascii_lowercase();
@@ -66,13 +66,13 @@ pub fn runs_tick(cmdline: &str) -> bool {
         }
         let mut rest = &line[from..];
         rest = rest.strip_prefix(".exe").unwrap_or(rest);
-        rest = rest.trim_start_matches(['"', '\'']);
+        rest = rest.trim_start_matches(['"', '\'', '\\']);
         let trimmed = rest.trim_start_matches([' ', '\t']);
         if trimmed.len() == rest.len() {
             continue;
         }
         let word_end = trimmed
-            .find([' ', '\t', '"', '\''])
+            .find([' ', '\t', '"', '\'', '\\'])
             .unwrap_or(trimmed.len());
         if TICK_MODES.contains(&&trimmed[..word_end]) {
             return true;

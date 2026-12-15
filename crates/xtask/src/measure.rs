@@ -890,7 +890,6 @@ fn payload(session: usize, repo: &Path) -> Vec<u8> {
     .into_bytes()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_window(
     cfg: &Config,
     index: usize,

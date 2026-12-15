@@ -111,7 +111,7 @@ fn new_event() -> io::Result<OwnedHandle> {
 }
 
 /// The user SID of a process's primary token.
-fn token_user(process: HANDLE) -> io::Result<UserId> {
+pub(crate) fn token_user(process: HANDLE) -> io::Result<UserId> {
     let mut token: HANDLE = null_mut();
     // SAFETY: `token` receives a new handle on success.
     if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
@@ -295,7 +295,8 @@ impl Drop for Listening {
 pub struct Server {
     name: Vec<u16>,
     sec: OwnerOnly,
-    own: UserId,
+    /// The user a client must run as.
+    peer: UserId,
     listening: Listening,
 }
 
@@ -312,16 +313,15 @@ enum Connect {
 }
 
 impl Server {
-    pub fn bind(name: &str, _runtime_dir: &std::path::Path) -> io::Result<Server> {
-        let own = current_user()?;
-        let sec = OwnerOnly::new(&own)?;
+    pub fn bind(name: &str, _runtime_dir: &std::path::Path, peer: UserId) -> io::Result<Server> {
+        let sec = OwnerOnly::new(&current_user()?)?;
         let name = pipe_name(name);
         let first = create_instance(&name, true, &sec)?;
         Ok(Server {
             listening: Listening::new(first)?,
             name,
             sec,
-            own,
+            peer,
         })
     }
 
@@ -387,7 +387,7 @@ impl Server {
         } else {
             process_user(pid)
         };
-        match peer.and_then(|p| check_peer(&self.own, &p)) {
+        match peer.and_then(|p| check_peer(&self.peer, &p)) {
             Ok(()) => Ok(Some(Conn { pipe, event })),
             Err(_) => Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -463,7 +463,12 @@ fn access_of(h: HANDLE) -> io::Result<Access> {
     result
 }
 
-pub fn connect(name: &str, _runtime_dir: &std::path::Path, deadline: Instant) -> io::Result<Conn> {
+pub fn connect(
+    name: &str,
+    _runtime_dir: &std::path::Path,
+    deadline: Instant,
+    expected: &UserId,
+) -> io::Result<Conn> {
     let path = pipe_name(name);
     let pipe = loop {
         // SAFETY: `path` is NUL-terminated. Identification level: the server may learn who the
@@ -514,9 +519,8 @@ pub fn connect(name: &str, _runtime_dir: &std::path::Path, deadline: Instant) ->
     if unsafe { GetNamedPipeServerProcessId(pipe.0, &mut pid) } == 0 {
         return Err(last_error());
     }
-    let own = current_user()?;
     process_user(pid)
-        .and_then(|peer| check_peer(&own, &peer))
+        .and_then(|peer| check_peer(expected, &peer))
         .map_err(|_| {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,

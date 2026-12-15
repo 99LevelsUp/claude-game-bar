@@ -83,11 +83,13 @@ pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
 pub struct Server {
     listener: UnixListener,
     path: PathBuf,
+    /// The user a client must run as.
+    peer: UserId,
     _lock: File,
 }
 
 impl Server {
-    pub fn bind(name: &str, runtime_dir: &Path) -> io::Result<Server> {
+    pub fn bind(name: &str, runtime_dir: &Path, peer: UserId) -> io::Result<Server> {
         ensure_private_dir(runtime_dir)?;
         let lock = OpenOptions::new()
             .read(true)
@@ -121,6 +123,7 @@ impl Server {
         Ok(Server {
             listener,
             path,
+            peer,
             _lock: lock,
         })
     }
@@ -151,9 +154,8 @@ impl Server {
             Err(e) => return Err(e),
         };
         stream.set_nonblocking(false)?;
-        let own = current_user()?;
         peer_user(&stream)
-            .and_then(|peer| check_peer(&own, &peer))
+            .and_then(|peer| check_peer(&self.peer, &peer))
             .map_err(|_| {
                 io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -170,9 +172,14 @@ impl Drop for Server {
     }
 }
 
-pub fn connect(name: &str, runtime_dir: &Path, deadline: Instant) -> io::Result<Conn> {
+pub fn connect(
+    name: &str,
+    runtime_dir: &Path,
+    deadline: Instant,
+    expected: &UserId,
+) -> io::Result<Conn> {
     let path = runtime_dir.join(format!("{name}.sock"));
-    let stream = match UnixStream::connect(&path) {
+    let stream = match connect_by(&path, deadline) {
         Ok(s) => s,
         Err(e)
             if matches!(
@@ -187,9 +194,8 @@ pub fn connect(name: &str, runtime_dir: &Path, deadline: Instant) -> io::Result<
     if Instant::now() >= deadline {
         return Err(io::ErrorKind::TimedOut.into());
     }
-    let own = current_user()?;
     peer_user(&stream)
-        .and_then(|peer| check_peer(&own, &peer))
+        .and_then(|peer| check_peer(expected, &peer))
         .map_err(|_| {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -197,6 +203,137 @@ pub fn connect(name: &str, runtime_dir: &Path, deadline: Instant) -> io::Result<
             )
         })?;
     Ok(Conn { stream })
+}
+
+/// How long to wait before trying again when the daemon's listen backlog is full.
+const BACKLOG_RETRY: Duration = Duration::from_millis(5);
+
+/// Connects without blocking past `deadline`. A blocking connect to a daemon that has stopped
+/// accepting waits for as long as its listen backlog stays full; a Unix socket's non-blocking
+/// connect instead fails at once with `EAGAIN` and is tried again on a new socket until the
+/// deadline, or completes later (`EINPROGRESS`) and is waited for with `poll`.
+fn connect_by(path: &Path, deadline: Instant) -> io::Result<UnixStream> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let bytes = path.as_os_str().as_bytes();
+    // SAFETY: an all-zero sockaddr_un is valid; the family and path are set below.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if bytes.len() >= addr.sun_path.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the socket path is too long",
+        ));
+    }
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (dst, src) in addr.sun_path.iter_mut().zip(bytes) {
+        *dst = *src as libc::c_char;
+    }
+    let addr_len = (std::mem::size_of::<libc::sa_family_t>() + bytes.len() + 1) as libc::socklen_t;
+    loop {
+        // SAFETY: plain call; the descriptor is owned below.
+        let raw = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `raw` is a new descriptor nothing else owns.
+        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        set_flags(&fd, true)?;
+        // SAFETY: `addr` is a valid sockaddr_un of `addr_len` bytes.
+        let rc = unsafe {
+            libc::connect(
+                fd.as_raw_fd(),
+                (&addr as *const libc::sockaddr_un).cast(),
+                addr_len,
+            )
+        };
+        if rc == 0 {
+            set_flags(&fd, false)?;
+            return Ok(UnixStream::from(fd));
+        }
+        let e = io::Error::last_os_error();
+        match e.raw_os_error() {
+            Some(libc::EAGAIN) => {
+                let left = left(deadline)?;
+                std::thread::sleep(left.min(BACKLOG_RETRY));
+            }
+            Some(libc::EINPROGRESS) => {
+                wait_writable(&fd, deadline)?;
+                set_flags(&fd, false)?;
+                return Ok(UnixStream::from(fd));
+            }
+            _ => return Err(e),
+        }
+    }
+}
+
+/// Close-on-exec always; non-blocking while connecting.
+fn set_flags(fd: &impl AsRawFd, nonblocking: bool) -> io::Result<()> {
+    let raw = fd.as_raw_fd();
+    // SAFETY: plain fcntl calls on an open descriptor.
+    unsafe {
+        if libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let flags = libc::fcntl(raw, libc::F_GETFL);
+        if flags < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let flags = if nonblocking {
+            flags | libc::O_NONBLOCK
+        } else {
+            flags & !libc::O_NONBLOCK
+        };
+        if libc::fcntl(raw, libc::F_SETFL, flags) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// Waits for a pending connect to finish before `deadline` and returns its result.
+fn wait_writable(fd: &impl AsRawFd, deadline: Instant) -> io::Result<()> {
+    let raw = fd.as_raw_fd();
+    loop {
+        let ms = i32::try_from(left(deadline)?.as_millis()).unwrap_or(i32::MAX);
+        let mut fds = libc::pollfd {
+            fd: raw,
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd.
+        let rc = unsafe { libc::poll(&mut fds, 1, ms.max(1)) };
+        if rc < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(e);
+        }
+        if rc == 0 {
+            continue;
+        }
+        let mut err: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: `err` and `len` describe a buffer of the right size.
+        let rc = unsafe {
+            libc::getsockopt(
+                raw,
+                libc::SOL_SOCKET,
+                libc::SO_ERROR,
+                (&mut err as *mut libc::c_int).cast(),
+                &mut len,
+            )
+        };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        return if err == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(err))
+        };
+    }
 }
 
 pub struct Conn {
