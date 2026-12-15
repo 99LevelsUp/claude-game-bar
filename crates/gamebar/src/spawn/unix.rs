@@ -19,7 +19,7 @@ pub fn spawn_detached(exe: &Path, args: &[&str], cwd: &Path) -> io::Result<u32> 
     // Every descriptor above stderr is marked close-on-exec in the child, so the daemon keeps no
     // pipe of the starting process open (a pipe kept open would leave its reader waiting for
     // end of file). Descriptors that are close-on-exec already, such as the one the standard
-    // library uses to report a failed exec, close at exec as before.
+    // library uses to report a failed exec, still close at exec.
     let scan_to = fallback_scan_limit();
     // SAFETY: setsid, syscall and fcntl are async-signal-safe, as pre_exec requires; nothing
     // allocates.
