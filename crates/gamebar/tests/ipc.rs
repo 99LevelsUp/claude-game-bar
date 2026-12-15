@@ -434,6 +434,33 @@ fn an_inert_tick_starts_no_daemon() {
     assert!(!probe::claim_file(&sb.dir, &sb.id).exists());
 }
 
+/// The reaper considers only shells that run as the user it expects: a shell this test starts
+/// is a candidate for the current user and not for another one. Nothing is terminated by the
+/// reaper; the test stops its own child.
+#[cfg(windows)]
+#[test]
+fn the_reaper_considers_only_shells_of_its_own_user() {
+    let sb = Sandbox::new("own-shell");
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let shell = sb.dir.join("sh.exe");
+    std::fs::copy(Path::new(&system_root).join(r"System32\PING.EXE"), &shell).unwrap();
+    let mut child = Command::new(&shell)
+        .args(["-n", "30", "127.0.0.1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let me = ipc::current_user().unwrap();
+    let local_system = UserId(vec![1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0]);
+    let mine = reap::shells_of(&me).iter().any(|p| p.pid == pid);
+    let foreign = reap::shells_of(&local_system).iter().any(|p| p.pid == pid);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(mine, "a shell of this user must be a candidate");
+    assert!(!foreign, "a shell must not be a candidate for another user");
+}
+
 fn proc(pid: u32, name: &str, cmdline: Option<&str>, age_secs: u64) -> ProcInfo {
     ProcInfo {
         pid,
