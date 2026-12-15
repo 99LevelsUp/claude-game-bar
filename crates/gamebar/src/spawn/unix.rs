@@ -29,12 +29,7 @@ pub fn spawn_detached(exe: &Path, args: &[&str], cwd: &Path) -> io::Result<u32> 
                 return Err(io::Error::last_os_error());
             }
             if !mark_all_cloexec() {
-                for fd in 3..scan_to {
-                    let flags = libc::fcntl(fd, libc::F_GETFD);
-                    if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
-                        libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
-                    }
-                }
+                mark_cloexec_below(scan_to);
             }
             Ok(())
         });
@@ -64,6 +59,20 @@ fn mark_all_cloexec() -> bool {
     false
 }
 
+/// Marks every descriptor from 3 up to `end` (exclusive) close-on-exec, one `fcntl` pair each.
+/// Async-signal-safe and allocation-free, for use between fork and exec.
+fn mark_cloexec_below(end: libc::c_int) {
+    for fd in 3..end {
+        // SAFETY: plain fcntl calls; an unused descriptor number fails harmlessly.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
+                libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+            }
+        }
+    }
+}
+
 /// Where the fallback scan stops: the hard open-files limit (a descriptor above it exists only
 /// when the limit was lowered after the descriptor was opened), capped where it is unlimited.
 /// Read before the fork, since `getrlimit` is not on the list of calls a forked child may make.
@@ -85,4 +94,33 @@ pub fn lower_priority() -> io::Result<()> {
     // SAFETY: plain call. nice may legitimately return -1, so the result is not checked.
     unsafe { libc::nice(10) };
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cloexec(fd: libc::c_int) -> bool {
+        // SAFETY: plain call on a descriptor the test owns.
+        unsafe { libc::fcntl(fd, libc::F_GETFD) & libc::FD_CLOEXEC != 0 }
+    }
+
+    /// The scan used where `close_range` is missing reaches an inheritable descriptor and marks
+    /// it; the kernels CI runs on never take that path in a real start.
+    #[test]
+    fn the_fallback_scan_marks_an_inheritable_descriptor() {
+        let mut fds = [0 as libc::c_int; 2];
+        // SAFETY: `fds` has room for both ends; without O_CLOEXEC both are inheritable.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        assert!(!cloexec(fds[1]));
+        let end = fallback_scan_limit();
+        assert!(end > fds[1], "the scan must reach descriptor {}", fds[1]);
+        mark_cloexec_below(end);
+        assert!(cloexec(fds[0]) && cloexec(fds[1]));
+        // SAFETY: the test owns both descriptors.
+        unsafe {
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
+    }
 }

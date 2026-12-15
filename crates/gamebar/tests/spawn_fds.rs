@@ -10,8 +10,8 @@ use std::path::Path;
 
 use gamebar::{reap, spawn};
 
-/// A descriptor number far above the usual ones, used when the open-files limit allows it, so
-/// the test also covers descriptors a bounded scan would miss.
+/// A descriptor number above the 65,536 an earlier, bounded scan stopped at, used when the
+/// open-files limit allows it.
 const HIGH_FD: libc::c_int = 70_000;
 
 /// Moves `fd` to a high number when the limit can be raised that far; returns the descriptor in
@@ -52,6 +52,7 @@ fn a_detached_start_keeps_no_pipe_of_its_starter_open() {
     // SAFETY: plain call; only the write end is left for a child to inherit.
     unsafe { libc::fcntl(fds[0], libc::F_SETFD, libc::FD_CLOEXEC) };
     let write_fd = maybe_move_high(fds[1]);
+    eprintln!("the inheritable pipe end is descriptor {write_fd}");
     // SAFETY: each descriptor is owned by exactly one File from here on.
     let mut reader = unsafe { File::from_raw_fd(fds[0]) };
     let writer = unsafe { File::from_raw_fd(write_fd) };
