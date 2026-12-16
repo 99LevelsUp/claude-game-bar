@@ -901,7 +901,8 @@ fn run_window(
     let dir = std::env::temp_dir().join(format!("gamebar-measure-{soak_id}-{index}"));
     make_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     make_dir(&dir.join("user")).map_err(|e| e.to_string())?;
-    let install_id = format!("measure-{soak_id}-{index}");
+    let install_id =
+        gamebar::identity::install_id(Path::new(&format!("measure-{soak_id}-{index}")));
     let env = sandbox_env(cfg, &dir, &install_id);
     let (command, daemon) = match arm {
         Arm::Legacy => match start_legacy_daemon(cfg, &dir, &env) {

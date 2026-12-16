@@ -183,6 +183,21 @@ fn a_stamp_is_written_only_when_it_has_aged() {
     assert!(install::touch_stamp(&folder, now).unwrap());
 }
 
+#[test]
+fn a_stamp_from_the_future_counts_as_fresh() {
+    let user = tempfile::tempdir().unwrap();
+    let dir = new_install(user.path(), "3d3d3d3d3d", &["v1"]);
+    let folder = dir.join(BIN_DIR).join("v1");
+    let now = SystemTime::now();
+    assert!(install::touch_stamp(&folder, now).unwrap());
+    let f = fs::File::options()
+        .write(true)
+        .open(folder.join(folders::STAMP_FILE))
+        .unwrap();
+    f.set_modified(now + DAY).unwrap();
+    assert!(!install::touch_stamp(&folder, now).unwrap());
+}
+
 /// A switch that stops between the settings write and the record update.
 fn crashed_switch(dir: &Path, settings: &Path, reached_settings: bool) {
     let result = install::switch(dir, "v2", &[settings.to_path_buf()], |_| {

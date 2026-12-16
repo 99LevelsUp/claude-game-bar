@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 /// The lock file inside an install directory.
 pub const LOCK_FILE: &str = "install.lock";
 
-/// How long a writer waits between attempts while another holds the lock.
 const RETRY: Duration = Duration::from_millis(10);
 
 /// The install lock, held until dropped.

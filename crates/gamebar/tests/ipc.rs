@@ -32,7 +32,10 @@ impl Sandbox {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .subsec_nanos();
-        let id = format!("test-{tag}-{}-{n}-{nanos}", std::process::id());
+        let id = gamebar::identity::install_id(Path::new(&format!(
+            "test-{tag}-{}-{n}-{nanos}",
+            std::process::id()
+        )));
         let dir = std::env::temp_dir().join(format!("gamebar-{id}"));
         std::fs::create_dir_all(&dir).unwrap();
         #[cfg(unix)]

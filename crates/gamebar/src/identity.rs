@@ -98,7 +98,6 @@ pub fn of_exe(exe: &Path) -> Identity {
     }
 }
 
-/// `dir` read as `<...>/installs/<id>/bin/<folder>`.
 fn placed_in(dir: &Path) -> Option<(String, Placed)> {
     let folder = dir.file_name()?.to_str()?.to_string();
     let bin = dir.parent()?;

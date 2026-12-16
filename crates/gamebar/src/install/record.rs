@@ -12,10 +12,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
-use super::folders::{check_owner_only, fold};
+use super::folders::fold;
 use super::lock::InstallLock;
+use super::private_dir::check_owner_only;
 use crate::identity::BIN_DIR;
 
 /// The record file inside an install directory.
@@ -95,13 +96,22 @@ impl Record {
             .iter()
             .map(|w| json!({ "file": w.file.to_string_lossy(), "commands": w.commands }))
             .collect();
-        let mut map = Map::new();
-        map.insert("channel".into(), json!(self.channel));
-        map.insert("current".into(), json!(self.current));
-        map.insert("previous".into(), json!(self.previous));
-        map.insert("pending".into(), json!(self.pending));
-        map.insert("settings".into(), Value::Array(settings));
-        Value::Object(map)
+        json!({
+            "channel": self.channel,
+            "current": self.current,
+            "previous": self.previous,
+            "pending": self.pending,
+            "settings": settings,
+        })
+    }
+
+    /// Makes `folder` current, the old current previous, and clears the pending mark.
+    fn promote(&mut self, folder: String) {
+        if self.current.as_deref() != Some(folder.as_str()) {
+            self.previous = self.current.take();
+        }
+        self.current = Some(folder);
+        self.pending = None;
     }
 
     /// Writes the record into `install_dir`; a reader never sees it half written.
@@ -130,14 +140,12 @@ impl Record {
     }
 }
 
-/// One spelling of a path inside a command: forward slashes, and on Windows lower case.
 fn norm(s: &str) -> String {
-    let s = s.replace('\\', "/");
-    if cfg!(windows) { s.to_lowercase() } else { s }
+    fold(&s.replace('\\', "/"))
 }
 
 /// The version folders of `install_dir` that `command` names (folded for comparing).
-pub fn folders_named(command: &str, install_dir: &Path) -> HashSet<String> {
+pub(crate) fn folders_named(command: &str, install_dir: &Path) -> HashSet<String> {
     let mut prefix = norm(&install_dir.to_string_lossy());
     while prefix.ends_with('/') {
         prefix.pop();
@@ -161,7 +169,7 @@ pub fn folders_named(command: &str, install_dir: &Path) -> HashSet<String> {
 }
 
 /// The version folders of `install_dir` a settings file's statusLine and hook commands name.
-pub fn folders_named_in_settings(file: &Path, install_dir: &Path) -> HashSet<String> {
+pub(crate) fn folders_named_in_settings(file: &Path, install_dir: &Path) -> HashSet<String> {
     let Ok(bytes) = std::fs::read(file) else {
         return HashSet::new();
     };
@@ -181,7 +189,6 @@ pub fn folders_named_in_settings(file: &Path, install_dir: &Path) -> HashSet<Str
         .collect()
 }
 
-/// Every string value under a key named `command`, at any depth.
 fn collect_commands(v: &Value, out: &mut Vec<String>) {
     match v {
         Value::Object(map) => {
@@ -240,13 +247,8 @@ pub fn switch(
         }
     }
     record.write(install_dir)?;
-    let wiring = write_settings(&record)?;
-    if record.current.as_deref() != Some(target) {
-        record.previous = record.current.take();
-    }
-    record.current = Some(target.to_string());
-    record.pending = None;
-    record.settings = wiring;
+    record.settings = write_settings(&record)?;
+    record.promote(target.to_string());
     record.write(install_dir)?;
     Ok(Switched::Done)
 }
@@ -256,6 +258,12 @@ pub fn switch(
 /// current; otherwise the switch never got that far and the pending mark is dropped. Returns the
 /// record as it stands afterwards.
 pub fn reconcile(install_dir: &Path) -> io::Result<Record> {
+    // Nearly every start finds nothing pending; it reads the record without waiting for a writer
+    // (the record is replaced whole, never written in place).
+    let unlocked = Record::read(install_dir);
+    if unlocked.pending.is_none() {
+        return Ok(unlocked);
+    }
     let _lock = InstallLock::acquire(install_dir, LOCK_WAIT)?;
     let mut record = Record::read(install_dir);
     let Some(pending) = record.pending.take() else {
@@ -266,10 +274,7 @@ pub fn reconcile(install_dir: &Path) -> io::Result<Record> {
         .iter()
         .any(|w| folders_named_in_settings(&w.file, install_dir).contains(&fold(&pending)));
     if reached {
-        if record.current.as_deref() != Some(pending.as_str()) {
-            record.previous = record.current.take();
-        }
-        record.current = Some(pending);
+        record.promote(pending);
     }
     record.write(install_dir)?;
     Ok(record)

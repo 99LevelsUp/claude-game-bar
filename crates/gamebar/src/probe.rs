@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use crate::env::{self, inert, runtime_dir};
+use crate::env::{inert, runtime_dir};
 use crate::{identity, ipc, reap, spawn};
 
 /// How long the tick gives the daemon, from the tick's own start.
@@ -60,10 +60,9 @@ pub fn frame(live: bool) -> String {
     s
 }
 
-/// The install id: `GAMEBAR_INSTALL_ID` as it is when set (any text; the endpoint name hashes
-/// it), else the running binary's install id.
+/// The running binary's install id, as [`identity::current`] gives it.
 pub fn install_id() -> String {
-    env::env_nonempty("GAMEBAR_INSTALL_ID").unwrap_or_else(|| identity::current().id)
+    identity::current().id
 }
 
 /// The file the daemon writes its pid into, next to its endpoint.

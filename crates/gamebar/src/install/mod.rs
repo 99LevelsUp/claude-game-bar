@@ -7,8 +7,10 @@
 
 pub mod folders;
 pub mod lock;
+mod private_dir;
 pub mod record;
 
-pub use folders::{check_owner_only, collect_garbage, ensure_owner_only, folder_name, touch_stamp};
+pub use folders::{collect_garbage, folder_name, touch_stamp};
 pub use lock::InstallLock;
+pub use private_dir::{check_owner_only, ensure_owner_only};
 pub use record::{Record, Switched, Wiring, reconcile, switch};
