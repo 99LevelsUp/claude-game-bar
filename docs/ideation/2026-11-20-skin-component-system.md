@@ -1425,6 +1425,10 @@ Added after the document review of 20.11.2026 (the owner accepted all the review
   - Writing to the terminal around Claude Code would damage the transcript in the scrollback, and a terminal cannot give back what it showed.
   - Claude Code's mods (in the build of 20.11.2026) offer no overlay on the terminal's transcript. They offer a toast (plain text), a band of rows above the prompt, a side pane, and a backdrop *behind* the conversation in the desktop and mobile apps only. Images over cells work only in kitty and Ghostty.
   - The owner's judgement: without the original game's effect over the text, it loses its point, so it is not pursued. A side pane through a mod could hold a health bar and a map on a wide terminal, but that is not a corner overlay.
+  - **Idea kept for a GTA game (owner, 16.12.2026; not committed):** a "WASTED" in the middle of the screen. Since 4.0 the bar is a Claude Code mod (#154), which opens two ways, both checked in the mod prototype of 16.12.2026:
+    - The underlay is a layer over the whole window in the fullscreen layout, with free placement and a Raster. It paints only the cells the interface leaves blank, so it shows between lines of text, not over them.
+    - A pane seated full covers the conversation for a moment.
+    Neither is the original effect over the text, so this stays an idea until a GTA game is built.
 - **A see-through layer inside the bar** (`layers` with `blend = "tint"`, recolouring the cells under a banner instead of covering them). It would work inside the bar, which knows its own characters. It was declined for the same reason: the effect belongs over the whole screen or not at all.
 - **GTA findings, noted but not decided.** Testing the catalogue against GTA San Andreas and GTA V added no container. It found these gaps, kept here for when a game needs them:
   - `delta`: the last change of a value shown for a few seconds, e.g. "+$500";
