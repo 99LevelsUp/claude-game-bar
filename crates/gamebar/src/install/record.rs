@@ -45,6 +45,9 @@ pub struct Record {
     /// The folder a switch is moving to; set while the settings are being written.
     pub pending: Option<String>,
     pub settings: Vec<Wiring>,
+    /// What the switch in progress is about to write into each settings file; empty when no
+    /// switch is pending.
+    pub planned: Vec<Wiring>,
 }
 
 impl Record {
@@ -60,58 +63,35 @@ impl Record {
 
     fn from_json(v: &Value) -> Record {
         let text = |key: &str| v.get(key).and_then(Value::as_str).map(str::to_string);
-        let settings = v
-            .get("settings")
-            .and_then(Value::as_array)
-            .map(|list| {
-                list.iter()
-                    .filter_map(|w| {
-                        let file = w.get("file")?.as_str()?;
-                        let commands = w
-                            .get("commands")?
-                            .as_array()?
-                            .iter()
-                            .filter_map(|c| c.as_str().map(str::to_string))
-                            .collect();
-                        Some(Wiring {
-                            file: PathBuf::from(file),
-                            commands,
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
         Record {
             channel: text("channel"),
             current: text("current"),
             previous: text("previous"),
             pending: text("pending"),
-            settings,
+            settings: wirings_from_json(v.get("settings")),
+            planned: wirings_from_json(v.get("planned")),
         }
     }
 
     fn to_json(&self) -> Value {
-        let settings: Vec<Value> = self
-            .settings
-            .iter()
-            .map(|w| json!({ "file": w.file.to_string_lossy(), "commands": w.commands }))
-            .collect();
         json!({
             "channel": self.channel,
             "current": self.current,
             "previous": self.previous,
             "pending": self.pending,
-            "settings": settings,
+            "settings": wirings_to_json(&self.settings),
+            "planned": wirings_to_json(&self.planned),
         })
     }
 
-    /// Makes `folder` current, the old current previous, and clears the pending mark.
+    /// Makes `folder` current, the old current previous, and clears the pending mark and plan.
     fn promote(&mut self, folder: String) {
         if self.current.as_deref() != Some(folder.as_str()) {
             self.previous = self.current.take();
         }
         self.current = Some(folder);
         self.pending = None;
+        self.planned.clear();
     }
 
     /// Writes the record into `install_dir`; a reader never sees it half written.
@@ -131,13 +111,40 @@ impl Record {
             .flatten()
             .map(|f| fold(f))
             .collect();
-        for wiring in &self.settings {
+        for wiring in self.settings.iter().chain(&self.planned) {
             for command in &wiring.commands {
                 keep.extend(folders_named(command, install_dir));
             }
         }
         keep
     }
+}
+
+fn wirings_from_json(list: Option<&Value>) -> Vec<Wiring> {
+    let Some(list) = list.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|w| {
+            let file = w.get("file")?.as_str()?;
+            let commands = w
+                .get("commands")?
+                .as_array()?
+                .iter()
+                .filter_map(|c| c.as_str().map(str::to_string))
+                .collect();
+            Some(Wiring {
+                file: PathBuf::from(file),
+                commands,
+            })
+        })
+        .collect()
+}
+
+fn wirings_to_json(list: &[Wiring]) -> Vec<Value> {
+    list.iter()
+        .map(|w| json!({ "file": w.file.to_string_lossy(), "commands": w.commands }))
+        .collect()
 }
 
 fn norm(s: &str) -> String {
@@ -215,8 +222,9 @@ pub enum Switched {
 
 /// Moves `install_dir` to the version folder `target`, under the install lock: checks that the
 /// install directory, its `bin` folder and the target folder are private to this user, marks the
-/// record pending together with every settings file in `files` (so a crash after the settings
-/// write still finds them), lets `write_settings` write the settings and return what it wrote,
+/// record pending together with `planned`, the commands it is about to write into each settings
+/// file (so a crash after the settings write can tell what this install wrote), lets
+/// `write_settings` write the settings and return what it wrote,
 /// then marks the target current and the old current previous. A switch an earlier one left
 /// pending is settled first, as [`reconcile`] would. A failed check stops the switch before
 /// anything is written. When `write_settings` fails the record stays pending, and the next
@@ -226,7 +234,7 @@ pub enum Switched {
 pub fn switch(
     install_dir: &Path,
     target: &str,
-    files: &[PathBuf],
+    planned: &[Wiring],
     write_settings: impl FnOnce(&Record) -> io::Result<Vec<Wiring>>,
 ) -> io::Result<Switched> {
     if !is_folder_name(target) {
@@ -252,10 +260,11 @@ pub fn switch(
         return Ok(Switched::AlreadyCurrent);
     }
     record.pending = Some(target.to_string());
-    for file in files {
-        if !record.settings.iter().any(|w| &w.file == file) {
+    record.planned = planned.to_vec();
+    for wiring in planned {
+        if !record.settings.iter().any(|w| w.file == wiring.file) {
             record.settings.push(Wiring {
-                file: file.clone(),
+                file: wiring.file.clone(),
                 commands: Vec::new(),
             });
         }
@@ -287,34 +296,34 @@ pub fn reconcile(install_dir: &Path) -> io::Result<Record> {
     Ok(record)
 }
 
-/// Settles a pending mark in `record` (the caller holds the install lock). When a recorded
-/// settings file names the pending folder, the switch reached the settings: the pending folder
-/// becomes current and each recorded wiring whose file still runs this install takes the
-/// commands the file now holds for it, so the next switch still recognises them as this
-/// install's own. Otherwise the pending mark is dropped.
+/// Settles a pending mark in `record` (the caller holds the install lock). A settings file that
+/// still holds every command the switch planned for it was written by that switch: when any
+/// file was, the pending folder becomes current and each such file's wiring becomes the planned
+/// one. Files that do not hold their plan keep what was recorded, so a file another install took
+/// over, wholly or in part, never reads as this install's own. When no file holds its plan, the
+/// switch never got that far and the pending mark is dropped.
 fn settle(install_dir: &Path, record: &mut Record) {
     let Some(pending) = record.pending.take() else {
         return;
     };
-    let held: Vec<Vec<String>> = record
-        .settings
-        .iter()
-        .map(|w| commands_in_settings(&w.file, install_dir))
+    let planned = std::mem::take(&mut record.planned);
+    let written: Vec<Wiring> = planned
+        .into_iter()
+        .filter(|plan| {
+            let held = commands_in_settings(&plan.file, install_dir);
+            !plan.commands.is_empty() && plan.commands.iter().all(|c| held.contains(c))
+        })
         .collect();
-    let reached = held
-        .iter()
-        .flatten()
-        .any(|c| folders_named(c, install_dir).contains(&fold(&pending)));
-    if reached {
-        // A file that holds none of this install's commands any more keeps what was recorded,
-        // so it never reads as a fresh file this install may write.
-        for (wiring, commands) in record.settings.iter_mut().zip(held) {
-            if !commands.is_empty() {
-                wiring.commands = commands;
-            }
-        }
-        record.promote(pending);
+    if written.is_empty() {
+        return;
     }
+    for plan in written {
+        match record.settings.iter_mut().find(|w| w.file == plan.file) {
+            Some(wiring) => *wiring = plan,
+            None => record.settings.push(plan),
+        }
+    }
+    record.promote(pending);
 }
 
 /// Whether `name` is one plain path component: no separator, not `.` or `..`.

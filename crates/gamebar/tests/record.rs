@@ -37,8 +37,13 @@ fn exe_in(install_dir: &Path, folder: &str) -> PathBuf {
 
 /// A settings file whose statusLine and one hook run the binary in the named folders.
 fn write_settings(file: &Path, install_dir: &Path, statusline: &str, hook: &str) -> Wiring {
-    let tick = format!("{} tick", exe_in(install_dir, statusline).display());
-    let stop = format!("{} hook Stop", exe_in(install_dir, hook).display());
+    write_mixed(file, (install_dir, statusline), (install_dir, hook))
+}
+
+/// A settings file whose statusLine runs one install's folder and whose hook runs another's.
+fn write_mixed(file: &Path, statusline: (&Path, &str), hook: (&Path, &str)) -> Wiring {
+    let tick = format!("{} tick", exe_in(statusline.0, statusline.1).display());
+    let stop = format!("{} hook Stop", exe_in(hook.0, hook.1).display());
     let json = serde_json::json!({
         "statusLine": { "type": "command", "command": tick },
         "hooks": { "Stop": [ { "hooks": [ { "type": "command", "command": stop } ] } ] }
@@ -201,7 +206,8 @@ fn a_stamp_from_the_future_counts_as_fresh() {
 
 /// A switch that stops between the settings write and the record update.
 fn crashed_switch(dir: &Path, settings: &Path, reached_settings: bool) {
-    let result = install::switch(dir, "v2", &[settings.to_path_buf()], |_| {
+    let plan = wiring_for(settings, dir, "v2");
+    let result = install::switch(dir, "v2", &[plan], |_| {
         if reached_settings {
             write_settings(settings, dir, "v2", "v2");
         }
@@ -286,7 +292,7 @@ fn a_switch_after_one_cut_short_settles_it_first_and_still_owns_the_settings() {
     let outcome = install::switch(
         &dir,
         "v3",
-        std::slice::from_ref(&settings),
+        &[wiring_for(&settings, &dir, "v3")],
         owned_writer(settings.clone(), dir.clone(), "v3"),
     )
     .unwrap();
@@ -314,9 +320,50 @@ fn settling_keeps_the_recorded_commands_of_a_file_another_install_took_over() {
     .write(&dir)
     .unwrap();
 
-    let result = install::switch(&dir, "v2", &[mine.clone(), theirs.clone()], |_| {
+    let plan = [
+        wiring_for(&mine, &dir, "v2"),
+        wiring_for(&theirs, &dir, "v2"),
+    ];
+    let result = install::switch(&dir, "v2", &plan, |_| {
         write_settings(&mine, &dir, "v2", "v2");
         write_settings(&theirs, &other, "x1", "x1");
+        Err(io::Error::other("the process died here"))
+    });
+    assert!(result.is_err());
+    let settled = install::reconcile(&dir).unwrap();
+    assert_eq!(settled.current.as_deref(), Some("v2"));
+    assert_eq!(
+        settled.settings,
+        vec![wiring_for(&mine, &dir, "v2"), theirs_v1]
+    );
+}
+
+#[test]
+fn settling_keeps_the_recorded_commands_of_a_file_another_install_took_over_in_part() {
+    let user = tempfile::tempdir().unwrap();
+    let dir = new_install(user.path(), "9d9d9d9d9d", &["v1", "v2"]);
+    let other = identity::install_dir(user.path(), "0e0e0e0e0e");
+    let mine = user.path().join("mine.json");
+    let theirs = user.path().join("theirs.json");
+    let mine_v1 = write_settings(&mine, &dir, "v1", "v1");
+    let theirs_v1 = write_settings(&theirs, &dir, "v1", "v1");
+    Record {
+        current: Some("v1".into()),
+        settings: vec![mine_v1, theirs_v1.clone()],
+        ..Record::default()
+    }
+    .write(&dir)
+    .unwrap();
+
+    let plan = [
+        wiring_for(&mine, &dir, "v2"),
+        wiring_for(&theirs, &dir, "v2"),
+    ];
+    let result = install::switch(&dir, "v2", &plan, |_| {
+        write_settings(&mine, &dir, "v2", "v2");
+        // The switch wrote both commands; then another install replaced the status line.
+        write_settings(&theirs, &dir, "v2", "v2");
+        write_mixed(&theirs, (&other, "x1"), (&dir, "v2"));
         Err(io::Error::other("the process died here"))
     });
     assert!(result.is_err());
@@ -384,12 +431,14 @@ fn two_writers_at_once_leave_one_record_and_one_settings_write() {
     .write(&dir)
     .unwrap();
 
+    let plan = wiring_for(&settings, &dir, "v2");
     let writes = Arc::new(AtomicUsize::new(0));
     let writers: Vec<_> = (0..2)
         .map(|_| {
-            let (dir, settings, writes) = (dir.clone(), settings.clone(), writes.clone());
+            let (dir, settings, writes, plan) =
+                (dir.clone(), settings.clone(), writes.clone(), plan.clone());
             std::thread::spawn(move || {
-                install::switch(&dir, "v2", std::slice::from_ref(&settings), |_| {
+                install::switch(&dir, "v2", std::slice::from_ref(&plan), |_| {
                     writes.fetch_add(1, Ordering::SeqCst);
                     std::thread::sleep(Duration::from_millis(100));
                     Ok(vec![write_settings(&settings, &dir, "v2", "v2")])
