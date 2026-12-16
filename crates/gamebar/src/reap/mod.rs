@@ -246,7 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reaper_period_of_zero_still_rests() {
+    fn the_period_comes_from_its_setting_and_is_at_least_a_second() {
         assert_eq!(settings(&[]).every, DEFAULT_REAP_EVERY);
         assert_eq!(
             settings(&[("GAMEBAR_REAP_TICK", "0")]).every,

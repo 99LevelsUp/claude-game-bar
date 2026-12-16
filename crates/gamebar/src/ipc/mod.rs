@@ -77,7 +77,7 @@ pub fn write_pid(runtime_dir: &Path, install_id: &str) -> io::Result<()> {
     )
 }
 
-/// Makes the runtime directory when it is missing: owner-only on Unix ([`ensure_private_dir`]), a
+/// Makes the runtime directory when it is missing: owner-only on Unix (`ensure_private_dir`), a
 /// plain directory on Windows.
 pub fn ensure_runtime_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]

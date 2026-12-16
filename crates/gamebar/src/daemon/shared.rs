@@ -303,6 +303,16 @@ mod tests {
     }
 
     #[test]
+    fn a_reaper_period_of_zero_still_rests() {
+        assert_eq!(
+            config(&[("GAMEBAR_REAP_TICK", "0")]).reap_every,
+            reap::MIN_REAP_EVERY
+        );
+        let c = config(&[("GAMEBAR_REAP_TICK", "60000")]);
+        assert_eq!(c.reap_every, Duration::from_secs(60));
+    }
+
+    #[test]
     fn a_verdict_is_read_at_most_once_per_ttl() {
         let verdict = Verdict::default();
         let reads = std::cell::Cell::new(0);
