@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The Claude Code mod (`mod/`, plugin `game-bar`):** a thin TypeScript shim that draws the bar under the prompt in
+  Claude Code's status line from the frames the binary's `mod-bridge` relays. It starts the bridge
+  at the first status line ask and again with backoff after it dies, reading the binary's path from
+  the current settings each time. It draws a frame only when the frame fits the site's size, draws
+  it faint after 5 s without a line from the bridge and a notice after 30 s, raises bridge warnings
+  as bar toasts, and passes the statusLine command's output through unchanged for a skin that
+  draws through the command. It renders nothing itself. Not wired by `install` yet.
 - **Capture mode for the 4.0 rewrite:** with `GAMEBAR_CAPTURE` naming a directory, the bar records
   every render as a replayable case (what it read, its state files before and after, including the
   face cache and the images a skin draws from the user directory, the bytes it drew). The setting is

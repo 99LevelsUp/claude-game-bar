@@ -1,0 +1,16 @@
+{
+  "name": "game-bar",
+  "version": "4.0.0-alpha.0",
+  "description": "Draws claude-game-bar under the prompt from the frames its own binary renders. The mod renders nothing itself.",
+  "license": "MIT",
+  "engines": { "claude-code": ">=2.1.348" },
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "bridgePath": {
+      "type": "string",
+      "title": "Bridge executable",
+      "description": "Absolute path of the claude-game-bar binary the mod starts as its bridge. claude-game-bar install writes it.",
+      "default": ""
+    }
+  }
+}

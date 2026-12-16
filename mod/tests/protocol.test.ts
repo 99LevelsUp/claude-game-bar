@@ -1,0 +1,39 @@
+// A bridge speaking another protocol, and the bridge's own notices.
+import { expect, test } from 'claude-code/testing'
+
+import { answer, fakeHost, settle, statusLine } from './fake'
+
+test('a bridge of an unknown protocol draws one notice line and no frame', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  const child = host.child()
+  child.hello(2)
+  child.frame('should not show', 116, 1)
+  await settle(host)
+  const notice = "claude-game-bar: the bar's mod speaks protocol 1 and its binary 2; update both"
+  expect(await answer(host, ui)).toEqual({ text: notice })
+
+  // It is not started again in a loop: the mismatch holds until the mod reloads.
+  child.exit()
+  await settle(host)
+  await host.clock.advance(60_000)
+  expect(host.children).toHaveLength(1)
+  expect(await answer(host, ui)).toEqual({ text: notice })
+  await ui.unmount()
+})
+
+test("the bridge's notice replaces the frame until a frame arrives", async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  const child = host.child()
+  child.hello()
+  child.say({ type: 'notice', text: 'gamebar: the bar cannot be drawn' })
+  await settle(host)
+  expect(await answer(host, ui)).toEqual({ text: 'gamebar: the bar cannot be drawn' })
+  child.frame('bar', 116, 1)
+  await settle(host)
+  expect(await answer(host, ui)).toEqual({ text: 'bar' })
+  await ui.unmount()
+})
