@@ -32,6 +32,9 @@ impl InstallLock {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
+        // The guarded directory is kept absolute, so a later change of the working directory
+        // cannot point the lock's holder at another install.
+        let install_dir = std::path::absolute(install_dir)?;
         let file = options.open(install_dir.join(LOCK_FILE))?;
         let until = Instant::now() + wait;
         loop {
@@ -39,7 +42,7 @@ impl InstallLock {
                 Ok(()) => {
                     return Ok(InstallLock {
                         _file: file,
-                        install_dir: install_dir.to_path_buf(),
+                        install_dir,
                     });
                 }
                 Err(TryLockError::WouldBlock) => {
