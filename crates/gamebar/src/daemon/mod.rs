@@ -21,11 +21,11 @@
 //! It has no idle exit. It stops when its runtime directory or socket file goes away or is
 //! replaced (a directory deleted and made again, where a new daemon may bind), and it
 //! retires: a daemon placed in an install whose record names another version folder as current
-//! answers the request in hand (or sends a stream's frame), closes every stream and exits. The record is read after the answer is sent, at most
-//! once a second for all sessions together. At its start it settles an install record a crashed
-//! switch left pending (not under `GAMEBAR_INERT=1`). When another user holds the endpoint it
-//! leaves a note for the tick ([`held_file`]) and exits. It runs at below-normal priority once
-//! it holds the endpoint.
+//! answers the request in hand (or sends a stream's frame), closes every stream and exits. The
+//! record is read after the answer is sent, at most once a second for all sessions together. At
+//! its start it settles an install record a crashed switch left pending (not under
+//! `GAMEBAR_INERT=1`). When another user holds the endpoint it leaves a note for the tick
+//! ([`held_file`]) and exits. It runs at below-normal priority once it holds the endpoint.
 
 pub mod protocol;
 pub mod render;
@@ -226,17 +226,21 @@ struct Shared {
 
 /// One more on a count for as long as it lives, also when its thread unwinds; holds how many
 /// there were before it.
-struct Slot<'a>(usize, &'a AtomicUsize);
+struct Slot<'a> {
+    before: usize,
+    count: &'a AtomicUsize,
+}
 
 impl<'a> Slot<'a> {
     fn take(count: &'a AtomicUsize) -> Slot<'a> {
-        Slot(count.fetch_add(1, Ordering::SeqCst), count)
+        let before = count.fetch_add(1, Ordering::SeqCst);
+        Slot { before, count }
     }
 }
 
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        self.1.fetch_sub(1, Ordering::SeqCst);
+        self.count.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -279,7 +283,7 @@ fn handle(mut conn: Conn, config: &Config, stopper: &Stopper, jobs: &Sender<Job>
         Err(why) => Answer::Error(why),
         Ok(Request::Stream(open)) => {
             let slot = Slot::take(&shared.streams);
-            if slot.0 < stream::MAX_STREAMS {
+            if slot.before < stream::MAX_STREAMS {
                 stream::serve(conn, open, config, stopper, jobs, verdict);
             } else {
                 let full = StreamMessage::Error("too many streams are open".to_owned());

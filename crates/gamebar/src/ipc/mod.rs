@@ -305,6 +305,11 @@ impl Conn {
     pub fn recv(&mut self, deadline: Instant) -> io::Result<Vec<u8>> {
         let mut len = [0u8; 4];
         self.read_exact(&mut len, deadline)?;
+        self.read_body(len, deadline)
+    }
+
+    /// Reads the body whose length prefix is `len`, refusing one longer than [`MAX_MESSAGE`].
+    fn read_body(&mut self, len: [u8; 4], deadline: Instant) -> io::Result<Vec<u8>> {
         let len = u32::from_le_bytes(len) as usize;
         if len > MAX_MESSAGE {
             return Err(io::Error::new(
@@ -362,18 +367,10 @@ impl MessageReader {
                 Err(e) => return Err(e),
             }
         }
-        let len = u32::from_le_bytes(self.len) as usize;
         self.have = 0;
-        if len > MAX_MESSAGE {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "message too large",
-            ));
-        }
-        let mut body = vec![0u8; len];
         self.conn
-            .read_exact(&mut body, Instant::now() + body_within)?;
-        Ok(Some(body))
+            .read_body(self.len, Instant::now() + body_within)
+            .map(Some)
     }
 }
 

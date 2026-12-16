@@ -253,12 +253,15 @@ fn decode_cwd(v: Option<&Value>) -> Result<Option<Option<String>>, String> {
 fn decode_size(obj: &Map<String, Value>, key: &str) -> Result<Option<u32>, String> {
     match obj.get(key) {
         None => Ok(None),
-        Some(v) => v
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
+        Some(v) => as_u32(v)
             .map(Some)
             .ok_or_else(|| format!("{key} is not a whole number")),
     }
+}
+
+/// A whole number that fits 32 bits.
+fn as_u32(v: &Value) -> Option<u32> {
+    v.as_u64().and_then(|n| u32::try_from(n).ok())
 }
 
 /// A payload field: text holding a JSON object whose `session_id` is text. None when it is left
@@ -411,11 +414,7 @@ fn decode_placement(v: &Value) -> Result<PlacementInfo, String> {
     };
     let max_fps = match v.get("max_fps") {
         None | Some(Value::Null) => None,
-        Some(n) => Some(
-            n.as_u64()
-                .and_then(|n| u32::try_from(n).ok())
-                .ok_or("max_fps is not a whole number")?,
-        ),
+        Some(n) => Some(as_u32(n).ok_or("max_fps is not a whole number")?),
     };
     Ok(PlacementInfo {
         surface: text("surface")?,

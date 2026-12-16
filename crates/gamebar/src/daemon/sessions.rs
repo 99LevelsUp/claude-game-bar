@@ -6,8 +6,7 @@
 //! the unrendered time to live (`GAMEBAR_UNRENDERED_TTL`, default one hour, 3.x's default for a session that
 //! stopped drawing) is evicted and its state freed, unless a stream held open draws it: such a
 //! session is never evicted, and its time to live starts when its last stream closes. The warning
-//! store is not per session: 3.x's
-//! daemon keeps one for the process, and so does this one.
+//! store is not per session: 3.x's daemon keeps one for the process, and so does this one.
 
 use crate::env::env_millis;
 use std::collections::HashMap;

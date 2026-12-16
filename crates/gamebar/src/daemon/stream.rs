@@ -286,8 +286,11 @@ impl Pump<'_> {
             while let Some(i) = input.take() {
                 match i {
                     Input::Update(u) => {
+                        let new_payload = u.payload.is_some();
                         self.drawn.apply(u);
-                        self.hold.move_to(self.drawn.key());
+                        if new_payload {
+                            self.hold.move_to(self.drawn.key());
+                        }
                         dirty = true;
                     }
                     Input::Bad(why) => {
@@ -384,9 +387,12 @@ impl Pump<'_> {
 
 /// The instant of the clock's next whole second.
 fn next_whole_second(clock: fn() -> f64) -> Instant {
-    let t = clock();
-    let left = (1.0 - (t - t.floor())).clamp(0.001, 1.0);
-    Instant::now() + Duration::from_secs_f64(left)
+    Instant::now() + to_next_whole_second(clock())
+}
+
+/// The time from `t`, in seconds, to the next whole second: at least 1 ms, at most a second.
+fn to_next_whole_second(t: f64) -> Duration {
+    Duration::from_secs_f64((1.0 - (t - t.floor())).clamp(0.001, 1.0))
 }
 
 #[cfg(test)]
@@ -423,16 +429,8 @@ mod tests {
 
     #[test]
     fn the_next_tick_is_the_next_whole_second() {
-        fn at_half() -> f64 {
-            100.5
-        }
-        fn whole() -> f64 {
-            100.0
-        }
-        let left = |clock| next_whole_second(clock).saturating_duration_since(Instant::now());
-        let half = left(at_half);
-        assert!(half > Duration::from_millis(400) && half <= Duration::from_millis(500));
-        let full = left(whole);
-        assert!(full > Duration::from_millis(900) && full <= Duration::from_secs(1));
+        assert_eq!(to_next_whole_second(100.5), Duration::from_millis(500));
+        assert_eq!(to_next_whole_second(100.0), Duration::from_secs(1));
+        assert_eq!(to_next_whole_second(100.99995), Duration::from_millis(1));
     }
 }
