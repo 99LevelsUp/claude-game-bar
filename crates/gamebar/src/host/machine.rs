@@ -10,7 +10,8 @@
 //! - Memory is `os.freemem()` and `os.totalmem()` in bytes: `MemAvailable` and `MemTotal` of
 //!   `/proc/meminfo`, or `ullAvailPhys` and `ullTotalPhys` of `GlobalMemoryStatusEx`.
 //! - Disk use is `fs.statfsSync`'s `blocks` and `bfree`: `statvfs` on unix; on Windows the total
-//!   and free bytes of `GetDiskFreeSpaceExW`, one byte to a block (only their ratio is used).
+//!   bytes and the bytes available to this user of `GetDiskFreeSpaceExW`, one byte to a block (only
+//!   their ratio is used).
 //! - The local time comes from the operating system's own time zone rules.
 
 use std::io;
@@ -137,9 +138,32 @@ mod imp {
         Ok(cores)
     }
 
+    /// libuv's rule: `MemAvailable` and `MemTotal` from /proc/meminfo, else the kernel's free and
+    /// total pages from `sysinfo`.
     pub(super) fn memory() -> io::Result<(f64, f64)> {
-        let text = std::fs::read_to_string("/proc/meminfo")?;
-        parse_meminfo(&text).ok_or_else(|| io::Error::other("no memory figures in /proc/meminfo"))
+        let figures = std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|text| parse_meminfo(&text));
+        match figures {
+            Some(m) => Ok(m),
+            None => sysinfo_memory(),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn sysinfo_memory() -> io::Result<(f64, f64)> {
+        // SAFETY: a zeroed sysinfo is a valid out value; sysinfo fills it on success.
+        let mut info: libc::sysinfo = unsafe { std::mem::zeroed() };
+        if unsafe { libc::sysinfo(&mut info) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let unit = f64::from(info.mem_unit);
+        Ok((info.freeram as f64 * unit, info.totalram as f64 * unit))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn sysinfo_memory() -> io::Result<(f64, f64)> {
+        Err(io::Error::other("no memory figures in /proc/meminfo"))
     }
 
     pub(super) fn disk(dir: &Path) -> io::Result<(f64, f64)> {
@@ -281,12 +305,18 @@ mod imp {
 
     pub(super) fn disk(dir: &Path) -> io::Result<(f64, f64)> {
         let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
-        let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
-        // SAFETY: a null-terminated wide path and valid pointers.
-        if unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) } == 0 {
+        let (mut avail, mut total) = (0u64, 0u64);
+        // SAFETY: a null-terminated wide path and valid pointers; the total free bytes are not asked
+        // for (null is allowed).
+        if unsafe {
+            GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, std::ptr::null_mut())
+        } == 0
+        {
             return Err(io::Error::last_os_error());
         }
-        Ok((total as f64, free as f64))
+        // libuv reads `GetDiskFreeSpaceW`, whose free clusters are those available to this user
+        // (per-user quotas included): the bytes available to the caller.
+        Ok((total as f64, avail as f64))
     }
 }
 

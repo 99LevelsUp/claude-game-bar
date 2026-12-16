@@ -42,6 +42,33 @@ fn now_ms() -> f64 {
 }
 
 #[test]
+fn writers_on_several_threads_each_publish_a_whole_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = s(&tmp.path().join("shared.json"));
+    let payloads: Vec<Vec<u8>> = (0..8u8)
+        .map(|t| vec![b'a' + t; 1000 + 997 * t as usize])
+        .collect();
+    std::thread::scope(|scope| {
+        for payload in &payloads {
+            let file = file.clone();
+            scope.spawn(move || {
+                let mut h = host(&[], &[]);
+                for _ in 0..100 {
+                    h.write(&file, payload).expect("every write succeeds");
+                }
+            });
+        }
+    });
+    let last = std::fs::read(&file).unwrap();
+    assert!(payloads.contains(&last), "the file holds one whole payload");
+    let names: Vec<String> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["shared.json"]);
+}
+
+#[test]
 fn a_written_file_reads_back() {
     let tmp = tempfile::tempdir().unwrap();
     let mut h = host(&[], &[]);
@@ -370,6 +397,14 @@ fn the_pass_counts_the_time_batches_take() {
     }
     scripts.start_pass();
     assert_eq!(scripts.left_ms(), PASS_BUDGET_MS);
+    // A batch that fails still hands the script host back: the next batch runs.
+    {
+        let mut h = host(&[], &[]).with_scripts(&mut scripts);
+        let broken = gamebar_core::obj! { "calls" => "not a list", "deadlineMs" => 100.0 };
+        let _ = h.live("scripts.run", &broken);
+        let again = h.live("scripts.run", &batch).unwrap();
+        assert_eq!(again.as_arr().map(Vec::len), Some(0));
+    }
 }
 
 #[test]

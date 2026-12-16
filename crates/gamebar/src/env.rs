@@ -59,8 +59,7 @@ pub const HOME_KEY: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 
 /// The user's home directory: `USERPROFILE` on Windows, `HOME` elsewhere.
 pub fn home_dir() -> Option<PathBuf> {
-    let key = HOME_KEY;
-    env_nonempty(key).map(PathBuf::from)
+    env_nonempty(HOME_KEY).map(PathBuf::from)
 }
 
 /// The user directory: `GAMEBAR_USER_DIR`, else `~/.claude/claude-game-bar`. None when neither
