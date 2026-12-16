@@ -236,8 +236,8 @@ what is asked (`crates/gamebar/src/daemon/protocol.rs` has every field):
   (`"columns"`, `"rows"`). The client sends `update` messages (a new payload, settings, size) and
   the daemon sends `frame` messages, each tagged with the columns and rows it was drawn for and with
   the placements of the session's skin, or `error` messages. The daemon draws on each update and at
-  each whole second, at that whole second, and sends a frame only when its bytes or its size
-  differ from the last one sent, at most ten a second. A stream has no deadline as a whole; each
+  each whole second, at that whole second, at most ten times a second, and sends a frame only when
+  its bytes or its size differ from the last one sent. A stream has no deadline as a whole; each
   message must arrive within 2 seconds of its length, and the daemon reads updates on a thread of
   their own while it writes a frame. A session with an open stream is never evicted; its time to
   live starts when the stream closes. At most 32 streams are open, so one-shot requests keep room

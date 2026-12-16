@@ -431,6 +431,42 @@ fn a_session_gets_at_most_ten_frames_a_second_and_its_newest_state_last() {
     );
 }
 
+/// How often [`counting`] drew; only the test that reads it draws with it.
+static COUNTED_RENDERS: AtomicU64 = AtomicU64::new(0);
+
+/// [`echo`], counting each render.
+fn counting(host: &mut LiveHost<'_>, o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+    COUNTED_RENDERS.fetch_add(1, Ordering::SeqCst);
+    echo(host, o)
+}
+
+#[test]
+fn updates_that_draw_the_same_bytes_are_drawn_at_most_ten_times_a_second() {
+    let sb = Sandbox::new("paced");
+    let _d = sb.start(sb.config(counting));
+    let mut c = sb.open(open_at("s", serde_json::json!({ "n": 0 }), 80, 3));
+    c.frame();
+    std::thread::sleep(MIN_GAP * 2);
+    let before = COUNTED_RENDERS.load(Ordering::SeqCst);
+    let start = Instant::now();
+    // 100 updates, one every 5 ms, none of which changes the frame.
+    for i in 0..100 {
+        c.update(&with_payload(
+            "s",
+            serde_json::json!({ "n": 0, "other": i }),
+        ))
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let span = start.elapsed();
+    let renders = COUNTED_RENDERS.load(Ordering::SeqCst) - before;
+    // At most one per 100 ms while the updates came, one after, and one per whole second.
+    let most = 2 + span.as_millis() / MIN_GAP.as_millis() + u128::from(span.as_secs() + 1);
+    assert!(u128::from(renders) <= most, "{renders} renders in {span:?}");
+    let quiet = c.next(Duration::from_millis(300)).unwrap();
+    assert!(quiet.is_none(), "{quiet:?}");
+}
+
 #[test]
 fn a_stream_outlives_the_client_deadline_and_a_one_shot_request_does_not() {
     let sb = Sandbox::new("deadline");

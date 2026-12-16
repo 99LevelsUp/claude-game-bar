@@ -2,9 +2,10 @@
 //! the daemon sends the session's frames ([`super::protocol`] has the messages).
 //!
 //! A stream has two threads. Its connection thread renders: it hands the session to the render
-//! thread on each update and at each whole second of the daemon's clock, and writes a frame when
-//! the frame's bytes or its size differ from the last one sent, at most one per [`MIN_GAP`] (10
-//! a second). Updates that land inside that gap are drawn together once it has passed, so the
+//! thread on each update and at each whole second of the daemon's clock, at most once per
+//! [`MIN_GAP`] (10 a second) whether or not the frame changed, and writes a frame when the
+//! frame's bytes or its size differ from the last one sent. Updates that land inside that gap
+//! are drawn together once it has passed, so the
 //! newest one is never left waiting for the next second. A reader thread, on a second handle of
 //! the same connection, takes the client's messages while a frame is being written, so neither
 //! side waits for the other.
@@ -207,7 +208,7 @@ pub(super) fn serve(
         hold,
         last: None,
         last_error: None,
-        last_push: None,
+        last_cycle: None,
     }
     .run(&inbox);
 }
@@ -252,7 +253,9 @@ struct Pump<'a> {
     last: Option<Arc<StreamFrame>>,
     /// The last error sent since that frame.
     last_error: Option<String>,
-    last_push: Option<Instant>,
+    /// When the last cycle ended, whether or not it sent anything: the next one waits
+    /// [`MIN_GAP`] from it, so updates that draw the same bytes are not drawn more often.
+    last_cycle: Option<Instant>,
 }
 
 impl Pump<'_> {
@@ -262,7 +265,7 @@ impl Pump<'_> {
         let mut next_tick = Instant::now();
         while !self.stopper.stopping() {
             let now = Instant::now();
-            let earliest = self.last_push.map_or(now, |t| t + MIN_GAP);
+            let earliest = self.last_cycle.map_or(now, |t| t + MIN_GAP);
             let due = if dirty {
                 earliest
             } else {
@@ -350,12 +353,10 @@ impl Pump<'_> {
                 Some(StreamMessage::Frame(frame))
             }
         };
-        if let Some(message) = message {
-            let sent = self.send(&message);
-            self.last_push = Some(Instant::now());
-            if !sent {
-                return Flow::End;
-            }
+        let sent = message.is_none_or(|m| self.send(&m));
+        self.last_cycle = Some(Instant::now());
+        if !sent {
+            return Flow::End;
         }
         if self.verdict.at(Instant::now(), || self.config.superseded()) {
             self.stopper.stop(Exit::Retired);
