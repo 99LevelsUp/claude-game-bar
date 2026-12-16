@@ -138,7 +138,11 @@ try {
     const bal = at(80);
     ok(alternative(bal.fit) === "balanced" && same(titlesOf(bal.lines), ["MODEL", "USAGE", "PROJECT", "ACTIVITY"]),
       `then the balanced bar: MODEL and USAGE left, PROJECT and ACTIVITY right (${alternative(bal.fit)})`);
-    ok(alternative(at(64).fit) === "five" && alternative(at(63).fit) === "five", "at 63 and 64 columns the 5-row bar, two columns narrower than the balanced bar");
+    const tallerBudgets = [6, 8, Infinity].every((rows) => {
+      for (let W = 40; W <= 250; W++) if (alternative(drawEntry("doom", { width: W, rows }).fit) === "five") return false;
+      return true;
+    });
+    ok(tallerBudgets, "the 5-row bar is never drawn where the budget allows more rows");
     ok(alternative(at(62).fit) === "compact" && alternative(at(60).fit) === "compact" && alternative(at(50).fit) === "line", "then the compact bar, then the line");
   }
 
@@ -154,8 +158,16 @@ try {
     const face = find(five.fit.tree, "five.2");
     ok(face && face.w === 10 && face.h === 5, `its mugshot spans all 5 rows, 10 columns wide (${face && `${face.w}x${face.h}`})`);
     ok(five.lines.every((l) => /[\u{1CD00}-\u{1CDE5}\u{1FB00}-\u{1FBFF}\u2580-\u259F]/u.test(strip(l))), "the mugshot draws glyphs in every one of the 5 rows");
-    ok(same(titlesOf(five.lines), ["MODEL", "ACTIVITY"]) && same(ids(find(five.fit.tree, "project")), ["session", "cwd", "branch", "work", "churn"]),
-      `MODEL and ACTIVITY keep their titles, USAGE and PROJECT give theirs up, PROJECT drops the pull request (${titlesOf(five.lines).join(" ")})`);
+    ok(same(titlesOf(five.lines), ["MODEL", "USAGE", "PROJECT", "ACTIVITY"]), `every box keeps its title (${titlesOf(five.lines).join(" ")})`);
+    ok(same(ids(find(five.fit.tree, "model")), ["model-line", "model-flags", "model-permission", "advisor"]), "MODEL draws its four rows");
+    ok(same(ids(find(five.fit.tree, "usage-five")), ["context", "limit-5h", "limit-7d", "cost"]), "USAGE draws the context, both limits and the cost, no RAM");
+    ok(same(ids(find(five.fit.tree, "project-five")), ["session", "cwd", "branch", "work"]), "PROJECT draws the session, folder, branch and working tree, no line counts");
+    const activity = find(five.fit.tree, "activity-five");
+    ok(same(ids(activity), ["activity-five.1", "cpu", "activity-five.2"]) && /👹 2 +🎯 2\/5/u.test(strip(five.lines[1])) && strip(five.lines[2]).includes("🔥"),
+      `ACTIVITY draws the agents and tasks on one row, then a column per CPU core, then the tool activity; no error count (${ids(activity).join(" ")})`);
+    const from = [];
+    for (let W = 40; W <= 250; W++) if (alternative(drawEntry("doom", { width: W, rows: 5 }).fit) === "five") from.push(W);
+    ok(from[0] === 67 && from.length === 250 - 67 + 1, `at a budget of 5 the 5-row bar from 67 columns, the compact bar below (${from[0]})`);
     const at120 = drawEntry("doom", { width: 120, rows: 5 });
     ok(alternative(at120.fit) === "five" && at120.lines.every((l) => vlen(l) <= 120) && !at120.fit.clipped, "at 120 columns and 5 rows the 5-row bar is within the width, nothing cut");
     ok(alternative(drawEntry("doom", { width: 120, rows: 6 }).fit) === "tall", "at 120 columns and 6 rows the tall bar");

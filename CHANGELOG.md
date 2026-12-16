@@ -35,11 +35,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Skins within five rows** (the most a status line under the prompt can grant):
-  - **DOOM has a 5-row bar** between the balanced and the compact bar: the balanced bar's four boxes
-    around a 5-row mugshot, drawn from the same frames and exactly central. It is drawn wherever
-    the row budget is 5 (`GAMEBAR_MAX_ROWS=5`, or a terminal of 15 to 17 lines) from 63 columns,
-    where the compact bar was drawn, and at 63 and 64 columns at any budget. doom-minimal has it too;
-    doom-compact does not. PROJECT's pull request row is now optional.
+  - **DOOM has a 5-row bar** between the balanced and the compact bar: MODEL, USAGE, PROJECT and
+    ACTIVITY, each with its title, around a 5-row mugshot drawn from the same frames and exactly
+    central. USAGE leaves out RAM, PROJECT the line counts and the pull request, and ACTIVITY the
+    error count; ACTIVITY puts the agents and tasks on one row over a column per CPU core. It is
+    drawn wherever the row budget is 5 (`GAMEBAR_MAX_ROWS=5`, or a terminal of 15 to 17 lines) from
+    67 columns, where the compact bar was drawn. doom-minimal has it too; doom-compact does not.
   - **Minecraft keeps its hotbar in five rows:** from 52 columns the XP bar moves between the hearts
     and the hunger, on one row above the hotbar. Other budgets and narrower bars draw as before.
   - The corpus holds every bundled skin at 120 columns in every row budget from 1 to 6, and at 48

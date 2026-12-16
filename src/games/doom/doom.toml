@@ -57,14 +57,14 @@ left = { kind = "list", align = "end", cross = "stretch", gap = 1, children = ["
 center = "mugshot"
 right = { kind = "list", align = "start", cross = "stretch", gap = 1, children = ["project", "activity"] }
 
-# Five rows: the balanced bar's boxes around a mugshot of 5 rows, drawn from the same frames. A box
-# taller than that gives up its title row first, then its optional rows (USAGE keeps its five rows
-# without the title, PROJECT drops the pull request).
+# Five rows: the balanced bar's boxes around a mugshot of 5 rows, drawn from the same frames. Every
+# box keeps its title over at most four rows: MODEL as it is, and USAGE, PROJECT and ACTIVITY in
+# their 5-row forms below.
 [element.five]
 kind = "anchor"
-left = { kind = "list", align = "end", cross = "stretch", gap = 1, children = ["model", "usage"] }
+left = { kind = "list", align = "end", cross = "stretch", gap = 1, children = ["model", "usage-five"] }
 center = { kind = "sprite", frames = "doom:images/mugshot", script = "doom:scripts/mugshot.js", default_frame = "doom:images/mugshot/STFST01.png", rows = 5, glyphs = "octant", background = "#000000" }
-right = { kind = "list", align = "start", cross = "stretch", gap = 1, children = ["project", "activity"] }
+right = { kind = "list", align = "start", cross = "stretch", gap = 1, children = ["project-five", "activity-five"] }
 
 # Three rows: the same boxes, without their titles and their optional rows.
 [element.compact]
@@ -233,6 +233,18 @@ metric = "cost.total"
 icon = "💰"
 priority = 2
 
+# In the 5-row bar: the context, both limits and the cost, without RAM.
+[element.usage-five]
+kind = "box"
+title = "USAGE"
+min_width = 7
+title_color = "$title"
+fill = "$panel"
+padding = 1
+direction = "vertical"
+cross = "stretch"
+children = ["context", "limit-5h", "limit-7d", "cost"]
+
 # --- SAVE -----------------------------------------------------------------------------------------
 [element.save]
 kind = "box"
@@ -303,14 +315,24 @@ children = [
   { kind = "number", metric = "loc.removed", prefix = "-", color = "$bad", align = "start" },
 ]
 
-# Optional: the row PROJECT gives up in the 5-row bar.
 [element.pr]
 kind = "text"
 metric = "pr.state"
 icon = "⇧ "
 width = 11
 min_width = 8
-priority = 1
+
+# In the 5-row bar: the session, the folder, the branch and the working tree.
+[element.project-five]
+kind = "box"
+title = "PROJECT"
+min_width = 9
+title_color = "$title"
+fill = "$panel"
+padding = 1
+direction = "vertical"
+cross = "stretch"
+children = ["session", "cwd", "branch", "work"]
 
 # --- ACTIVITY -------------------------------------------------------------------------------------
 # In three rows the task count is optional.
@@ -328,6 +350,25 @@ children = [
   { kind = "number", metric = "act.agents", icon = "👹", align = "start" },
   { kind = "text", metric = "act.tasks", icon = "🎯", priority = 1 },
   { kind = "number", metric = "act.errors", icon = "💢", color = "threshold", align = "start" },
+]
+
+# In the 5-row bar: the agents and the tasks on one row, a column per CPU core (SYSTEM's CPU row),
+# and the tool activity; no error count.
+[element.activity-five]
+kind = "box"
+title = "ACTIVITY"
+min_width = 10
+title_color = "$title"
+fill = "$panel"
+padding = 1
+direction = "vertical"
+cross = "stretch"
+children = [
+  { kind = "list", gap = 2, children = [
+      { kind = "number", metric = "act.agents", icon = "👹", align = "start" },
+      { kind = "text", metric = "act.tasks", icon = "🎯" } ] },
+  "cpu",
+  { kind = "sparkline", metric = "act.geiger", icon = "📟", style = "octant", max = 1, width = 18, min_width = 8 },
 ]
 
 # --- AGENTS and TASKS -----------------------------------------------------------------------------

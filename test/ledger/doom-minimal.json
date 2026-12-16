@@ -2631,7 +2631,7 @@
   },
   {
    "from": 62,
-   "to": 62,
+   "to": 63,
    "signature": {
     "rows": 5,
     "left": [
@@ -2647,23 +2647,6 @@
    }
   },
   {
-   "from": 63,
-   "to": 63,
-   "signature": {
-    "rows": 5,
-    "left": [
-     "MODEL"
-    ],
-    "right": [
-     "ACTIVITY"
-    ],
-    "mugshot": 27,
-    "face": 5,
-    "slots": null,
-    "clipped": false
-   }
-  },
-  {
    "from": 64,
    "to": 65,
    "signature": {
@@ -2674,21 +2657,40 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 28,
-    "face": 5,
+    "mugshot": 30,
+    "face": 3,
     "slots": null,
     "clipped": false
    }
   },
   {
    "from": 66,
-   "to": 67,
+   "to": 66,
    "signature": {
     "rows": 5,
     "left": [
      "MODEL"
     ],
     "right": [
+     "ACTIVITY"
+    ],
+    "mugshot": 31,
+    "face": 3,
+    "slots": null,
+    "clipped": false
+   }
+  },
+  {
+   "from": 67,
+   "to": 67,
+   "signature": {
+    "rows": 5,
+    "left": [
+     "MODEL",
+     "USAGE"
+    ],
+    "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 29,
@@ -2703,9 +2705,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 30,
@@ -2720,9 +2724,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 31,
@@ -2737,9 +2743,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 32,
@@ -2754,9 +2762,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 33,
@@ -2771,9 +2781,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 34,
@@ -2788,9 +2800,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 35,
@@ -2805,9 +2819,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 36,
@@ -2822,9 +2838,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 37,
@@ -2839,9 +2857,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 38,
@@ -2856,9 +2876,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 39,
@@ -2873,9 +2895,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 40,
@@ -2890,9 +2914,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 41,
@@ -2907,9 +2933,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 42,
@@ -2924,9 +2952,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 43,
@@ -2941,9 +2971,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 44,
@@ -2958,9 +2990,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 45,
@@ -2975,9 +3009,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 46,
@@ -2992,9 +3028,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 47,
@@ -3009,9 +3047,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 48,
@@ -3026,9 +3066,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 49,
@@ -3043,9 +3085,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 50,
@@ -3060,9 +3104,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 51,
@@ -3077,9 +3123,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 52,
@@ -3094,9 +3142,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 53,
@@ -3111,9 +3161,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 54,
@@ -3128,9 +3180,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 55,
@@ -3145,9 +3199,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 56,
@@ -3162,9 +3218,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 57,
@@ -3179,9 +3237,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 58,
@@ -3196,9 +3256,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 59,
@@ -3213,9 +3275,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 60,
@@ -3230,9 +3294,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 61,
@@ -3247,9 +3313,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 62,
@@ -3264,9 +3332,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 63,
@@ -3281,9 +3351,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 64,
@@ -3298,9 +3370,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 65,
@@ -3315,9 +3389,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 66,
@@ -3332,9 +3408,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 67,
@@ -3349,9 +3427,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 68,
@@ -3366,9 +3446,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 69,
@@ -3383,9 +3465,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 70,
@@ -3400,9 +3484,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 71,
@@ -3417,9 +3503,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 72,
@@ -3434,9 +3522,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 73,
@@ -3451,9 +3541,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 74,
@@ -3468,9 +3560,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 75,
@@ -3485,9 +3579,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 76,
@@ -3502,9 +3598,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 77,
@@ -3519,9 +3617,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 78,
@@ -3536,9 +3636,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 79,
@@ -3553,9 +3655,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 80,
@@ -3570,9 +3674,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 81,
@@ -3587,9 +3693,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 82,
@@ -3604,9 +3712,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 83,
@@ -3621,9 +3731,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 84,
@@ -3638,9 +3750,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 85,
@@ -3655,9 +3769,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 86,
@@ -3672,9 +3788,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 87,
@@ -3689,9 +3807,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 88,
@@ -3706,9 +3826,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 89,
@@ -3723,9 +3845,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 90,
@@ -3740,9 +3864,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 91,
@@ -3757,9 +3883,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 92,
@@ -3774,9 +3902,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 93,
@@ -3791,9 +3921,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 94,
@@ -3808,9 +3940,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 95,
@@ -3825,9 +3959,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 96,
@@ -3842,9 +3978,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 97,
@@ -3859,9 +3997,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 98,
@@ -3876,9 +4016,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 99,
@@ -3893,9 +4035,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 100,
@@ -3910,9 +4054,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 101,
@@ -3927,9 +4073,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 102,
@@ -3944,9 +4092,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 103,
@@ -3961,9 +4111,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 104,
@@ -3978,9 +4130,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 105,
@@ -3995,9 +4149,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 106,
@@ -4012,9 +4168,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 107,
@@ -4029,9 +4187,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 108,
@@ -4046,9 +4206,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 109,
@@ -4063,9 +4225,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 110,
@@ -4080,9 +4244,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 111,
@@ -4097,9 +4263,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 112,
@@ -4114,9 +4282,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 113,
@@ -4131,9 +4301,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 114,
@@ -4148,9 +4320,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 115,
@@ -4165,9 +4339,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 116,
@@ -4182,9 +4358,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 117,
@@ -4199,9 +4377,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 118,
@@ -4216,9 +4396,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 119,
@@ -4233,9 +4415,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 120,
@@ -4250,9 +4434,11 @@
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
     "mugshot": 121,
@@ -4314,7 +4500,7 @@
   },
   {
    "from": 62,
-   "to": 62,
+   "to": 63,
    "signature": {
     "rows": 6,
     "left": [
@@ -4331,24 +4517,6 @@
    }
   },
   {
-   "from": 63,
-   "to": 63,
-   "signature": {
-    "rows": 6,
-    "left": [
-     "MODEL",
-     "USAGE"
-    ],
-    "right": [
-     "ACTIVITY"
-    ],
-    "mugshot": 27,
-    "face": 5,
-    "slots": null,
-    "clipped": false
-   }
-  },
-  {
    "from": 64,
    "to": 64,
    "signature": {
@@ -4360,8 +4528,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 28,
-    "face": 5,
+    "mugshot": 30,
+    "face": 3,
     "slots": null,
     "clipped": false
    }
@@ -6111,7 +6279,7 @@
   },
   {
    "from": 62,
-   "to": 62,
+   "to": 63,
    "signature": {
     "rows": 6,
     "left": [
@@ -6128,39 +6296,19 @@
    }
   },
   {
-   "from": 63,
-   "to": 63,
-   "signature": {
-    "rows": 7,
-    "left": [
-     "MODEL",
-     "USAGE"
-    ],
-    "right": [
-     "PROJECT",
-     "ACTIVITY"
-    ],
-    "mugshot": 27,
-    "face": 5,
-    "slots": null,
-    "clipped": false
-   }
-  },
-  {
    "from": 64,
    "to": 64,
    "signature": {
-    "rows": 7,
+    "rows": 6,
     "left": [
      "MODEL",
      "USAGE"
     ],
     "right": [
-     "PROJECT",
      "ACTIVITY"
     ],
-    "mugshot": 28,
-    "face": 5,
+    "mugshot": 30,
+    "face": 3,
     "slots": null,
     "clipped": false
    }
@@ -8004,7 +8152,7 @@
   },
   {
    "from": 62,
-   "to": 62,
+   "to": 63,
    "signature": {
     "rows": 6,
     "left": [
@@ -8021,39 +8169,19 @@
    }
   },
   {
-   "from": 63,
-   "to": 63,
-   "signature": {
-    "rows": 7,
-    "left": [
-     "MODEL",
-     "USAGE"
-    ],
-    "right": [
-     "PROJECT",
-     "ACTIVITY"
-    ],
-    "mugshot": 27,
-    "face": 5,
-    "slots": null,
-    "clipped": false
-   }
-  },
-  {
    "from": 64,
    "to": 64,
    "signature": {
-    "rows": 7,
+    "rows": 6,
     "left": [
      "MODEL",
      "USAGE"
     ],
     "right": [
-     "PROJECT",
      "ACTIVITY"
     ],
-    "mugshot": 28,
-    "face": 5,
+    "mugshot": 30,
+    "face": 3,
     "slots": null,
     "clipped": false
    }
