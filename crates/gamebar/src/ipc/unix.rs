@@ -89,8 +89,8 @@ pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
 pub struct Server {
     listener: UnixListener,
     path: PathBuf,
-    /// The socket file as bound; None when it could not be read.
-    key: Option<FileKey>,
+    /// The socket file as bound.
+    key: FileKey,
     /// The user a client must run as.
     peer: UserId,
     _lock: File,
@@ -129,8 +129,8 @@ impl Server {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
         // The file's own identity: an fstat of the listener would give the socket's, not the
-        // file's.
-        let key = file_key(&path).ok();
+        // file's. Without it a replaced socket could not be told apart, so the bind fails.
+        let key = file_key(&path)?;
         Ok(Server {
             listener,
             path,
@@ -141,7 +141,7 @@ impl Server {
     }
 
     /// The socket file and its identity as bound.
-    pub fn anchor(&self) -> (&Path, Option<FileKey>) {
+    pub fn anchor(&self) -> (&Path, FileKey) {
         (&self.path, self.key)
     }
 
@@ -186,10 +186,7 @@ impl Server {
 impl Drop for Server {
     /// Removes the socket file, unless another server's file has taken its name since the bind.
     fn drop(&mut self) {
-        if self
-            .key
-            .is_none_or(|bound| file_key(&self.path).is_ok_and(|now| now == bound))
-        {
+        if file_key(&self.path).is_ok_and(|now| now == self.key) {
             let _ = fs::remove_file(&self.path);
         }
     }

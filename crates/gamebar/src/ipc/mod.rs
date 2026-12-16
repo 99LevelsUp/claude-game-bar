@@ -181,7 +181,7 @@ impl Server {
     pub fn footing(&self) -> Footing {
         let (path, bound) = self.0.anchor();
         match file_key(path) {
-            Ok(now) if bound.is_some_and(|b| b != now) => Footing::Replaced,
+            Ok(now) if now != bound => Footing::Replaced,
             Ok(_) => Footing::Same,
             Err(e) if cfg!(unix) || e.kind() == io::ErrorKind::NotFound => Footing::Gone,
             Err(_) => Footing::Same,

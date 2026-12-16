@@ -336,9 +336,9 @@ impl Drop for Listening {
 
 pub struct Server {
     name: Vec<u16>,
-    /// The runtime directory and its identity at the bind; None when it could not be read.
+    /// The runtime directory and its identity at the bind.
     runtime_dir: PathBuf,
-    key: Option<FileKey>,
+    key: FileKey,
     sec: OwnerOnly,
     /// The user a client must run as.
     peer: UserId,
@@ -359,6 +359,9 @@ enum Connect {
 
 impl Server {
     pub fn bind(name: &str, runtime_dir: &Path, peer: UserId) -> io::Result<Server> {
+        // Without the directory's identity a replaced directory could not be told apart, so the
+        // bind fails.
+        let key = file_key(runtime_dir)?;
         let sec = OwnerOnly::new(&current_user()?)?;
         let name = pipe_name(name);
         let first = create_instance(&name, true, &sec)?;
@@ -366,7 +369,7 @@ impl Server {
             listening: Listening::new(first)?,
             name,
             runtime_dir: runtime_dir.to_path_buf(),
-            key: file_key(runtime_dir).ok(),
+            key,
             sec,
             peer,
         })
@@ -374,7 +377,7 @@ impl Server {
 
     /// The runtime directory and its identity as bound: the pipe is not a file in it, so the
     /// directory is what tells whether this server still stands where it bound.
-    pub fn anchor(&self) -> (&Path, Option<FileKey>) {
+    pub fn anchor(&self) -> (&Path, FileKey) {
         (&self.runtime_dir, self.key)
     }
 
