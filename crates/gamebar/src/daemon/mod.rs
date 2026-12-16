@@ -130,8 +130,15 @@ pub fn serve(config: Config) -> Exit {
     match std::thread::Builder::new()
         .name("gamebar-render".into())
         .stack_size(THREAD_STACK)
-        .spawn(move || Renderer::new(render_config).run(inbox, &render_stop))
-    {
+        .spawn(move || {
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                Renderer::new(render_config).run(inbox, &render_stop);
+            }));
+            // A daemon that cannot render must not keep the endpoint from a successor.
+            if !render_stop.stopping() {
+                render_stop.stop(Exit::Failed("the render thread ended".to_owned()));
+            }
+        }) {
         Ok(t) => threads.push(t),
         Err(e) => return Exit::Failed(e.to_string()),
     }

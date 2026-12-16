@@ -72,20 +72,28 @@ impl Renderer {
     /// Serves jobs until the daemon stops or every sender is gone.
     pub(super) fn run(mut self, jobs: Receiver<Job>, stopper: &Stopper) {
         while !stopper.stopping() {
-            match jobs.recv_timeout(IDLE_WAKE) {
-                Ok(Job::Render(request, reply)) => {
-                    self.sessions.evict(Instant::now());
-                    let _ = reply.send(self.render(request));
-                }
-                Ok(Job::Status(reply)) => {
-                    self.sessions.evict(Instant::now());
-                    let _ = reply.send(self.status());
-                }
-                Err(RecvTimeoutError::Timeout) => {
-                    self.sessions.evict(Instant::now());
-                }
+            let job = match jobs.recv_timeout(IDLE_WAKE) {
+                Ok(job) => Some(job),
+                Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return,
+            };
+            // A panic outside the render's own guard (reading the payload, writing the bash
+            // count) costs this job its answer (its reply is dropped), never the thread.
+            let _ = catch_unwind(AssertUnwindSafe(|| self.serve(job)));
+        }
+    }
+
+    /// Evicts idle sessions, then answers `job`.
+    fn serve(&mut self, job: Option<Job>) {
+        self.sessions.evict(Instant::now());
+        match job {
+            Some(Job::Render(request, reply)) => {
+                let _ = reply.send(self.render(request));
             }
+            Some(Job::Status(reply)) => {
+                let _ = reply.send(self.status());
+            }
+            None => {}
         }
     }
 
@@ -126,7 +134,13 @@ impl Renderer {
             .is_none_or(|t| now.duration_since(t) >= config.msys_ttl)
         {
             session.counted_at = Some(now);
-            count_into_journal(config, &env, &sid, now_s);
+            // Only a changed count is written, so an idle session's journal does not grow.
+            if let Some(n) = reap::msys_count()
+                && session.count != Some(n)
+            {
+                session.count = Some(n);
+                count_into_journal(config, &env, &sid, n, now_s);
+            }
         }
         let scripts = &mut self.scripts;
         let warnings = &mut self.warnings;
@@ -172,12 +186,15 @@ impl Renderer {
     }
 }
 
-/// Appends the number of live Git Bash shells to the session's journal, as 3.x's hook does, where
-/// the render folds it into `sys.zombies`. Nothing off Windows, where there is no count.
-fn count_into_journal(config: &Config, env: &HashMap<String, String>, sid: &Value, now_s: f64) {
-    let Some(n) = reap::msys_count() else {
-        return;
-    };
+/// Appends `n`, the number of live Git Bash shells, to the session's journal as 3.x's hook does,
+/// where the render folds it into `sys.zombies`. (Off Windows there is no count to append.)
+fn count_into_journal(
+    config: &Config,
+    env: &HashMap<String, String>,
+    sid: &Value,
+    n: usize,
+    now_s: f64,
+) {
     let mut host = LiveHost::new(
         &config.package_root,
         Arc::clone(&config.base_env),

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use gamebar::daemon::{self, Answer, Config, Exit, RenderRequest, Request};
 use gamebar::identity::{self, BIN_DIR};
-use gamebar::install::{Record, Wiring};
+use gamebar::install::{self, Record, Wiring};
 use gamebar::ipc::{self, Server, UserId};
 use gamebar::probe;
 
@@ -107,6 +107,16 @@ impl Sandbox {
         cmd.envs(self.vars());
         for (k, v) in extra {
             cmd.env(k, v);
+        }
+        // A binary another test thread has just copied may still be open for writing in a child
+        // that thread is starting (Linux reports it as busy); it frees up at once.
+        for _ in 0..50 {
+            match cmd.spawn() {
+                Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                started => return DaemonGuard(started.unwrap()),
+            }
         }
         DaemonGuard(cmd.spawn().unwrap())
     }
@@ -312,32 +322,65 @@ fn each_session_is_rendered_with_its_own_environment() {
 #[test]
 fn a_session_not_rendered_within_the_ttl_is_evicted() {
     let sb = Sandbox::new("ttl");
-    let _d = sb.spawn(&[("GAMEBAR_INERT", "1"), ("GAMEBAR_UNRENDERED_TTL", "600")]);
+    let ttl = Duration::from_secs(2);
+    let _d = sb.spawn(&[("GAMEBAR_INERT", "1"), ("GAMEBAR_UNRENDERED_TTL", "2000")]);
     sb.wait_ready();
     let sessions = || match sb.ask(&Request::Status).unwrap() {
         Answer::Status(s) => s.sessions,
         other => panic!("{other:?}"),
     };
+    // Each time is taken before its request is sent, so the daemon's own mark is never earlier.
+    let gone_sent = Instant::now();
     frame_of(sb.ask(&render("gone", &[])).unwrap());
-    let rendered = Instant::now();
-    // A session rendered within the time to live is kept.
-    for _ in 0..4 {
-        std::thread::sleep(Duration::from_millis(200));
+    // A session rendered again and again within the time to live is kept while the other goes.
+    let end = Instant::now() + Duration::from_secs(15);
+    let mut kept_sent;
+    loop {
+        kept_sent = Instant::now();
         frame_of(sb.ask(&render("kept", &[])).unwrap());
+        if sessions() == 1 {
+            break;
+        }
+        assert!(Instant::now() < end, "the idle session was never evicted");
+        std::thread::sleep(Duration::from_millis(250));
     }
-    assert!(eventually(Duration::from_secs(5), || sessions() == 1));
-    assert!(rendered.elapsed() >= Duration::from_millis(600));
-    assert!(eventually(Duration::from_secs(5), || sessions() == 0));
+    assert!(gone_sent.elapsed() >= ttl, "evicted before its time");
+    assert!(eventually(Duration::from_secs(15), || sessions() == 0));
+    assert!(kept_sent.elapsed() >= ttl, "evicted before its time");
 }
 
-/// Places a copy of the binary in `<user>/installs/<id>/bin/<folder>/`, so the daemon runs as
-/// that version of the install; returns the install directory and the copy.
+/// Copies `from` into `to`, folders and files.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// Places a copy of the binary, with the games next to it, in the owner-only
+/// `<user>/installs/<id>/bin/<folder>/`, so the daemon runs as that version of the install;
+/// returns the install directory and the copy.
 fn place(sb: &Sandbox, folder: &str) -> (PathBuf, PathBuf) {
     let dir = identity::install_dir(&sb.user(), &sb.id);
     let bin = dir.join(BIN_DIR).join(folder);
-    std::fs::create_dir_all(&bin).unwrap();
+    for d in [
+        sb.user().join(identity::INSTALLS_DIR),
+        dir.clone(),
+        dir.join(BIN_DIR),
+        bin.clone(),
+    ] {
+        install::ensure_owner_only(&d).unwrap();
+    }
     let exe = bin.join(Path::new(BIN).file_name().unwrap());
     std::fs::copy(BIN, &exe).unwrap();
+    let games = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/games");
+    copy_tree(&games, &bin.join("src").join("games"));
     (dir, exe)
 }
 
@@ -480,13 +523,15 @@ fn pending_install(sb: &Sandbox) -> (PathBuf, PathBuf) {
     (dir, exe)
 }
 
+/// That an inert daemon never reaps is checked in this process with a counting reaper
+/// (`the_reaper_runs_only_when_neither_turned_off_nor_inert`): a daemon process here always runs
+/// with the reaper off.
 #[test]
-fn an_inert_daemon_renders_but_never_reconciles_or_reaps() {
+fn an_inert_daemon_renders_but_never_reconciles() {
     let sb = Sandbox::new("inert");
     let (dir, exe) = pending_install(&sb);
-    let _d = sb.spawn_at(&exe, &[("GAMEBAR_INERT", "1"), ("GAMEBAR_MSYS_REAP", "1")]);
-    let status = sb.wait_ready();
-    assert!(!status.reaper);
+    let _d = sb.spawn_at(&exe, &[("GAMEBAR_INERT", "1")]);
+    sb.wait_ready();
     frame_of(sb.ask(&render("s", &[])).unwrap());
     let record = Record::read(&dir);
     assert_eq!(record.pending.as_deref(), Some("v2"), "it reconciled");

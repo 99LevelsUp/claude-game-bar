@@ -19,6 +19,10 @@ use crate::{assets, reap};
 /// 3.x's default for `GAMEBAR_REAP_TICK`: how often the reaper runs.
 pub const DEFAULT_REAP_EVERY: Duration = Duration::from_secs(15);
 
+/// The shortest time between two reaper runs, whatever `GAMEBAR_REAP_TICK` says: 3.x took 0 to
+/// mean "no throttle", which in a thread of its own would mean a reaper that never rests.
+pub const MIN_REAP_EVERY: Duration = Duration::from_secs(1);
+
 /// 3.x's default for `GAMEBAR_MSYS_TTL`: how often a session's journal gets the bash count.
 pub const DEFAULT_MSYS_TTL: Duration = Duration::from_secs(4);
 
@@ -112,7 +116,7 @@ impl Config {
             msys_ttl: ms("GAMEBAR_MSYS_TTL", DEFAULT_MSYS_TTL),
             // Off under GAMEBAR_MSYS_REAP=0 and GAMEBAR_INERT=1: the reaper's own settings say so.
             reap_enabled: reap.enabled,
-            reap_every: ms("GAMEBAR_REAP_TICK", DEFAULT_REAP_EVERY),
+            reap_every: ms("GAMEBAR_REAP_TICK", DEFAULT_REAP_EVERY).max(MIN_REAP_EVERY),
             reap: Arc::new(move || reap::reap_stale(reap)),
             base_env: Arc::new(vars),
             package_root: crate::env::package_root().to_string_lossy().into_owned(),
@@ -251,5 +255,54 @@ impl Installer {
             let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
             running.remove(&pin.key);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(vars: &[(&str, &str)]) -> Config {
+        let vars = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        Config::from_vars(vars, UserId(vec![1]))
+    }
+
+    #[test]
+    fn the_settings_default_as_3x_does() {
+        let c = config(&[("GAMEBAR_RUNTIME_DIR", "/run/x")]);
+        assert_eq!(c.runtime_dir, PathBuf::from("/run/x"));
+        assert_eq!(c.reap_every, DEFAULT_REAP_EVERY);
+        assert_eq!(c.msys_ttl, DEFAULT_MSYS_TTL);
+        assert_eq!(c.unrendered_ttl, Duration::from_secs(3600));
+        assert!(!c.inert && c.reap_enabled);
+        assert!(identity::is_install_id(&c.install_id));
+    }
+
+    #[test]
+    fn a_reaper_period_of_zero_still_rests() {
+        assert_eq!(
+            config(&[("GAMEBAR_REAP_TICK", "0")]).reap_every,
+            MIN_REAP_EVERY
+        );
+        let c = config(&[("GAMEBAR_REAP_TICK", "60000")]);
+        assert_eq!(c.reap_every, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn inert_turns_the_reaper_off() {
+        let c = config(&[("GAMEBAR_INERT", "1")]);
+        assert!(c.inert && !c.reap_enabled);
+        assert!(!config(&[("GAMEBAR_MSYS_REAP", "0")]).reap_enabled);
+    }
+
+    #[test]
+    fn a_well_formed_install_id_setting_names_the_install() {
+        let c = config(&[("GAMEBAR_INSTALL_ID", "ABCDEF0123")]);
+        assert_eq!(c.install_id, "abcdef0123");
+        let c = config(&[("GAMEBAR_INSTALL_ID", "../x")]);
+        assert_ne!(c.install_id, "../x");
     }
 }

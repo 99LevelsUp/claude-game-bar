@@ -22,8 +22,10 @@ pub struct Session {
     pub scripts: ScriptState,
     /// When it was last rendered.
     pub rendered_at: Instant,
-    /// When its bash count was last written to its journal.
+    /// When the bash count was last taken for it.
     pub counted_at: Option<Instant>,
+    /// The bash count last written to its journal.
+    pub count: Option<usize>,
 }
 
 /// Every session's kept state, by session key.
@@ -48,6 +50,7 @@ impl Sessions {
             scripts: ScriptState::default(),
             rendered_at: now,
             counted_at: None,
+            count: None,
         });
         s.rendered_at = now;
         s
