@@ -313,6 +313,81 @@ fn a_cap_of_60_is_accepted_on_each_surface_that_takes_one() {
     }
 }
 
+// ---- which node an id names ----------------------------------------------------------------------
+
+#[test]
+fn a_node_only_in_an_anchor_place_can_be_placed() {
+    let host = TestHost::new();
+    let f = load(
+        &host,
+        "[skin.s]\nroot = \"a\"\nplacements = { pane = \"c\" }\n\n\
+         [element.a]\nkind = \"anchor\"\nleft = \"l\"\ncenter = \"c\"\n\n\
+         [element.l]\nkind = \"label\"\ntext = \"l\"\n\n\
+         [element.c]\nkind = \"label\"\ntext = \"c\"\n",
+    );
+    let root = &f.entry("s").unwrap().root;
+    let (_, c) = root
+        .places
+        .iter()
+        .find(|(_, n)| n.id == "c")
+        .expect("the place");
+    let pane = placements(&f, "s").get(Surface::Pane).cloned().unwrap();
+    assert_eq!(pane.node, "c");
+    assert_eq!(pane.path, c.path);
+}
+
+#[test]
+fn an_inline_node_is_placed_by_its_generated_id() {
+    let host = TestHost::new();
+    let f = load(
+        &host,
+        "[skin.s]\nroot = \"l\"\nplacements = { underlay = \"l.2\" }\n\n\
+         [element.l]\nkind = \"list\"\ndirection = \"vertical\"\n\
+         children = [{ kind = \"label\", text = \"one\" }, { kind = \"label\", text = \"two\" }]\n",
+    );
+    let second = &f.entry("s").unwrap().root.children[1];
+    assert_eq!(second.id, "l.2");
+    let underlay = placements(&f, "s").get(Surface::Underlay).cloned().unwrap();
+    assert_eq!(underlay.node, "l.2");
+    assert_eq!(underlay.path, second.path);
+}
+
+#[test]
+fn an_element_placed_twice_resolves_to_its_first_place_depth_first() {
+    // `x` is in the switch's first case and again after the switch (`list`), and in the anchor's
+    // first place and again in the switch of its second (`anchor`).
+    let host = TestHost::new();
+    let f = load(
+        &host,
+        "[skin.list]\nroot = \"l\"\nplacements = { pane = \"x\" }\n\n\
+         [skin.anchor]\nroot = \"a\"\nplacements = { pane = \"x\" }\n\n\
+         [element.l]\nkind = \"list\"\ndirection = \"vertical\"\nchildren = [\"sw\", \"x\"]\n\n\
+         [element.a]\nkind = \"anchor\"\nleft = \"x\"\ncenter = \"sw\"\n\n\
+         [element.sw]\nkind = \"switch\"\nchildren = [\"x\", \"y\"]\n\n\
+         [element.x]\nkind = \"label\"\ntext = \"x\"\n\n\
+         [element.y]\nkind = \"label\"\ntext = \"y\"\n",
+    );
+    let list = &f.entry("list").unwrap().root;
+    let in_case = &list.children[0].cases[0].node;
+    assert_eq!(in_case.id, "x");
+    assert_ne!(in_case.path, list.children[1].path);
+    let pane = placements(&f, "list").get(Surface::Pane).cloned().unwrap();
+    assert_eq!(pane.path, in_case.path);
+
+    let anchor = &f.entry("anchor").unwrap().root;
+    let (_, left) = anchor
+        .places
+        .iter()
+        .find(|(k, _)| k == "left")
+        .expect("the left place");
+    assert_eq!(left.id, "x");
+    let pane = placements(&f, "anchor")
+        .get(Surface::Pane)
+        .cloned()
+        .unwrap();
+    assert_eq!(pane.path, left.path);
+}
+
 // ---- a table that does not hold ----------------------------------------------------------------
 
 #[test]
