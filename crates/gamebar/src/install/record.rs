@@ -52,13 +52,24 @@ pub struct Record {
 
 impl Record {
     /// Reads the record of `install_dir`. Missing, unreadable or malformed reads as the empty
-    /// record: nothing current, no settings owned.
+    /// record: nothing current, no settings owned. A writer, or anything that acts on what the
+    /// record says, uses [`Record::try_read`] instead.
     pub fn read(install_dir: &Path) -> Record {
-        std::fs::read(install_dir.join(RECORD_FILE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        Record::try_read(install_dir).unwrap_or_default()
+    }
+
+    /// Reads the record of `install_dir`. A missing or malformed record is the empty record, as
+    /// [`Record::read`] gives it; any other failure to read the file (a sharing violation while a
+    /// writer replaces it, a permission error) is the error, so it is never taken for "no record".
+    pub fn try_read(install_dir: &Path) -> io::Result<Record> {
+        let bytes = match std::fs::read(install_dir.join(RECORD_FILE)) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Record::default()),
+            Err(e) => return Err(e),
+        };
+        Ok(serde_json::from_slice::<Value>(&bytes)
             .map(|v| Record::from_json(&v))
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
 
     fn from_json(v: &Value) -> Record {
@@ -251,7 +262,7 @@ pub fn switch(
     for dir in [install_dir, bin.as_path(), bin.join(target).as_path()] {
         check_owner_only(dir)?;
     }
-    let mut record = Record::read(install_dir);
+    let mut record = Record::try_read(install_dir)?;
     let left_pending = record.pending.is_some();
     if left_pending {
         settle(install_dir, &mut record);
@@ -286,12 +297,12 @@ pub fn switch(
 pub fn reconcile(install_dir: &Path) -> io::Result<Record> {
     // Nearly every start finds nothing pending; it reads the record without waiting for a writer
     // (the record is replaced whole, never written in place).
-    let unlocked = Record::read(install_dir);
+    let unlocked = Record::try_read(install_dir)?;
     if unlocked.pending.is_none() {
         return Ok(unlocked);
     }
     let _lock = InstallLock::acquire(install_dir, LOCK_WAIT)?;
-    let mut record = Record::read(install_dir);
+    let mut record = Record::try_read(install_dir)?;
     if record.pending.is_some() {
         settle(install_dir, &mut record);
         record.write(install_dir)?;
@@ -340,7 +351,7 @@ fn is_folder_name(name: &str) -> bool {
 pub fn collect(install_dir: &Path, now: SystemTime) -> io::Result<Vec<String>> {
     let lock = InstallLock::acquire(install_dir, LOCK_WAIT)?;
     let install_dir = lock.install_dir();
-    let record = Record::read(install_dir);
+    let record = Record::try_read(install_dir)?;
     let mut keep = record.folders_in_use(install_dir);
     for wiring in record.settings.iter().chain(&record.planned) {
         for command in commands_in_settings(&wiring.file, install_dir) {
