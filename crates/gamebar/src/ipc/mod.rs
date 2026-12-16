@@ -156,21 +156,29 @@ pub fn connect_expecting(
     .map(Conn)
 }
 
+/// `msg` as it goes over the endpoint: its 4-byte little-endian length, then the message.
+fn framed(msg: &[u8]) -> io::Result<Vec<u8>> {
+    if msg.len() > MAX_MESSAGE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "message too large",
+        ));
+    }
+    let len = u32::try_from(msg.len()).expect("bounded by MAX_MESSAGE");
+    let mut out = Vec::with_capacity(4 + msg.len());
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(msg);
+    Ok(out)
+}
+
 /// One connection, at either end.
 pub struct Conn(imp::Conn);
 
 impl Conn {
-    /// Sends one message, or fails with [`io::ErrorKind::TimedOut`] at the deadline.
+    /// Sends one message, or fails with [`io::ErrorKind::TimedOut`] at the deadline. The length
+    /// and the body go out in one write, so a reader never wakes for a length alone.
     pub fn send(&mut self, msg: &[u8], deadline: Instant) -> io::Result<()> {
-        if msg.len() > MAX_MESSAGE {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "message too large",
-            ));
-        }
-        let len = u32::try_from(msg.len()).expect("bounded by MAX_MESSAGE");
-        self.0.write_all(&len.to_le_bytes(), deadline)?;
-        self.0.write_all(msg, deadline)
+        self.0.write_all(&framed(msg)?, deadline)
     }
 
     /// Receives one message, or fails with [`io::ErrorKind::TimedOut`] at the deadline.
@@ -228,6 +236,14 @@ mod tests {
             endpoint_name("id", Path::new(r"C:\Users\X\AppData\Local\Temp")),
             endpoint_name("id", Path::new("c:/users/x/appdata/local/temp/"))
         );
+    }
+
+    #[test]
+    fn a_message_is_framed_in_one_buffer() {
+        assert_eq!(framed(b"abc").unwrap(), b"\x03\0\0\0abc");
+        assert_eq!(framed(b"").unwrap(), b"\0\0\0\0");
+        let err = framed(&vec![0; MAX_MESSAGE + 1]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]
