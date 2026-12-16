@@ -93,25 +93,41 @@ pub fn select_stale(procs: &[ProcInfo], min_age: Duration, own_pid: u32) -> Vec<
         .collect()
 }
 
-/// When to reap: from `GAMEBAR_MSYS_REAP` (0 turns it off), `GAMEBAR_INERT` (1 turns it off) and
-/// `GAMEBAR_MSYS_REAP_AGE` (milliseconds, the stale age).
+/// 3.x's default for `GAMEBAR_REAP_TICK`: how often the reaper runs.
+pub const DEFAULT_REAP_EVERY: Duration = Duration::from_secs(15);
+
+/// The shortest time between two reaper runs, whatever `GAMEBAR_REAP_TICK` says: 3.x took 0 to
+/// mean "no throttle", which in a thread of its own would mean a reaper that never rests.
+pub const MIN_REAP_EVERY: Duration = Duration::from_secs(1);
+
+/// When to reap: from `GAMEBAR_MSYS_REAP` (0 turns it off), `GAMEBAR_INERT` (1 turns it off),
+/// `GAMEBAR_MSYS_REAP_AGE` (milliseconds, the stale age) and `GAMEBAR_REAP_TICK` (milliseconds
+/// between two runs, read as 3.x's `envNum` reads it, at least [`MIN_REAP_EVERY`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
     pub enabled: bool,
     pub min_age: Duration,
+    pub every: Duration,
 }
 
 impl Settings {
+    /// The settings from this process's environment.
     pub fn from_env() -> Settings {
-        let var = |k: &str| std::env::var(k).ok();
+        Settings::from_vars(|k| std::env::var(k).ok())
+    }
+
+    /// The settings from the variables `var` answers.
+    pub fn from_vars(var: impl Fn(&str) -> Option<String>) -> Settings {
         let off = var("GAMEBAR_MSYS_REAP").as_deref() == Some("0")
             || var("GAMEBAR_INERT").as_deref() == Some("1");
         let min_age = var("GAMEBAR_MSYS_REAP_AGE")
             .and_then(|v| v.trim().parse::<u64>().ok())
             .map_or(DEFAULT_MIN_AGE, Duration::from_millis);
+        let every = crate::env::env_millis(var("GAMEBAR_REAP_TICK").as_deref(), DEFAULT_REAP_EVERY);
         Settings {
             enabled: !off,
             min_age,
+            every: every.max(MIN_REAP_EVERY),
         }
     }
 }
@@ -193,5 +209,47 @@ pub fn terminate(pid: u32) -> std::io::Result<()> {
             return Err(std::io::Error::last_os_error());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(vars: &[(&str, &str)]) -> Settings {
+        Settings::from_vars(|k| {
+            vars.iter()
+                .find(|(name, _)| *name == k)
+                .map(|(_, v)| v.to_string())
+        })
+    }
+
+    #[test]
+    fn reaping_is_on_unless_turned_off_or_inert() {
+        assert!(settings(&[]).enabled);
+        assert!(settings(&[("GAMEBAR_MSYS_REAP", "1")]).enabled);
+        assert!(!settings(&[("GAMEBAR_MSYS_REAP", "0")]).enabled);
+        assert!(!settings(&[("GAMEBAR_INERT", "1")]).enabled);
+        assert!(settings(&[("GAMEBAR_INERT", "0")]).enabled);
+    }
+
+    #[test]
+    fn the_stale_age_comes_from_its_setting() {
+        assert_eq!(settings(&[]).min_age, DEFAULT_MIN_AGE);
+        let s = settings(&[("GAMEBAR_MSYS_REAP_AGE", "2500")]);
+        assert_eq!(s.min_age, Duration::from_millis(2500));
+        let s = settings(&[("GAMEBAR_MSYS_REAP_AGE", "soon")]);
+        assert_eq!(s.min_age, DEFAULT_MIN_AGE);
+    }
+
+    #[test]
+    fn the_period_comes_from_its_setting_and_is_at_least_a_second() {
+        assert_eq!(settings(&[]).every, DEFAULT_REAP_EVERY);
+        assert_eq!(
+            settings(&[("GAMEBAR_REAP_TICK", "0")]).every,
+            MIN_REAP_EVERY
+        );
+        let s = settings(&[("GAMEBAR_REAP_TICK", "60000")]);
+        assert_eq!(s.every, Duration::from_secs(60));
     }
 }

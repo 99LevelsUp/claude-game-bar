@@ -4,7 +4,8 @@
 //! `claude-game-bar probe-tick` reads the session payload from stdin, hands it to the daemon and
 //! prints the daemon's frame. With no daemon it prints its own frame and starts one detached
 //! (throttled by a claim file); with a daemon that does not answer by the deadline it prints its
-//! own frame and starts nothing. Either way it exits before its deadline.
+//! own frame and starts nothing. Either way it exits before its deadline. Its own frame carries a
+//! warning line while a daemon has left a note that another user holds the endpoint.
 //!
 //! `claude-game-bar probe-daemon` holds the endpoint, answers every tick with the fixed frame and
 //! runs the reaper. It has no idle exit; it runs at below-normal priority.
@@ -13,13 +14,14 @@
 //! `GAMEBAR_INSTALL_ID` (the install id; by default derived from the binary's folder),
 //! `GAMEBAR_INERT=1` (no reaping, no detached starts), `GAMEBAR_MSYS_REAP=0` (no reaping),
 //! `GAMEBAR_MSYS_REAP_AGE` (the reaper's stale age in ms), `GAMEBAR_REAP_TICK` (ms between
-//! reaper runs).
+//! reaper runs, at least a second).
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use crate::daemon::CLIENT_DEADLINE;
 use crate::env::{inert, runtime_dir};
 use crate::{identity, ipc, reap, spawn};
 
@@ -28,12 +30,6 @@ pub const DEADLINE: Duration = Duration::from_millis(300);
 
 /// One detached start per this window, for all ticks together.
 pub const START_THROTTLE: Duration = Duration::from_secs(15);
-
-/// How often the daemon runs the reaper by default.
-pub const REAP_EVERY: Duration = Duration::from_secs(15);
-
-/// How long the daemon gives one client to send its payload and take the frame.
-const CLIENT_DEADLINE: Duration = Duration::from_secs(2);
 
 /// The most payload the tick reads from stdin.
 const MAX_PAYLOAD: u64 = ipc::MAX_MESSAGE as u64;
@@ -65,31 +61,25 @@ pub fn install_id() -> String {
     identity::current().id
 }
 
-/// The file the daemon writes its pid into, next to its endpoint.
-pub fn pid_file(runtime_dir: &Path, install_id: &str) -> PathBuf {
-    runtime_dir.join(format!(
-        "{}.pid",
-        ipc::endpoint_name(install_id, runtime_dir)
-    ))
-}
+pub use crate::ipc::pid_file;
 
 /// The start claim file.
 pub fn claim_file(runtime_dir: &Path, install_id: &str) -> PathBuf {
-    runtime_dir.join(format!(
-        "{}.claim",
-        ipc::endpoint_name(install_id, runtime_dir)
-    ))
+    ipc::endpoint_file(install_id, runtime_dir, "claim")
 }
 
-fn ensure_dir(dir: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        crate::ipc::ensure_private_dir(dir)
+/// The warning line a local frame carries while a daemon found the endpoint held by another user.
+pub const HELD_WARNING: &str = "gamebar: endpoint held by another user";
+
+/// The frame the tick draws on its own: the fixed local frame, and [`HELD_WARNING`] under it
+/// while the daemon's note that another user holds the endpoint is there.
+pub fn local_frame(runtime_dir: &Path, install_id: &str) -> String {
+    let mut s = frame(false);
+    if crate::daemon::held_file(runtime_dir, install_id).exists() {
+        s.push_str(HELD_WARNING);
+        s.push('\n');
     }
-    #[cfg(windows)]
-    {
-        std::fs::create_dir_all(dir)
-    }
+    s
 }
 
 /// What the tick did: the daemon's frame, or its own and why.
@@ -113,24 +103,20 @@ pub fn tick(
     deadline: Instant,
     out: &mut impl Write,
 ) -> io::Result<TickOutcome> {
-    let answer = ipc::connect(id, dir, deadline).and_then(|mut conn| {
-        conn.send(payload, deadline)?;
-        conn.recv(deadline)
-    });
-    match answer {
+    match ipc::exchange(id, dir, payload, deadline) {
         Ok(frame) => {
             out.write_all(&frame)?;
             out.flush()?;
             Ok(TickOutcome::Live)
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            out.write_all(frame(false).as_bytes())?;
+            out.write_all(local_frame(dir, id).as_bytes())?;
             out.flush()?;
             let started = !inert() && start_daemon(dir, id).unwrap_or(false);
             Ok(TickOutcome::NoDaemon { started })
         }
         Err(_) => {
-            out.write_all(frame(false).as_bytes())?;
+            out.write_all(local_frame(dir, id).as_bytes())?;
             out.flush()?;
             Ok(TickOutcome::Unanswered)
         }
@@ -139,7 +125,7 @@ pub fn tick(
 
 /// Starts the probe daemon detached when the start claim allows it.
 fn start_daemon(dir: &Path, id: &str) -> io::Result<bool> {
-    ensure_dir(dir)?;
+    ipc::ensure_runtime_dir(dir)?;
     if !spawn::claim_start(&claim_file(dir, id), spawn::now_ms(), START_THROTTLE)? {
         return Ok(false);
     }
@@ -165,7 +151,7 @@ pub fn run_tick() -> ExitCode {
 pub fn run_daemon() -> ExitCode {
     let dir = runtime_dir();
     let id = install_id();
-    if ensure_dir(&dir).is_err() {
+    if ipc::ensure_runtime_dir(&dir).is_err() {
         return ExitCode::FAILURE;
     }
     let mut server = match ipc::Server::bind(&id, &dir) {
@@ -173,19 +159,15 @@ pub fn run_daemon() -> ExitCode {
         Err(e) if e.kind() == io::ErrorKind::AddrInUse => return ExitCode::SUCCESS,
         Err(_) => return ExitCode::FAILURE,
     };
-    let _ = write_pid(&pid_file(&dir, &id));
+    let _ = ipc::write_pid(&dir, &id);
     // Start-up at normal priority: on a busy machine a below-normal process can wait seconds for
     // its first time slice, and the endpoint and pid file should exist by then.
     let _ = spawn::lower_priority();
     let reaper = reap::Settings::from_env();
-    let reap_every = std::env::var("GAMEBAR_REAP_TICK")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map_or(REAP_EVERY, Duration::from_millis);
     let reply = frame(true).into_bytes();
     let mut last_reap: Option<Instant> = None;
     loop {
-        if reaper.enabled && last_reap.is_none_or(|t| t.elapsed() >= reap_every) {
+        if reaper.enabled && last_reap.is_none_or(|t| t.elapsed() >= reaper.every) {
             reap::reap_stale(reaper);
             last_reap = Some(Instant::now());
         }
@@ -204,8 +186,4 @@ pub fn run_daemon() -> ExitCode {
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
     }
-}
-
-fn write_pid(file: &Path) -> io::Result<()> {
-    crate::assets::write_atomic(file, &std::process::id().to_string())
 }

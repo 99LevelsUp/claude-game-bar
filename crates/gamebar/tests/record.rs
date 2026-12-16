@@ -550,6 +550,29 @@ fn a_record_that_does_not_parse_owns_nothing() {
     );
 }
 
+/// A record that exists but cannot be read (here a folder in its place, which fails as a sharing
+/// violation would) is an error for every writer and for reconcile, never "no record".
+#[test]
+fn a_record_that_cannot_be_read_stops_every_writer() {
+    let user = tempfile::tempdir().unwrap();
+    let dir = new_install(user.path(), "2d2d2d2d2d", &["v1", "v2"]);
+    fs::create_dir(dir.join(install::record::RECORD_FILE)).unwrap();
+    assert!(Record::try_read(&dir).is_err());
+    assert_eq!(Record::read(&dir), Record::default());
+    assert!(install::reconcile(&dir).is_err());
+    let mut called = false;
+    let result = install::switch(&dir, "v2", &[], |_| {
+        called = true;
+        Ok(Vec::new())
+    });
+    assert!(result.is_err());
+    assert!(!called, "the settings must not be written");
+    assert!(install::collect(&dir, SystemTime::now()).is_err());
+    // A missing record is still the empty one.
+    let fresh = new_install(user.path(), "2e2e2e2e2e", &["v1"]);
+    assert_eq!(Record::try_read(&fresh).unwrap(), Record::default());
+}
+
 /// Makes `link` a directory link to `target`: a symbolic link on Unix, a junction on Windows
 /// (which needs no privilege).
 fn link_dir(target: &Path, link: &Path) {

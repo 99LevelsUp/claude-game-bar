@@ -2,6 +2,7 @@
 //! binary, the integration tests and the developer tooling (`xtask`).
 
 pub mod assets;
+pub mod daemon;
 pub mod env;
 pub mod host;
 pub mod identity;

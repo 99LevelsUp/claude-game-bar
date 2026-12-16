@@ -575,3 +575,16 @@ fn the_reaper_selects_only_stale_statusline_wrappers() {
     picked.sort_unstable();
     assert_eq!(picked, vec![10, 11, 12, 13, 14, 15]);
 }
+
+/// A server that cannot read what it stands on could not tell it replaced later, so it does not
+/// bind. (On Unix the bind makes its directory, so a missing one is not a case there.)
+#[cfg(windows)]
+#[test]
+fn a_server_whose_directory_cannot_be_read_does_not_bind() {
+    let sb = Sandbox::new("unread");
+    let missing = sb.dir.join("missing");
+    let refused = Server::bind(&sb.id, &missing)
+        .err()
+        .expect("the bind succeeded");
+    assert_eq!(refused.kind(), io::ErrorKind::NotFound);
+}

@@ -7,6 +7,8 @@
 
 use std::io;
 use std::mem::{size_of, zeroed};
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
@@ -24,10 +26,11 @@ use windows_sys::Win32::Security::{
     SetSecurityDescriptorDacl, SetSecurityDescriptorOwner, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_CREATE_PIPE_INSTANCE, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
-    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_READ_EA, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
-    FILE_WRITE_EA, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, READ_CONTROL, ReadFile,
-    SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE, WriteFile,
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_CREATE_PIPE_INSTANCE, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
+    FILE_READ_EA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
+    FILE_WRITE_DATA, FILE_WRITE_EA, GetFileInformationByHandle, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+    READ_CONTROL, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE, WriteFile,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
@@ -43,7 +46,7 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
 };
 
-use super::{UserId, check_peer};
+use super::{FileKey, UserId, check_peer};
 use crate::win::OwnedHandle;
 
 /// What is left of `deadline`, in whole milliseconds, rounded up so a wait never spins at zero
@@ -96,6 +99,36 @@ fn last_error() -> io::Error {
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// The volume serial number and file index of `path`, a file or a directory.
+pub fn file_key(path: &Path) -> io::Result<FileKey> {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: `wide` is NUL-terminated. Every sharing mode is granted, so this short open never
+    // stands in the way of a delete or a rename of the directory.
+    let h = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            null_mut(),
+        )
+    };
+    if h == INVALID_HANDLE_VALUE {
+        return Err(last_error());
+    }
+    let h = OwnedHandle(h);
+    // SAFETY: an all-zero BY_HANDLE_FILE_INFORMATION is valid; the call fills it.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { zeroed() };
+    // SAFETY: `h` is an open handle and `info` a buffer of the right type.
+    if unsafe { GetFileInformationByHandle(h.0, &mut info) } == 0 {
+        return Err(last_error());
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Ok(FileKey(u64::from(info.dwVolumeSerialNumber), index))
 }
 
 fn pipe_name(name: &str) -> Vec<u16> {
@@ -303,6 +336,9 @@ impl Drop for Listening {
 
 pub struct Server {
     name: Vec<u16>,
+    /// The runtime directory and its identity at the bind.
+    runtime_dir: PathBuf,
+    key: FileKey,
     sec: OwnerOnly,
     /// The user a client must run as.
     peer: UserId,
@@ -322,16 +358,27 @@ enum Connect {
 }
 
 impl Server {
-    pub fn bind(name: &str, _runtime_dir: &std::path::Path, peer: UserId) -> io::Result<Server> {
+    pub fn bind(name: &str, runtime_dir: &Path, peer: UserId) -> io::Result<Server> {
+        // Without the directory's identity a replaced directory could not be told apart, so the
+        // bind fails.
+        let key = file_key(runtime_dir)?;
         let sec = OwnerOnly::new(&current_user()?)?;
         let name = pipe_name(name);
         let first = create_instance(&name, true, &sec)?;
         Ok(Server {
             listening: Listening::new(first)?,
             name,
+            runtime_dir: runtime_dir.to_path_buf(),
+            key,
             sec,
             peer,
         })
+    }
+
+    /// The runtime directory and its identity as bound: the pipe is not a file in it, so the
+    /// directory is what tells whether this server still stands where it bound.
+    pub fn anchor(&self) -> (&Path, FileKey) {
+        (&self.runtime_dir, self.key)
     }
 
     fn start_connect(&mut self) -> io::Result<Connect> {

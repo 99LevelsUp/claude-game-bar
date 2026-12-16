@@ -6,8 +6,9 @@
 //! operating-system user before a payload is sent or an answer is used.
 //!
 //! The endpoint name derives from the install id and the runtime directory, so a test or a replay
-//! with a redirected runtime directory never reaches the live daemon, and its `gamebar4-` prefix
-//! keeps a 4.0 tick away from a 3.x Node daemon.
+//! with a redirected runtime directory never reaches the live daemon. The name is `gamebar-` and
+//! 16 hex digits, which no 3.x name takes: a 3.x pipe is `gamebar-` and a 10-digit hash, and a 3.x
+//! socket is `gamebar_daemon_<hash>.sock`, so a 4.0 tick never reaches a 3.x Node daemon.
 //!
 //! Messages are framed as a 4-byte little-endian length followed by that many bytes. Every read
 //! and write takes a deadline, so a peer that accepts and then stalls cannot hold the caller.
@@ -30,7 +31,7 @@ pub mod windows;
 use windows as imp;
 
 /// The prefix of every 4.0 endpoint name.
-pub const ENDPOINT_PREFIX: &str = "gamebar4-";
+pub const ENDPOINT_PREFIX: &str = "gamebar-";
 
 /// The largest message either end accepts.
 pub const MAX_MESSAGE: usize = 1 << 20;
@@ -54,6 +55,38 @@ pub fn endpoint_path(install_id: &str, runtime_dir: &Path) -> PathBuf {
         PathBuf::from(format!(r"\\.\pipe\{name}"))
     } else {
         runtime_dir.join(format!("{name}.sock"))
+    }
+}
+
+/// A file kept next to the endpoint: `<endpoint name>.<ext>` in the runtime directory (the
+/// daemon's pid, the start claim, the note that another user holds the endpoint).
+pub fn endpoint_file(install_id: &str, runtime_dir: &Path, ext: &str) -> PathBuf {
+    runtime_dir.join(format!("{}.{ext}", endpoint_name(install_id, runtime_dir)))
+}
+
+/// The file a daemon writes its pid into, next to its endpoint.
+pub fn pid_file(runtime_dir: &Path, install_id: &str) -> PathBuf {
+    endpoint_file(install_id, runtime_dir, "pid")
+}
+
+/// Writes this process's pid into the pid file of this install and runtime directory.
+pub fn write_pid(runtime_dir: &Path, install_id: &str) -> io::Result<()> {
+    crate::assets::write_atomic(
+        &pid_file(runtime_dir, install_id),
+        &std::process::id().to_string(),
+    )
+}
+
+/// Makes the runtime directory when it is missing: owner-only on Unix (`ensure_private_dir`), a
+/// plain directory on Windows.
+pub fn ensure_runtime_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        ensure_private_dir(dir)
+    }
+    #[cfg(windows)]
+    {
+        std::fs::create_dir_all(dir)
     }
 }
 
@@ -94,6 +127,26 @@ pub fn check_peer(own: &UserId, peer: &UserId) -> io::Result<()> {
     }
 }
 
+/// What tells a file or directory from another put in its place under the same name: the device
+/// and inode on Unix, the volume serial number and file index on Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileKey(u64, u64);
+
+/// The [`FileKey`] of `path`; on Unix that of a link itself, not of what it points at.
+pub fn file_key(path: &Path) -> io::Result<FileKey> {
+    imp::file_key(path)
+}
+
+/// Whether what a server stands on is still the one it bound: its socket file on Unix, its
+/// runtime directory on Windows (the pipe is not a file in it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Footing {
+    Same,
+    Gone,
+    /// Another socket file or directory now has its name.
+    Replaced,
+}
+
 /// The daemon's end: holds the endpoint for as long as it lives.
 pub struct Server(imp::Server);
 
@@ -120,6 +173,19 @@ impl Server {
     /// connection is already closed).
     pub fn accept(&mut self, timeout: Option<Duration>) -> io::Result<Option<Conn>> {
         Ok(self.0.accept(timeout)?.map(Conn))
+    }
+
+    /// Whether what this server stands on is still the one it bound. A read that fails counts as
+    /// gone on Unix, as a stat of the socket file always has; elsewhere only a missing directory
+    /// does, since a read can fail for a moment while the directory is in use.
+    pub fn footing(&self) -> Footing {
+        let (path, bound) = self.0.anchor();
+        match file_key(path) {
+            Ok(now) if now != bound => Footing::Replaced,
+            Ok(_) => Footing::Same,
+            Err(e) if cfg!(unix) || e.kind() == io::ErrorKind::NotFound => Footing::Gone,
+            Err(_) => Footing::Same,
+        }
     }
 
     /// The pipe's owner and access list, read back from the pipe itself.
@@ -155,21 +221,70 @@ pub fn connect_expecting(
     .map(Conn)
 }
 
+/// Connects to the daemon of this install and runtime directory, sends `msg` and reads the
+/// answer, all before `deadline`. The errors are those of [`connect`], [`Conn::send`] and
+/// [`Conn::recv`], unchanged.
+pub fn exchange(
+    install_id: &str,
+    runtime_dir: &Path,
+    msg: &[u8],
+    deadline: Instant,
+) -> io::Result<Vec<u8>> {
+    let mut conn = connect(install_id, runtime_dir, deadline)?;
+    conn.send(msg, deadline)?;
+    conn.recv(deadline)
+}
+
+/// `msg` as it goes over the endpoint: its 4-byte little-endian length, then the message.
+fn framed(msg: &[u8]) -> io::Result<Vec<u8>> {
+    if msg.len() > MAX_MESSAGE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "message too large",
+        ));
+    }
+    let len = u32::try_from(msg.len()).expect("bounded by MAX_MESSAGE");
+    let mut out = Vec::with_capacity(4 + msg.len());
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(msg);
+    Ok(out)
+}
+
+/// Whether the endpoint of this install and runtime directory is held by a user other than `own`,
+/// for a daemon whose bind failed. A connect that is refused because the other end runs as
+/// another user (or, on Windows, because the pipe's access list keeps `own` out) says so; on Unix
+/// a lock or socket file owned by another uid says so too. A daemon of `own` holding it, no
+/// endpoint at all, or a busy one is not.
+pub fn held_by_other_user(install_id: &str, runtime_dir: &Path, own: &UserId) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(500);
+    if let Err(e) = connect_expecting(install_id, runtime_dir, deadline, own)
+        && e.kind() == io::ErrorKind::PermissionDenied
+    {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let name = endpoint_name(install_id, runtime_dir);
+        for ext in ["lock", "sock"] {
+            if let Ok(meta) = std::fs::symlink_metadata(runtime_dir.join(format!("{name}.{ext}")))
+                && own.0 != meta.uid().to_le_bytes()
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// One connection, at either end.
 pub struct Conn(imp::Conn);
 
 impl Conn {
-    /// Sends one message, or fails with [`io::ErrorKind::TimedOut`] at the deadline.
+    /// Sends one message, or fails with [`io::ErrorKind::TimedOut`] at the deadline. The length
+    /// and the body go out in one write, so a reader never wakes for a length alone.
     pub fn send(&mut self, msg: &[u8], deadline: Instant) -> io::Result<()> {
-        if msg.len() > MAX_MESSAGE {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "message too large",
-            ));
-        }
-        let len = u32::try_from(msg.len()).expect("bounded by MAX_MESSAGE");
-        self.0.write_all(&len.to_le_bytes(), deadline)?;
-        self.0.write_all(msg, deadline)
+        self.0.write_all(&framed(msg)?, deadline)
     }
 
     /// Receives one message, or fails with [`io::ErrorKind::TimedOut`] at the deadline.
@@ -207,8 +322,9 @@ mod tests {
     #[test]
     fn endpoint_name_has_prefix_and_fixed_length() {
         let n = endpoint_name("abc", Path::new("/tmp/x"));
-        assert!(n.starts_with("gamebar4-"));
-        assert_eq!(n.len(), "gamebar4-".len() + 16);
+        assert!(n.starts_with("gamebar-"));
+        assert_eq!(n.len(), "gamebar-".len() + 16);
+        assert!(n["gamebar-".len()..].bytes().all(|b| b.is_ascii_hexdigit()));
     }
 
     #[test]
@@ -226,6 +342,14 @@ mod tests {
             endpoint_name("id", Path::new(r"C:\Users\X\AppData\Local\Temp")),
             endpoint_name("id", Path::new("c:/users/x/appdata/local/temp/"))
         );
+    }
+
+    #[test]
+    fn a_message_is_framed_in_one_buffer() {
+        assert_eq!(framed(b"abc").unwrap(), b"\x03\0\0\0abc");
+        assert_eq!(framed(b"").unwrap(), b"\0\0\0\0");
+        let err = framed(&vec![0; MAX_MESSAGE + 1]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]
