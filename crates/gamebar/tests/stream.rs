@@ -518,6 +518,45 @@ fn a_streamed_session_is_never_evicted_and_goes_after_its_stream_closes() {
 }
 
 #[test]
+fn a_stream_that_names_another_session_holds_it_and_lets_the_first_go() {
+    let sb = Sandbox::new("switch");
+    let mut config = sb.config(echo);
+    config.unrendered_ttl = Duration::from_millis(100);
+    let _d = sb.start(config);
+    let mut c = sb.open(open_at(
+        "first",
+        serde_json::json!({ "n": 0, "counted": true }),
+        80,
+        3,
+    ));
+    c.frame();
+    c.update(&with_payload(
+        "second",
+        serde_json::json!({ "n": 1, "counted": true }),
+    ))
+    .unwrap();
+    let mut counts = Vec::new();
+    while counts.len() < 3 {
+        let f = c.frame();
+        if first_line(&f).starts_with("n=1") {
+            counts.push(f.frame.lines().nth(1).unwrap().to_owned());
+        }
+    }
+    assert_eq!(counts, ["count=1", "count=2", "count=3"]);
+    let end = Instant::now() + Duration::from_secs(5);
+    while sb.sessions() != 1 {
+        assert!(Instant::now() < end, "the first session is still held");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(c);
+    let end = Instant::now() + Duration::from_secs(5);
+    while sb.sessions() != 0 {
+        assert!(Instant::now() < end, "the second session outlived its ttl");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
 fn an_update_sent_while_a_frame_is_written_arrives_whole_and_so_does_the_frame() {
     let sb = Sandbox::new("both");
     let _d = sb.start(sb.config(echo));
