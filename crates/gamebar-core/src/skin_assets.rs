@@ -116,11 +116,9 @@ pub fn entry_games(entry: &Entry) -> Vec<String> {
 pub fn entry_of(host: &mut dyn Host, cache: &mut SkinCache, skin: &Skin) -> Option<Rc<Entry>> {
     let file = skin.file.as_ref()?;
     let f = cache.load(host, file);
-    let names: Vec<&str> = [skin.entry.as_deref(), Some(skin.name.as_str())]
-        .into_iter()
-        .flatten()
-        .collect();
-    f.choose(&names).cloned()
+    // `choose` skips empty names, so an unset entry is passed as "".
+    f.choose(&[skin.entry.as_deref().unwrap_or(""), skin.name.as_str()])
+        .cloned()
 }
 
 /// The asset store's pin of a game (`pinOf` of src/platform/assets.js): the name of the store

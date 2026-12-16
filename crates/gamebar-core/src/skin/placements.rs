@@ -179,12 +179,27 @@ fn read_cap(surface: Surface, cap: &Value) -> Result<u32, String> {
     }
 }
 
-/// One fault of a placements table: its cause, the key it is about and what is wrong.
-type Fault = (&'static str, String, String);
+/// One fault of a placements table, reported as one warning.
+struct Fault {
+    cause: &'static str,
+    /// The table key the fault is about; empty for a fault of the whole table.
+    key: String,
+    text: String,
+}
+
+impl Fault {
+    fn at(cause: &'static str, key: &str, text: String) -> Fault {
+        Fault {
+            cause,
+            key: key.to_string(),
+            text,
+        }
+    }
+}
 
 /// One entry of a placements table: a node id, or `{ node = "<id>", max_fps = <n> }`.
 fn read_one(key: &str, surface: Surface, v: &Value, root: &Node) -> Result<Placement, Fault> {
-    let invalid = |text: String| ("invalid-placement", key.to_string(), text);
+    let invalid = |text: String| Fault::at("invalid-placement", key, text);
     let (node, cap) = match v {
         Value::Str(_) => (v, None),
         Value::Obj(o) => {
@@ -208,14 +223,13 @@ fn read_one(key: &str, surface: Surface, v: &Value, root: &Node) -> Result<Place
     let Some(id) = node.as_str() else {
         return Err(invalid(format!("placement \"{key}\" names no node")));
     };
-    let max_fps = match cap {
-        None => None,
-        Some(cap) => Some(read_cap(surface, cap).map_err(|t| ("bad-frame-cap", key.into(), t))?),
-    };
+    let max_fps = cap
+        .map(|cap| read_cap(surface, cap).map_err(|t| Fault::at("bad-frame-cap", key, t)))
+        .transpose()?;
     let Some(n) = find(root, id) else {
-        return Err((
+        return Err(Fault::at(
             "missing-node",
-            key.into(),
+            key,
             format!("placement \"{key}\" names node \"{id}\", which the skin's tree lacks"),
         ));
     };
@@ -248,9 +262,9 @@ pub(crate) fn read_placements(
     let mut faults: Vec<Fault> = Vec::new();
     for (key, v) in table.entries() {
         let Some(surface) = Surface::from_key(key) else {
-            faults.push((
+            faults.push(Fault::at(
                 "unknown-placement",
-                key.clone(),
+                key,
                 format!("names unknown placement \"{key}\""),
             ));
             continue;
@@ -266,19 +280,19 @@ pub(crate) fn read_placements(
         .count()
         > 1
     {
-        faults.push((
-            "two-under-prompt",
-            String::new(),
-            format!(
+        faults.push(Fault {
+            cause: "two-under-prompt",
+            key: String::new(),
+            text: format!(
                 "places rows under the prompt both through the mod and through the command; \
                  use \"{}\" or \"{}\"",
                 Surface::UnderPromptMod.key(),
                 Surface::UnderPromptCommand.key()
             ),
-        ));
+        });
     }
     if !faults.is_empty() {
-        for (cause, key, text) in faults {
+        for Fault { cause, key, text } in faults {
             let subject = if key.is_empty() {
                 format!("skin.{name}.placements")
             } else {
