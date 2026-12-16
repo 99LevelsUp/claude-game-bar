@@ -309,6 +309,8 @@ impl Bridge {
             Event::Daemon(g, msg) if self.serving(g) => match msg {
                 StreamMessage::Frame(f) => {
                     self.retry_wait = RETRY_FIRST;
+                    self.unserved_since = None;
+                    self.fallback.last = None;
                     self.say(&BridgeLine::Frame(&f, Source::Daemon));
                 }
                 StreamMessage::Error(e) => self.say(&BridgeLine::Error(&e)),
@@ -316,11 +318,10 @@ impl Bridge {
             Event::Gone(g) if self.serving(g) => {
                 self.link = None;
                 let now = Instant::now();
-                self.unserved_since = Some(now);
+                self.unserved_since.get_or_insert(now);
                 self.none_listens = false;
                 self.retry_at = now + self.retry_wait;
                 self.retry_wait = (self.retry_wait * 2).min(RETRY_MOST);
-                self.fallback.last = None;
                 self.fallback.dirty = true;
             }
             Event::Daemon(..) | Event::Gone(_) => {}
@@ -403,7 +404,7 @@ impl Bridge {
         } else if now >= self.retry_at {
             self.connect(&want, now);
         }
-        if self.link.is_none() {
+        if self.unserved_since.is_some() {
             self.draw_locally(&want, now);
         }
         self.refresh_marker(&want, now);
@@ -460,7 +461,9 @@ impl Bridge {
                     generation,
                     sent: want.clone(),
                 });
-                self.unserved_since = None;
+                // Served once its first frame comes; a daemon that never sends one is drawn
+                // around as one that does not answer.
+                self.unserved_since.get_or_insert(now);
                 self.none_listens = false;
             }
             Err(e) => {

@@ -161,7 +161,7 @@ struct Bridge {
 
 impl Bridge {
     fn start(mut cmd: Command) -> Bridge {
-        let mut child = cmd.spawn().unwrap();
+        let mut child = spawn(&mut cmd);
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().unwrap();
         let (tx, lines) = mpsc::channel();
@@ -243,6 +243,20 @@ impl Drop for Bridge {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// Starts `cmd`. A binary another test thread has just copied may still be open for writing in a
+/// child that thread is starting (Linux reports it as busy); it frees up at once.
+fn spawn(cmd: &mut Command) -> Child {
+    for _ in 0..50 {
+        match cmd.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            started => return started.unwrap(),
+        }
+    }
+    cmd.spawn().unwrap()
 }
 
 fn eventually(within: Duration, mut cond: impl FnMut() -> bool) -> bool {
@@ -352,7 +366,7 @@ fn a_daemon_of_the_previous_version_retiring_hands_the_bridge_to_the_current_one
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut old_daemon = DaemonGuard(cmd.spawn().unwrap());
+    let mut old_daemon = DaemonGuard(spawn(&mut cmd));
     assert!(eventually(Duration::from_secs(15), || sb
         .daemon_pid()
         .is_some()));
@@ -485,6 +499,19 @@ fn ending_the_bridge_and_its_tree_leaves_the_daemon_and_the_next_bridge_reattach
             held_after_exit(parent),
             "the daemon's parent id {parent} is free to be reused"
         );
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // The daemon was reparented when the intermediate exited: its parent is not the bridge.
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+        let parent: u32 = status
+            .lines()
+            .find_map(|l| l.strip_prefix("PPid:"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_ne!(parent, b.child.id(), "the bridge started the daemon itself");
     }
 
     kill_tree(&b.child);
@@ -730,4 +757,47 @@ fn the_bridge_and_its_daemon_run_without_node_npm_bash_or_powershell() {
     let f = b.daemon_frame(Duration::from_secs(15));
     assert!(drawn(&f), "{f}");
     assert!(sb.daemon_pid().is_some());
+}
+
+#[test]
+fn a_daemon_that_listens_but_never_answers_is_drawn_around_after_a_second() {
+    let sb = Sandbox::new("mute");
+    // An endpoint that takes every connection and answers none.
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (bound, ready) = mpsc::channel();
+    let (id, rt, flag) = (sb.id.clone(), sb.rt(), std::sync::Arc::clone(&stop));
+    let mute = std::thread::spawn(move || {
+        let mut server = gamebar::ipc::Server::bind(&id, &rt).unwrap();
+        bound.send(()).unwrap();
+        let mut held = Vec::new();
+        while !flag.load(Ordering::SeqCst) {
+            if let Ok(Some(conn)) = server.accept(Some(Duration::from_millis(100))) {
+                held.push(conn);
+            }
+        }
+    });
+    ready.recv().unwrap();
+
+    let mut b = sb.bridge();
+    let sent = Instant::now();
+    b.greet("s", 100, 5);
+    let (at, f) = b
+        .line_where(Duration::from_secs(10), |v| v["type"] == "frame")
+        .expect("no frame");
+    assert_eq!(f["source"], "local");
+    assert!(drawn(&f), "{f}");
+    let took = at - sent;
+    assert!(
+        took >= Duration::from_millis(900) && took < Duration::from_millis(2500),
+        "the bridge drew on its own after {took:?}"
+    );
+    // A daemon listens, so none was started.
+    assert!(!probe_claimed(&sb));
+    stop.store(true, Ordering::SeqCst);
+    mute.join().unwrap();
+}
+
+/// Whether a daemon start was claimed in the sandbox.
+fn probe_claimed(sb: &Sandbox) -> bool {
+    gamebar::probe::claim_file(&sb.rt(), &sb.id).exists()
 }
