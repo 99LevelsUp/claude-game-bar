@@ -433,21 +433,23 @@ mod tests {
         r.count_bash = counted;
         Arc::get_mut(&mut r.config).unwrap().msys_ttl = Duration::from_secs(3600);
         SHELLS.set(2);
-        // The journal's folder is missing at first, so the append fails.
-        let state = tmp.path().join("later").join("s.json");
+        let state = tmp.path().join("s.json");
+        let journal = tmp.path().join("s.json.jsonl");
         let mut req = request("s");
         req.env = [(
             "GAMEBAR_STATE".to_owned(),
             state.to_string_lossy().into_owned(),
         )]
         .into();
+        // A folder stands where the journal goes, so the append fails.
+        std::fs::create_dir(&journal).unwrap();
         r.render(req.clone());
-        std::fs::create_dir(tmp.path().join("later")).unwrap();
+        // An empty journal is not shorter than one never written: only a count never written
+        // goes in here.
+        std::fs::remove_dir(&journal).unwrap();
+        std::fs::write(&journal, "").unwrap();
         r.render(req);
-        assert_eq!(
-            msys_counts(&tmp.path().join("later").join("s.json.jsonl")),
-            [2.0]
-        );
+        assert_eq!(msys_counts(&journal), [2.0]);
     }
 
     /// A render that counts its calls.
