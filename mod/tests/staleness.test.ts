@@ -48,6 +48,33 @@ test('no line for 30 s draws the notice line, until a line arrives', async ($, o
   await ui.unmount()
 })
 
+test('bridges that die at every start keep counting from the last line any of them sent', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine(116, 5))
+  await settle(host)
+  const child = host.child()
+  child.hello()
+  child.frame(BAR, 116, 2)
+  await settle(host)
+  child.exit()
+  await settle(host)
+
+  const quietFor = async (ms: number) => {
+    for (let t = 0; t < ms; t += 500) {
+      await host.clock.advance(500)
+      await settle(host)
+      for (const c of host.children.slice(1)) if (!c.isClosed) c.exit()
+      await settle(host)
+    }
+  }
+  await quietFor(5_000)
+  expect(host.children.length).toBeGreaterThan(2)
+  expect(await answer(host, ui)).toEqual({ text: FAINT })
+  await quietFor(25_000)
+  expect(await answer(host, ui)).toEqual({ text: LOST })
+  await ui.unmount()
+})
+
 test('a bridge that never says anything draws the notice line after 30 s', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine(116, 5))

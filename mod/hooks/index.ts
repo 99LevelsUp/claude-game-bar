@@ -287,7 +287,9 @@ async function start($: EngineInterface) {
     return
   }
   lastStartAt = now
-  lastLineAt = now
+  // Staleness counts from the last line any bridge of this load sent, so a bridge that dies
+  // at every start never makes the last frame look live again.
+  if (lastLineAt === 0) lastLineAt = now
   tickNamed = undefined
   try {
     // The path comes from the current settings at every start, never from the load's options,
