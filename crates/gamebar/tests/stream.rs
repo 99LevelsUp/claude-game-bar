@@ -537,6 +537,20 @@ fn a_bad_message_closes_only_its_own_stream() {
 }
 
 #[test]
+fn a_stream_request_that_cannot_be_read_gets_an_error_a_stream_client_reads() {
+    let sb = Sandbox::new("refused");
+    let _d = sb.start(sb.config(echo));
+    let mut conn = ipc::connect(&sb.id, &sb.rt(), Instant::now() + Duration::from_secs(5)).unwrap();
+    let soon = Instant::now() + Duration::from_secs(5);
+    let no_columns = br#"{"v":1,"kind":"stream","payload":"{\"session_id\":\"s\"}","rows":3}"#;
+    conn.send(no_columns, soon).unwrap();
+    match StreamMessage::decode(&conn.recv(soon).unwrap()).unwrap() {
+        StreamMessage::Error(why) => assert!(why.contains("columns"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn a_daemon_whose_install_moved_on_closes_its_streams_and_retires() {
     let sb = Sandbox::new("retire");
     let mut config = sb.config(echo);
@@ -764,6 +778,9 @@ fn size_of(env: &Obj) -> (f64, Option<f64>) {
     (columns - indent, rows)
 }
 
+/// The settings a case's size is read from, which the stream's own columns and rows replace.
+const SIZE_SETTINGS: [&str; 4] = ["COLUMNS", "LINES", "GAMEBAR_INDENT", "GAMEBAR_MAX_ROWS"];
+
 /// A row budget no skin reaches, for a case drawn with none.
 const NO_BUDGET: u32 = 10_000;
 
@@ -811,6 +828,8 @@ fn every_corpus_case_streamed_at_its_size_and_time_draws_its_bytes() {
             .entries()
             .into_iter()
             .filter(|(k, v)| FORWARDED_ENV.contains(&k.as_str()) && !rooted(v))
+            // The size reaches the render only through the stream's columns and rows.
+            .filter(|(k, _)| !SIZE_SETTINGS.contains(&k.as_str()))
             .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
             .collect();
         *CASE.lock().unwrap() = Some(dir.clone());
@@ -830,6 +849,8 @@ fn every_corpus_case_streamed_at_its_size_and_time_draws_its_bytes() {
         drop(c);
         streamed += 1;
         let want = String::from_utf8_lossy(case.output.as_deref().unwrap_or_default());
+        // The corpus records the lines joined by newlines with one after the last, so a render of
+        // no lines (two cases) is "\n" there; a frame ends each line with a newline, so it is "".
         let got_text = if got.frame.is_empty() {
             "\n"
         } else {

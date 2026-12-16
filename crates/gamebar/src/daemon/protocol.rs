@@ -374,7 +374,11 @@ impl StreamMessage {
                 .ok_or_else(|| format!("no {k}"))
         };
         match obj.get("kind").and_then(Value::as_str) {
-            Some("error") => Ok(StreamMessage::Error(text("error")?)),
+            // A stream request the daemon cannot read is answered as any request is, with an
+            // error that names no kind.
+            Some("error") | None if obj.contains_key("error") => {
+                Ok(StreamMessage::Error(text("error")?))
+            }
             Some("frame") => {
                 let size = |k: &str| decode_size(&obj, k)?.ok_or_else(|| format!("no {k}"));
                 let placements = match obj.get("placements") {
@@ -563,8 +567,13 @@ mod tests {
         ] {
             assert_eq!(StreamMessage::decode(&m.encode()).unwrap(), m);
         }
-        // A one-shot answer is not taken for a stream message.
+        // A one-shot frame is not taken for a stream message; a one-shot error, which answers a
+        // stream request that cannot be read, is.
         assert!(StreamMessage::decode(&Answer::Frame("a\n".to_owned()).encode()).is_err());
+        assert_eq!(
+            StreamMessage::decode(&Answer::Error("no".to_owned()).encode()).unwrap(),
+            StreamMessage::Error("no".to_owned())
+        );
     }
 
     #[test]
