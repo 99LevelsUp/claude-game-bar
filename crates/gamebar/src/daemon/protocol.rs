@@ -42,7 +42,7 @@
 //! ```
 //!
 //! and the daemon sends frames, each with the size it was drawn for and the surfaces the
-//! session's skin draws on (null when no skin can be drawn):
+//! session's skin draws on (null when no skin can be drawn, and in the empty frame of `rows` 0):
 //!
 //! ```json
 //! {"v": 1, "kind": "frame", "frame": "<lines>", "columns": 80, "rows": 3,
@@ -113,7 +113,7 @@ pub struct StreamFrame {
     pub frame: String,
     pub columns: u32,
     pub rows: u32,
-    /// The surfaces of the skin drawn; None when no skin can be drawn.
+    /// The surfaces of the skin drawn; None when no skin can be drawn, or nothing was (`rows` 0).
     pub placements: Option<Vec<PlacementInfo>>,
 }
 

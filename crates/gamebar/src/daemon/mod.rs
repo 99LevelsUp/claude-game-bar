@@ -8,7 +8,9 @@
 //!   directory (or, on Unix, its socket file) is gone or is no longer the one it bound, which it
 //!   looks at about once a second;
 //! - one thread per connection, with a 1 MiB stack and inside `catch_unwind`: reads the request,
-//!   hands it to the render thread with the client's deadline, writes the answer in one write;
+//!   hands it to the render thread with the client's deadline, writes the answer in one write; for
+//!   a stream ([`stream`]) it stays, hands the session over on each update and each whole second
+//!   and writes the frames, while a second thread of the stream reads the client's updates;
 //! - the render thread ([`render`]), with an 8 MiB stack: draws every session in turn through a
 //!   [`crate::host::LiveHost`] and keeps each session's state ([`sessions`]);
 //! - the reaper thread, on Windows unless `GAMEBAR_MSYS_REAP=0` or `GAMEBAR_INERT=1`: terminates
@@ -19,7 +21,7 @@
 //! It has no idle exit. It stops when its runtime directory or socket file goes away or is
 //! replaced (a directory deleted and made again, where a new daemon may bind), and it
 //! retires: a daemon placed in an install whose record names another version folder as current
-//! answers the request in hand and exits. The record is read after the answer is sent, at most
+//! answers the request in hand (or sends a stream's frame), closes every stream and exits. The record is read after the answer is sent, at most
 //! once a second for all sessions together. At its start it settles an install record a crashed
 //! switch left pending (not under `GAMEBAR_INERT=1`). When another user holds the endpoint it
 //! leaves a note for the tick ([`held_file`]) and exits. It runs at below-normal priority once

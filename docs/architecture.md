@@ -219,6 +219,30 @@ step (half, quadrant, sextant, wedge, octant) comes from the terminal's identity
 `claude-game-bar test-card` shows which steps a terminal really draws, and the step the user
 confirms there is kept in the user directory for that class of terminal and wins over the guess.
 
+## The 4.0 daemon's protocol
+
+Nothing below ships yet: it is the Rust daemon of 4.0 (`crates/gamebar/src/daemon/`), which takes
+the place of `src/daemon.js` at the cutover. It listens on an owner-only endpoint of its install
+(a named pipe on Windows, a Unix socket in the private runtime directory elsewhere,
+`crates/gamebar/src/ipc/`). Every message, either way, is one JSON object behind a 4-byte
+little-endian length, and names the protocol version, `{"v": 1, ...}`. The request's `kind` says
+what is asked (`crates/gamebar/src/daemon/protocol.rs` has every field):
+
+- `render`: one frame of a session from its statusLine payload and forwarded settings, answered
+  with `{"v": 1, "frame": "<lines>"}` or `{"v": 1, "error": "<why>"}`. The client has 2 seconds
+  for the whole exchange.
+- `status`: the daemon's pid, version, session count and whether its reaper runs.
+- `stream`: a connection held open for one session, with the size of the surface it draws on
+  (`"columns"`, `"rows"`). The client sends `update` messages (a new payload, settings, size) and
+  the daemon sends `frame` messages, each tagged with the columns and rows it was drawn for and with
+  the placements of the session's skin, or `error` messages. The daemon draws on each update and at
+  each whole second, at that whole second, and sends a frame only when its bytes or its size
+  differ from the last one sent, at most ten a second. A stream has no deadline as a whole; each
+  message must arrive within 2 seconds of its length, and the daemon reads updates on a thread of
+  their own while it writes a frame. A session with an open stream is never evicted; its time to
+  live starts when the stream closes. At most 32 streams are open, so one-shot requests keep room
+  under the 64-connection cap, and a daemon that retires closes every stream.
+
 ## Where the design came from
 
 - `docs/plans/`: the plans of the larger changes, newest last; each starts with its status.

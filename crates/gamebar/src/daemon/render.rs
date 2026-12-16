@@ -13,6 +13,11 @@
 //! (500 ms) has gone by since the last one began, so the scripts of every session rendered within
 //! one period share one pass budget, as all of 3.x's sessions share the budget of one loop pass.
 //!
+//! A stream's render draws at the whole second of the daemon's clock, so its unchanged inputs draw
+//! the same bytes all second long; the placements of the session's skin are read again only for a
+//! frame that differs from the last one the stream sent. The thread also keeps which sessions open
+//! streams hold, so eviction passes them by.
+//!
 //! A request carries its client's deadline. A request still queued when its deadline passes (its
 //! client has been answered with a timeout) is not rendered; the thread moves on to the next.
 //!
