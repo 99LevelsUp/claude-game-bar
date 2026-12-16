@@ -5,10 +5,11 @@
 // The skins come from the game registry (every bundled skin entry), plus a user skin fixture that
 // mixes two games' parts (test/fixtures/skins-v2/mixed.toml). Each bundled skin is drawn at three
 // terminal widths while nothing happens, and on a short panel (56 columns, 5 rows: the Raspberry
-// Pi's 58x16 display), at 120 columns in every row budget from 1 to 6 (up to 5 the rows a status line
-// under the prompt can grant, and the first budget above them) and at 48 columns in 5 rows, and every skin at the widest for each of four reactions: ouch, kill, god,
-// and dead (out of usage, with the 5h limit used up as the statusline would have it), and once more
-// calm with no subagents and no tasks, so the boxes of empty lists are pinned too.
+// Pi's 58x16 display), at 120 columns in every row budget from 1 to 6 (up to 5 the rows a status
+// line under the prompt can grant, and the first budget above them) and at 48 columns in 5 rows,
+// and every skin at the widest for each of four reactions: ouch, kill, god, and dead (out of usage,
+// with the 5h limit used up as the statusline would have it), and once more calm with no subagents
+// and no tasks, so the boxes of empty lists are pinned too.
 //
 // Each skin is drawn as the render daemon draws it: its entry loaded, resolved, fitted, its scripts
 // run, drawn (test/_v2-draw.mjs). renderSession itself is not called: it reads live CPU, RAM, git and

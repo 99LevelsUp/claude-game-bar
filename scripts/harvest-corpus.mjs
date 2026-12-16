@@ -9,10 +9,9 @@
 // The cases:
 //   snapshot  every case of test/games/render-snapshot.test.mjs, with its name: each bundled skin
 //             calm at 60, 100 and 200 columns, on the Raspberry Pi's 56x5 panel, at 120 columns in
-//             every row budget from 1 to 6 (up to 5 what a status line under the prompt grants) and at
-//             48 columns in 5 rows, every skin at
-//             200 columns for each reaction (ouch, kill, god, dead, no lists), and the mixed user
-//             skin. The values and the reaction are the snapshot test's (the render's `session`),
+//             every row budget from 1 to 6 (up to 5 what a status line under the prompt grants) and
+//             at 48 columns in 5 rows, every skin at 200 columns for each reaction (ouch, kill, god,
+//             dead, no lists), and the mixed user skin. The values and the reaction are the snapshot test's (the render's `session`),
 //             the clock its NOW; unlike the snapshots, the tick is floor(now), as in production.
 //   payload   generated payloads (a session that has just started, a busy one, one out of usage)
 //             drawn by every bundled skin at 100 columns, from the payload alone; the blank frame
