@@ -162,7 +162,7 @@ fn a_folder_in_use_or_used_lately_is_kept_and_an_old_one_goes() {
     let keep = record.folders_in_use(&dir);
     assert_eq!(keep, folded(&["v3-cur", "v2-prev", "vh-hook"]));
     let lock = install::InstallLock::acquire(&dir, Duration::from_secs(1)).unwrap();
-    let removed = install::collect_garbage(&lock, &dir, &keep, SystemTime::now()).unwrap();
+    let removed = install::collect_garbage(&lock, &keep, SystemTime::now()).unwrap();
     assert_eq!(removed, vec!["v0-old".to_string()]);
     for kept in ["v1-recent", "v2-prev", "v3-cur", "vh-hook"] {
         assert!(dir.join(BIN_DIR).join(kept).exists(), "{kept} was removed");

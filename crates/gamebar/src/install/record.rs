@@ -323,5 +323,5 @@ fn is_folder_name(name: &str) -> bool {
 pub fn collect(install_dir: &Path, now: SystemTime) -> io::Result<Vec<String>> {
     let lock = InstallLock::acquire(install_dir, LOCK_WAIT)?;
     let keep = Record::read(install_dir).folders_in_use(install_dir);
-    super::folders::collect_garbage(&lock, install_dir, &keep, now)
+    super::folders::collect_garbage(&lock, &keep, now)
 }

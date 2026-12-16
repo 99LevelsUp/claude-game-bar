@@ -6,7 +6,7 @@
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// The lock file inside an install directory.
@@ -18,6 +18,7 @@ const RETRY: Duration = Duration::from_millis(10);
 #[derive(Debug)]
 pub struct InstallLock {
     _file: File,
+    install_dir: PathBuf,
 }
 
 impl InstallLock {
@@ -35,7 +36,12 @@ impl InstallLock {
         let until = Instant::now() + wait;
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(InstallLock { _file: file }),
+                Ok(()) => {
+                    return Ok(InstallLock {
+                        _file: file,
+                        install_dir: install_dir.to_path_buf(),
+                    });
+                }
                 Err(TryLockError::WouldBlock) => {
                     if Instant::now() >= until {
                         return Err(io::Error::new(
@@ -48,5 +54,10 @@ impl InstallLock {
                 Err(TryLockError::Error(e)) => return Err(e),
             }
         }
+    }
+
+    /// The install directory this lock guards.
+    pub fn install_dir(&self) -> &Path {
+        &self.install_dir
     }
 }

@@ -63,19 +63,19 @@ pub fn fold(name: &str) -> String {
     }
 }
 
-/// Removes the version folders of `install_dir` that `keep` does not name (folded with
-/// [`fold`]) and that nothing has used for [`RETIRE_AFTER`] at `now`. Takes the held install
-/// lock, so a switch cannot name a folder between the reading of `keep` and the removal; `keep`
-/// must be read under that same lock. Refuses an install or `bin` folder that is a link or that
+/// Removes the version folders of the install `lock` guards that `keep` does not name (folded
+/// with [`fold`]) and that nothing has used for [`RETIRE_AFTER`] at `now`. Taking the held lock
+/// means a switch cannot name a folder between the reading of `keep` and the removal; `keep` must
+/// be read under that same lock. Refuses an install or `bin` folder that is a link or that
 /// others may change, looks only inside `bin` and never follows a link out of it. Returns the
 /// removed names; a folder that cannot be removed (a binary in it still runs) stays for the
 /// next pass.
 pub fn collect_garbage(
-    _lock: &InstallLock,
-    install_dir: &Path,
+    lock: &InstallLock,
     keep: &HashSet<String>,
     now: SystemTime,
 ) -> io::Result<Vec<String>> {
+    let install_dir = lock.install_dir();
     let bin = install_dir.join(BIN_DIR);
     check_owner_only(install_dir)?;
     check_owner_only(&bin)?;
