@@ -39,6 +39,12 @@ pub fn spawn_detached(exe: &Path, args: &[&str], cwd: &Path) -> io::Result<u32> 
     Ok(child.id())
 }
 
+/// An orphan start is a detached start: once its starter exits, the new process is reparented,
+/// so its parent id never names a dead process.
+pub fn spawn_orphan(exe: &Path, args: &[&str], cwd: &Path) -> io::Result<u32> {
+    spawn_detached(exe, args, cwd)
+}
+
 /// Marks every descriptor from 3 up close-on-exec in one call (Linux 5.11 and later). False when
 /// the kernel does not offer it.
 #[cfg(target_os = "linux")]

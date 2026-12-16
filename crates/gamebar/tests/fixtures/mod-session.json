@@ -1,0 +1,70 @@
+{
+  "about": "A hand-made pair: the lines a mod's shim sends for one moment of a session, and the statusLine payload Claude Code hands a 3.x statusLine command at the same moment. Not recorded from a live session.",
+  "now_ms": 1793500000000,
+  "shim": [
+    { "type": "hello", "protocol": 1, "version": "0.0.0-test" },
+    { "type": "site", "columns": 116, "maxRows": 5 },
+    {
+      "type": "session",
+      "id": "session-1",
+      "cwd": "C:\\work\\project",
+      "transcriptPath": "C:\\Users\\someone\\.claude\\projects\\C--work-project\\session-1.jsonl",
+      "model": "Opus 5.5",
+      "repo": {
+        "root": "C:\\work\\project",
+        "remote": "git@example.com:owner/project.git",
+        "internal": false,
+        "name": null
+      }
+    },
+    {
+      "type": "usage",
+      "usage": {
+        "startedAt": 1793494568000,
+        "context": { "tokens": 614000, "window": 1000000, "percent": 61 },
+        "rateLimits": [
+          { "kind": "five_hour", "percentUsed": 47, "resetsAt": "2026-11-01T04:39:40Z" },
+          { "kind": "seven_day", "percentUsed": 22.5, "resetsAt": "2026-11-04T06:26:40.000Z" }
+        ],
+        "cost": { "usd": 3.27 },
+        "promptCache": { "readTokens": 1 }
+      }
+    },
+    { "type": "effort", "level": "high" },
+    { "type": "outputStyle", "name": "default" }
+  ],
+  "statusline": {
+    "session_id": "session-1",
+    "session_name": "session",
+    "transcript_path": "C:\\Users\\someone\\.claude\\projects\\C--work-project\\session-1.jsonl",
+    "cwd": "C:\\work\\project",
+    "version": "2.1.345",
+    "exceeds_200k_tokens": true,
+    "workspace": {
+      "current_dir": "C:\\work\\project",
+      "project_dir": "C:\\work\\project",
+      "repo": { "host": "example.com", "owner": "owner", "name": "project" }
+    },
+    "model": { "id": "claude-opus-5-5", "display_name": "Opus 5.5" },
+    "effort": { "level": "high" },
+    "thinking": { "enabled": true },
+    "fast_mode": false,
+    "output_style": { "name": "default" },
+    "context_window": {
+      "used_percentage": 61,
+      "context_window_size": 1000000,
+      "total_input_tokens": 614000
+    },
+    "rate_limits": {
+      "five_hour": { "used_percentage": 47, "resets_at": 1793507980 },
+      "seven_day": { "used_percentage": 22.5, "resets_at": 1793773600 }
+    },
+    "cost": {
+      "total_cost_usd": 3.27,
+      "total_duration_ms": 5432000,
+      "total_lines_added": 412,
+      "total_lines_removed": 97
+    },
+    "pr": { "number": 42, "url": "https://example.com/owner/project/pull/42" }
+  }
+}

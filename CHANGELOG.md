@@ -46,6 +46,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for and the placements of the session's skin. A streamed session is never evicted while its
   stream is open. Every corpus case streamed at its width, row budget and time draws its recorded
   bytes. Nothing uses the stream yet (docs/architecture.md, *The 4.0 daemon's protocol*).
+- **The 4.0 mod bridge:** `claude-game-bar mod-bridge` is the child a Claude Code mod will hold to
+  draw the bar under the prompt. It speaks a versioned protocol of JSON lines with the mod. From
+  what the mod reads of the session it composes the statusLine payload, and it streams the
+  daemon's frames back, tagged with the size they were drawn for. It sends a keepalive every
+  second. It starts the daemon through a short-lived copy of itself, so the daemon survives Claude
+  Code ending the bridge's process tree. Until a daemon serves it, it draws the session itself
+  without writing any state. The mod itself is not there yet (docs/architecture.md, *The mod
+  bridge*).
 
 ## [3.1.1] - 2026-11-25
 

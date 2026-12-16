@@ -243,6 +243,89 @@ what is asked (`crates/gamebar/src/daemon/protocol.rs` has every field):
   live starts when the stream closes. At most 32 streams are open, so one-shot requests keep room
   under the 64-connection cap, and a daemon that retires closes every stream.
 
+### The mod bridge
+
+`claude-game-bar mod-bridge` (`crates/gamebar/src/bridge/`) is the child process a Claude Code
+mod's shim holds to draw the bar under the prompt. The shim and the bridge speak one JSON object
+per line on the bridge's stdin and stdout, each with a `type`. The first line each way is `hello`
+with the protocol version, now 1; a type a side does not know is ignored, and a change an older
+peer would misread takes a new version. `crates/gamebar/src/bridge/lines.rs` has every field.
+
+The shim sends:
+
+```json
+{"type": "hello", "protocol": 1, "version": "0.1.0"}
+{"type": "site", "columns": 116, "maxRows": 5}
+{"type": "session", "id": "<id>", "cwd": "/w/p", "transcriptPath": "/t.jsonl", "model": "Opus 5.5",
+ "repo": {"root": "/w/p", "remote": "git@example.com:owner/p.git", "internal": false, "name": null}}
+{"type": "usage", "usage": {"startedAt": 1793494568000,
+ "context": {"tokens": 614000, "window": 1000000, "percent": 61},
+ "rateLimits": [{"kind": "five_hour", "percentUsed": 47, "resetsAt": "2026-11-01T04:39:40Z"}],
+ "cost": {"usd": 3.27}}}
+{"type": "env", "env": {"GAMEBAR_SKIN": "doom", "GAMEBAR_THEME": null}}
+{"type": "effort", "level": "high"}
+{"type": "outputStyle", "name": "default"}
+```
+
+- `site` is the StatusLine site's width and the rows an answer may take.
+- `session` carries `$.session.id()`, `cwd()`, `model()`, `info().transcriptPath` and `repo()`.
+  Each field is optional, and one that is present replaces the one held.
+- `usage` is `$.session.usage()` as the mod gets it.
+- `env` holds the forwarded settings the mod sees; null unsets one. They go over the bridge's own.
+- `effort` and `outputStyle` come from the tool events' input and from `prompt.compose`.
+
+The bridge sends:
+
+```json
+{"type": "hello", "protocol": 1, "version": "4.0.0"}
+{"type": "frame", "text": "<lines>", "columns": 116, "rows": 5,
+ "placements": [{"surface": "under_prompt_mod", "node": "hud", "path": "hud", "maxFps": null}],
+ "source": "daemon"}
+{"type": "keepalive"}
+{"type": "notice", "text": "..."}
+{"type": "warning", "text": "..."}
+{"type": "error", "text": "..."}
+```
+
+- A frame carries the size it was drawn for and the placements of the session's skin. Its
+  `source` is `daemon`, or `local` for the bridge's own render.
+- A keepalive goes out every second.
+- A `notice` says the bar cannot be drawn. A shim of another protocol version gets one, and no
+  frame after it.
+- A `warning` is something the user should know, sent once per text.
+- An `error` is a render that failed or a line that could not be read.
+
+From these lines the bridge composes the statusLine payload Claude Code hands a statusLine command
+(`bridge/payload.rs` maps each field), so the render reads the same input either way. A field with
+no source under the mod is left out, never zeroed: the lines added and removed, the session name,
+the pull request, and the thinking and fast-mode flags. The bridge opens the daemon's `stream` with
+that payload, the forwarded settings, the cwd and the site's size, relays every frame, and sends an
+update when any of them changes. The session's duration changes the payload at most once a
+second.
+
+When no daemon listens, the bridge starts one and draws the session itself until a daemon serves
+it. That render is read-only: no state file, journal, shared reading or asset record is written,
+and the skin's scripts are off. When the stream closes, the bridge connects again, for example
+after a daemon retires because its install moved to another version. A bridge whose version folder
+is no longer current starts the current version's daemon. Starts share the install's claim file,
+one per 15 seconds.
+
+The daemon is started through a short-lived intermediate (`claude-game-bar mod-bridge-start`).
+The intermediate starts the daemon detached and exits at once, so the daemon is outside the
+process tree Claude Code kills when it ends the bridge.
+
+- On Windows the daemon breaks away from the bridge's job where the job allows it. The
+  intermediate also leaves the daemon a handle to itself, which the daemon holds for life. The
+  intermediate's process id therefore cannot be reused while the daemon runs, and the daemon's
+  parent id never comes to name a process in the bridge's tree.
+- On Unix the daemon starts in a session of its own and is reparented when the intermediate exits.
+
+While it draws, the bridge keeps the session's marker fresh, the
+`gamebar_payload_<install id>_<session key>.json` file 3.x's hooks read to tell which install draws
+a session. It writes the marker when it first draws the session, when the session changes in more
+than its duration (at most once a second), and at least once a minute. It writes no other file.
+It exits as soon as its stdin closes, and it starts nothing but its own binary.
+
 ## Where the design came from
 
 - `docs/plans/`: the plans of the larger changes, newest last; each starts with its status.

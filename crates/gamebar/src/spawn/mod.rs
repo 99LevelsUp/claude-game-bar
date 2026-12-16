@@ -26,6 +26,16 @@ pub fn spawn_detached(exe: &Path, args: &[&str], cwd: &Path) -> io::Result<u32> 
     imp::spawn_detached(exe, args, cwd)
 }
 
+/// [`spawn_detached`] for a starter that exits at once, so the new process outlives it as an
+/// orphan. On Windows the new process also gets a handle to its starter that it keeps for life:
+/// a process id is not reused while a handle to its process is open, so the orphan's parent id
+/// never comes to name another process, and a kill that walks a process tree by parent id never
+/// reaches the orphan through a reused id. On Unix the orphan is reparented and nothing more is
+/// needed.
+pub fn spawn_orphan(exe: &Path, args: &[&str], cwd: &Path) -> io::Result<u32> {
+    imp::spawn_orphan(exe, args, cwd)
+}
+
 /// Lowers the calling process to below-normal priority (Windows) or nice +10 (Unix), so the bar
 /// yields to the work the machine is for.
 pub fn lower_priority() -> io::Result<()> {

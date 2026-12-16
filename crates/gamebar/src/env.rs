@@ -9,7 +9,9 @@ pub fn env_nonempty(key: &str) -> Option<String> {
 }
 
 /// `GAMEBAR_INERT=1`: no reaping, no updates, no detached starts, no settings writes and no
-/// network access. Tests and replays set it.
+/// network access. Tests and replays set it. The one detached start it leaves is a bridge's start
+/// of its own install's daemon, without which a bridge cannot draw; that daemon inherits the
+/// setting and is inert too.
 pub fn inert() -> bool {
     std::env::var("GAMEBAR_INERT").as_deref() == Ok("1")
 }

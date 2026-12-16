@@ -314,12 +314,12 @@ impl Renderer {
 }
 
 /// The surfaces of the skin a session draws; None when no skin can be drawn.
-type Placed = Option<Vec<PlacementInfo>>;
+pub(crate) type Placed = Option<Vec<PlacementInfo>>;
 
 /// The surfaces of the skin the session of `host` draws, resolved as its render resolves it:
 /// the selected skin, or the default skin when the selected one cannot be drawn, with the
 /// placements table merged over drawing the whole tree under the prompt.
-fn placements(host: &mut dyn Host) -> Placed {
+pub(crate) fn placements(host: &mut dyn Host) -> Placed {
     let reg = Registry::load(host).ok()?;
     let placed = select_placements(host, &reg, &mut SkinCache::new()).ok()??;
     Some(
@@ -338,7 +338,7 @@ fn placements(host: &mut dyn Host) -> Placed {
 }
 
 /// The frame's text: every line followed by a newline.
-fn frame_text(lines: &[String]) -> String {
+pub(crate) fn frame_text(lines: &[String]) -> String {
     let mut text = String::with_capacity(lines.iter().map(|l| l.len() + 1).sum());
     for line in lines {
         text.push_str(line);
