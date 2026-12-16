@@ -9,7 +9,7 @@ use gamebar_core::games::Registry;
 use gamebar_core::js::{Obj, Value, json_parse};
 use gamebar_core::render::{RenderOptions, Scripts, WarningStore, render_session};
 use gamebar_core::select::{find_skin, placements_of, select_placements};
-use gamebar_core::skin::load::{SkinCache, SkinFile};
+use gamebar_core::skin::load::{Node, SkinCache, SkinFile};
 use gamebar_core::skin::placements::{MAX_FPS, Placement, Placements, Surface};
 use gamebar_core::skin::toml_doc::parse_toml;
 use gamebar_core::skin_assets::entry_of;
@@ -103,6 +103,21 @@ fn rejected(f: &SkinFile, cause: &str) {
     }
 }
 
+/// `p` is the default: the whole tree of `root` under the prompt through the mod, uncapped.
+fn assert_whole_tree(p: &Placements, root: &Node) {
+    assert_eq!(
+        p.all(),
+        &[Placement {
+            surface: Surface::UnderPromptMod,
+            node: root.id.clone(),
+            path: root.path.clone(),
+            max_fps: None,
+        }],
+        "{}",
+        root.id
+    );
+}
+
 // ---- a skin without placements ------------------------------------------------------------------
 
 #[test]
@@ -139,10 +154,8 @@ fn an_inline_root_and_an_empty_table_resolve_the_same_way() {
     assert_eq!(inline.all()[0].surface, Surface::UnderPromptMod);
     assert_eq!(inline.all()[0].node, "inline.root");
     let empty = placements(&f, "empty");
-    assert_eq!(
-        empty,
-        Placements::whole_tree(&f.entry("empty").unwrap().root)
-    );
+    assert_whole_tree(&empty, &f.entry("empty").unwrap().root);
+    assert_eq!(empty.all()[0].node, "line");
 }
 
 #[test]
@@ -156,12 +169,7 @@ fn every_bundled_skin_resolves_to_its_whole_tree_under_the_prompt_through_the_mo
         let Some(entry) = entry_of(&mut host, &mut cache, &skin) else {
             continue;
         };
-        assert_eq!(
-            entry.placements,
-            Placements::whole_tree(&entry.root),
-            "{}",
-            skin.name
-        );
+        assert_whole_tree(&entry.placements, &entry.root);
         seen += 1;
     }
     assert!(seen >= 5, "the bundled skins were found ({seen})");
@@ -197,12 +205,12 @@ fn no_bundled_skin_file_has_placement_keys_before_cutover() {
 // ---- a skin with placements ---------------------------------------------------------------------
 
 #[test]
-fn a_tall_tree_on_the_command_and_a_part_in_the_band_resolve_to_those_two() {
+fn a_six_row_tree_on_the_command_and_a_part_in_the_band_resolve_to_those_two() {
     let host = TestHost::new();
     let f = load(
         &host,
         &skin(
-            "under_prompt_command = \"tall\"\nabove_prompt = { node = \"portrait\", max_fps = 30 }",
+            "under_prompt_command = \"bar\"\nabove_prompt = { node = \"portrait\", max_fps = 30 }",
         ),
     );
     let p = placements(&f, "s");
@@ -211,9 +219,9 @@ fn a_tall_tree_on_the_command_and_a_part_in_the_band_resolve_to_those_two() {
         vec![Surface::UnderPromptCommand, Surface::AbovePrompt]
     );
     let command = p.get(Surface::UnderPromptCommand).unwrap();
-    assert_eq!(command.node, "tall");
+    assert_eq!(command.node, "bar");
     assert_eq!(command.max_fps, None);
-    assert!(command.path.ends_with("tall"), "{}", command.path);
+    assert_eq!(command.path, f.entry("s").unwrap().root.path);
     let band = p.get(Surface::AbovePrompt).unwrap();
     assert_eq!(band.node, "portrait");
     assert_eq!(band.max_fps, Some(30));
@@ -540,8 +548,7 @@ fn a_rejected_skin_falls_back_to_the_default_skin_with_its_warning() {
     assert_eq!(placed.skin.name, "default");
     let default = find_skin(&mut host, &reg, "default").unwrap();
     let entry = entry_of(&mut host, &mut cache, &default).unwrap();
-    assert_eq!(placed.placements, entry.placements);
-    assert_eq!(placed.placements, Placements::whole_tree(&entry.root));
+    assert_whole_tree(&placed.placements, &entry.root);
 }
 
 #[test]

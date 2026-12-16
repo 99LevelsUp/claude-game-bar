@@ -194,7 +194,9 @@ pub struct PlacedSkin {
 
 /// Where the parts of `selected` are drawn. A skin with no entry that can be drawn (its file does
 /// not load, or its placements table does not hold) gives way to the default game's default skin,
-/// as the render does, so the surfaces agree with the frame. None when neither can be drawn.
+/// as the render does before it draws, so the surfaces agree with the frame. A skin that fails
+/// while it is drawn (`render-failed`) is not known here and keeps its own placements. None when
+/// neither can be drawn.
 pub fn placements_of(
     host: &mut dyn Host,
     reg: &Registry,
