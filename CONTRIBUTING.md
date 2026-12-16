@@ -205,6 +205,49 @@ expression that does not parse) is skipped with one warning, shown as a dim line
 60 seconds, and the rest is drawn. A skin that throws while it is drawn gives way to the default
 game's default skin, and the warning names the error (`render-failed`, `src/render-core.js`).
 
+### Placements
+
+From 4.0 a skin entry may say which surfaces its parts are drawn on. The Rust core reads the table
+(`crates/gamebar-core/src/skin/placements.rs`); 3.x does not, and warns in its bar about the
+unknown setting, so the bundled skins under `src/games/` get placements only once 4.0 reads them
+from its own game folders.
+
+```toml
+[skin.hud]
+root = "hud"
+
+[skin.hud.placements]
+under_prompt_command = "bar"                       # a node id of this skin's tree
+above_prompt = { node = "portrait", max_fps = 30 } # or a table with a frame-rate cap
+```
+
+| Key | Surface |
+|---|---|
+| `under_prompt_mod` | under the prompt, drawn by the mod: at most `maxRows` rows and never more than 5, redrawn about 11 times a second, text only |
+| `under_prompt_command` | under the prompt, printed by the statusLine command: rows uncut, once a second |
+| `above_prompt` | the band above the prompt |
+| `pane` | the pane |
+| `underlay` | the underlay |
+
+- Each entry names a node of the skin's tree by its id: the root, an element placed under it, or an
+  inline node's generated id (`parent.1`). An element placed in several places is taken at its
+  first, children before places before switch cases.
+- `above_prompt`, `pane` and `underlay` may carry `max_fps`, a whole number from 1 to 60. The two
+  surfaces under the prompt take none.
+- **The rows under the prompt come from the mod or from the command, never both.** A skin uses
+  `under_prompt_mod` or `under_prompt_command`, not the two together: once the mod adds a row to
+  the command's output, the whole answer must fit `maxRows`, which shrinks while a task list shows.
+  A skin that needs more than 5 rows under the prompt puts them on the command; one that wants the
+  faster redraw keeps to 5 rows through the mod. A skin may also draw nothing under the prompt.
+- A skin without the table, or with an empty one, draws its whole tree under the prompt through
+  the mod, as every skin did before.
+- A table that does not hold is not drawn in part: an unknown surface (`unknown-placement`), a node
+  the tree lacks (`missing-node`), both surfaces under the prompt (`two-under-prompt`), a cap above
+  60 or on a surface under the prompt (`bad-frame-cap`), or a value of any other shape
+  (`invalid-placement`) skips the whole skin with one warning per fault, and the session draws the
+  default game's default skin, as for a skin file that does not parse. The file's other skins
+  still load.
+
 ### Variables and expressions
 
 Any parameter may be `"$name"`, `"text with ${name}"`, or an expression starting with `=`:
