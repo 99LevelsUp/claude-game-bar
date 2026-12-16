@@ -31,6 +31,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   give the same output and that every corpus case running scripts draws the same with the data
   engine answering its script batch. The asset packages `@claude-game-bar/doom` and `@claude-game-bar/minecraft`
   move to 1.1.0 to carry them (CONTRIBUTING.md, *Script data forms*).
+- **Placements in the 4.0 skin format:** a skin entry of the Rust core may carry a `placements`
+  table that puts its parts on five surfaces: under the prompt through the mod or through the
+  statusLine command, the band above the prompt, the pane and the underlay, with a frame-rate cap
+  of at most 60 on the last three. A skin uses at most one of the two under-prompt surfaces; a
+  table that does not hold is reported and the session draws the default skin. A skin without the
+  table draws its whole tree under the prompt through the mod, so every existing skin is
+  unchanged. 3.x does not read the table and warns about it, so no bundled skin has one yet
+  (CONTRIBUTING.md, *Placements*).
 
 ### Changed
 
