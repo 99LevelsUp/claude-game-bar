@@ -43,8 +43,8 @@ pub(crate) fn parse_proc_stat(text: &str, ms_per_tick: u64) -> Vec<CoreTimes> {
                 return None;
             }
             let ms = |t: u64| t.saturating_mul(ms_per_tick) as f64;
-            // user nice system idle iowait irq: Node's times are all but iowait.
-            let (user, nice, sys, idle, irq) = (ms(f[0]), ms(f[1]), ms(f[2]), ms(f[3]), ms(f[5]));
+            let [user, nice, sys, idle, _iowait, irq] =
+                [f[0], f[1], f[2], f[3], f[4], f[5]].map(ms);
             Some(CoreTimes {
                 total: user + nice + sys + idle + irq,
                 idle,

@@ -621,6 +621,12 @@ fn set_dacl(path: &Path, sddl: &str) {
     }
 }
 
+/// [`set_dacl`] without the assertions, for a drop that may run while a test unwinds.
+#[cfg(windows)]
+fn try_set_dacl(path: &Path, sddl: &str) {
+    let _ = std::panic::catch_unwind(|| set_dacl(path, sddl));
+}
+
 /// Gives the owner full access back when dropped, so the temporary folder can be removed even
 /// when the test fails.
 #[cfg(windows)]
@@ -629,7 +635,7 @@ struct OwnerAccessBack<'a>(&'a Path);
 #[cfg(windows)]
 impl Drop for OwnerAccessBack<'_> {
     fn drop(&mut self) {
-        set_dacl(self.0, "D:P(A;OICI;FA;;;OW)");
+        try_set_dacl(self.0, "D:P(A;OICI;FA;;;OW)");
     }
 }
 

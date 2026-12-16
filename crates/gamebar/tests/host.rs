@@ -27,7 +27,7 @@ fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
 }
 
 fn host<'s>(base: &[(&str, &str)], session: &[(&str, &str)]) -> LiveHost<'s> {
-    LiveHost::new(&repo_root(), map(base), map(session))
+    LiveHost::new(&repo_root(), std::sync::Arc::new(map(base)), map(session))
 }
 
 fn s(p: &Path) -> String {

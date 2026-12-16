@@ -20,7 +20,6 @@ pub(crate) fn write_atomic(file: &Path, text: &str) -> io::Result<()> {
     write_atomic_bytes(file, text.as_bytes())
 }
 
-/// [`write_atomic`] for bytes.
 pub(crate) fn write_atomic_bytes(file: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut tmp = file.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", std::process::id()));

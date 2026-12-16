@@ -54,9 +54,12 @@ pub fn default_runtime_dir(env: impl Fn(&str) -> Option<String>) -> PathBuf {
     }
 }
 
+/// The variable that names the user's home directory.
+pub const HOME_KEY: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+
 /// The user's home directory: `USERPROFILE` on Windows, `HOME` elsewhere.
 pub fn home_dir() -> Option<PathBuf> {
-    let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let key = HOME_KEY;
     env_nonempty(key).map(PathBuf::from)
 }
 

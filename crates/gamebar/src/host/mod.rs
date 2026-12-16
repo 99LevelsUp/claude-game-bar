@@ -20,9 +20,11 @@
 
 pub mod machine;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gamebar_core::host::{DirEntry, FileStat, FsError, Host};
 use gamebar_core::js::Value;
@@ -134,19 +136,21 @@ impl Default for ScriptHost {
 /// The host over the real machine for one session.
 pub struct LiveHost<'s> {
     paths: Paths,
-    base: HashMap<String, String>,
+    base: Arc<HashMap<String, String>>,
     session: HashMap<String, String>,
     scripts: Option<&'s mut ScriptHost>,
     installs: Vec<AssetInstall>,
+    /// The UTC offset, read once per host so one render sees one offset.
+    utc_offset: Cell<Option<i64>>,
 }
 
 impl<'s> LiveHost<'s> {
-    /// A host for the package at `package_root` with the environment `base` and the session's
-    /// forwarded variables `session` over it. Without a script host ([`LiveHost::with_scripts`])
+    /// A host for the package at `package_root` with the environment `base` (shared, so a daemon
+    /// reads its own environment once) and the session's forwarded variables `session` over it. Without a script host ([`LiveHost::with_scripts`])
     /// the pass has no time left and every script call is skipped.
     pub fn new(
         package_root: &str,
-        base: HashMap<String, String>,
+        base: Arc<HashMap<String, String>>,
         session: HashMap<String, String>,
     ) -> LiveHost<'s> {
         LiveHost {
@@ -155,6 +159,7 @@ impl<'s> LiveHost<'s> {
             session,
             scripts: None,
             installs: Vec::new(),
+            utc_offset: Cell::new(None),
         }
     }
 
@@ -200,13 +205,14 @@ fn fs_error(e: std::io::Error) -> FsError {
     }
 }
 
+fn duration_ms(d: Duration) -> f64 {
+    d.as_secs() as f64 * 1e3 + f64::from(d.subsec_nanos()) / 1e6
+}
+
 fn ms_since_epoch(t: SystemTime) -> f64 {
     match t.duration_since(UNIX_EPOCH) {
-        Ok(d) => d.as_secs() as f64 * 1e3 + f64::from(d.subsec_nanos()) / 1e6,
-        Err(e) => {
-            let d = e.duration();
-            -(d.as_secs() as f64 * 1e3 + f64::from(d.subsec_nanos()) / 1e6)
-        }
+        Ok(d) => duration_ms(d),
+        Err(e) => -duration_ms(e.duration()),
     }
 }
 
@@ -230,8 +236,13 @@ impl Host for LiveHost<'_> {
     }
 
     fn utc_offset(&self) -> i64 {
+        if let Some(offset) = self.utc_offset.get() {
+            return offset;
+        }
         let now = crate::assets::now_ms().div_euclid(1000);
-        machine::utc_offset(now).unwrap_or(0)
+        let offset = machine::utc_offset(now).unwrap_or(0);
+        self.utc_offset.set(Some(offset));
+        offset
     }
 
     fn env(&self, key: &str) -> Option<String> {
@@ -249,8 +260,7 @@ impl Host for LiveHost<'_> {
     }
 
     fn home_dir(&self) -> String {
-        let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-        self.env_nonempty(key).unwrap_or_default()
+        self.env_nonempty(crate::env::HOME_KEY).unwrap_or_default()
     }
 
     fn replayed(&mut self, _name: &str) -> Option<Result<Value, String>> {
@@ -285,7 +295,7 @@ impl Host for LiveHost<'_> {
                     Some(d) => PathBuf::from(d),
                     None => std::env::current_dir().map_err(err)?,
                 };
-                let (blocks, bfree) = machine::disk(Path::new(&dir)).map_err(err)?;
+                let (blocks, bfree) = machine::disk(&dir).map_err(err)?;
                 Ok(gamebar_core::obj! { "blocks" => blocks, "bfree" => bfree })
             }
             "assets.usage" => Ok(Value::str(crate::identity::current().id)),
