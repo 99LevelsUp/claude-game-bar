@@ -13,4 +13,4 @@ pub mod record;
 pub use folders::{collect_garbage, folder_name, touch_stamp};
 pub use lock::InstallLock;
 pub use private_dir::{check_owner_only, ensure_owner_only};
-pub use record::{Record, Switched, Wiring, reconcile, switch};
+pub use record::{Record, Switched, Wiring, collect, reconcile, switch};

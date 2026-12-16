@@ -36,7 +36,7 @@ use windows_sys::Win32::System::Pipes::{
     PIPE_WAIT, WaitNamedPipeW,
 };
 use windows_sys::Win32::System::SystemServices::{
-    ACCESS_ALLOWED_ACE_TYPE, SECURITY_DESCRIPTOR_REVISION,
+    ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, SECURITY_DESCRIPTOR_REVISION,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, INFINITE, OpenProcess, OpenProcessToken,
@@ -466,7 +466,19 @@ pub(crate) unsafe fn access_from(owner: PSID, dacl: *mut ACL) -> io::Result<Acce
                     return Err(last_error());
                 }
                 let header = &*(ace as *const ACE_HEADER);
-                let allowed = u32::from(header.AceType) == ACCESS_ALLOWED_ACE_TYPE;
+                let kind = u32::from(header.AceType);
+                if kind != ACCESS_ALLOWED_ACE_TYPE && kind != ACCESS_DENIED_ACE_TYPE {
+                    // Conditional, object and other entry types lay out their SID elsewhere and
+                    // may grant access; one that is not decoded counts as granting everything to
+                    // someone else, so a check over these entries fails closed.
+                    entries.push(AccessEntry {
+                        allowed: true,
+                        mask: u32::MAX,
+                        user: UserId(Vec::new()),
+                    });
+                    continue;
+                }
+                let allowed = kind == ACCESS_ALLOWED_ACE_TYPE;
                 let body = &*(ace as *const ACCESS_ALLOWED_ACE);
                 let sid: PSID = (&body.SidStart as *const u32).cast_mut().cast();
                 entries.push(AccessEntry {

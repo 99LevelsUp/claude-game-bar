@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 
@@ -168,13 +168,14 @@ pub(crate) fn folders_named(command: &str, install_dir: &Path) -> HashSet<String
     found
 }
 
-/// The version folders of `install_dir` a settings file's statusLine and hook commands name.
-pub(crate) fn folders_named_in_settings(file: &Path, install_dir: &Path) -> HashSet<String> {
+/// The statusLine and hook commands of a settings file that run a binary of `install_dir`; empty
+/// when the file is missing or does not parse.
+fn commands_in_settings(file: &Path, install_dir: &Path) -> Vec<String> {
     let Ok(bytes) = std::fs::read(file) else {
-        return HashSet::new();
+        return Vec::new();
     };
     let Ok(settings) = serde_json::from_slice::<Value>(&bytes) else {
-        return HashSet::new();
+        return Vec::new();
     };
     let mut commands = Vec::new();
     if let Some(sl) = settings.get("statusLine") {
@@ -183,10 +184,8 @@ pub(crate) fn folders_named_in_settings(file: &Path, install_dir: &Path) -> Hash
     if let Some(hooks) = settings.get("hooks") {
         collect_commands(hooks, &mut commands);
     }
+    commands.retain(|c| !folders_named(c, install_dir).is_empty());
     commands
-        .iter()
-        .flat_map(|c| folders_named(c, install_dir))
-        .collect()
 }
 
 fn collect_commands(v: &Value, out: &mut Vec<String>) {
@@ -207,7 +206,8 @@ fn collect_commands(v: &Value, out: &mut Vec<String>) {
 /// What [`switch`] did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Switched {
-    /// The target was already current; nothing was written.
+    /// The target was already current, or became current when an earlier switch cut short was
+    /// settled; the settings were not written.
     AlreadyCurrent,
     /// The settings now name the target, and the record says so.
     Done,
@@ -217,7 +217,8 @@ pub enum Switched {
 /// install directory, its `bin` folder and the target folder are private to this user, marks the
 /// record pending together with every settings file in `files` (so a crash after the settings
 /// write still finds them), lets `write_settings` write the settings and return what it wrote,
-/// then marks the target current and the old current previous. A failed check stops the switch before
+/// then marks the target current and the old current previous. A switch an earlier one left
+/// pending is settled first, as [`reconcile`] would. A failed check stops the switch before
 /// anything is written. When `write_settings` fails the record stays pending, and the next
 /// [`reconcile`] settles it from what the settings hold. `write_settings` writes only settings
 /// that still hold the commands the record it is given says this install wrote; otherwise it
@@ -228,13 +229,26 @@ pub fn switch(
     files: &[PathBuf],
     write_settings: impl FnOnce(&Record) -> io::Result<Vec<Wiring>>,
 ) -> io::Result<Switched> {
+    if !is_folder_name(target) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a version folder is one plain name",
+        ));
+    }
     let _lock = InstallLock::acquire(install_dir, LOCK_WAIT)?;
     let bin = install_dir.join(BIN_DIR);
     for dir in [install_dir, bin.as_path(), bin.join(target).as_path()] {
         check_owner_only(dir)?;
     }
     let mut record = Record::read(install_dir);
-    if record.current.as_deref() == Some(target) && record.pending.is_none() {
+    let left_pending = record.pending.is_some();
+    if left_pending {
+        settle(install_dir, &mut record);
+    }
+    if record.current.as_deref() == Some(target) {
+        if left_pending {
+            record.write(install_dir)?;
+        }
         return Ok(Switched::AlreadyCurrent);
     }
     record.pending = Some(target.to_string());
@@ -266,16 +280,48 @@ pub fn reconcile(install_dir: &Path) -> io::Result<Record> {
     }
     let _lock = InstallLock::acquire(install_dir, LOCK_WAIT)?;
     let mut record = Record::read(install_dir);
+    if record.pending.is_some() {
+        settle(install_dir, &mut record);
+        record.write(install_dir)?;
+    }
+    Ok(record)
+}
+
+/// Settles a pending mark in `record` (the caller holds the install lock). When a recorded
+/// settings file names the pending folder, the switch reached the settings: the pending folder
+/// becomes current and each recorded wiring takes the commands its file now holds for this
+/// install, so the next switch still recognises them as this install's own. Otherwise the pending
+/// mark is dropped.
+fn settle(install_dir: &Path, record: &mut Record) {
     let Some(pending) = record.pending.take() else {
-        return Ok(record);
+        return;
     };
-    let reached = record
+    let held: Vec<Vec<String>> = record
         .settings
         .iter()
-        .any(|w| folders_named_in_settings(&w.file, install_dir).contains(&fold(&pending)));
+        .map(|w| commands_in_settings(&w.file, install_dir))
+        .collect();
+    let reached = held
+        .iter()
+        .flatten()
+        .any(|c| folders_named(c, install_dir).contains(&fold(&pending)));
     if reached {
+        for (wiring, commands) in record.settings.iter_mut().zip(held) {
+            wiring.commands = commands;
+        }
         record.promote(pending);
     }
-    record.write(install_dir)?;
-    Ok(record)
+}
+
+/// Whether `name` is one plain path component: no separator, not `.` or `..`.
+fn is_folder_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
+}
+
+/// One garbage-collection pass over `install_dir` under its install lock: keeps every folder the
+/// record names and removes the rest that have not been used for the retirement age.
+pub fn collect(install_dir: &Path, now: SystemTime) -> io::Result<Vec<String>> {
+    let lock = InstallLock::acquire(install_dir, LOCK_WAIT)?;
+    let keep = Record::read(install_dir).folders_in_use(install_dir);
+    super::folders::collect_garbage(&lock, install_dir, &keep, now)
 }

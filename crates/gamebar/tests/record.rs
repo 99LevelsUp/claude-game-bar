@@ -134,7 +134,7 @@ fn garbage_collection_never_leaves_its_own_install() {
         install::touch_stamp(&folder, SystemTime::now()).unwrap();
         age(&folder.join(folders::STAMP_FILE), 40 * DAY);
     }
-    let removed = install::collect_garbage(&a, &HashSet::new(), SystemTime::now()).unwrap();
+    let removed = install::collect(&a, SystemTime::now()).unwrap();
     assert_eq!(removed, vec!["1.0.0-old".to_string()]);
     assert!(!a.join(BIN_DIR).join("1.0.0-old").exists());
     assert!(b.join(BIN_DIR).join("1.0.0-old").exists());
@@ -161,7 +161,8 @@ fn a_folder_in_use_or_used_lately_is_kept_and_an_old_one_goes() {
     };
     let keep = record.folders_in_use(&dir);
     assert_eq!(keep, folded(&["v3-cur", "v2-prev", "vh-hook"]));
-    let removed = install::collect_garbage(&dir, &keep, SystemTime::now()).unwrap();
+    let lock = install::InstallLock::acquire(&dir, Duration::from_secs(1)).unwrap();
+    let removed = install::collect_garbage(&lock, &dir, &keep, SystemTime::now()).unwrap();
     assert_eq!(removed, vec!["v0-old".to_string()]);
     for kept in ["v1-recent", "v2-prev", "v3-cur", "vh-hook"] {
         assert!(dir.join(BIN_DIR).join(kept).exists(), "{kept} was removed");
@@ -229,7 +230,81 @@ fn a_switch_cut_short_after_the_settings_write_is_settled_at_the_next_start() {
     assert_eq!(settled.current.as_deref(), Some("v2"));
     assert_eq!(settled.previous.as_deref(), Some("v1"));
     assert_eq!(settled.pending, None);
+    assert_eq!(settled.settings, vec![wiring_for(&settings, &dir, "v2")]);
     assert_eq!(Record::read(&dir), settled);
+}
+
+/// The wiring a settings file holds once it runs `folder` for both the status line and the hook.
+fn wiring_for(settings: &Path, dir: &Path, folder: &str) -> Wiring {
+    let scratch = settings.with_extension("expected.json");
+    let wiring = write_settings(&scratch, dir, folder, folder);
+    fs::remove_file(&scratch).unwrap();
+    Wiring {
+        file: settings.to_path_buf(),
+        commands: wiring.commands,
+    }
+}
+
+/// A settings writer that, as the switch contract says, writes only settings that still hold
+/// the commands the record says this install wrote.
+fn owned_writer(
+    settings: PathBuf,
+    dir: PathBuf,
+    target: &'static str,
+) -> impl FnOnce(&Record) -> io::Result<Vec<Wiring>> {
+    move |record: &Record| {
+        let recorded = &record.settings[0];
+        let held = fs::read_to_string(&settings).unwrap_or_default();
+        let owned = recorded.commands.is_empty()
+            || recorded
+                .commands
+                .iter()
+                .all(|c| held.contains(&serde_json::to_string(c).unwrap()));
+        if owned {
+            Ok(vec![write_settings(&settings, &dir, target, target)])
+        } else {
+            Ok(record.settings.clone())
+        }
+    }
+}
+
+#[test]
+fn a_switch_after_one_cut_short_settles_it_first_and_still_owns_the_settings() {
+    let user = tempfile::tempdir().unwrap();
+    let dir = new_install(user.path(), "4e4e4e4e4e", &["v1", "v2", "v3"]);
+    let settings = user.path().join("settings.json");
+    let wiring = write_settings(&settings, &dir, "v1", "v1");
+    Record {
+        current: Some("v1".into()),
+        settings: vec![wiring],
+        ..Record::default()
+    }
+    .write(&dir)
+    .unwrap();
+
+    crashed_switch(&dir, &settings, true);
+    let outcome = install::switch(
+        &dir,
+        "v3",
+        std::slice::from_ref(&settings),
+        owned_writer(settings.clone(), dir.clone(), "v3"),
+    )
+    .unwrap();
+    assert_eq!(outcome, Switched::Done);
+    let record = Record::read(&dir);
+    assert_eq!(record.current.as_deref(), Some("v3"));
+    assert_eq!(record.previous.as_deref(), Some("v2"));
+    assert_eq!(record.settings, vec![wiring_for(&settings, &dir, "v3")]);
+}
+
+#[test]
+fn a_target_that_is_not_one_folder_name_is_refused() {
+    let user = tempfile::tempdir().unwrap();
+    let dir = new_install(user.path(), "5f5f5f5f5f", &["v1"]);
+    for target in ["..", ".", "", "v1/../..", r"..\x"] {
+        let err = install::switch(&dir, target, &[], |_| Ok(Vec::new())).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{target:?}");
+    }
 }
 
 #[test]
@@ -261,6 +336,7 @@ fn a_first_switch_cut_short_is_still_settled() {
     let settled = install::reconcile(&dir).unwrap();
     assert_eq!(settled.current.as_deref(), Some("v2"));
     assert_eq!(settled.previous, None);
+    assert_eq!(settled.settings, vec![wiring_for(&settings, &dir, "v2")]);
 }
 
 #[test]
@@ -361,4 +437,87 @@ fn a_record_that_does_not_parse_owns_nothing() {
             .settings
             .is_empty()
     );
+}
+
+/// Makes `link` a directory link to `target`: a symbolic link on Unix, a junction on Windows
+/// (which needs no privilege).
+fn link_dir(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+}
+
+#[test]
+fn garbage_collection_does_not_follow_a_linked_bin_folder() {
+    let user = tempfile::tempdir().unwrap();
+    let dir = new_install(user.path(), "6a6a6a6a6a", &[]);
+    let outside = user.path().join("outside");
+    install::ensure_owner_only(&outside).unwrap();
+    let victim = outside.join("old-folder");
+    install::ensure_owner_only(&victim).unwrap();
+    install::touch_stamp(&victim, SystemTime::now()).unwrap();
+    age(&victim.join(folders::STAMP_FILE), 40 * DAY);
+
+    fs::remove_dir(dir.join(BIN_DIR)).unwrap();
+    link_dir(&outside, &dir.join(BIN_DIR));
+    let err = install::collect(&dir, SystemTime::now()).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    assert!(victim.exists(), "a folder outside the install was removed");
+}
+
+/// A conditional allow entry (one the check cannot evaluate) granting everyone full access must
+/// fail the owner-only check, as an ordinary allow entry would.
+#[cfg(windows)]
+#[test]
+fn a_conditional_allow_entry_fails_the_owner_only_check() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SetFileSecurityW,
+    };
+
+    let user = tempfile::tempdir().unwrap();
+    let dir = user.path().join("conditional");
+    install::ensure_owner_only(&dir).unwrap();
+    let sddl: Vec<u16> = "D:P(XA;;FA;;;WD;(Exists Gamebar))"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let path: Vec<u16> = dir
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: both strings are NUL-terminated; `sd` receives a LocalAlloc'd descriptor, freed
+    // below.
+    unsafe {
+        assert_ne!(
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                1,
+                &mut sd,
+                std::ptr::null_mut()
+            ),
+            0
+        );
+        assert_ne!(
+            SetFileSecurityW(path.as_ptr(), DACL_SECURITY_INFORMATION, sd),
+            0
+        );
+        LocalFree(sd);
+    }
+    let err = install::check_owner_only(&dir).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
 }
