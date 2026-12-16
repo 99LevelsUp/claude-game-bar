@@ -5,7 +5,7 @@
 //! an install id of its own, inert and with the reaper off, and allowed to start its daemon even
 //! so; every daemon it starts inherits those settings. The bar's own settings of the environment
 //! the tests run in are dropped, so no bridge reaches the live daemon. A sandbox stops the daemon
-//! that answers on its endpoint when it drops.
+//! that answers on its endpoint when it drops, waiting for one whose start was claimed.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -139,8 +139,12 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     /// Stops the daemon that answers on this sandbox's endpoint: one a bridge of this sandbox
-    /// started, so no other process is ever stopped.
+    /// started, so no other process is ever stopped. A start that was claimed may still be on its
+    /// way when a test ends early, so its daemon is waited for before the sandbox is removed.
     fn drop(&mut self) {
+        if probe_claimed(self) {
+            eventually(Duration::from_secs(10), || self.daemon_pid().is_some());
+        }
         for _ in 0..3 {
             match self.daemon_pid() {
                 Some(pid) => {
@@ -817,6 +821,34 @@ fn an_inert_bridge_starts_no_daemon_and_draws_on_its_own() {
     std::thread::sleep(Duration::from_secs(3));
     assert!(!probe_claimed(&sb), "a daemon start was claimed");
     assert_eq!(sb.daemon_pid(), None, "a daemon was started");
+}
+
+#[test]
+fn a_sandbox_dropped_while_its_daemon_starts_leaves_no_daemon() {
+    let sb = Sandbox::new("early");
+    let (id, rt) = (sb.id.clone(), sb.rt());
+    let mut b = sb.bridge();
+    b.greet("s", 100, 5);
+    assert!(eventually(Duration::from_secs(10), || probe_claimed(&sb)));
+    // The test ends as soon as the start is claimed, before its daemon can answer.
+    drop(b);
+    drop(sb);
+    std::thread::sleep(Duration::from_secs(3));
+    let late = match daemon::request(
+        &id,
+        &rt,
+        &Request::Status,
+        Instant::now() + Duration::from_secs(2),
+    ) {
+        Ok(Answer::Status(s)) => Some(s.pid),
+        _ => None,
+    };
+    if let Some(pid) = late {
+        let _ = reap::terminate(pid);
+        eventually(Duration::from_secs(5), || !reap::is_alive(pid));
+        let _ = std::fs::remove_dir_all(rt.parent().unwrap());
+        panic!("a daemon outlived its sandbox");
+    }
 }
 
 /// Whether a daemon start was claimed in the sandbox.
