@@ -37,3 +37,26 @@ test("the bridge's notice replaces the frame until a frame arrives", async ($, o
   expect(await answer(host, ui)).toEqual({ text: 'bar' })
   await ui.unmount()
 })
+
+test('a notice of several lines is drawn as one line', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  const child = host.child()
+  child.hello()
+  child.say({ type: 'notice', text: 'gamebar: the bar cannot be drawn\r\n  the skin failed to load\n' })
+  await settle(host)
+  expect(await answer(host, ui)).toEqual({ text: 'gamebar: the bar cannot be drawn the skin failed to load' })
+  await ui.unmount()
+})
+
+test('a refused start with a message of several lines is drawn as one line', async ($, on) => {
+  const host = fakeHost(on, { refuse: 'blocked by policy\nask your admin' })
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  const drawn = (await answer(host, ui)) as { text: string }
+  expect(drawn.text).toContain("claude-game-bar: the bar's bridge did not start")
+  expect(drawn.text).toContain('ask your admin')
+  expect(drawn.text.includes('\n')).toBe(false)
+  await ui.unmount()
+})

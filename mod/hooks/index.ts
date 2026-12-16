@@ -492,7 +492,8 @@ export const register: Register = on => {
     const empty = h(Box, null) as RenderElement
     if (maxRows <= 0) return empty
     const notice = view.notice ?? (view.link === 'lost' ? LOST : null)
-    if (notice !== null) return next({ ...e, props: { ...e.props, text: notice } })
+    // A notice is one line whatever its text holds; the host cuts it at the row's edge.
+    if (notice !== null) return next({ ...e, props: { ...e.props, text: notice.replace(/\s*[\r\n]+\s*/g, ' ').trim() } })
     const { value: frame } = await $.state.get(FRAME)
     if (!frame || frame.load !== LOAD || frame.columns > columns || frame.rows > maxRows) return empty
     return next({ ...e, props: { ...e.props, text: view.link === 'faint' ? faint(frame.text) : frame.text } })
