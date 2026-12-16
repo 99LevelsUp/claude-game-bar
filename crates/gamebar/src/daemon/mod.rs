@@ -156,16 +156,9 @@ fn accept_loop(
     jobs: &Sender<Job>,
 ) {
     let active = Arc::new(AtomicUsize::new(0));
-    #[cfg(unix)]
-    let socket = ipc::endpoint_path(&config.install_id, &config.runtime_dir);
     while !stopper.stopping() {
-        if !config.runtime_dir.is_dir() {
-            stopper.stop(Exit::RuntimeDirGone);
-            break;
-        }
-        #[cfg(unix)]
-        if std::fs::symlink_metadata(&socket).is_err() {
-            stopper.stop(Exit::EndpointGone);
+        if let Some(why) = gone(config) {
+            stopper.stop(why);
             break;
         }
         match server.accept(Some(ACCEPT_WAKE)) {
@@ -181,6 +174,22 @@ fn accept_loop(
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
     }
+}
+
+/// Why the daemon must stop because something it stands on went away: its runtime directory, or
+/// on Unix its socket file.
+fn gone(config: &Config) -> Option<Exit> {
+    if !config.runtime_dir.is_dir() {
+        return Some(Exit::RuntimeDirGone);
+    }
+    #[cfg(unix)]
+    {
+        let socket = ipc::endpoint_path(&config.install_id, &config.runtime_dir);
+        if std::fs::symlink_metadata(socket).is_err() {
+            return Some(Exit::EndpointGone);
+        }
+    }
+    None
 }
 
 /// Serves one client on a thread of its own.
