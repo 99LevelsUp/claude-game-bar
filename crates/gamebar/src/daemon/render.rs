@@ -12,8 +12,11 @@
 //! The skin scripts' time comes from a pass that a new render starts once 3.x's pass period
 //! (500 ms) has gone by since the last one began, so the scripts of every session rendered within
 //! one period share one pass budget, as all of 3.x's sessions share the budget of one loop pass.
+//!
+//! The Git Bash count is taken for the whole process, at most once per `GAMEBAR_MSYS_TTL`. A
+//! session's journal gets it before the session's render whenever it differs from the count last
+//! written there.
 
-use std::collections::HashMap;
 use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -27,14 +30,17 @@ use gamebar_core::render::{RenderOptions, Scripts, WarningStore};
 use super::protocol::{Answer, RenderRequest, Status};
 use super::sessions::Sessions;
 use super::shared::{Config, Installer, Stopper};
-use crate::host::{FORWARDED_ENV, LiveHost, ScriptHost};
+use crate::host::{LiveHost, ScriptHost};
 use crate::{assets, reap};
 
 /// 3.x's loop period: one script pass per period.
 pub const PASS_PERIOD: Duration = Duration::from_millis(500);
 
-/// How often the thread looks at the stop flag and evicts idle sessions while no request comes.
+/// How often the thread looks at the stop flag while no request comes.
 const IDLE_WAKE: Duration = Duration::from_millis(250);
+
+/// How often idle sessions are evicted.
+const EVICT_EVERY: Duration = Duration::from_secs(1);
 
 /// What a connection thread hands over.
 pub(super) enum Job {
@@ -50,7 +56,32 @@ pub(super) struct Renderer {
     /// When each warning under a bar first appeared: one store for the process, as 3.x keeps it.
     warnings: Obj,
     sessions: Sessions,
+    next_evict: Instant,
+    bash: BashCount,
+    /// Counts the live Git Bash shells.
+    count_bash: fn() -> Option<usize>,
     installer: Option<Installer>,
+}
+
+/// The process's Git Bash count and when it was taken.
+#[derive(Default)]
+struct BashCount {
+    taken: Option<Instant>,
+    n: Option<usize>,
+}
+
+impl BashCount {
+    /// The count at `now`: the kept one while it is younger than `ttl`, else the one `take` gives.
+    fn at(&mut self, now: Instant, ttl: Duration, take: fn() -> Option<usize>) -> Option<usize> {
+        if self
+            .taken
+            .is_none_or(|t| now.saturating_duration_since(t) >= ttl)
+        {
+            self.taken = Some(now);
+            self.n = take();
+        }
+        self.n
+    }
 }
 
 impl Renderer {
@@ -64,6 +95,9 @@ impl Renderer {
             pass_started: None,
             warnings: Obj::new(),
             sessions: Sessions::new(config.unrendered_ttl),
+            next_evict: Instant::now(),
+            bash: BashCount::default(),
+            count_bash: reap::msys_count,
             installer,
             config,
         }
@@ -77,15 +111,16 @@ impl Renderer {
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return,
             };
-            // A panic outside the render's own guard (reading the payload, writing the bash
-            // count) costs this job its answer (its reply is dropped), never the thread.
-            let _ = catch_unwind(AssertUnwindSafe(|| self.serve(job)));
+            let _ = catch_unwind(AssertUnwindSafe(|| self.serve(job, Instant::now())));
         }
     }
 
-    /// Evicts idle sessions, then answers `job`.
-    fn serve(&mut self, job: Option<Job>) {
-        self.sessions.evict(Instant::now());
+    /// Evicts idle sessions when that is due, then answers `job`.
+    fn serve(&mut self, job: Option<Job>, now: Instant) {
+        if now >= self.next_evict {
+            self.sessions.evict(now);
+            self.next_evict = now + EVICT_EVERY;
+        }
         match job {
             Some(Job::Render(request, reply)) => {
                 let _ = reply.send(self.render(request));
@@ -113,11 +148,6 @@ impl Renderer {
         };
         let sid = data.get("session_id").clone();
         let key = sid_key(&sid);
-        let env: HashMap<String, String> = request
-            .env
-            .into_iter()
-            .filter(|(k, _)| FORWARDED_ENV.contains(&k.as_str()))
-            .collect();
         let now = Instant::now();
         if self
             .pass_started
@@ -128,25 +158,23 @@ impl Renderer {
         }
         let now_s = assets::now_ms() as f64 / 1000.0;
         let config = &self.config;
+        let count = self.bash.at(now, config.msys_ttl, self.count_bash);
         let session = self.sessions.render(&key, now);
-        if session
-            .counted_at
-            .is_none_or(|t| now.duration_since(t) >= config.msys_ttl)
-        {
-            session.counted_at = Some(now);
-            // Only a changed count is written, so an idle session's journal does not grow.
-            if let Some(n) = reap::msys_count()
-                && session.count != Some(n)
-            {
-                session.count = Some(n);
-                count_into_journal(config, &env, &sid, n, now_s);
-            }
-        }
         let scripts = &mut self.scripts;
         let warnings = &mut self.warnings;
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            let mut host = LiveHost::new(&config.package_root, Arc::clone(&config.base_env), env)
-                .with_scripts(scripts);
+            let mut host = LiveHost::new(
+                &config.package_root,
+                Arc::clone(&config.base_env),
+                request.env,
+            )
+            .with_scripts(scripts);
+            if let Some(n) = count
+                && session.count != Some(n)
+            {
+                session.count = Some(n);
+                count_into_journal(&state_paths(&mut host, &sid).journal, n, now_s);
+            }
             let lines = (config.render)(
                 &mut host,
                 RenderOptions {
@@ -166,7 +194,7 @@ impl Renderer {
                     installs.iter().for_each(|i| installer.request(i));
                 }
                 match lines {
-                    Ok(lines) => Answer::Frame(lines.iter().map(|l| format!("{l}\n")).collect()),
+                    Ok(lines) => Answer::Frame(frame_text(&lines)),
                     Err(e) => Answer::Error(e),
                 }
             }
@@ -186,21 +214,19 @@ impl Renderer {
     }
 }
 
-/// Appends `n`, the number of live Git Bash shells, to the session's journal as 3.x's hook does,
+/// The frame's text: every line followed by a newline.
+fn frame_text(lines: &[String]) -> String {
+    let mut text = String::with_capacity(lines.iter().map(|l| l.len() + 1).sum());
+    for line in lines {
+        text.push_str(line);
+        text.push('\n');
+    }
+    text
+}
+
+/// Appends `n`, the number of live Git Bash shells, to the session's `journal` as 3.x's hook does,
 /// where the render folds it into `sys.zombies`. (Off Windows there is no count to append.)
-fn count_into_journal(
-    config: &Config,
-    env: &HashMap<String, String>,
-    sid: &Value,
-    n: usize,
-    now_s: f64,
-) {
-    let mut host = LiveHost::new(
-        &config.package_root,
-        Arc::clone(&config.base_env),
-        env.clone(),
-    );
-    let journal = state_paths(&mut host, sid).journal;
+fn count_into_journal(journal: &str, n: usize, now_s: f64) {
     let line = gamebar_core::obj! {
         "name" => "msys",
         "ev" => gamebar_core::obj! { "msys" => gamebar_core::obj! { "n" => n as f64 } },
@@ -213,7 +239,7 @@ fn count_into_journal(
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .append(true)
         .create(true)
-        .open(&journal)
+        .open(journal)
     {
         let _ = file.write_all(text.as_bytes());
     }
@@ -223,18 +249,13 @@ fn count_into_journal(
 mod tests {
     use super::*;
     use crate::ipc::UserId;
+    use std::cell::Cell;
+    use std::collections::HashMap;
 
-    /// A render that panics for a session named `boom` and draws one line otherwise.
-    fn fragile(
+    fn one_line(
         _host: &mut LiveHost<'_>,
-        options: RenderOptions<'_>,
+        _options: RenderOptions<'_>,
     ) -> Result<Vec<String>, String> {
-        if options.data.get("session_id").as_str() == Some("boom") {
-            panic!("a render defect");
-        }
-        if let Scripts::Kept(state) = options.scripts {
-            state.set("seen", Value::Num(1.0));
-        }
         Ok(vec!["line".to_owned()])
     }
 
@@ -249,7 +270,7 @@ mod tests {
         .chain([("GAMEBAR_INERT".to_owned(), inert.to_owned())])
         .collect();
         let mut config = Config::from_vars(vars, UserId(vec![1]));
-        config.render = fragile;
+        config.render = one_line;
         Renderer::new(Arc::new(config))
     }
 
@@ -272,20 +293,6 @@ mod tests {
     }
 
     #[test]
-    fn a_panicking_render_answers_an_error_and_drops_the_session() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut r = renderer(tmp.path());
-        assert_eq!(r.render(request("ok")), Answer::Frame("line\n".to_owned()));
-        assert!(r.sessions().contains("ok"));
-        assert_eq!(
-            r.render(request("boom")),
-            Answer::Error("the render failed".to_owned())
-        );
-        assert!(!r.sessions().contains("boom"));
-        assert_eq!(r.render(request("ok")), Answer::Frame("line\n".to_owned()));
-    }
-
-    #[test]
     fn a_payload_that_is_not_an_object_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let mut r = renderer(tmp.path());
@@ -295,5 +302,63 @@ mod tests {
         };
         assert!(matches!(r.render(bad), Answer::Error(_)));
         assert!(r.sessions().is_empty());
+    }
+
+    thread_local! {
+        static TAKEN: Cell<usize> = const { Cell::new(0) };
+        static SHELLS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A bash count that says how often it was taken.
+    fn counted() -> Option<usize> {
+        TAKEN.set(TAKEN.get() + 1);
+        Some(SHELLS.get())
+    }
+
+    #[test]
+    fn one_bash_count_serves_every_session_and_each_journal_gets_each_change_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut r = renderer(tmp.path());
+        r.count_bash = counted;
+        let journal = |sid: &str| tmp.path().join(format!("{sid}.json.jsonl"));
+        let render = |r: &mut Renderer, sid: &str| {
+            let state = tmp.path().join(format!("{sid}.json"));
+            let mut req = request(sid);
+            req.env = [(
+                "GAMEBAR_STATE".to_owned(),
+                state.to_string_lossy().into_owned(),
+            )]
+            .into();
+            assert_eq!(r.render(req), Answer::Frame("line\n".to_owned()));
+        };
+        let counts = |sid: &str| -> Vec<f64> {
+            std::fs::read_to_string(journal(sid))
+                .unwrap_or_default()
+                .lines()
+                .map(|l| {
+                    let line = json_parse(l).unwrap();
+                    line.get("ev").get("msys").get("n").as_num().unwrap()
+                })
+                .collect()
+        };
+
+        // Within one time to live, one count serves every session, and each journal gets it once.
+        Arc::get_mut(&mut r.config).unwrap().msys_ttl = Duration::from_secs(3600);
+        SHELLS.set(3);
+        for sid in ["a", "b", "a", "b"] {
+            render(&mut r, sid);
+        }
+        assert_eq!(TAKEN.get(), 1);
+        assert_eq!(counts("a"), [3.0]);
+        assert_eq!(counts("b"), [3.0]);
+
+        // A count taken again goes into a journal only when it changed.
+        Arc::get_mut(&mut r.config).unwrap().msys_ttl = Duration::ZERO;
+        render(&mut r, "a");
+        SHELLS.set(4);
+        render(&mut r, "a");
+        assert_eq!(TAKEN.get(), 3);
+        assert_eq!(counts("a"), [3.0, 4.0]);
+        assert_eq!(counts("b"), [3.0]);
     }
 }

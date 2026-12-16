@@ -4,27 +4,23 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use gamebar_core::render::{RenderOptions, render_session};
 
-use super::sessions::{millis, unrendered_ttl};
+use super::sessions::{env_millis, unrendered_ttl};
 use crate::host::{AssetInstall, LiveHost};
 use crate::identity::{self, Placed};
 use crate::install::{Record, folders::fold};
 use crate::ipc::{self, UserId};
 use crate::{assets, reap};
 
-/// 3.x's default for `GAMEBAR_REAP_TICK`: how often the reaper runs.
-pub const DEFAULT_REAP_EVERY: Duration = Duration::from_secs(15);
-
-/// The shortest time between two reaper runs, whatever `GAMEBAR_REAP_TICK` says: 3.x took 0 to
-/// mean "no throttle", which in a thread of its own would mean a reaper that never rests.
-pub const MIN_REAP_EVERY: Duration = Duration::from_secs(1);
-
-/// 3.x's default for `GAMEBAR_MSYS_TTL`: how often a session's journal gets the bash count.
+/// 3.x's default for `GAMEBAR_MSYS_TTL`: how often the bash count is taken.
 pub const DEFAULT_MSYS_TTL: Duration = Duration::from_secs(4);
+
+/// How long a superseded verdict stands before the install record is read again.
+pub const SUPERSEDED_TTL: Duration = Duration::from_secs(1);
 
 /// The reaper: terminates stale statusLine wrappers and returns how many.
 pub type ReapFn = Arc<dyn Fn() -> usize + Send + Sync>;
@@ -56,7 +52,7 @@ pub struct Config {
     pub inert: bool,
     /// `GAMEBAR_UNRENDERED_TTL`: a session not rendered this long is evicted.
     pub unrendered_ttl: Duration,
-    /// `GAMEBAR_MSYS_TTL`: how often a session's journal gets the bash count.
+    /// `GAMEBAR_MSYS_TTL`: how often the bash count is taken, once for every session.
     pub msys_ttl: Duration,
     /// Whether the reaper runs (off under `GAMEBAR_MSYS_REAP=0` or `GAMEBAR_INERT=1`).
     pub reap_enabled: bool,
@@ -99,12 +95,6 @@ impl Config {
         });
         let inert = get("GAMEBAR_INERT").as_deref() == Some("1");
         let reap = reap::Settings::from_vars(|k| vars.get(k).cloned());
-        let ms = |k: &str, dflt: Duration| {
-            millis(gamebar_core::dirs::env_num(
-                get(k).as_deref(),
-                dflt.as_secs_f64() * 1000.0,
-            ))
-        };
         Config {
             install_id,
             runtime_dir,
@@ -113,10 +103,9 @@ impl Config {
             user,
             inert,
             unrendered_ttl: unrendered_ttl(get("GAMEBAR_UNRENDERED_TTL").as_deref()),
-            msys_ttl: ms("GAMEBAR_MSYS_TTL", DEFAULT_MSYS_TTL),
-            // Off under GAMEBAR_MSYS_REAP=0 and GAMEBAR_INERT=1: the reaper's own settings say so.
+            msys_ttl: env_millis(get("GAMEBAR_MSYS_TTL").as_deref(), DEFAULT_MSYS_TTL),
             reap_enabled: reap.enabled,
-            reap_every: ms("GAMEBAR_REAP_TICK", DEFAULT_REAP_EVERY).max(MIN_REAP_EVERY),
+            reap_every: reap.every,
             reap: Arc::new(move || reap::reap_stale(reap)),
             base_env: Arc::new(vars),
             package_root: crate::env::package_root().to_string_lossy().into_owned(),
@@ -141,6 +130,27 @@ impl Config {
     }
 }
 
+/// The last superseded verdict and when it was taken, so that every session together costs one
+/// read of the install record per [`SUPERSEDED_TTL`].
+#[derive(Default)]
+pub(super) struct Verdict(Mutex<Option<(Instant, bool)>>);
+
+impl Verdict {
+    /// The verdict at `now`: the kept one while it is younger than [`SUPERSEDED_TTL`], else the
+    /// one `read` gives, kept from `now` on.
+    pub(super) fn at(&self, now: Instant, read: impl FnOnce() -> bool) -> bool {
+        let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((taken, verdict)) = *kept
+            && now.saturating_duration_since(taken) < SUPERSEDED_TTL
+        {
+            return verdict;
+        }
+        let verdict = read();
+        *kept = Some((now, verdict));
+        verdict
+    }
+}
+
 /// Why the daemon stopped, or did not start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Exit {
@@ -160,10 +170,11 @@ pub enum Exit {
     Failed(String),
 }
 
-/// The stop flag and the first reason to stop.
+/// The stop flag, the first reason to stop, and the wake-up of threads sleeping until a stop.
 pub(super) struct Stopper {
     flag: Arc<AtomicBool>,
     why: Mutex<Option<Exit>>,
+    stopped: Condvar,
 }
 
 impl Stopper {
@@ -171,18 +182,32 @@ impl Stopper {
         Stopper {
             flag,
             why: Mutex::new(None),
+            stopped: Condvar::new(),
         }
     }
 
-    /// Asks every thread to stop, for `why` unless another reason came first.
+    /// Asks every thread to stop, for `why` unless another reason came first, and wakes the
+    /// threads in [`Stopper::sleep`].
     pub(super) fn stop(&self, why: Exit) {
         let mut slot = self.why.lock().unwrap_or_else(|e| e.into_inner());
         slot.get_or_insert(why);
         self.flag.store(true, Ordering::SeqCst);
+        self.stopped.notify_all();
     }
 
     pub(super) fn stopping(&self) -> bool {
         self.flag.load(Ordering::SeqCst)
+    }
+
+    /// Sleeps `period`, or less when [`Stopper::stop`] is called; false once the daemon stops. A
+    /// flag set from outside is seen at the end of the period or at the next `stop`.
+    pub(super) fn sleep(&self, period: Duration) -> bool {
+        let slot = self.why.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self
+            .stopped
+            .wait_timeout_while(slot, period, |_| !self.stopping())
+            .unwrap_or_else(|e| e.into_inner());
+        !self.stopping()
     }
 
     /// Why the daemon stopped; [`Exit::Stopped`] when the flag was set from outside.
@@ -197,11 +222,6 @@ impl Stopper {
 /// next daemon that takes the endpoint removes it.
 pub fn held_file(runtime_dir: &Path, install_id: &str) -> PathBuf {
     ipc::endpoint_file(install_id, runtime_dir, "held")
-}
-
-/// The daemon's pid, next to the endpoint (the probe daemon's file name).
-pub fn pid_file(runtime_dir: &Path, install_id: &str) -> PathBuf {
-    ipc::endpoint_file(install_id, runtime_dir, "pid")
 }
 
 /// Writes the held note: `{"reason": "endpoint held by another user", "pid": <this daemon>,
@@ -274,28 +294,41 @@ mod tests {
     fn the_settings_default_as_3x_does() {
         let c = config(&[("GAMEBAR_RUNTIME_DIR", "/run/x")]);
         assert_eq!(c.runtime_dir, PathBuf::from("/run/x"));
-        assert_eq!(c.reap_every, DEFAULT_REAP_EVERY);
+        assert_eq!(c.reap_every, reap::DEFAULT_REAP_EVERY);
         assert_eq!(c.msys_ttl, DEFAULT_MSYS_TTL);
         assert_eq!(c.unrendered_ttl, Duration::from_secs(3600));
         assert!(!c.inert && c.reap_enabled);
         assert!(identity::is_install_id(&c.install_id));
+        assert!(config(&[("GAMEBAR_INERT", "1")]).inert);
     }
 
     #[test]
-    fn a_reaper_period_of_zero_still_rests() {
-        assert_eq!(
-            config(&[("GAMEBAR_REAP_TICK", "0")]).reap_every,
-            MIN_REAP_EVERY
-        );
-        let c = config(&[("GAMEBAR_REAP_TICK", "60000")]);
-        assert_eq!(c.reap_every, Duration::from_secs(60));
+    fn a_verdict_is_read_at_most_once_per_ttl() {
+        let verdict = Verdict::default();
+        let reads = std::cell::Cell::new(0);
+        let read = |answer: bool| {
+            reads.set(reads.get() + 1);
+            answer
+        };
+        let t0 = Instant::now();
+        assert!(!verdict.at(t0, || read(false)));
+        assert!(!verdict.at(t0 + SUPERSEDED_TTL / 2, || read(true)));
+        assert_eq!(reads.get(), 1);
+        assert!(verdict.at(t0 + SUPERSEDED_TTL, || read(true)));
+        assert_eq!(reads.get(), 2);
     }
 
     #[test]
-    fn inert_turns_the_reaper_off() {
-        let c = config(&[("GAMEBAR_INERT", "1")]);
-        assert!(c.inert && !c.reap_enabled);
-        assert!(!config(&[("GAMEBAR_MSYS_REAP", "0")]).reap_enabled);
+    fn a_stop_wakes_a_sleeping_thread() {
+        let stopper = Arc::new(Stopper::new(Arc::new(AtomicBool::new(false))));
+        assert!(stopper.sleep(Duration::from_millis(1)));
+        let sleeper = Arc::clone(&stopper);
+        let t = std::thread::spawn(move || sleeper.sleep(Duration::from_secs(60)));
+        std::thread::sleep(Duration::from_millis(50));
+        let stopped = Instant::now();
+        stopper.stop(Exit::Stopped);
+        assert!(!t.join().unwrap());
+        assert!(stopped.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

@@ -14,7 +14,7 @@
 //! `GAMEBAR_INSTALL_ID` (the install id; by default derived from the binary's folder),
 //! `GAMEBAR_INERT=1` (no reaping, no detached starts), `GAMEBAR_MSYS_REAP=0` (no reaping),
 //! `GAMEBAR_MSYS_REAP_AGE` (the reaper's stale age in ms), `GAMEBAR_REAP_TICK` (ms between
-//! reaper runs).
+//! reaper runs, at least a second).
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -29,9 +29,6 @@ pub const DEADLINE: Duration = Duration::from_millis(300);
 
 /// One detached start per this window, for all ticks together.
 pub const START_THROTTLE: Duration = Duration::from_secs(15);
-
-/// How often the daemon runs the reaper by default.
-pub const REAP_EVERY: Duration = Duration::from_secs(15);
 
 /// How long the daemon gives one client to send its payload and take the frame.
 const CLIENT_DEADLINE: Duration = Duration::from_secs(2);
@@ -66,10 +63,7 @@ pub fn install_id() -> String {
     identity::current().id
 }
 
-/// The file the daemon writes its pid into, next to its endpoint.
-pub fn pid_file(runtime_dir: &Path, install_id: &str) -> PathBuf {
-    ipc::endpoint_file(install_id, runtime_dir, "pid")
-}
+pub use crate::ipc::pid_file;
 
 /// The start claim file.
 pub fn claim_file(runtime_dir: &Path, install_id: &str) -> PathBuf {
@@ -88,17 +82,6 @@ pub fn local_frame(runtime_dir: &Path, install_id: &str) -> String {
         s.push('\n');
     }
     s
-}
-
-fn ensure_dir(dir: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        crate::ipc::ensure_private_dir(dir)
-    }
-    #[cfg(windows)]
-    {
-        std::fs::create_dir_all(dir)
-    }
 }
 
 /// What the tick did: the daemon's frame, or its own and why.
@@ -122,11 +105,7 @@ pub fn tick(
     deadline: Instant,
     out: &mut impl Write,
 ) -> io::Result<TickOutcome> {
-    let answer = ipc::connect(id, dir, deadline).and_then(|mut conn| {
-        conn.send(payload, deadline)?;
-        conn.recv(deadline)
-    });
-    match answer {
+    match ipc::exchange(id, dir, payload, deadline) {
         Ok(frame) => {
             out.write_all(&frame)?;
             out.flush()?;
@@ -148,7 +127,7 @@ pub fn tick(
 
 /// Starts the probe daemon detached when the start claim allows it.
 fn start_daemon(dir: &Path, id: &str) -> io::Result<bool> {
-    ensure_dir(dir)?;
+    ipc::ensure_runtime_dir(dir)?;
     if !spawn::claim_start(&claim_file(dir, id), spawn::now_ms(), START_THROTTLE)? {
         return Ok(false);
     }
@@ -174,7 +153,7 @@ pub fn run_tick() -> ExitCode {
 pub fn run_daemon() -> ExitCode {
     let dir = runtime_dir();
     let id = install_id();
-    if ensure_dir(&dir).is_err() {
+    if ipc::ensure_runtime_dir(&dir).is_err() {
         return ExitCode::FAILURE;
     }
     let mut server = match ipc::Server::bind(&id, &dir) {
@@ -182,19 +161,15 @@ pub fn run_daemon() -> ExitCode {
         Err(e) if e.kind() == io::ErrorKind::AddrInUse => return ExitCode::SUCCESS,
         Err(_) => return ExitCode::FAILURE,
     };
-    let _ = write_pid(&pid_file(&dir, &id));
+    let _ = ipc::write_pid(&dir, &id);
     // Start-up at normal priority: on a busy machine a below-normal process can wait seconds for
     // its first time slice, and the endpoint and pid file should exist by then.
     let _ = spawn::lower_priority();
     let reaper = reap::Settings::from_env();
-    let reap_every = std::env::var("GAMEBAR_REAP_TICK")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map_or(REAP_EVERY, Duration::from_millis);
     let reply = frame(true).into_bytes();
     let mut last_reap: Option<Instant> = None;
     loop {
-        if reaper.enabled && last_reap.is_none_or(|t| t.elapsed() >= reap_every) {
+        if reaper.enabled && last_reap.is_none_or(|t| t.elapsed() >= reaper.every) {
             reap::reap_stale(reaper);
             last_reap = Some(Instant::now());
         }
@@ -213,8 +188,4 @@ pub fn run_daemon() -> ExitCode {
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
     }
-}
-
-fn write_pid(file: &Path) -> io::Result<()> {
-    crate::assets::write_atomic(file, &std::process::id().to_string())
 }

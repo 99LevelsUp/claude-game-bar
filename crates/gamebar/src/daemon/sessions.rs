@@ -1,8 +1,8 @@
 //! The render state the daemon keeps per session, in memory only.
 //!
 //! A session is keyed as 3.x keys its files, by the file-safe key of the payload's `session_id`
-//! (`sid_key`). It keeps its skin scripts' state between renders, as 3.x's daemon does, and when
-//! its bash count was last written to its journal. A session not rendered within the unrendered
+//! (`sid_key`). It keeps its skin scripts' state between renders, as 3.x's daemon does, and the
+//! bash count last written to its journal. A session not rendered within the unrendered
 //! time to live (`GAMEBAR_UNRENDERED_TTL`, default one hour, 3.x's default for a session that
 //! stopped drawing) is evicted and its state freed. The warning store is not per session: 3.x's
 //! daemon keeps one for the process, and so does this one.
@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use gamebar_core::render::ScriptState;
 
-/// 3.x's default for `GAMEBAR_UNRENDERED_TTL`, in milliseconds.
-pub const DEFAULT_UNRENDERED_TTL_MS: f64 = 60.0 * 60.0 * 1000.0;
+/// 3.x's default for `GAMEBAR_UNRENDERED_TTL`.
+pub const DEFAULT_UNRENDERED_TTL: Duration = Duration::from_secs(60 * 60);
 
 /// One session's kept state.
 #[derive(Debug)]
@@ -22,8 +22,6 @@ pub struct Session {
     pub scripts: ScriptState,
     /// When it was last rendered.
     pub rendered_at: Instant,
-    /// When the bash count was last taken for it.
-    pub counted_at: Option<Instant>,
     /// The bash count last written to its journal.
     pub count: Option<usize>,
 }
@@ -49,7 +47,6 @@ impl Sessions {
         let s = self.map.entry(key.to_owned()).or_insert_with(|| Session {
             scripts: ScriptState::default(),
             rendered_at: now,
-            counted_at: None,
             count: None,
         });
         s.rendered_at = now;
@@ -68,8 +65,7 @@ impl Sessions {
         let ttl = self.ttl;
         self.map
             .retain(|_, s| now.saturating_duration_since(s.rendered_at) < ttl);
-        if self.map.len() < before && self.map.is_empty() {
-            // Give the table's memory back, not only its entries.
+        if self.map.is_empty() {
             self.map.shrink_to_fit();
         }
         before - self.map.len()
@@ -91,9 +87,15 @@ impl Sessions {
 /// The unrendered time to live from the setting's text, as 3.x's `envNum` reads it: unset, empty
 /// or not a finite number means the default; a negative value evicts at once.
 pub fn unrendered_ttl(setting: Option<&str>) -> Duration {
+    env_millis(setting, DEFAULT_UNRENDERED_TTL)
+}
+
+/// A setting in milliseconds, as 3.x's `envNum` reads it: unset, empty or not a finite number
+/// means `default`; a negative value is none, one too large to hold is the longest there is.
+pub fn env_millis(setting: Option<&str>, default: Duration) -> Duration {
     millis(gamebar_core::dirs::env_num(
         setting,
-        DEFAULT_UNRENDERED_TTL_MS,
+        default.as_secs_f64() * 1000.0,
     ))
 }
 

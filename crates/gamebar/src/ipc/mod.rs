@@ -64,6 +64,32 @@ pub fn endpoint_file(install_id: &str, runtime_dir: &Path, ext: &str) -> PathBuf
     runtime_dir.join(format!("{}.{ext}", endpoint_name(install_id, runtime_dir)))
 }
 
+/// The file a daemon writes its pid into, next to its endpoint.
+pub fn pid_file(runtime_dir: &Path, install_id: &str) -> PathBuf {
+    endpoint_file(install_id, runtime_dir, "pid")
+}
+
+/// Writes this process's pid into the pid file of this install and runtime directory.
+pub fn write_pid(runtime_dir: &Path, install_id: &str) -> io::Result<()> {
+    crate::assets::write_atomic(
+        &pid_file(runtime_dir, install_id),
+        &std::process::id().to_string(),
+    )
+}
+
+/// Makes the runtime directory when it is missing: owner-only on Unix ([`ensure_private_dir`]), a
+/// plain directory on Windows.
+pub fn ensure_runtime_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        ensure_private_dir(dir)
+    }
+    #[cfg(windows)]
+    {
+        std::fs::create_dir_all(dir)
+    }
+}
+
 /// One spelling per directory: separators unified, case folded on Windows (paths there are case
 /// insensitive), trailing separators removed.
 fn normalize_dir(dir: &Path) -> String {
@@ -160,6 +186,20 @@ pub fn connect_expecting(
         peer,
     )
     .map(Conn)
+}
+
+/// Connects to the daemon of this install and runtime directory, sends `msg` and reads the
+/// answer, all before `deadline`. The errors are those of [`connect`], [`Conn::send`] and
+/// [`Conn::recv`], unchanged.
+pub fn exchange(
+    install_id: &str,
+    runtime_dir: &Path,
+    msg: &[u8],
+    deadline: Instant,
+) -> io::Result<Vec<u8>> {
+    let mut conn = connect(install_id, runtime_dir, deadline)?;
+    conn.send(msg, deadline)?;
+    conn.recv(deadline)
 }
 
 /// `msg` as it goes over the endpoint: its 4-byte little-endian length, then the message.

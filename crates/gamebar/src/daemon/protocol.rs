@@ -27,6 +27,8 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
+use crate::host::FORWARDED_ENV;
+
 /// The protocol version this binary speaks.
 pub const VERSION: u64 = 1;
 
@@ -42,7 +44,7 @@ pub enum Request {
 pub struct RenderRequest {
     /// The statusLine JSON, as text.
     pub payload: String,
-    /// The session's forwarded variables.
+    /// The session's forwarded variables; [`Request::decode`] keeps no other name.
     pub env: HashMap<String, String>,
     /// The tick's working directory.
     pub cwd: Option<String>,
@@ -120,7 +122,9 @@ fn decode_render(obj: &Map<String, Value>) -> Result<RenderRequest, String> {
                 let v = v
                     .as_str()
                     .ok_or_else(|| format!("the value of {k} is not text"))?;
-                env.insert(k.clone(), v.to_owned());
+                if FORWARDED_ENV.contains(&k.as_str()) {
+                    env.insert(k.clone(), v.to_owned());
+                }
             }
         }
         Some(_) => return Err("env is not a JSON object".to_owned()),
@@ -199,6 +203,12 @@ mod tests {
             cwd: Some("/x".to_owned()),
         });
         assert_eq!(Request::decode(&r.encode()).unwrap(), r);
+        let with_other =
+            br#"{"v":1,"kind":"render","payload":"{}","env":{"COLUMNS":"80","PATH":"/x"}}"#;
+        match Request::decode(with_other).unwrap() {
+            Request::Render(r) => assert_eq!(r.env, [("COLUMNS".into(), "80".into())].into()),
+            other => panic!("{other:?}"),
+        }
         assert_eq!(
             Request::decode(&Request::Status.encode()).unwrap(),
             Request::Status

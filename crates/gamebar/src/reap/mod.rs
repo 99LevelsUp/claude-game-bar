@@ -12,9 +12,7 @@
 //! What is never touched: any other process, a wrapper younger than `min_age` (a healthy tick
 //! takes well under a second), a process whose command line cannot be read, this process, and a
 //! process that is no longer the one that was listed (checked by its creation time, through the
-//! same handle that terminates it). A command line is read only once the process has passed the
-//! age filter. There is no pile threshold: 3.x reaped only once `GAMEBAR_MSYS_REAP_MIN` shells
-//! were alive, and this reaper acts on any stale wrapper.
+//! same handle that terminates it).
 
 use std::time::Duration;
 
@@ -95,12 +93,21 @@ pub fn select_stale(procs: &[ProcInfo], min_age: Duration, own_pid: u32) -> Vec<
         .collect()
 }
 
-/// When to reap: from `GAMEBAR_MSYS_REAP` (0 turns it off), `GAMEBAR_INERT` (1 turns it off) and
-/// `GAMEBAR_MSYS_REAP_AGE` (milliseconds, the stale age).
+/// 3.x's default for `GAMEBAR_REAP_TICK`: how often the reaper runs.
+pub const DEFAULT_REAP_EVERY: Duration = Duration::from_secs(15);
+
+/// The shortest time between two reaper runs, whatever `GAMEBAR_REAP_TICK` says: 3.x took 0 to
+/// mean "no throttle", which in a thread of its own would mean a reaper that never rests.
+pub const MIN_REAP_EVERY: Duration = Duration::from_secs(1);
+
+/// When to reap: from `GAMEBAR_MSYS_REAP` (0 turns it off), `GAMEBAR_INERT` (1 turns it off),
+/// `GAMEBAR_MSYS_REAP_AGE` (milliseconds, the stale age) and `GAMEBAR_REAP_TICK` (milliseconds
+/// between two runs, read as 3.x's `envNum` reads it, at least [`MIN_REAP_EVERY`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
     pub enabled: bool,
     pub min_age: Duration,
+    pub every: Duration,
 }
 
 impl Settings {
@@ -116,9 +123,14 @@ impl Settings {
         let min_age = var("GAMEBAR_MSYS_REAP_AGE")
             .and_then(|v| v.trim().parse::<u64>().ok())
             .map_or(DEFAULT_MIN_AGE, Duration::from_millis);
+        let every = crate::daemon::sessions::env_millis(
+            var("GAMEBAR_REAP_TICK").as_deref(),
+            DEFAULT_REAP_EVERY,
+        );
         Settings {
             enabled: !off,
             min_age,
+            every: every.max(MIN_REAP_EVERY),
         }
     }
 }
@@ -231,5 +243,16 @@ mod tests {
         assert_eq!(s.min_age, Duration::from_millis(2500));
         let s = settings(&[("GAMEBAR_MSYS_REAP_AGE", "soon")]);
         assert_eq!(s.min_age, DEFAULT_MIN_AGE);
+    }
+
+    #[test]
+    fn a_reaper_period_of_zero_still_rests() {
+        assert_eq!(settings(&[]).every, DEFAULT_REAP_EVERY);
+        assert_eq!(
+            settings(&[("GAMEBAR_REAP_TICK", "0")]).every,
+            MIN_REAP_EVERY
+        );
+        let s = settings(&[("GAMEBAR_REAP_TICK", "60000")]);
+        assert_eq!(s.every, Duration::from_secs(60));
     }
 }

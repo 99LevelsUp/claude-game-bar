@@ -5,8 +5,8 @@
 //! admits only processes of its own user, and answers each request ([`protocol`]) with the
 //! session's frame. Its threads:
 //! - the accept loop, on the main thread: takes connections, and stops the daemon when its runtime
-//!   directory (or, on Unix, its socket file) is gone;
-//! - one thread per connection, with an 8 MiB stack and inside `catch_unwind`: reads the request,
+//!   directory (or, on Unix, its socket file) is gone, which it looks at about once a second;
+//! - one thread per connection, with a 1 MiB stack and inside `catch_unwind`: reads the request,
 //!   hands it to the render thread, writes the answer in one write;
 //! - the render thread ([`render`]), with an 8 MiB stack: draws every session in turn through a
 //!   [`crate::host::LiveHost`] and keeps each session's state ([`sessions`]);
@@ -17,7 +17,8 @@
 //!
 //! It has no idle exit. It stops when its runtime directory or socket file goes away, and it
 //! retires: a daemon placed in an install whose record names another version folder as current
-//! answers the request in hand and exits. At its start it settles an install record a crashed
+//! answers the request in hand and exits. The record is read after the answer is sent, at most
+//! once a second for all sessions together. At its start it settles an install record a crashed
 //! switch left pending (not under `GAMEBAR_INERT=1`). When another user holds the endpoint it
 //! leaves a note for the tick ([`held_file`]) and exits. It runs at below-normal priority once
 //! it holds the endpoint.
@@ -36,24 +37,30 @@ use std::sync::mpsc::{self, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+pub use crate::ipc::pid_file;
 pub use protocol::{Answer, RenderRequest, Request, Status};
-pub use shared::{Config, Exit, ReapFn, RenderFn, held_file, pid_file, render_with_core};
+pub use shared::{Config, Exit, ReapFn, RenderFn, held_file, render_with_core};
 
 use render::{Job, Renderer};
-use shared::{Stopper, write_held};
+use shared::{Stopper, Verdict, write_held};
 
 use crate::ipc::{self, Conn, Server};
 
-/// The stack of the connection threads and the render thread. A skin's tree is walked
-/// recursively, and the default 2 MiB of a spawned thread is not much above what a deep skin
-/// takes.
+/// The stack of the render thread. A skin's tree is walked recursively, and the default 2 MiB of
+/// a spawned thread is not much above what a deep skin takes.
 pub const THREAD_STACK: usize = 8 << 20;
+
+/// The stack of a connection thread, which only reads a request and writes an answer.
+pub const CLIENT_STACK: usize = 1 << 20;
 
 /// How long a client gets to send its request and take its answer.
 const CLIENT_DEADLINE: Duration = Duration::from_secs(2);
 
-/// How long the accept loop waits for a client before it looks at its directory again.
+/// How long the accept loop waits for a client before it looks at the stop flag again.
 const ACCEPT_WAKE: Duration = Duration::from_millis(250);
+
+/// How often the accept loop looks for its runtime directory and socket file.
+const GONE_EVERY: Duration = Duration::from_secs(1);
 
 /// The most connections served at once; a client past it is closed unanswered.
 const MAX_CONNECTIONS: usize = 64;
@@ -101,17 +108,14 @@ fn is_taken(e: &io::Error) -> bool {
 
 /// Runs the daemon of `config` until it stops; returns why.
 pub fn serve(config: Config) -> Exit {
-    if let Err(e) = ensure_dir(&config.runtime_dir) {
+    if let Err(e) = ipc::ensure_runtime_dir(&config.runtime_dir) {
         return Exit::Failed(e.to_string());
     }
     let mut server = match bind(&config) {
         Ok(s) => s,
         Err(why) => return why,
     };
-    let _ = crate::assets::write_atomic(
-        &pid_file(&config.runtime_dir, &config.install_id),
-        &std::process::id().to_string(),
-    );
+    let _ = ipc::write_pid(&config.runtime_dir, &config.install_id);
     // Lowered once the endpoint and pid file exist: on a busy machine a below-normal process can
     // wait seconds for its first time slice.
     let _ = crate::spawn::lower_priority();
@@ -126,7 +130,6 @@ pub fn serve(config: Config) -> Exit {
     let (jobs, inbox) = mpsc::channel::<Job>();
     let mut threads = Vec::new();
     let (render_config, render_stop) = (Arc::clone(&config), Arc::clone(&stopper));
-    // The renderer is made on its own thread: its script host cannot move between threads.
     match std::thread::Builder::new()
         .name("gamebar-render".into())
         .stack_size(THREAD_STACK)
@@ -134,7 +137,6 @@ pub fn serve(config: Config) -> Exit {
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 Renderer::new(render_config).run(inbox, &render_stop);
             }));
-            // A daemon that cannot render must not keep the endpoint from a successor.
             if !render_stop.stopping() {
                 render_stop.stop(Exit::Failed("the render thread ended".to_owned()));
             }
@@ -163,20 +165,24 @@ fn accept_loop(
     jobs: &Sender<Job>,
 ) {
     let active = Arc::new(AtomicUsize::new(0));
+    let verdict = Arc::new(Verdict::default());
+    let mut next_look = Instant::now();
     while !stopper.stopping() {
-        if let Some(why) = gone(config) {
-            stopper.stop(why);
-            break;
+        if Instant::now() >= next_look {
+            if let Some(why) = gone(config) {
+                stopper.stop(why);
+                break;
+            }
+            next_look = Instant::now() + GONE_EVERY;
         }
         match server.accept(Some(ACCEPT_WAKE)) {
             Ok(Some(conn)) => {
                 if active.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
                     continue;
                 }
-                serve_connection(conn, config, stopper, jobs, &active);
+                serve_connection(conn, config, stopper, jobs, &active, &verdict);
             }
             Ok(None) => {}
-            // A client of another user: its connection is closed already.
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
@@ -206,17 +212,17 @@ fn serve_connection(
     stopper: &Arc<Stopper>,
     jobs: &Sender<Job>,
     active: &Arc<AtomicUsize>,
+    verdict: &Arc<Verdict>,
 ) {
     let (config, stopper, jobs) = (Arc::clone(config), Arc::clone(stopper), jobs.clone());
-    let active_here = Arc::clone(active);
+    let (active_here, verdict) = (Arc::clone(active), Arc::clone(verdict));
     active.fetch_add(1, Ordering::SeqCst);
-    // A thread that cannot start drops the connection with it, which closes it.
     let started = std::thread::Builder::new()
         .name("gamebar-client".into())
-        .stack_size(THREAD_STACK)
+        .stack_size(CLIENT_STACK)
         .spawn(move || {
             let _ = catch_unwind(AssertUnwindSafe(|| {
-                handle(conn, &config, &stopper, &jobs);
+                handle(conn, &config, &stopper, &jobs, &verdict);
             }));
             active_here.fetch_sub(1, Ordering::SeqCst);
         });
@@ -227,7 +233,13 @@ fn serve_connection(
 
 /// Reads one request, gets its answer and writes it back; retires the daemon after answering when
 /// its install has moved on.
-fn handle(mut conn: Conn, config: &Config, stopper: &Stopper, jobs: &Sender<Job>) {
+fn handle(
+    mut conn: Conn,
+    config: &Config,
+    stopper: &Stopper,
+    jobs: &Sender<Job>,
+    verdict: &Verdict,
+) {
     let deadline = Instant::now() + CLIENT_DEADLINE;
     let Ok(bytes) = conn.recv(deadline) else {
         return;
@@ -236,9 +248,20 @@ fn handle(mut conn: Conn, config: &Config, stopper: &Stopper, jobs: &Sender<Job>
         Err(why) => Answer::Error(why),
         Ok(request) => ask(request, jobs, deadline),
     };
-    let retire = config.superseded();
-    let _ = conn.send(&answer.encode(), deadline);
-    if retire {
+    answer_then_retire(
+        || {
+            let _ = conn.send(&answer.encode(), deadline);
+        },
+        || verdict.at(Instant::now(), || config.superseded()),
+        stopper,
+    );
+}
+
+/// Sends the answer, and only then asks whether the install moved on, so no client waits for the
+/// install record; retires the daemon when it did.
+fn answer_then_retire(send: impl FnOnce(), superseded: impl FnOnce() -> bool, stopper: &Stopper) {
+    send();
+    if superseded() {
         stopper.stop(Exit::Retired);
     }
 }
@@ -269,46 +292,16 @@ fn start_reaper(config: &Arc<Config>, stopper: &Arc<Stopper>) -> Option<JoinHand
     std::thread::Builder::new()
         .name("gamebar-reaper".into())
         .spawn(move || {
-            loop {
-                if !wait(every, &stopper) {
-                    return;
-                }
+            while stopper.sleep(every) {
                 reap();
             }
         })
         .ok()
 }
 
-/// Waits `period`, looking at the stop flag in short steps; false once the daemon stops.
-fn wait(period: Duration, stopper: &Stopper) -> bool {
-    const STEP: Duration = Duration::from_millis(50);
-    let start = Instant::now();
-    loop {
-        if stopper.stopping() {
-            return false;
-        }
-        let left = period.saturating_sub(start.elapsed());
-        if left.is_zero() {
-            return true;
-        }
-        std::thread::sleep(left.min(STEP));
-    }
-}
-
 fn join_all(threads: Vec<JoinHandle<()>>) {
     for t in threads {
         let _ = t.join();
-    }
-}
-
-fn ensure_dir(dir: &std::path::Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        ipc::ensure_private_dir(dir)
-    }
-    #[cfg(windows)]
-    {
-        std::fs::create_dir_all(dir)
     }
 }
 
@@ -320,8 +313,29 @@ pub fn request(
     request: &Request,
     deadline: Instant,
 ) -> io::Result<Answer> {
-    let mut conn = ipc::connect(install_id, runtime_dir, deadline)?;
-    conn.send(&request.encode(), deadline)?;
-    let bytes = conn.recv(deadline)?;
+    let bytes = ipc::exchange(install_id, runtime_dir, &request.encode(), deadline)?;
     Answer::decode(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn the_answer_goes_out_before_the_record_is_read() {
+        let stopper = Stopper::new(Arc::new(AtomicBool::new(false)));
+        let steps = RefCell::new(Vec::new());
+        answer_then_retire(
+            || steps.borrow_mut().push("send"),
+            || {
+                steps.borrow_mut().push("read");
+                true
+            },
+            &stopper,
+        );
+        assert_eq!(*steps.borrow(), ["send", "read"]);
+        assert_eq!(stopper.why(), Exit::Retired);
+    }
 }
