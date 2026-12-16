@@ -24,6 +24,7 @@ use std::time::Duration;
 use crate::identity::{self, BIN_DIR, Placed};
 use crate::install::Record;
 use crate::install::folders::fold;
+use crate::install::record::is_folder_name;
 use crate::{ipc, probe, spawn};
 
 /// The hidden mode of the intermediate.
@@ -98,11 +99,6 @@ pub fn current_folder(placed: &Placed, own: &Path) -> Option<PathBuf> {
         .join(&current)
         .join(own.file_name()?);
     exe.is_file().then_some(exe)
-}
-
-/// A single plain folder name: no separator, not `.` or `..`.
-fn is_folder_name(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
 }
 
 #[cfg(test)]

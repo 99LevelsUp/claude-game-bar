@@ -162,21 +162,12 @@ enum Greeting {
     Refused,
 }
 
-/// What a stream is drawing, as last sent to the daemon.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Drawn {
-    payload: String,
-    env: HashMap<String, String>,
-    cwd: Option<String>,
-    columns: u32,
-    rows: u32,
-}
-
 /// An open stream.
 struct Link {
     conn: Conn,
     generation: u64,
-    sent: Drawn,
+    /// What the stream is drawing, as last sent to the daemon.
+    sent: StreamOpen,
 }
 
 /// The bridge's own renders, while no daemon serves it.
@@ -320,12 +311,17 @@ impl Bridge {
                 let now = Instant::now();
                 self.unserved_since.get_or_insert(now);
                 self.none_listens = false;
-                self.retry_at = now + self.retry_wait;
-                self.retry_wait = (self.retry_wait * 2).min(RETRY_MOST);
+                self.back_off(now);
                 self.fallback.dirty = true;
             }
             Event::Daemon(..) | Event::Gone(_) => {}
         }
+    }
+
+    /// Waits the current retry wait before the next attempt, and doubles it up to [`RETRY_MOST`].
+    fn back_off(&mut self, now: Instant) {
+        self.retry_at = now + self.retry_wait;
+        self.retry_wait = (self.retry_wait * 2).min(RETRY_MOST);
     }
 
     /// Whether generation `g` is the open stream's.
@@ -368,10 +364,9 @@ impl Bridge {
 
     /// What the stream should draw now. The session's duration counts whole seconds, so the
     /// payload changes at most once a second while nothing else does.
-    fn wanted(&self) -> Option<Drawn> {
+    fn wanted(&self, second: i64) -> Option<StreamOpen> {
         let (columns, rows) = self.site?;
-        let second_ms = (crate::assets::now_ms().div_euclid(1000)) * 1000;
-        let payload = payload::compose(&self.session, second_ms)?.to_string();
+        let payload = payload::compose(&self.session, second * 1000)?.to_string();
         let mut env = self.own_env.clone();
         for (k, v) in &self.session.env {
             match v {
@@ -379,7 +374,7 @@ impl Bridge {
                 None => env.remove(k),
             };
         }
-        Some(Drawn {
+        Some(StreamOpen {
             payload,
             env,
             cwd: self.session.cwd.clone(),
@@ -396,7 +391,8 @@ impl Bridge {
         if !self.drawable() {
             return;
         }
-        let Some(want) = self.wanted() else {
+        let second = crate::assets::now_ms().div_euclid(1000);
+        let Some(want) = self.wanted(second) else {
             return;
         };
         if self.link.is_some() {
@@ -405,13 +401,13 @@ impl Bridge {
             self.connect(&want, now);
         }
         if self.unserved_since.is_some() {
-            self.draw_locally(&want, now);
+            self.draw_locally(&want, now, second as f64);
         }
         self.refresh_marker(&want, now);
     }
 
     /// Sends the stream what changed.
-    fn update(&mut self, want: &Drawn) {
+    fn update(&mut self, want: &StreamOpen) {
         let Some(link) = &mut self.link else {
             return;
         };
@@ -439,7 +435,7 @@ impl Bridge {
     }
 
     /// Opens the stream; when no daemon listens, starts one.
-    fn connect(&mut self, want: &Drawn, now: Instant) {
+    fn connect(&mut self, want: &StreamOpen, now: Instant) {
         let (id, dir) = (self.install_id.clone(), self.runtime_dir.clone());
         match open_stream(&id, &dir, want) {
             Ok(conn) => {
@@ -478,8 +474,7 @@ impl Bridge {
                     self.start_daemon(now);
                     self.retry_at = now + RETRY_FIRST;
                 } else {
-                    self.retry_at = now + self.retry_wait;
-                    self.retry_wait = (self.retry_wait * 2).min(RETRY_MOST);
+                    self.back_off(now);
                 }
             }
         }
@@ -502,7 +497,7 @@ impl Bridge {
 
     /// Draws the session read-only while no daemon serves it: at once when none listens, after
     /// [`LOCAL_AFTER`] when one does not answer; on every change and at each whole second.
-    fn draw_locally(&mut self, want: &Drawn, now: Instant) {
+    fn draw_locally(&mut self, want: &StreamOpen, now: Instant, now_s: f64) {
         let waited = self
             .unserved_since
             .is_some_and(|t| now.duration_since(t) >= LOCAL_AFTER);
@@ -516,7 +511,6 @@ impl Bridge {
         {
             return;
         }
-        let now_s = (crate::assets::now_ms().div_euclid(1000)) as f64;
         let tick = fb
             .last_at
             .is_none_or(|t| now.duration_since(t) >= KEEPALIVE);
@@ -541,8 +535,10 @@ impl Bridge {
     /// Writes the session's marker while the bridge draws it: when it first draws it, when the
     /// session changes in more than its duration (at most once per [`MARKER_GAP`]), and at least
     /// once per [`MARKER_REFRESH`].
-    fn refresh_marker(&mut self, want: &Drawn, now: Instant) {
-        let drawing = self.link.is_some() || self.fallback.last.is_some();
+    fn refresh_marker(&mut self, want: &StreamOpen, now: Instant) {
+        if self.link.is_none() && self.fallback.last.is_none() {
+            return;
+        }
         let Some(id) = self.session.id.clone() else {
             return;
         };
@@ -558,7 +554,7 @@ impl Bridge {
                 age >= MARKER_REFRESH || (m.still != still && age >= MARKER_GAP)
             }
         };
-        if !drawing || !due {
+        if !due {
             return;
         }
         let file = marker_file(&self.runtime_dir, &self.install_id, &id);
@@ -580,15 +576,9 @@ pub fn marker_file(runtime_dir: &Path, install_id: &str, sid: &str) -> PathBuf {
 }
 
 /// Connects to the daemon and opens a stream drawing `want`.
-fn open_stream(id: &str, dir: &Path, want: &Drawn) -> io::Result<Conn> {
+fn open_stream(id: &str, dir: &Path, want: &StreamOpen) -> io::Result<Conn> {
     let mut conn = ipc::connect(id, dir, Instant::now() + CONNECT_DEADLINE)?;
-    let open = Request::Stream(StreamOpen {
-        payload: want.payload.clone(),
-        env: want.env.clone(),
-        cwd: want.cwd.clone(),
-        columns: want.columns,
-        rows: want.rows,
-    });
+    let open = Request::Stream(want.clone());
     conn.send(&open.encode(), Instant::now() + MESSAGE_DEADLINE)?;
     Ok(conn)
 }

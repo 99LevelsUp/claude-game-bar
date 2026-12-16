@@ -341,7 +341,7 @@ fn settle(install_dir: &Path, record: &mut Record) {
 }
 
 /// Whether `name` is one plain path component: no separator, not `.` or `..`.
-fn is_folder_name(name: &str) -> bool {
+pub(crate) fn is_folder_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
 }
 
