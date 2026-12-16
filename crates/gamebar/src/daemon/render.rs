@@ -30,14 +30,18 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use gamebar_core::dirs::{sid_key, state_paths};
+use gamebar_core::games::Registry;
+use gamebar_core::host::Host;
 use gamebar_core::js::{Obj, Value, json_parse, json_stringify};
 use gamebar_core::render::{RenderOptions, Scripts, WarningStore};
+use gamebar_core::select::select_placements;
+use gamebar_core::skin::load::SkinCache;
 
-use super::protocol::{Answer, RenderRequest, Status};
+use super::protocol::{Answer, PlacementInfo, RenderRequest, Status, StreamFrame};
 use super::sessions::Sessions;
 use super::shared::{Config, Installer, Stopper};
 use crate::host::{LiveHost, ScriptHost};
-use crate::{assets, reap};
+use crate::reap;
 
 /// 3.x's loop period: one script pass per period.
 pub const PASS_PERIOD: Duration = Duration::from_millis(500);
@@ -52,6 +56,31 @@ const EVICT_EVERY: Duration = Duration::from_secs(1);
 pub(super) enum Job {
     Render(RenderRequest, Sender<Answer>, Instant),
     Status(Sender<Answer>),
+    /// A stream's render; its thread waits for the outcome as long as the stream lives.
+    Stream(StreamJob, Sender<StreamOutcome>),
+    /// A stream opened on the session with this key.
+    Hold(String),
+    /// A stream on the session with this key closed.
+    Release(String),
+}
+
+/// One render of a stream.
+pub(super) struct StreamJob {
+    /// The session's payload and environment, its size already set in the environment.
+    pub request: RenderRequest,
+    pub columns: u32,
+    pub rows: u32,
+    /// The last frame the stream sent, if any.
+    pub last: Option<Arc<StreamFrame>>,
+}
+
+/// What a stream's render gives.
+#[derive(Debug)]
+pub(super) enum StreamOutcome {
+    /// The same bytes at the same size as the last frame sent.
+    Unchanged,
+    Frame(StreamFrame),
+    Error(String),
 }
 
 /// The answer to a render whose client stopped waiting before its turn came.
@@ -140,6 +169,11 @@ impl Renderer {
             Some(Job::Status(reply)) => {
                 let _ = reply.send(self.status());
             }
+            Some(Job::Stream(job, reply)) => {
+                let _ = reply.send(self.stream(job));
+            }
+            Some(Job::Hold(key)) => self.sessions.hold(&key),
+            Some(Job::Release(key)) => self.sessions.release(&key, now),
             None => {}
         }
     }
@@ -153,10 +187,53 @@ impl Renderer {
         })
     }
 
+    /// A one-shot render, at the clock's time to the millisecond.
     fn render(&mut self, request: RenderRequest) -> Answer {
+        let now_s = (self.config.clock)();
+        match self.draw(request, now_s, |_| false).0 {
+            Ok(frame) => Answer::Frame(frame),
+            Err(e) => Answer::Error(e),
+        }
+    }
+
+    /// A stream's render, at the clock's whole second, so that every render within one second of
+    /// unchanged inputs draws the same bytes. The skin's placements are read only for a frame that
+    /// differs from the last one sent.
+    fn stream(&mut self, job: StreamJob) -> StreamOutcome {
+        let StreamJob {
+            request,
+            columns,
+            rows,
+            last,
+        } = job;
+        let now_s = (self.config.clock)().floor();
+        let differs = |frame: &str| {
+            last.as_ref()
+                .is_none_or(|l| l.frame != frame || l.columns != columns || l.rows != rows)
+        };
+        match self.draw(request, now_s, differs) {
+            (Ok(frame), Some(placements)) => StreamOutcome::Frame(StreamFrame {
+                frame,
+                columns,
+                rows,
+                placements,
+            }),
+            (Ok(_), None) => StreamOutcome::Unchanged,
+            (Err(e), _) => StreamOutcome::Error(e),
+        }
+    }
+
+    /// Draws the session of `request` at `now_s`: its frame's text, and the placements of the
+    /// skin it draws when `placements_for` says the frame needs them.
+    fn draw(
+        &mut self,
+        request: RenderRequest,
+        now_s: f64,
+        placements_for: impl FnOnce(&str) -> bool,
+    ) -> (Result<String, String>, Option<Placed>) {
         let data = match json_parse(&request.payload) {
             Ok(v @ Value::Obj(_)) => v,
-            _ => return Answer::Error("the payload is not a JSON object".to_owned()),
+            _ => return (Err("the payload is not a JSON object".to_owned()), None),
         };
         let sid = data.get("session_id").clone();
         let key = sid_key(&sid);
@@ -168,7 +245,6 @@ impl Renderer {
             self.scripts.start_pass();
             self.pass_started = Some(now);
         }
-        let now_s = assets::now_ms() as f64 / 1000.0;
         let config = &self.config;
         let count = self.bash.at(now, config.msys_ttl, self.count_bash);
         let session = self.sessions.render(&key, now);
@@ -191,7 +267,7 @@ impl Renderer {
                     session.journal_line = line;
                 }
             }
-            let lines = (config.render)(
+            let frame = (config.render)(
                 &mut host,
                 RenderOptions {
                     data,
@@ -201,24 +277,26 @@ impl Renderer {
                     warning_store: WarningStore::Memory(warnings),
                     scripts: Scripts::Kept(&mut session.scripts),
                 },
-            );
-            (lines, host.take_installs())
+            )
+            .map(|lines| frame_text(&lines));
+            let placed = match &frame {
+                Ok(text) if placements_for(text) => Some(placements(&mut host)),
+                _ => None,
+            };
+            (frame, placed, host.take_installs())
         }));
         match outcome {
-            Ok((lines, installs)) => {
+            Ok((frame, placed, installs)) => {
                 if let Some(installer) = &self.installer {
                     installs.iter().for_each(|i| installer.request(i));
                 }
-                match lines {
-                    Ok(lines) => Answer::Frame(frame_text(&lines)),
-                    Err(e) => Answer::Error(e),
-                }
+                (frame, placed)
             }
             Err(_) => {
                 self.sessions.remove(&key);
                 self.scripts = ScriptHost::new();
                 self.pass_started = None;
-                Answer::Error("the render failed".to_owned())
+                (Err("the render failed".to_owned()), None)
             }
         }
     }
@@ -228,6 +306,30 @@ impl Renderer {
     fn sessions(&self) -> &Sessions {
         &self.sessions
     }
+}
+
+/// The surfaces of the skin a session draws; None when no skin can be drawn.
+type Placed = Option<Vec<PlacementInfo>>;
+
+/// The surfaces of the skin the session of `host` draws, resolved as its render resolves it:
+/// the selected skin, or the default skin when the selected one cannot be drawn, with the
+/// placements table merged over drawing the whole tree under the prompt.
+fn placements(host: &mut dyn Host) -> Placed {
+    let reg = Registry::load(host).ok()?;
+    let placed = select_placements(host, &reg, &mut SkinCache::new()).ok()??;
+    Some(
+        placed
+            .placements
+            .all()
+            .iter()
+            .map(|p| PlacementInfo {
+                surface: p.surface.key().to_owned(),
+                node: p.node.clone(),
+                path: p.path.clone(),
+                max_fps: p.max_fps,
+            })
+            .collect(),
+    )
 }
 
 /// The frame's text: every line followed by a newline.

@@ -11,7 +11,10 @@
 //! socket is `gamebar_daemon_<hash>.sock`, so a 4.0 tick never reaches a 3.x Node daemon.
 //!
 //! Messages are framed as a 4-byte little-endian length followed by that many bytes. Every read
-//! and write takes a deadline, so a peer that accepts and then stalls cannot hold the caller.
+//! and write takes a deadline, so a peer that accepts and then stalls cannot hold the caller. A
+//! connection held open ([`MessageReader`]) waits for the next message with no deadline of its
+//! own and gives each message one once its length has arrived; [`Conn::try_clone`] lets one
+//! thread read it while another writes.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -281,10 +284,21 @@ pub fn held_by_other_user(install_id: &str, runtime_dir: &Path, own: &UserId) ->
 pub struct Conn(imp::Conn);
 
 impl Conn {
+    /// A second handle on the same connection, for a thread that writes while this one reads.
+    pub fn try_clone(&self) -> io::Result<Conn> {
+        self.0.try_clone().map(Conn)
+    }
+
     /// Sends one message, or fails with [`io::ErrorKind::TimedOut`] at the deadline. The length
     /// and the body go out in one write, so a reader never wakes for a length alone.
     pub fn send(&mut self, msg: &[u8], deadline: Instant) -> io::Result<()> {
         self.0.write_all(&framed(msg)?, deadline)
+    }
+
+    /// Writes `bytes` as they are, unframed. Tests use it to send what no well-behaved peer sends.
+    #[doc(hidden)]
+    pub fn write_raw(&mut self, bytes: &[u8], deadline: Instant) -> io::Result<()> {
+        self.0.write_all(bytes, deadline)
     }
 
     /// Receives one message, or fails with [`io::ErrorKind::TimedOut`] at the deadline.
@@ -312,6 +326,54 @@ impl Conn {
             buf = &mut buf[n..];
         }
         Ok(())
+    }
+}
+
+/// Reads the messages of a connection held open. Between messages it waits as long as the peer
+/// stays, waking at the caller's times so the caller can look at its own state; the length bytes
+/// that have arrived when it wakes are kept for the next call. Once a message's whole length has
+/// arrived, its body must arrive within the time given, so a timeout never cuts a message off and
+/// a peer that stalls inside one is dropped.
+pub struct MessageReader {
+    conn: Conn,
+    len: [u8; 4],
+    have: usize,
+}
+
+impl MessageReader {
+    pub fn new(conn: Conn) -> MessageReader {
+        MessageReader {
+            conn,
+            len: [0; 4],
+            have: 0,
+        }
+    }
+
+    /// The next message; `Ok(None)` when its length has not wholly arrived by `wake`. The body
+    /// gets `body_within` from the moment the length is complete. A message longer than
+    /// [`MAX_MESSAGE`] is [`io::ErrorKind::InvalidData`]; a peer gone is
+    /// [`io::ErrorKind::UnexpectedEof`].
+    pub fn next(&mut self, wake: Instant, body_within: Duration) -> io::Result<Option<Vec<u8>>> {
+        while self.have < self.len.len() {
+            match self.conn.0.read(&mut self.len[self.have..], wake) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(n) => self.have += n,
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        }
+        let len = u32::from_le_bytes(self.len) as usize;
+        self.have = 0;
+        if len > MAX_MESSAGE {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "message too large",
+            ));
+        }
+        let mut body = vec![0u8; len];
+        self.conn
+            .read_exact(&mut body, Instant::now() + body_within)?;
+        Ok(Some(body))
     }
 }
 

@@ -381,6 +381,14 @@ fn timed_out(e: io::Error) -> io::Error {
 }
 
 impl Conn {
+    /// A second descriptor on the same socket, so one thread can read while another writes. The
+    /// read and write timeouts are separate socket options, so neither half moves the other's.
+    pub fn try_clone(&self) -> io::Result<Conn> {
+        Ok(Conn {
+            stream: self.stream.try_clone()?,
+        })
+    }
+
     pub fn read(&mut self, buf: &mut [u8], deadline: Instant) -> io::Result<usize> {
         self.stream.set_read_timeout(Some(left(deadline)?))?;
         self.stream.read(buf).map_err(timed_out)
