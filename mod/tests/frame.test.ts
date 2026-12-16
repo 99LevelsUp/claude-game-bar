@@ -54,6 +54,35 @@ test('a frame stored by another load of the module is never drawn', async ($, on
   await ui.unmount()
 })
 
+test('a frame the host refuses to store is stored again, and the bridge is still read', async ($, on) => {
+  const host = fakeHost(on)
+  let refusals = 1
+  on('state.set', ($, e, next) => {
+    if (refusals > 0 && e.plugin === 'game-bar' && e.key === 'frame') {
+      refusals -= 1
+      return { deny: 'a render hook is drawing' } as never
+    }
+    return next(e)
+  })
+  const ui = await $.ui.mount(statusLine(116, 5))
+  await settle(host)
+  const child = host.child()
+  child.hello()
+  child.frame('first bar', 116, 1)
+  await settle(host)
+  await host.clock.advance(100)
+  expect(await answer(host, ui)).toEqual({ text: 'first bar' })
+
+  refusals = 1
+  child.frame('second bar', 116, 1)
+  child.frame('third bar', 116, 1)
+  await settle(host)
+  await host.clock.advance(100)
+  expect(await answer(host, ui)).toEqual({ text: 'third bar' })
+  expect(host.children).toHaveLength(1)
+  await ui.unmount()
+})
+
 test('a frame is drawn only while its size fits the site', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine(116, 5))

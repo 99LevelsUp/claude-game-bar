@@ -33,6 +33,8 @@ const MAX_RESTART_MS = 30_000
 const USAGE_MS = 15_000
 /** How long a warning's toast stays on the bar: the longest a toast may. */
 const WARNING_MS = 60_000
+/** How soon a frame the host refused to store is stored again. */
+const FRAME_RETRY_MS = 50
 /** A line longer than this from the bridge is dropped. */
 const MAX_LINE = 1 << 22
 
@@ -339,7 +341,8 @@ async function readLoop($: EngineInterface, b: Bridge) {
     for (let nl = b.buf.indexOf('\n'); nl >= 0; nl = b.buf.indexOf('\n')) {
       const line = b.buf.slice(0, nl)
       b.buf = b.buf.slice(nl + 1)
-      await onLine($, b, line)
+      // A line the host refuses to take in is dropped; the loop must go on reading.
+      await onLine($, b, line).catch(() => undefined)
     }
     if (b.buf.length > MAX_LINE) b.buf = ''
   }
@@ -415,9 +418,23 @@ async function onFrame($: EngineInterface, b: Bridge, line: Line) {
   restartMs = MIN_RESTART_MS
   b.seq += 1
   const frame: GameBarFrame = { load: LOAD, seq: b.seq, text: text.replace(/\r?\n$/, ''), columns, rows }
-  await $.state.set(FRAME, frame)
+  await storeFrame($, b, frame)
   const placement = underPrompt(line.placements)
   await patchView($, v => ({ link: 'live', placement: placement ?? v.placement, notice: null }))
+}
+
+/**
+ * Stores a frame. The host refuses a write while a render hook draws, so a refused frame is
+ * stored again shortly after, as long as it is still its bridge's newest.
+ */
+async function storeFrame($: EngineInterface, b: Bridge, frame: GameBarFrame) {
+  try {
+    await $.state.set(FRAME, frame)
+  } catch {
+    $.clock.after(FRAME_RETRY_MS, () => {
+      if (bridge === b && b.seq === frame.seq) void storeFrame($, b, frame)
+    })
+  }
 }
 
 /** FNV-1a of the warning's text: a toast key of letters and digits. */
