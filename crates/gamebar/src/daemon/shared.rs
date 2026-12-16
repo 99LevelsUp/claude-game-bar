@@ -37,6 +37,11 @@ pub fn render_with_core(
     render_session(host, options)
 }
 
+/// The real clock: seconds since the epoch, to the millisecond.
+pub fn wall_clock() -> f64 {
+    assets::now_ms() as f64 / 1000.0
+}
+
 /// Everything the daemon runs with, read once at its start. Only [`Config::from_process`] reads
 /// the process's environment, so tests can run a daemon in-process with settings of their own.
 #[derive(Clone)]
@@ -65,6 +70,9 @@ pub struct Config {
     /// The folder holding `src/games/`.
     pub package_root: String,
     pub render: RenderFn,
+    /// The time renders draw at, in seconds since the epoch, and the clock a stream's whole
+    /// seconds follow.
+    pub clock: fn() -> f64,
     /// Set to stop the daemon.
     pub stop: Arc<AtomicBool>,
 }
@@ -108,6 +116,7 @@ impl Config {
             base_env: Arc::new(vars),
             package_root: crate::env::package_root().to_string_lossy().into_owned(),
             render: render_with_core,
+            clock: wall_clock,
             stop: Arc::new(AtomicBool::new(false)),
         }
     }

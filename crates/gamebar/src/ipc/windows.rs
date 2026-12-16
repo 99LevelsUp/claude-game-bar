@@ -13,9 +13,10 @@ use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_NO_DATA,
-    ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_SEM_TIMEOUT, GetLastError, HANDLE,
-    INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE,
+    ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+    ERROR_SEM_TIMEOUT, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
 use windows_sys::Win32::Security::{
@@ -619,8 +620,29 @@ pub struct Conn {
 }
 
 impl Conn {
+    /// A second handle on the same pipe, with an event of its own, so one thread can read while
+    /// another writes.
+    pub fn try_clone(&self) -> io::Result<Conn> {
+        let mut dup: HANDLE = null_mut();
+        // SAFETY: the pseudo handle of the current process needs no closing; `dup` receives a new
+        // handle on success, owned below.
+        let ok = unsafe {
+            let me = GetCurrentProcess();
+            DuplicateHandle(me, self.pipe.0, me, &mut dup, 0, 0, DUPLICATE_SAME_ACCESS)
+        };
+        if ok == 0 {
+            return Err(last_error());
+        }
+        Ok(Conn {
+            pipe: OwnedHandle(dup),
+            event: new_event()?,
+        })
+    }
+
     /// Runs one overlapped operation and waits for it until `deadline`; on timeout the operation
     /// is cancelled and waited for, so the OVERLAPPED on this stack frame is never left in use.
+    /// An operation that completed before the cancel took hold keeps its result: the bytes a read
+    /// took off the pipe are returned, never dropped.
     fn overlapped(
         &mut self,
         deadline: Instant,
@@ -640,9 +662,12 @@ impl Conn {
             {
                 let mut n = 0u32;
                 // SAFETY: cancel, then wait for the cancelled operation to finish with `ov`.
-                unsafe {
+                let done = unsafe {
                     CancelIoEx(self.pipe.0, &ov);
-                    GetOverlappedResult(self.pipe.0, &ov, &mut n, 1);
+                    GetOverlappedResult(self.pipe.0, &ov, &mut n, 1)
+                };
+                if done != 0 && n > 0 {
+                    return Ok(n);
                 }
                 return Err(io::ErrorKind::TimedOut.into());
             }

@@ -39,6 +39,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   table draws its whole tree under the prompt through the mod, so every existing skin is
   unchanged. 3.x does not read the table and warns about it, so no bundled skin has one yet
   (CONTRIBUTING.md, *Placements*).
+- **A frame stream in the 4.0 daemon:** besides its one-shot `render` and `status` requests, the
+  Rust daemon takes a `stream` request that holds the connection open for one session. The client
+  sends the session's payload, settings and surface size as they change; the daemon sends a frame
+  when its bytes or its size change, at most ten a second, each tagged with the size it was drawn
+  for and the placements of the session's skin. A streamed session is never evicted while its
+  stream is open. Every corpus case streamed at its width, row budget and time draws its recorded
+  bytes. Nothing uses the stream yet (docs/architecture.md, *The 4.0 daemon's protocol*).
 
 ## [3.1.1] - 2026-11-25
 
