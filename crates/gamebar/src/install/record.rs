@@ -153,6 +153,9 @@ fn norm(s: &str) -> String {
 
 /// The version folders of `install_dir` that `command` names (folded for comparing).
 pub(crate) fn folders_named(command: &str, install_dir: &Path) -> HashSet<String> {
+    // Commands name binaries by absolute path, so a relative `install_dir` is resolved first.
+    let install_dir =
+        std::path::absolute(install_dir).unwrap_or_else(|_| install_dir.to_path_buf());
     let mut prefix = norm(&install_dir.to_string_lossy());
     while prefix.ends_with('/') {
         prefix.pop();
@@ -336,6 +339,7 @@ fn is_folder_name(name: &str) -> bool {
 /// and removes the rest that have not been used for the retirement age.
 pub fn collect(install_dir: &Path, now: SystemTime) -> io::Result<Vec<String>> {
     let lock = InstallLock::acquire(install_dir, LOCK_WAIT)?;
+    let install_dir = lock.install_dir();
     let record = Record::read(install_dir);
     let mut keep = record.folders_in_use(install_dir);
     for wiring in record.settings.iter().chain(&record.planned) {
@@ -344,4 +348,19 @@ pub fn collect(install_dir: &Path, now: SystemTime) -> io::Result<Vec<String>> {
         }
     }
     super::folders::collect_garbage(&lock, &keep, now)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_relative_install_dir_matches_commands_that_name_it_absolutely() {
+        let here = std::env::current_dir().unwrap();
+        let exe = here.join(BIN_DIR).join("v2").join("claude-game-bar.exe");
+        let command = format!("\"{}\" tick", exe.display());
+        let expected: HashSet<String> = [fold("v2")].into_iter().collect();
+        assert_eq!(folders_named(&command, Path::new(".")), expected);
+        assert_eq!(folders_named(&command, &here), expected);
+    }
 }
