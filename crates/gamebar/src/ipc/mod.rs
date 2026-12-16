@@ -127,6 +127,26 @@ pub fn check_peer(own: &UserId, peer: &UserId) -> io::Result<()> {
     }
 }
 
+/// What tells a file or directory from another put in its place under the same name: the device
+/// and inode on Unix, the volume serial number and file index on Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileKey(u64, u64);
+
+/// The [`FileKey`] of `path`; on Unix that of a link itself, not of what it points at.
+pub fn file_key(path: &Path) -> io::Result<FileKey> {
+    imp::file_key(path)
+}
+
+/// Whether what a server stands on is still the one it bound: its socket file on Unix, its
+/// runtime directory on Windows (the pipe is not a file in it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Footing {
+    Same,
+    Gone,
+    /// Another socket file or directory now has its name.
+    Replaced,
+}
+
 /// The daemon's end: holds the endpoint for as long as it lives.
 pub struct Server(imp::Server);
 
@@ -153,6 +173,19 @@ impl Server {
     /// connection is already closed).
     pub fn accept(&mut self, timeout: Option<Duration>) -> io::Result<Option<Conn>> {
         Ok(self.0.accept(timeout)?.map(Conn))
+    }
+
+    /// Whether what this server stands on is still the one it bound. A read that fails counts as
+    /// gone on Unix, as a stat of the socket file always has; elsewhere only a missing directory
+    /// does, since a read can fail for a moment while the directory is in use.
+    pub fn footing(&self) -> Footing {
+        let (path, bound) = self.0.anchor();
+        match file_key(path) {
+            Ok(now) if bound.is_some_and(|b| b != now) => Footing::Replaced,
+            Ok(_) => Footing::Same,
+            Err(e) if cfg!(unix) || e.kind() == io::ErrorKind::NotFound => Footing::Gone,
+            Err(_) => Footing::Same,
+        }
     }
 
     /// The pipe's owner and access list, read back from the pipe itself.

@@ -13,11 +13,16 @@
 //! (500 ms) has gone by since the last one began, so the scripts of every session rendered within
 //! one period share one pass budget, as all of 3.x's sessions share the budget of one loop pass.
 //!
+//! A request carries its client's deadline. A request still queued when its deadline passes (its
+//! client has been answered with a timeout) is not rendered; the thread moves on to the next.
+//!
 //! The Git Bash count is taken for the whole process, at most once per `GAMEBAR_MSYS_TTL`. A
 //! session's journal gets it before the session's render whenever it differs from the count last
-//! written there.
+//! written there, and again when the journal is missing or shorter than right after that write:
+//! the hook starts a session's journal again when the session is resumed or compacted. A count
+//! counts as written only once its append succeeded.
 
-use std::io::Write;
+use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -42,11 +47,14 @@ const IDLE_WAKE: Duration = Duration::from_millis(250);
 /// How often idle sessions are evicted.
 const EVICT_EVERY: Duration = Duration::from_secs(1);
 
-/// What a connection thread hands over.
+/// What a connection thread hands over. A render carries the deadline its client waits until.
 pub(super) enum Job {
-    Render(RenderRequest, Sender<Answer>),
+    Render(RenderRequest, Sender<Answer>, Instant),
     Status(Sender<Answer>),
 }
+
+/// The answer to a render whose client stopped waiting before its turn came.
+const EXPIRED: &str = "the request expired before its render";
 
 /// The render thread's state.
 pub(super) struct Renderer {
@@ -122,7 +130,10 @@ impl Renderer {
             self.next_evict = now + EVICT_EVERY;
         }
         match job {
-            Some(Job::Render(request, reply)) => {
+            Some(Job::Render(_, reply, deadline)) if now >= deadline => {
+                let _ = reply.send(Answer::Error(EXPIRED.to_owned()));
+            }
+            Some(Job::Render(request, reply, _)) => {
                 let _ = reply.send(self.render(request));
             }
             Some(Job::Status(reply)) => {
@@ -169,11 +180,16 @@ impl Renderer {
                 request.env,
             )
             .with_scripts(scripts);
-            if let Some(n) = count
-                && session.count != Some(n)
-            {
-                session.count = Some(n);
-                count_into_journal(&state_paths(&mut host, &sid).journal, n, now_s);
+            if let Some(n) = count {
+                let journal = state_paths(&mut host, &sid).journal;
+                let reset =
+                    !std::fs::metadata(&journal).is_ok_and(|m| m.len() >= session.journal_len);
+                if (session.count != Some(n) || reset)
+                    && let Ok(len) = count_into_journal(&journal, n, now_s)
+                {
+                    session.count = Some(n);
+                    session.journal_len = len;
+                }
             }
             let lines = (config.render)(
                 &mut host,
@@ -225,24 +241,23 @@ fn frame_text(lines: &[String]) -> String {
 }
 
 /// Appends `n`, the number of live Git Bash shells, to the session's `journal` as 3.x's hook does,
-/// where the render folds it into `sys.zombies`. (Off Windows there is no count to append.)
-fn count_into_journal(journal: &str, n: usize, now_s: f64) {
+/// where the render folds it into `sys.zombies`, and returns the journal's length after the
+/// write. (Off Windows there is no count to append.)
+fn count_into_journal(journal: &str, n: usize, now_s: f64) -> io::Result<u64> {
     let line = gamebar_core::obj! {
         "name" => "msys",
         "ev" => gamebar_core::obj! { "msys" => gamebar_core::obj! { "n" => n as f64 } },
         "ts" => now_s,
     };
-    let Some(mut text) = json_stringify(&line, "") else {
-        return;
-    };
+    let mut text = json_stringify(&line, "")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the line has no JSON form"))?;
     text.push('\n');
-    if let Ok(mut file) = std::fs::OpenOptions::new()
+    let mut file = std::fs::OpenOptions::new()
         .append(true)
         .create(true)
-        .open(journal)
-    {
-        let _ = file.write_all(text.as_bytes());
-    }
+        .open(journal)?;
+    file.write_all(text.as_bytes())?;
+    Ok(file.metadata()?.len())
 }
 
 #[cfg(test)]
@@ -360,5 +375,111 @@ mod tests {
         assert_eq!(TAKEN.get(), 3);
         assert_eq!(counts("a"), [3.0, 4.0]);
         assert_eq!(counts("b"), [3.0]);
+    }
+
+    /// The `n` of every `msys` line in `journal`, other lines left out.
+    fn msys_counts(journal: &std::path::Path) -> Vec<f64> {
+        std::fs::read_to_string(journal)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| json_parse(l).unwrap())
+            .filter(|line| line.get("name").as_str() == Some("msys"))
+            .map(|line| line.get("ev").get("msys").get("n").as_num().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_journal_started_again_gets_the_same_count_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut r = renderer(tmp.path());
+        r.count_bash = counted;
+        Arc::get_mut(&mut r.config).unwrap().msys_ttl = Duration::from_secs(3600);
+        SHELLS.set(5);
+        let state = tmp.path().join("s.json");
+        let journal = tmp.path().join("s.json.jsonl");
+        let render = |r: &mut Renderer| {
+            let mut req = request("s");
+            req.env = [(
+                "GAMEBAR_STATE".to_owned(),
+                state.to_string_lossy().into_owned(),
+            )]
+            .into();
+            assert_eq!(r.render(req), Answer::Frame("line\n".to_owned()));
+        };
+
+        render(&mut r);
+        render(&mut r);
+        assert_eq!(msys_counts(&journal), [5.0]);
+
+        // A resume truncates the journal and the hook appends its own first line, shorter than
+        // the count's: the unchanged count goes in again.
+        std::fs::write(&journal, "{\"name\":\"SessionStart\"}\n").unwrap();
+        render(&mut r);
+        assert_eq!(msys_counts(&journal), [5.0]);
+        render(&mut r);
+        assert_eq!(msys_counts(&journal), [5.0]);
+
+        // A journal swept away gets it again as well.
+        std::fs::remove_file(&journal).unwrap();
+        render(&mut r);
+        assert_eq!(msys_counts(&journal), [5.0]);
+        assert_eq!(TAKEN.get(), 1);
+    }
+
+    #[test]
+    fn a_count_that_could_not_be_written_is_written_later() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut r = renderer(tmp.path());
+        r.count_bash = counted;
+        Arc::get_mut(&mut r.config).unwrap().msys_ttl = Duration::from_secs(3600);
+        SHELLS.set(2);
+        // The journal's folder is missing at first, so the append fails.
+        let state = tmp.path().join("later").join("s.json");
+        let mut req = request("s");
+        req.env = [(
+            "GAMEBAR_STATE".to_owned(),
+            state.to_string_lossy().into_owned(),
+        )]
+        .into();
+        r.render(req.clone());
+        std::fs::create_dir(tmp.path().join("later")).unwrap();
+        r.render(req);
+        assert_eq!(
+            msys_counts(&tmp.path().join("later").join("s.json.jsonl")),
+            [2.0]
+        );
+    }
+
+    /// A render that counts its calls.
+    fn counting(
+        _host: &mut LiveHost<'_>,
+        _options: RenderOptions<'_>,
+    ) -> Result<Vec<String>, String> {
+        RENDERS.set(RENDERS.get() + 1);
+        Ok(vec!["line".to_owned()])
+    }
+
+    thread_local! {
+        static RENDERS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn a_render_whose_client_stopped_waiting_is_not_drawn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut r = renderer(tmp.path());
+        Arc::get_mut(&mut r.config).unwrap().render = counting;
+        let now = Instant::now();
+
+        let (reply, answer) = std::sync::mpsc::channel();
+        r.serve(Some(Job::Render(request("late"), reply, now)), now);
+        assert_eq!(answer.recv().unwrap(), Answer::Error(EXPIRED.to_owned()));
+        assert_eq!(RENDERS.get(), 0);
+        assert!(r.sessions().is_empty());
+
+        let (reply, answer) = std::sync::mpsc::channel();
+        let deadline = now + Duration::from_secs(2);
+        r.serve(Some(Job::Render(request("next"), reply, deadline)), now);
+        assert_eq!(answer.recv().unwrap(), Answer::Frame("line\n".to_owned()));
+        assert_eq!(RENDERS.get(), 1);
     }
 }

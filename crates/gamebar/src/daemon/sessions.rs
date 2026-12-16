@@ -2,7 +2,7 @@
 //!
 //! A session is keyed as 3.x keys its files, by the file-safe key of the payload's `session_id`
 //! (`sid_key`). It keeps its skin scripts' state between renders, as 3.x's daemon does, and the
-//! bash count last written to its journal. A session not rendered within the unrendered
+//! bash count last written to its journal with the journal's length after that write. A session not rendered within the unrendered
 //! time to live (`GAMEBAR_UNRENDERED_TTL`, default one hour, 3.x's default for a session that
 //! stopped drawing) is evicted and its state freed. The warning store is not per session: 3.x's
 //! daemon keeps one for the process, and so does this one.
@@ -25,6 +25,9 @@ pub struct Session {
     pub rendered_at: Instant,
     /// The bash count last written to its journal.
     pub count: Option<usize>,
+    /// The journal's length right after that write. A journal now missing or shorter was reset
+    /// (a resumed or compacted session starts it again), so the count goes in again.
+    pub journal_len: u64,
 }
 
 /// Every session's kept state, by session key.
@@ -49,6 +52,7 @@ impl Sessions {
             scripts: ScriptState::default(),
             rendered_at: now,
             count: None,
+            journal_len: 0,
         });
         s.rendered_at = now;
         s

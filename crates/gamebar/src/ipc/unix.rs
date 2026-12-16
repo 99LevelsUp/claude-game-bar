@@ -13,7 +13,13 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::{UserId, check_peer};
+use super::{FileKey, UserId, check_peer};
+
+/// The device and inode of `path` itself.
+pub fn file_key(path: &Path) -> io::Result<FileKey> {
+    let meta = fs::symlink_metadata(path)?;
+    Ok(FileKey(meta.dev(), meta.ino()))
+}
 
 fn uid_bytes(uid: u32) -> UserId {
     UserId(uid.to_le_bytes().to_vec())
@@ -83,6 +89,8 @@ pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
 pub struct Server {
     listener: UnixListener,
     path: PathBuf,
+    /// The socket file as bound; None when it could not be read.
+    key: Option<FileKey>,
     /// The user a client must run as.
     peer: UserId,
     _lock: File,
@@ -120,12 +128,21 @@ impl Server {
         let listener = UnixListener::bind(&path)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
+        // The file's own identity: an fstat of the listener would give the socket's, not the
+        // file's.
+        let key = file_key(&path).ok();
         Ok(Server {
             listener,
             path,
+            key,
             peer,
             _lock: lock,
         })
+    }
+
+    /// The socket file and its identity as bound.
+    pub fn anchor(&self) -> (&Path, Option<FileKey>) {
+        (&self.path, self.key)
     }
 
     pub fn accept(&mut self, timeout: Option<Duration>) -> io::Result<Option<Conn>> {
@@ -167,8 +184,14 @@ impl Server {
 }
 
 impl Drop for Server {
+    /// Removes the socket file, unless another server's file has taken its name since the bind.
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        if self
+            .key
+            .is_none_or(|bound| file_key(&self.path).is_ok_and(|now| now == bound))
+        {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 

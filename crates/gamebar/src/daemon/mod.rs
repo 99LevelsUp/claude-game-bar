@@ -5,9 +5,10 @@
 //! admits only processes of its own user, and answers each request ([`protocol`]) with the
 //! session's frame. Its threads:
 //! - the accept loop, on the main thread: takes connections, and stops the daemon when its runtime
-//!   directory (or, on Unix, its socket file) is gone, which it looks at about once a second;
+//!   directory (or, on Unix, its socket file) is gone or is no longer the one it bound, which it
+//!   looks at about once a second;
 //! - one thread per connection, with a 1 MiB stack and inside `catch_unwind`: reads the request,
-//!   hands it to the render thread, writes the answer in one write;
+//!   hands it to the render thread with the client's deadline, writes the answer in one write;
 //! - the render thread ([`render`]), with an 8 MiB stack: draws every session in turn through a
 //!   [`crate::host::LiveHost`] and keeps each session's state ([`sessions`]);
 //! - the reaper thread, on Windows unless `GAMEBAR_MSYS_REAP=0` or `GAMEBAR_INERT=1`: terminates
@@ -15,7 +16,8 @@
 //!   the start;
 //! - an asset thread per package a render finds missing, unless `GAMEBAR_INERT=1`.
 //!
-//! It has no idle exit. It stops when its runtime directory or socket file goes away, and it
+//! It has no idle exit. It stops when its runtime directory or socket file goes away or is
+//! replaced (a directory deleted and made again, where a new daemon may bind), and it
 //! retires: a daemon placed in an install whose record names another version folder as current
 //! answers the request in hand and exits. The record is read after the answer is sent, at most
 //! once a second for all sessions together. At its start it settles an install record a crashed
@@ -44,7 +46,7 @@ pub use shared::{Config, Exit, ReapFn, RenderFn, held_file, render_with_core};
 use render::{Job, Renderer};
 use shared::{Stopper, Verdict, write_held};
 
-use crate::ipc::{self, Conn, Server};
+use crate::ipc::{self, Conn, Footing, Server};
 
 /// The stack of the render thread. A skin's tree is walked recursively, and the default 2 MiB of
 /// a spawned thread is not much above what a deep skin takes.
@@ -53,8 +55,8 @@ pub const THREAD_STACK: usize = 8 << 20;
 /// The stack of a connection thread, which only reads a request and writes an answer.
 pub const CLIENT_STACK: usize = 1 << 20;
 
-/// How long a client gets to send its request and take its answer.
-const CLIENT_DEADLINE: Duration = Duration::from_secs(2);
+/// How long a client gets to send its request and take its answer, here and in the probe daemon.
+pub(crate) const CLIENT_DEADLINE: Duration = Duration::from_secs(2);
 
 /// How long the accept loop waits for a client before it looks at the stop flag again.
 const ACCEPT_WAKE: Duration = Duration::from_millis(250);
@@ -169,7 +171,7 @@ fn accept_loop(
     let mut next_look = Instant::now();
     while !stopper.stopping() {
         if Instant::now() >= next_look {
-            if let Some(why) = gone(config) {
+            if let Some(why) = gone(config, server) {
                 stopper.stop(why);
                 break;
             }
@@ -189,20 +191,18 @@ fn accept_loop(
     }
 }
 
-/// Why the daemon must stop because something it stands on went away: its runtime directory, or
-/// on Unix its socket file.
-fn gone(config: &Config) -> Option<Exit> {
+/// Why the daemon must stop because something it stands on went away or was replaced: its runtime
+/// directory, or on Unix its socket file. A directory deleted and made again, where a new daemon
+/// may bind, is no longer this daemon's.
+fn gone(config: &Config, server: &Server) -> Option<Exit> {
     if !config.runtime_dir.is_dir() {
         return Some(Exit::RuntimeDirGone);
     }
-    #[cfg(unix)]
-    {
-        let socket = ipc::endpoint_path(&config.install_id, &config.runtime_dir);
-        if std::fs::symlink_metadata(socket).is_err() {
-            return Some(Exit::EndpointGone);
-        }
+    match server.footing() {
+        Footing::Same => None,
+        _ if cfg!(unix) => Some(Exit::EndpointGone),
+        _ => Some(Exit::RuntimeDirGone),
     }
-    None
 }
 
 /// Serves one client on a thread of its own.
@@ -270,7 +270,7 @@ fn answer_then_retire(send: impl FnOnce(), superseded: impl FnOnce() -> bool, st
 fn ask(request: Request, jobs: &Sender<Job>, deadline: Instant) -> Answer {
     let (reply, answer) = mpsc::channel();
     let job = match request {
-        Request::Render(r) => Job::Render(r, reply),
+        Request::Render(r) => Job::Render(r, reply, deadline),
         Request::Status => Job::Status(reply),
     };
     if jobs.send(job).is_err() {

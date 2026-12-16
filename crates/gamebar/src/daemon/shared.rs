@@ -90,10 +90,7 @@ impl Config {
         let runtime_dir = get("GAMEBAR_RUNTIME_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| crate::env::default_runtime_dir(get));
-        let user_dir = get("GAMEBAR_USER_DIR").map(PathBuf::from).or_else(|| {
-            get(crate::env::HOME_KEY)
-                .map(|home| PathBuf::from(home).join(".claude").join("claude-game-bar"))
-        });
+        let user_dir = crate::env::user_dir_from(get);
         let inert = get("GAMEBAR_INERT").as_deref() == Some("1");
         let reap = reap::Settings::from_vars(|k| vars.get(k).cloned());
         Config {
@@ -157,9 +154,9 @@ impl Verdict {
 pub enum Exit {
     /// It answered a request after its install moved to another version.
     Retired,
-    /// Its runtime directory went away.
+    /// Its runtime directory went away, or on Windows was replaced by another of the same name.
     RuntimeDirGone,
-    /// Its socket file went away (Unix).
+    /// Its socket file went away or was replaced by another of the same name (Unix).
     EndpointGone,
     /// Someone set its stop flag.
     Stopped,
@@ -340,6 +337,60 @@ mod tests {
         stopper.stop(Exit::Stopped);
         assert!(!t.join().unwrap());
         assert!(stopped.elapsed() < Duration::from_secs(10));
+    }
+
+    /// A config placed as `folder` in a temporary install, and that install's directory.
+    fn placed(folder: &str) -> (tempfile::TempDir, PathBuf, Config) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("install");
+        std::fs::create_dir(&dir).unwrap();
+        let mut c = config(&[]);
+        c.placed = Some(Placed {
+            install_dir: dir.clone(),
+            folder: folder.to_owned(),
+        });
+        (tmp, dir, c)
+    }
+
+    fn write_current(dir: &Path, current: Option<&str>) {
+        Record {
+            current: current.map(str::to_owned),
+            ..Record::default()
+        }
+        .write(dir)
+        .unwrap();
+    }
+
+    #[test]
+    fn a_daemon_not_placed_in_an_install_never_retires() {
+        assert!(!config(&[]).superseded());
+    }
+
+    #[test]
+    fn a_record_that_names_no_other_folder_retires_nothing() {
+        let (_tmp, dir, c) = placed("4.0.0-abc");
+        assert!(!c.superseded(), "no record file");
+        write_current(&dir, None);
+        assert!(!c.superseded(), "no current folder");
+        write_current(&dir, Some("4.0.0-abc"));
+        assert!(!c.superseded(), "this folder is current");
+        // Windows folder names ignore case; elsewhere another case is another folder.
+        write_current(&dir, Some("4.0.0-ABC"));
+        assert_eq!(c.superseded(), !cfg!(windows));
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_read_retires_nothing() {
+        let (_tmp, dir, c) = placed("4.0.0-abc");
+        std::fs::create_dir(dir.join(crate::install::record::RECORD_FILE)).unwrap();
+        assert!(!c.superseded());
+    }
+
+    #[test]
+    fn a_record_that_names_another_folder_retires() {
+        let (_tmp, dir, c) = placed("4.0.0-abc");
+        write_current(&dir, Some("4.0.1-def"));
+        assert!(c.superseded());
     }
 
     #[test]

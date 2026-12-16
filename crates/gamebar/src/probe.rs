@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use crate::daemon::CLIENT_DEADLINE;
 use crate::env::{inert, runtime_dir};
 use crate::{identity, ipc, reap, spawn};
 
@@ -29,9 +30,6 @@ pub const DEADLINE: Duration = Duration::from_millis(300);
 
 /// One detached start per this window, for all ticks together.
 pub const START_THROTTLE: Duration = Duration::from_secs(15);
-
-/// How long the daemon gives one client to send its payload and take the frame.
-const CLIENT_DEADLINE: Duration = Duration::from_secs(2);
 
 /// The most payload the tick reads from stdin.
 const MAX_PAYLOAD: u64 = ipc::MAX_MESSAGE as u64;

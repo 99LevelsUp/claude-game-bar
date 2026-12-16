@@ -91,10 +91,18 @@ pub fn home_dir() -> Option<PathBuf> {
 /// The user directory: `GAMEBAR_USER_DIR`, else `~/.claude/claude-game-bar`. None when neither
 /// the variable nor a home directory is known.
 pub fn user_dir() -> Option<PathBuf> {
-    if let Some(dir) = env_nonempty("GAMEBAR_USER_DIR") {
+    user_dir_from(env_nonempty)
+}
+
+/// The user directory by the rule of [`user_dir`], with `env` answering the variables the rule
+/// reads (a value that is unset or empty is None).
+pub fn user_dir_from(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    if let Some(dir) = env("GAMEBAR_USER_DIR").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    home_dir().map(|home| home.join(".claude").join("claude-game-bar"))
+    env(HOME_KEY)
+        .filter(|v| !v.is_empty())
+        .map(|home| PathBuf::from(home).join(".claude").join("claude-game-bar"))
 }
 
 /// A setting in milliseconds, as 3.x's `envNum` reads it: unset, empty or not a finite number

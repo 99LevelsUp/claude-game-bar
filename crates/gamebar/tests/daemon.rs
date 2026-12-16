@@ -1,6 +1,7 @@
-//! The daemon: frames per session over the endpoint, eviction, retiring, the error answers, the
-//! reaper and inert gates, the note left when another user holds the endpoint, and the exit when
-//! the runtime directory goes.
+//! The daemon: frames per session over the endpoint, eviction, retiring, the error answers, a
+//! request left unrendered once its client stopped waiting, the reaper and inert gates, the note
+//! left when another user holds the endpoint, and the exit when the runtime directory or the
+//! socket file goes or is replaced.
 //!
 //! Every test works in its own temporary runtime, user and home directories with an install id of
 //! its own, so it never reaches the live daemon. Every daemon a test starts runs with
@@ -13,7 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use gamebar::daemon::{self, Answer, Config, Exit, RenderRequest, Request};
@@ -464,6 +465,65 @@ fn a_panic_in_one_render_answers_an_error_and_the_next_request_works() {
     assert_eq!(d.stop(), Exit::Stopped);
 }
 
+static SLOW_STARTED: AtomicBool = AtomicBool::new(false);
+static SLOW_RENDERS: AtomicUsize = AtomicUsize::new(0);
+static QUEUED_RENDERS: AtomicUsize = AtomicUsize::new(0);
+
+/// How long the slow render takes: longer than the 2 s the daemon gives a client, shorter than
+/// the queued request's client deadline plus that.
+const SLOW: Duration = Duration::from_secs(3);
+
+/// A render that takes [`SLOW`] for the session `slow`, counts the renders of `slow` and
+/// `queued`, and draws one line. Injected into an in-process daemon.
+fn slow_for_one(
+    _host: &mut gamebar::host::LiveHost<'_>,
+    options: gamebar_core::render::RenderOptions<'_>,
+) -> Result<Vec<String>, String> {
+    match options.data.get("session_id").as_str() {
+        Some("slow") => {
+            SLOW_RENDERS.fetch_add(1, Ordering::SeqCst);
+            SLOW_STARTED.store(true, Ordering::SeqCst);
+            std::thread::sleep(SLOW);
+        }
+        Some("queued") => {
+            QUEUED_RENDERS.fetch_add(1, Ordering::SeqCst);
+        }
+        _ => {}
+    }
+    Ok(vec!["drawn".to_owned()])
+}
+
+#[test]
+fn a_request_whose_client_stopped_waiting_is_not_rendered() {
+    let sb = Sandbox::new("expired");
+    let mut config = sb.config(&[("GAMEBAR_INERT", "1")], ipc::current_user().unwrap());
+    config.render = slow_for_one;
+    let d = InProcess::start(config);
+    sb.wait_ready();
+    std::thread::scope(|s| {
+        let slow = s.spawn(|| sb.ask(&render("slow", &[])));
+        assert!(eventually(Duration::from_secs(10), || {
+            SLOW_STARTED.load(Ordering::SeqCst)
+        }));
+        // The daemon stops waiting for this render after the client's 2 s, with the slow render
+        // still running and the request still queued behind it.
+        match sb.ask(&render("queued", &[])).unwrap() {
+            Answer::Error(e) => assert!(e.contains("in time"), "{e}"),
+            other => panic!("{other:?}"),
+        }
+        // Queued behind the expired one, the next request is rendered once the slow one ends.
+        assert_eq!(frame_of(sb.ask(&render("next", &[])).unwrap()), "drawn\n");
+        assert_eq!(
+            QUEUED_RENDERS.load(Ordering::SeqCst),
+            0,
+            "the expired request was rendered"
+        );
+        assert_eq!(SLOW_RENDERS.load(Ordering::SeqCst), 1);
+        let _ = slow.join();
+    });
+    assert_eq!(d.stop(), Exit::Stopped);
+}
+
 /// Runs an in-process daemon for a while with a reaper that only counts its runs.
 fn reaper_runs(extra: &[(&str, &str)]) -> (usize, bool) {
     let sb = Sandbox::new("reap");
@@ -613,6 +673,72 @@ fn the_daemon_exits_when_its_runtime_directory_goes() {
     assert!(
         d.exits_within(Duration::from_secs(5)),
         "it outlived its directory"
+    );
+}
+
+#[test]
+fn the_daemon_exits_when_its_runtime_directory_is_made_again() {
+    let sb = Sandbox::new("rtagain");
+    let mut d = sb.spawn(&[("GAMEBAR_INERT", "1")]);
+    sb.wait_ready();
+    // Deleted and made again back to back, well within one of the daemon's looks, so it finds a
+    // directory by that name each time it looks.
+    assert!(eventually(Duration::from_secs(5), || {
+        std::fs::remove_dir_all(sb.rt()).is_ok()
+    }));
+    ipc::ensure_runtime_dir(&sb.rt()).unwrap();
+    // On Unix a new daemon can bind in the new directory at once; on Windows the old daemon
+    // still holds the pipe, whose name does not live in the directory.
+    #[cfg(unix)]
+    let replacement = Server::bind(&sb.id, &sb.rt()).unwrap();
+    assert!(
+        d.exits_within(Duration::from_secs(5)),
+        "it stayed on in a directory made again"
+    );
+    #[cfg(unix)]
+    {
+        assert!(
+            std::fs::symlink_metadata(ipc::endpoint_path(&sb.id, &sb.rt())).is_ok(),
+            "it removed the new daemon's socket"
+        );
+        drop(replacement);
+    }
+    // Once it is gone, a new daemon takes the endpoint.
+    #[cfg(windows)]
+    drop(Server::bind(&sb.id, &sb.rt()).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_daemon_exits_when_its_socket_file_goes() {
+    let sb = Sandbox::new("sockgone");
+    let mut d = sb.spawn(&[("GAMEBAR_INERT", "1")]);
+    sb.wait_ready();
+    std::fs::remove_file(ipc::endpoint_path(&sb.id, &sb.rt())).unwrap();
+    assert!(
+        d.exits_within(Duration::from_secs(5)),
+        "it outlived its socket file"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_daemon_exits_when_its_socket_file_is_replaced_and_leaves_the_new_one() {
+    let sb = Sandbox::new("sockswap");
+    let mut d = sb.spawn(&[("GAMEBAR_INERT", "1")]);
+    sb.wait_ready();
+    let socket = ipc::endpoint_path(&sb.id, &sb.rt());
+    let fresh = sb.rt().join("fresh.sock");
+    let _other = std::os::unix::net::UnixListener::bind(&fresh).unwrap();
+    // A rename swaps the file in one step, so the name is never missing when the daemon looks.
+    std::fs::rename(&fresh, &socket).unwrap();
+    assert!(
+        d.exits_within(Duration::from_secs(5)),
+        "it stayed on another socket file"
+    );
+    assert!(
+        std::fs::symlink_metadata(&socket).is_ok(),
+        "it removed the socket file that replaced its own"
     );
 }
 
