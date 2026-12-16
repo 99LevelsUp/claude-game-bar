@@ -18,11 +18,12 @@
 //!
 //! The Git Bash count is taken for the whole process, at most once per `GAMEBAR_MSYS_TTL`. A
 //! session's journal gets it before the session's render whenever it differs from the count last
-//! written there, and again when the journal is missing or shorter than right after that write:
-//! the hook starts a session's journal again when the session is resumed or compacted. A count
+//! written there, and again when the line written last no longer stands where it ended: the hook
+//! starts a session's journal again when the session is resumed or compacted, and the journal may
+//! have grown past that point again before the next render. A count
 //! counts as written only once its append succeeded.
 
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -182,13 +183,12 @@ impl Renderer {
             .with_scripts(scripts);
             if let Some(n) = count {
                 let journal = state_paths(&mut host, &sid).journal;
-                let reset =
-                    !std::fs::metadata(&journal).is_ok_and(|m| m.len() >= session.journal_len);
-                if (session.count != Some(n) || reset)
-                    && let Ok(len) = count_into_journal(&journal, n, now_s)
-                {
+                let written = session.count == Some(n)
+                    && line_stands(&journal, session.journal_len, &session.journal_line);
+                if !written && let Ok((len, line)) = count_into_journal(&journal, n, now_s) {
                     session.count = Some(n);
                     session.journal_len = len;
+                    session.journal_line = line;
                 }
             }
             let lines = (config.render)(
@@ -242,8 +242,8 @@ fn frame_text(lines: &[String]) -> String {
 
 /// Appends `n`, the number of live Git Bash shells, to the session's `journal` as 3.x's hook does,
 /// where the render folds it into `sys.zombies`, and returns the journal's length after the
-/// write. (Off Windows there is no count to append.)
-fn count_into_journal(journal: &str, n: usize, now_s: f64) -> io::Result<u64> {
+/// write with the line written. (Off Windows there is no count to append.)
+fn count_into_journal(journal: &str, n: usize, now_s: f64) -> io::Result<(u64, String)> {
     let line = gamebar_core::obj! {
         "name" => "msys",
         "ev" => gamebar_core::obj! { "msys" => gamebar_core::obj! { "n" => n as f64 } },
@@ -257,7 +257,20 @@ fn count_into_journal(journal: &str, n: usize, now_s: f64) -> io::Result<u64> {
         .create(true)
         .open(journal)?;
     file.write_all(text.as_bytes())?;
-    Ok(file.metadata()?.len())
+    Ok((file.metadata()?.len(), text))
+}
+
+/// Whether `journal` still holds `line` ending at `end`.
+fn line_stands(journal: &str, end: u64, line: &str) -> bool {
+    let Some(start) = end.checked_sub(line.len() as u64) else {
+        return false;
+    };
+    let mut found = vec![0; line.len()];
+    std::fs::File::open(journal).is_ok_and(|mut file| {
+        file.seek(SeekFrom::Start(start)).is_ok()
+            && file.read_exact(&mut found).is_ok()
+            && found == line.as_bytes()
+    })
 }
 
 #[cfg(test)]
@@ -414,6 +427,15 @@ mod tests {
         // A resume truncates the journal and the hook appends its own first line, shorter than
         // the count's: the unchanged count goes in again.
         std::fs::write(&journal, "{\"name\":\"SessionStart\"}\n").unwrap();
+        render(&mut r);
+        assert_eq!(msys_counts(&journal), [5.0]);
+        render(&mut r);
+        assert_eq!(msys_counts(&journal), [5.0]);
+
+        // A journal started again and grown past where the count ended before the next render
+        // gets it again too.
+        let long = "{\"name\":\"SessionStart\",\"pad\":\"".to_owned() + &"x".repeat(400) + "\"}\n";
+        std::fs::write(&journal, long).unwrap();
         render(&mut r);
         assert_eq!(msys_counts(&journal), [5.0]);
         render(&mut r);

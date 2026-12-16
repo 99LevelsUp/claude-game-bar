@@ -58,6 +58,10 @@ pub const CLIENT_STACK: usize = 1 << 20;
 /// How long a client gets to send its request and take its answer, here and in the probe daemon.
 pub(crate) const CLIENT_DEADLINE: Duration = Duration::from_secs(2);
 
+/// The part of a client's deadline kept back from its render, so the answer, a frame or the
+/// error that the render ran out of time, still goes out before the client stops waiting.
+const ANSWER_MARGIN: Duration = Duration::from_millis(250);
+
 /// How long the accept loop waits for a client before it looks at the stop flag again.
 const ACCEPT_WAKE: Duration = Duration::from_millis(250);
 
@@ -246,7 +250,7 @@ fn handle(
     };
     let answer = match Request::decode(&bytes) {
         Err(why) => Answer::Error(why),
-        Ok(request) => ask(request, jobs, deadline),
+        Ok(request) => ask(request, jobs, deadline - ANSWER_MARGIN),
     };
     answer_then_retire(
         || {
