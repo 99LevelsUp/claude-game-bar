@@ -586,11 +586,9 @@ fn garbage_collection_does_not_follow_a_linked_bin_folder() {
     assert!(victim.exists(), "a folder outside the install was removed");
 }
 
-/// A conditional allow entry (one the check cannot evaluate) granting everyone full access must
-/// fail the owner-only check, as an ordinary allow entry would.
+/// Replaces the access list of `path` with the one the SDDL string `sddl` describes.
 #[cfg(windows)]
-#[test]
-fn a_conditional_allow_entry_fails_the_owner_only_check() {
+fn set_dacl(path: &Path, sddl: &str) {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
@@ -598,14 +596,8 @@ fn a_conditional_allow_entry_fails_the_owner_only_check() {
         DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SetFileSecurityW,
     };
 
-    let user = tempfile::tempdir().unwrap();
-    let dir = user.path().join("conditional");
-    install::ensure_owner_only(&dir).unwrap();
-    let sddl: Vec<u16> = "D:P(XA;;FA;;;WD;(Exists Gamebar))"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let path: Vec<u16> = dir
+    let sddl: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
+    let path: Vec<u16> = path
         .as_os_str()
         .encode_wide()
         .chain(std::iter::once(0))
@@ -623,12 +615,40 @@ fn a_conditional_allow_entry_fails_the_owner_only_check() {
             ),
             0
         );
-        assert_ne!(
-            SetFileSecurityW(path.as_ptr(), DACL_SECURITY_INFORMATION, sd),
-            0
-        );
+        let set = SetFileSecurityW(path.as_ptr(), DACL_SECURITY_INFORMATION, sd);
         LocalFree(sd);
+        assert_ne!(set, 0);
     }
+}
+
+/// [`set_dacl`] without the assertions, for a drop that may run while a test unwinds.
+#[cfg(windows)]
+fn try_set_dacl(path: &Path, sddl: &str) {
+    let _ = std::panic::catch_unwind(|| set_dacl(path, sddl));
+}
+
+/// Gives the owner full access back when dropped, so the temporary folder can be removed even
+/// when the test fails.
+#[cfg(windows)]
+struct OwnerAccessBack<'a>(&'a Path);
+
+#[cfg(windows)]
+impl Drop for OwnerAccessBack<'_> {
+    fn drop(&mut self) {
+        try_set_dacl(self.0, "D:P(A;OICI;FA;;;OW)");
+    }
+}
+
+/// A conditional allow entry (one the check cannot evaluate) granting everyone full access must
+/// fail the owner-only check, as an ordinary allow entry would.
+#[cfg(windows)]
+#[test]
+fn a_conditional_allow_entry_fails_the_owner_only_check() {
+    let user = tempfile::tempdir().unwrap();
+    let dir = user.path().join("conditional");
+    install::ensure_owner_only(&dir).unwrap();
+    let _restore = OwnerAccessBack(&dir);
+    set_dacl(&dir, "D:P(XA;;FA;;;WD;(Exists Gamebar))");
     let err = install::check_owner_only(&dir).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
 }

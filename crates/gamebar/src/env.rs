@@ -20,8 +20,17 @@ pub fn runtime_dir() -> PathBuf {
     if let Some(dir) = env_nonempty("GAMEBAR_RUNTIME_DIR") {
         return PathBuf::from(dir);
     }
+    default_runtime_dir(env_nonempty)
+}
+
+/// The runtime directory when `GAMEBAR_RUNTIME_DIR` is not set, with `env` answering the
+/// variables the rule reads (a value that is unset or empty is None). On Windows that is the
+/// temp directory, which always comes from this process's own environment, as every other mode
+/// of the binary finds it there.
+pub fn default_runtime_dir(env: impl Fn(&str) -> Option<String>) -> PathBuf {
     #[cfg(windows)]
     {
+        let _ = env;
         std::env::temp_dir()
     }
     #[cfg(unix)]
@@ -29,7 +38,7 @@ pub fn runtime_dir() -> PathBuf {
         use std::os::unix::fs::MetadataExt;
         // SAFETY: geteuid cannot fail.
         let euid = unsafe { libc::geteuid() };
-        if let Some(xdg) = env_nonempty("XDG_RUNTIME_DIR") {
+        if let Some(xdg) = env("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
             let xdg = PathBuf::from(xdg);
             if xdg.is_absolute() {
                 match std::fs::metadata(&xdg) {
@@ -45,10 +54,12 @@ pub fn runtime_dir() -> PathBuf {
     }
 }
 
+/// The variable that names the user's home directory.
+pub const HOME_KEY: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+
 /// The user's home directory: `USERPROFILE` on Windows, `HOME` elsewhere.
 pub fn home_dir() -> Option<PathBuf> {
-    let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    env_nonempty(key).map(PathBuf::from)
+    env_nonempty(HOME_KEY).map(PathBuf::from)
 }
 
 /// The user directory: `GAMEBAR_USER_DIR`, else `~/.claude/claude-game-bar`. None when neither
