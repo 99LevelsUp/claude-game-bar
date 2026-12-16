@@ -127,8 +127,9 @@ pub(crate) fn command_line(h: HANDLE) -> Option<String> {
 /// Every Git Bash shell that runs as `user`, and in the same order the handles they were read
 /// through (query and terminate access). A process this user may not open is left out; one that opens is still left
 /// out unless its token runs as `user`, because an elevated or debug-privileged daemon can open
-/// other users' processes too.
-fn open_shells(user: &UserId) -> (Vec<ProcInfo>, Vec<OwnedHandle>) {
+/// other users' processes too. The command line is read only for a shell at least `min_age` old:
+/// a younger one is never selected, so its command line is not looked at.
+fn open_shells(user: &UserId, min_age: Duration) -> (Vec<ProcInfo>, Vec<OwnedHandle>) {
     let Ok(list) = snapshot() else {
         return (Vec::new(), Vec::new());
     };
@@ -158,10 +159,15 @@ fn open_shells(user: &UserId) -> (Vec<ProcInfo>, Vec<OwnedHandle>) {
             continue;
         };
         let age = Duration::from_nanos(now.saturating_sub(created).saturating_mul(100));
+        let cmdline = if age >= min_age {
+            command_line(h.0)
+        } else {
+            None
+        };
         infos.push(ProcInfo {
             pid,
             name,
-            cmdline: command_line(h.0),
+            cmdline,
             age,
         });
         handles.push(h);
@@ -170,7 +176,7 @@ fn open_shells(user: &UserId) -> (Vec<ProcInfo>, Vec<OwnedHandle>) {
 }
 
 pub fn shells_of(user: &UserId) -> Vec<ProcInfo> {
-    open_shells(user).0
+    open_shells(user, Duration::ZERO).0
 }
 
 pub fn reap_stale(min_age: Duration) -> usize {
@@ -179,7 +185,7 @@ pub fn reap_stale(min_age: Duration) -> usize {
     };
     // SAFETY: plain call.
     let own = unsafe { GetCurrentProcessId() };
-    let (infos, handles) = open_shells(&own_user);
+    let (infos, handles) = open_shells(&own_user, min_age);
     let stale = select_stale(&infos, min_age, own);
     let mut killed = 0;
     for (info, h) in infos.iter().zip(&handles) {

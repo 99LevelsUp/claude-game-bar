@@ -12,7 +12,9 @@
 //! What is never touched: any other process, a wrapper younger than `min_age` (a healthy tick
 //! takes well under a second), a process whose command line cannot be read, this process, and a
 //! process that is no longer the one that was listed (checked by its creation time, through the
-//! same handle that terminates it).
+//! same handle that terminates it). A command line is read only once the process has passed the
+//! age filter. There is no pile threshold: 3.x reaped only once `GAMEBAR_MSYS_REAP_MIN` shells
+//! were alive, and this reaper acts on any stale wrapper.
 
 use std::time::Duration;
 
@@ -102,8 +104,13 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// The settings from this process's environment.
     pub fn from_env() -> Settings {
-        let var = |k: &str| std::env::var(k).ok();
+        Settings::from_vars(|k| std::env::var(k).ok())
+    }
+
+    /// The settings from the variables `var` answers.
+    pub fn from_vars(var: impl Fn(&str) -> Option<String>) -> Settings {
         let off = var("GAMEBAR_MSYS_REAP").as_deref() == Some("0")
             || var("GAMEBAR_INERT").as_deref() == Some("1");
         let min_age = var("GAMEBAR_MSYS_REAP_AGE")
@@ -193,5 +200,36 @@ pub fn terminate(pid: u32) -> std::io::Result<()> {
             return Err(std::io::Error::last_os_error());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(vars: &[(&str, &str)]) -> Settings {
+        Settings::from_vars(|k| {
+            vars.iter()
+                .find(|(name, _)| *name == k)
+                .map(|(_, v)| v.to_string())
+        })
+    }
+
+    #[test]
+    fn reaping_is_on_unless_turned_off_or_inert() {
+        assert!(settings(&[]).enabled);
+        assert!(settings(&[("GAMEBAR_MSYS_REAP", "1")]).enabled);
+        assert!(!settings(&[("GAMEBAR_MSYS_REAP", "0")]).enabled);
+        assert!(!settings(&[("GAMEBAR_INERT", "1")]).enabled);
+        assert!(settings(&[("GAMEBAR_INERT", "0")]).enabled);
+    }
+
+    #[test]
+    fn the_stale_age_comes_from_its_setting() {
+        assert_eq!(settings(&[]).min_age, DEFAULT_MIN_AGE);
+        let s = settings(&[("GAMEBAR_MSYS_REAP_AGE", "2500")]);
+        assert_eq!(s.min_age, Duration::from_millis(2500));
+        let s = settings(&[("GAMEBAR_MSYS_REAP_AGE", "soon")]);
+        assert_eq!(s.min_age, DEFAULT_MIN_AGE);
     }
 }
