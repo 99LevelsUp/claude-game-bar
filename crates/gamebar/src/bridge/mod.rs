@@ -546,15 +546,7 @@ impl Bridge {
         let Some(still) = payload::compose(&self.session, 0).map(|p| p.to_string()) else {
             return;
         };
-        let due = match &self.marker {
-            None => true,
-            Some(m) if m.sid != id => true,
-            Some(m) => {
-                let age = now.duration_since(m.at);
-                age >= MARKER_REFRESH || (m.still != still && age >= MARKER_GAP)
-            }
-        };
-        if !due {
+        if !marker_due(self.marker.as_ref(), &id, &still, now) {
             return;
         }
         let file = marker_file(&self.runtime_dir, &self.install_id, &id);
@@ -564,6 +556,20 @@ impl Bridge {
                 still,
                 at: now,
             });
+        }
+    }
+}
+
+/// Whether the marker is written at `now`, after `last`: for another session, at least once per
+/// [`MARKER_REFRESH`], and when the session changed in more than its duration (`still` differs) at
+/// most once per [`MARKER_GAP`].
+fn marker_due(last: Option<&Marker>, sid: &str, still: &str, now: Instant) -> bool {
+    match last {
+        None => true,
+        Some(m) if m.sid != sid => true,
+        Some(m) => {
+            let age = now.duration_since(m.at);
+            age >= MARKER_REFRESH || (m.still != still && age >= MARKER_GAP)
         }
     }
 }
@@ -618,5 +624,28 @@ mod tests {
             f,
             Path::new("rt").join("gamebar_payload_0123456789_abc-1.json")
         );
+    }
+
+    #[test]
+    fn the_marker_is_written_once_a_minute_and_on_a_change_at_most_once_a_second() {
+        let t0 = Instant::now();
+        let last = Marker {
+            sid: "s".into(),
+            still: "a".into(),
+            at: t0,
+        };
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        assert!(marker_due(None, "s", "a", t0), "the first draw");
+        assert!(marker_due(Some(&last), "t", "a", at(1)), "another session");
+        assert!(
+            !marker_due(Some(&last), "s", "a", at(59_999)),
+            "nothing changed"
+        );
+        assert!(marker_due(Some(&last), "s", "a", at(60_000)), "a minute");
+        assert!(
+            !marker_due(Some(&last), "s", "b", at(999)),
+            "a change too soon"
+        );
+        assert!(marker_due(Some(&last), "s", "b", at(1000)), "a change");
     }
 }

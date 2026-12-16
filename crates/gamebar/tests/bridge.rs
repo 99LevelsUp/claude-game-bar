@@ -727,6 +727,15 @@ fn the_bridge_marks_the_session_with_the_composed_payload() {
     assert!(eventually(Duration::from_secs(5), || read()
         .is_some_and(|m| m.get("output_style").is_some())));
     check_mapped(&read().unwrap(), &fx["statusline"], 5000);
+    // Only the duration ticks from here on, and that alone writes no marker: the file, whose
+    // duration would differ after a rewrite, stays as it is.
+    let written = std::fs::read(&marker).unwrap();
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(
+        std::fs::read(&marker).unwrap(),
+        written,
+        "the marker was written again"
+    );
 }
 
 #[test]
