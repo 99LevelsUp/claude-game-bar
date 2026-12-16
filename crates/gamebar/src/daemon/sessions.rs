@@ -7,7 +7,7 @@
 //! stopped drawing) is evicted and its state freed. The warning store is not per session: 3.x's
 //! daemon keeps one for the process, and so does this one.
 
-use crate::env::{env_millis, millis};
+use crate::env::env_millis;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
