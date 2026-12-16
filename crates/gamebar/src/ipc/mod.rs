@@ -6,8 +6,9 @@
 //! operating-system user before a payload is sent or an answer is used.
 //!
 //! The endpoint name derives from the install id and the runtime directory, so a test or a replay
-//! with a redirected runtime directory never reaches the live daemon, and its `gamebar4-` prefix
-//! keeps a 4.0 tick away from a 3.x Node daemon.
+//! with a redirected runtime directory never reaches the live daemon. The name is `gamebar-` and
+//! 16 hex digits, which no 3.x name takes: a 3.x pipe is `gamebar-` and a 10-digit hash, and a 3.x
+//! socket is `gamebar_daemon_<hash>.sock`, so a 4.0 tick never reaches a 3.x Node daemon.
 //!
 //! Messages are framed as a 4-byte little-endian length followed by that many bytes. Every read
 //! and write takes a deadline, so a peer that accepts and then stalls cannot hold the caller.
@@ -30,7 +31,7 @@ pub mod windows;
 use windows as imp;
 
 /// The prefix of every 4.0 endpoint name.
-pub const ENDPOINT_PREFIX: &str = "gamebar4-";
+pub const ENDPOINT_PREFIX: &str = "gamebar-";
 
 /// The largest message either end accepts.
 pub const MAX_MESSAGE: usize = 1 << 20;
@@ -207,8 +208,9 @@ mod tests {
     #[test]
     fn endpoint_name_has_prefix_and_fixed_length() {
         let n = endpoint_name("abc", Path::new("/tmp/x"));
-        assert!(n.starts_with("gamebar4-"));
-        assert_eq!(n.len(), "gamebar4-".len() + 16);
+        assert!(n.starts_with("gamebar-"));
+        assert_eq!(n.len(), "gamebar-".len() + 16);
+        assert!(n["gamebar-".len()..].bytes().all(|b| b.is_ascii_hexdigit()));
     }
 
     #[test]
