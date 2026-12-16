@@ -371,8 +371,9 @@ async function onLine($: EngineInterface, b: Bridge, text: string) {
         b.greeting = 'spoken'
       } else {
         b.greeting = 'refused'
-        latched = `claude-game-bar: the bar's mod speaks protocol ${PROTOCOL} and its binary ${String(line.protocol)}; update both`
-        await patchView($, () => ({ notice: latched ?? null, link: 'live' }))
+        const notice = `claude-game-bar: the bar's mod speaks protocol ${PROTOCOL} and its binary ${String(line.protocol)}; update both`
+        latched = notice
+        await patchView($, () => ({ notice, link: 'live' }))
         return
       }
       break
