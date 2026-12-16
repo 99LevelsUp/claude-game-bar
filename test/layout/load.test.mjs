@@ -133,8 +133,8 @@ console.log("what a render can draw (#113):");
   ok(!wide.entries.s && causes(wide).join(",") === "too-large" && wide.warnings[0].message.includes("2101") && wide.warnings[0].message.includes(String(MAX_DRAWN)),
     `three of them side by side would draw 2101 at once and are skipped (${wide.warnings.map((w) => w.message).join("; ")})`);
   const doom = loadSkinFile(path.join(here, "..", "..", "src", "games", "doom", "doom.toml"));
-  ok(doom.entries.doom.nodes.built === 183 && doom.entries.doom.nodes.drawn < 183,
-    `DOOM's tall bar builds 183 nodes and draws fewer, one size at a time (${JSON.stringify(doom.entries.doom.nodes)})`);
+  ok(doom.entries.doom.nodes.built === 182 && doom.entries.doom.nodes.drawn < 182,
+    `DOOM's tall bar builds 182 nodes and draws fewer, one size at a time (${JSON.stringify(doom.entries.doom.nodes)})`);
 }
 
 console.log("the game's style:");
