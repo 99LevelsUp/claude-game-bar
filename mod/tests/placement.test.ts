@@ -24,6 +24,23 @@ test('the under_prompt_command placement passes the command output through uncha
   await ui.unmount()
 })
 
+test('a frame that carries no placements keeps the command placement', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(withText(COMMAND_OUTPUT))
+  await settle(host)
+  const child = host.child()
+  child.hello()
+  child.frame('mod rows', 116, 1, 'under_prompt_command')
+  await settle(host)
+  // The bridge's frame for a site with no row to spare names no placements.
+  child.say({ type: 'frame', text: '', columns: 116, rows: 0, placements: null, source: 'daemon' })
+  await settle(host)
+  expect(await answer(host, ui, { columns: 116, maxRows: 5, text: COMMAND_OUTPUT } as never)).toEqual({
+    text: COMMAND_OUTPUT,
+  })
+  await ui.unmount()
+})
+
 test("settings naming this install's tick pass the command through until the bridge reports", async ($, on) => {
   const host = fakeHost(on, { statusLine: { type: 'command', command: `"${BRIDGE}" tick` } })
   const ui = await $.ui.mount(withText(COMMAND_OUTPUT))

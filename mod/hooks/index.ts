@@ -396,13 +396,15 @@ async function onLine($: EngineInterface, b: Bridge, text: string) {
   await patchView($, () => ({ link: 'live' }))
 }
 
-/** The placement under the prompt that a frame's placements name, if any. */
-function underPrompt(placements: unknown): GameBarPlacement {
-  if (Array.isArray(placements)) {
-    for (const p of placements as { surface?: unknown }[]) {
-      if (p?.surface === 'under_prompt_command') return 'command'
-      if (p?.surface === 'under_prompt_mod') return 'mod'
-    }
+/**
+ * The placement under the prompt that a frame's placements name; null when the frame carries
+ * none (a frame of no rows, or a skin that could not be drawn), which keeps the one held.
+ */
+function underPrompt(placements: unknown): GameBarPlacement | null {
+  if (!Array.isArray(placements)) return null
+  for (const p of placements as { surface?: unknown }[]) {
+    if (p?.surface === 'under_prompt_command') return 'command'
+    if (p?.surface === 'under_prompt_mod') return 'mod'
   }
   return 'mod'
 }
@@ -415,7 +417,7 @@ async function onFrame($: EngineInterface, b: Bridge, line: Line) {
   const frame: GameBarFrame = { load: LOAD, seq: b.seq, text: text.replace(/\r?\n$/, ''), columns, rows }
   await $.state.set(FRAME, frame)
   const placement = underPrompt(line.placements)
-  await patchView($, () => ({ link: 'live', placement, notice: null }))
+  await patchView($, v => ({ link: 'live', placement: placement ?? v.placement, notice: null }))
 }
 
 /** FNV-1a of the warning's text: a toast key of letters and digits. */
