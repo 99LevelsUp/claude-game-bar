@@ -332,9 +332,16 @@ fn is_folder_name(name: &str) -> bool {
 }
 
 /// One garbage-collection pass over `install_dir` under its install lock: keeps every folder the
-/// record names and removes the rest that have not been used for the retirement age.
+/// record names and every folder a recorded settings file runs right now (whoever owns the file),
+/// and removes the rest that have not been used for the retirement age.
 pub fn collect(install_dir: &Path, now: SystemTime) -> io::Result<Vec<String>> {
     let lock = InstallLock::acquire(install_dir, LOCK_WAIT)?;
-    let keep = Record::read(install_dir).folders_in_use(install_dir);
+    let record = Record::read(install_dir);
+    let mut keep = record.folders_in_use(install_dir);
+    for wiring in record.settings.iter().chain(&record.planned) {
+        for command in commands_in_settings(&wiring.file, install_dir) {
+            keep.extend(folders_named(&command, install_dir));
+        }
+    }
     super::folders::collect_garbage(&lock, &keep, now)
 }

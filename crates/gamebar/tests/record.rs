@@ -376,6 +376,37 @@ fn settling_keeps_the_recorded_commands_of_a_file_another_install_took_over_in_p
 }
 
 #[test]
+fn garbage_collection_keeps_a_folder_a_settings_file_still_runs_after_a_partial_takeover() {
+    let user = tempfile::tempdir().unwrap();
+    let dir = new_install(user.path(), "1f1f1f1f1f", &["v1", "v2"]);
+    let other = identity::install_dir(user.path(), "2a2a2a2a2a");
+    let theirs = user.path().join("theirs.json");
+    let theirs_v1 = write_settings(&theirs, &dir, "v1", "v1");
+    Record {
+        current: Some("v1".into()),
+        settings: vec![theirs_v1],
+        ..Record::default()
+    }
+    .write(&dir)
+    .unwrap();
+
+    let plan = [wiring_for(&theirs, &dir, "v2")];
+    let result = install::switch(&dir, "v2", &plan, |_| {
+        write_mixed(&theirs, (&other, "x1"), (&dir, "v2"));
+        Err(io::Error::other("the process died here"))
+    });
+    assert!(result.is_err());
+    let settled = install::reconcile(&dir).unwrap();
+    assert_eq!(settled.current.as_deref(), Some("v1"));
+
+    let v2 = dir.join(BIN_DIR).join("v2");
+    install::touch_stamp(&v2, SystemTime::now()).unwrap();
+    age(&v2.join(folders::STAMP_FILE), 40 * DAY);
+    install::collect(&dir, SystemTime::now()).unwrap();
+    assert!(v2.exists(), "the hook still runs v2");
+}
+
+#[test]
 fn a_target_that_is_not_one_folder_name_is_refused() {
     let user = tempfile::tempdir().unwrap();
     let dir = new_install(user.path(), "5f5f5f5f5f", &["v1"]);
