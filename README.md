@@ -57,7 +57,7 @@ The questions and answers about the metrics are the platform's own and play in a
 
 The colour of your model's name in the chat follows Claude Code's reasoning effort, so `/effort` changes it: low is red, medium orange, high green, xhigh aqua and max a rainbow.
 
-The HUD sits exactly in the middle of the terminal and the chat gets the left half beside it; as the terminal narrows the chat goes first, then the hotbar's slots from the right, every slot always as wide as the others. In five rows the XP bar moves between the hearts and the hunger, so the hotbar still fits; in a terminal too short for five rows the hotbar goes, and hearts, hunger and the XP bar stay.
+The HUD sits exactly in the middle of the terminal and the chat gets the left half beside it; as the terminal narrows the chat goes first, then the hotbar's slots from the right, every slot always as wide as the others. In five rows the XP bar moves between the hearts and the hunger, so the hotbar still fits (from 52 columns); in a terminal too short for five rows the hotbar goes, and hearts, hunger and the XP bar stay.
 
 To change what's in the hotbar or the chat, make your own skin from `src/games/minecraft/minecraft.toml` (see [Your own skin](#your-own-skin)). A chat can drop, replace or add conversations by key.
 

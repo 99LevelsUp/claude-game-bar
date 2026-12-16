@@ -7,7 +7,7 @@
 # As the terminal narrows the chat goes first, before any slot narrows, so the nine slots stay whole
 # beside it; narrower still the slots shrink together, then go from the right; the hearts, hunger
 # and XP bar go last. In five rows the XP bar moves between the hearts and the hunger, so the whole
-# HUD fits; in fewer the hotbar goes.
+# HUD fits from 52 columns; in fewer rows, or narrower, the hotbar goes.
 version = 2
 game = "minecraft"
 
@@ -38,14 +38,16 @@ direction = "vertical"
 cross = "stretch"
 children = ["top", "hotbar"]
 
-# Above the hotbar: the hearts and hunger over the XP bar, as in the game; in exactly five rows all
-# three on one row, so the hotbar still fits. The row budget alone picks the case: in fewer rows the
-# hotbar goes anyway, and two rows keep the hunger at any width.
+# Above the hotbar: the hearts and hunger over the XP bar, as in the game; in exactly five rows, and
+# where the HUD has the 52 columns that one row needs for all three, they share a row, so the hotbar
+# still fits. In fewer rows the hotbar goes anyway, and two rows keep the hunger at any width. Both
+# cases are made only of optional parts, so neither has a size it must keep; the conditions alone
+# pick the case, which is why each has one.
 [element.top]
 kind = "switch"
 cases = [
-  { when = "= $rows <> 5", node = { kind = "list", direction = "vertical", cross = "stretch", children = ["status", "xp"] } },
-  { when = "= $rows = 5", node = "status-xp" },
+  { when = "= $rows <> 5 or $width < 52", node = { kind = "list", direction = "vertical", cross = "stretch", children = ["status", "xp"] } },
+  { when = "= $rows = 5 and $width >= 52", node = "status-xp" },
 ]
 
 # Hearts on the left, hunger on the right.

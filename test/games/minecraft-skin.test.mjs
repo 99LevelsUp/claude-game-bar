@@ -122,9 +122,9 @@ try {
 
   console.log("row budgets 1 to 5, 40 to 250 columns:");
   {
-    // What each budget keeps: in five rows the whole HUD (the hunger from 52 columns, where the one
-    // row of hearts, XP bar and hunger has room for it; the slots as at six rows); in two to four
-    // the hearts and hunger over the XP bar; in one the hearts and hunger.
+    // What each budget keeps: in five rows the whole HUD from 52 columns, where the one row of
+    // hearts, XP bar and hunger has room for all three (the slots as at six rows), and narrower the
+    // hearts and hunger over the XP bar; in two to four rows the same; in one the hearts and hunger.
     const slotsAt = (w) => (w >= 55 ? 9 : w >= 49 ? 8 : w >= 43 ? 7 : 6);
     const bad = [];
     for (let rows = 1; rows <= 5; rows++) {
@@ -133,7 +133,7 @@ try {
         const hud = r.plain.join("\n");
         const slots = hotbarOf(r)?.kids.length ?? 0;
         const got = { hearts: /[♥♡]/.test(hud), hunger: /[🍖🦴]/u.test(hud), xp: /━/.test(hud), slots };
-        const want = rows === 5 ? { hearts: true, hunger: width >= 52, xp: true, slots: slotsAt(width) }
+        const want = rows === 5 && width >= 52 ? { hearts: true, hunger: true, xp: true, slots: slotsAt(width) }
           : { hearts: true, hunger: true, xp: rows >= 2, slots: 0 };
         const whole = r.lines.length <= rows && r.lines.every((l) => vlen(l) <= width) && !r.fit.clipped
           && (!slots || (hud.match(/[┏┗]/g) ?? []).length === 2);

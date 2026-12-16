@@ -88,32 +88,19 @@
  "5": [
   {
    "from": 40,
-   "to": 42,
+   "to": 51,
    "signature": {
-    "rows": 5,
+    "rows": 2,
     "left": [],
     "right": [],
     "mugshot": null,
     "face": null,
-    "slots": 6,
+    "slots": null,
     "clipped": false
    }
   },
   {
-   "from": 43,
-   "to": 48,
-   "signature": {
-    "rows": 5,
-    "left": [],
-    "right": [],
-    "mugshot": null,
-    "face": null,
-    "slots": 7,
-    "clipped": false
-   }
-  },
-  {
-   "from": 49,
+   "from": 52,
    "to": 54,
    "signature": {
     "rows": 5,

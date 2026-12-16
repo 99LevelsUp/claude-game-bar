@@ -5,8 +5,8 @@
 // The skins come from the game registry (every bundled skin entry), plus a user skin fixture that
 // mixes two games' parts (test/fixtures/skins-v2/mixed.toml). Each bundled skin is drawn at three
 // terminal widths while nothing happens, and on a short panel (56 columns, 5 rows: the Raspberry
-// Pi's 58x16 display), at 120 columns in every row budget from 1 to 5 (the rows a status line under
-// the prompt can grant), and every skin at the widest for each of four reactions: ouch, kill, god,
+// Pi's 58x16 display), at 120 columns in every row budget from 1 to 6 (up to 5 the rows a status line
+// under the prompt can grant, and the first budget above them) and at 48 columns in 5 rows, and every skin at the widest for each of four reactions: ouch, kill, god,
 // and dead (out of usage, with the 5h limit used up as the statusline would have it), and once more
 // calm with no subagents and no tasks, so the boxes of empty lists are pinned too.
 //
@@ -56,8 +56,9 @@ const REACTION_WIDTH = 200;
 // A short terminal as well: the Raspberry Pi's built-in panel, 58x16, whose bar gets 56 columns and
 // a third of the rows. Every bundled skin is drawn calm at it.
 const PANEL = { width: 56, rows: 5 };
-// The row budgets a status line under the prompt can grant, each drawn calm at 120 columns.
-const BUDGETS = { width: 120, rows: [1, 2, 3, 4, 5] };
+// The row budgets a status line under the prompt can grant, and the first above them, each drawn calm
+// at 120 columns; and the largest of them on a narrow bar, where Minecraft keeps its two status rows.
+const BUDGETS = [1, 2, 3, 4, 5, 6].map((rows) => ({ width: 120, rows })).concat([{ width: 48, rows: 5 }]);
 
 // The session at each moment drawn: its metric values and its reaction.
 const reactionTo = (o = {}, values = RAW_SAMPLE) => buildReaction({ st: {}, values, godUntil: 0, exhausted: false, now: NOW, ...o });
@@ -85,7 +86,7 @@ const SKINS = [
 const CASES = SKINS.flatMap((skin) => [
   ...skin.widths.map((width) => ({ name: `${skin.name}-${width}`, skin, width, moment: "calm" })),
   ...(skin.panel ? [{ name: `${skin.name}-${PANEL.width}x${PANEL.rows}`, skin, ...PANEL, moment: "calm" }] : []),
-  ...(skin.panel ? BUDGETS.rows.map((rows) => ({ name: `${skin.name}-${BUDGETS.width}x${rows}`, skin, width: BUDGETS.width, rows, moment: "calm" })) : []),
+  ...(skin.panel ? BUDGETS.map((b) => ({ name: `${skin.name}-${b.width}x${b.rows}`, skin, ...b, moment: "calm" })) : []),
   ...Object.keys(MOMENTS).filter((m) => m !== "calm")
     .map((moment) => ({ name: `${skin.name}-${REACTION_WIDTH}-${moment}`, skin, width: REACTION_WIDTH, moment })),
 ]);
