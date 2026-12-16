@@ -242,8 +242,9 @@ above_prompt = { node = "portrait", max_fps = 30 } # or a table with a frame-rat
 - A skin without the table, or with an empty one, draws its whole tree under the prompt through
   the mod, as every skin did before.
 - A table that does not hold is not drawn in part: an unknown surface (`unknown-placement`), a node
-  the tree lacks (`missing-node`), both surfaces under the prompt (`two-under-prompt`), a cap above
-  60 or on a surface under the prompt (`bad-frame-cap`), or a value of any other shape
+  the tree lacks (`missing-node`), both surfaces under the prompt (`two-under-prompt`), a `max_fps`
+  that is not a whole number from 1 to 60 or sits on a surface under the prompt (`bad-frame-cap`),
+  or a placement of any other shape
   (`invalid-placement`) skips the whole skin with one warning per fault, and the session draws the
   default game's default skin, as for a skin file that does not parse. The file's other skins
   still load.
