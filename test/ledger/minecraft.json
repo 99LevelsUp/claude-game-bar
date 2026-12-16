@@ -88,19 +88,45 @@
  "5": [
   {
    "from": 40,
-   "to": 74,
+   "to": 42,
    "signature": {
-    "rows": 2,
+    "rows": 5,
     "left": [],
     "right": [],
     "mugshot": null,
     "face": null,
-    "slots": null,
+    "slots": 6,
     "clipped": false
    }
   },
   {
-   "from": 75,
+   "from": 43,
+   "to": 48,
+   "signature": {
+    "rows": 5,
+    "left": [],
+    "right": [],
+    "mugshot": null,
+    "face": null,
+    "slots": 7,
+    "clipped": false
+   }
+  },
+  {
+   "from": 49,
+   "to": 54,
+   "signature": {
+    "rows": 5,
+    "left": [],
+    "right": [],
+    "mugshot": null,
+    "face": null,
+    "slots": 8,
+    "clipped": false
+   }
+  },
+  {
+   "from": 55,
    "to": 250,
    "signature": {
     "rows": 5,
@@ -108,7 +134,7 @@
     "right": [],
     "mugshot": null,
     "face": null,
-    "slots": null,
+    "slots": 9,
     "clipped": false
    }
   }

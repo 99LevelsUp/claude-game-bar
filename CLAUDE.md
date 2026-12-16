@@ -20,7 +20,7 @@ Layers under `src/`:
 - `install/`: settings, the statusLine command, daemons, the old package, the emoji font;
 - `games/`: the registry (`games/index.js`) and one data folder per game (`game.toml` and `<game>.toml`, its skins as entries):
   - `default/`: the built-in one-row game, drawn when nothing is chosen;
-  - `doom/`: skins `doom` (tall, balanced, compact and line in one tree), `doom-minimal`, `doom-compact` and `doom-line`; the 2.x names `doom-full` and `doom-standard` map to `doom`;
+  - `doom/`: skins `doom` (tall, balanced, 5-row, compact and line in one tree), `doom-minimal`, `doom-compact` and `doom-line`; the 2.x names `doom-full` and `doom-standard` map to `doom`;
   - `minecraft/`: skin `minecraft`; the 2.x name `minecraft-compact` maps to it.
 
 Game assets (images, scripts, conversation libraries) live in `packages/<game>/`, the source of the npm package `@claude-game-bar/<game>`, pinned by version and integrity in the game's manifest.

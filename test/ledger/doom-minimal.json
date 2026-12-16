@@ -2631,7 +2631,7 @@
   },
   {
    "from": 62,
-   "to": 63,
+   "to": 62,
    "signature": {
     "rows": 5,
     "left": [
@@ -2647,6 +2647,23 @@
    }
   },
   {
+   "from": 63,
+   "to": 63,
+   "signature": {
+    "rows": 5,
+    "left": [
+     "MODEL"
+    ],
+    "right": [
+     "ACTIVITY"
+    ],
+    "mugshot": 27,
+    "face": 5,
+    "slots": null,
+    "clipped": false
+   }
+  },
+  {
    "from": 64,
    "to": 65,
    "signature": {
@@ -2657,8 +2674,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 30,
-    "face": 3,
+    "mugshot": 28,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -2674,8 +2691,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 31,
-    "face": 3,
+    "mugshot": 29,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -2691,8 +2708,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 32,
-    "face": 3,
+    "mugshot": 30,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -2708,8 +2725,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 33,
-    "face": 3,
+    "mugshot": 31,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -2725,8 +2742,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 34,
-    "face": 3,
+    "mugshot": 32,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -2742,8 +2759,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 35,
-    "face": 3,
+    "mugshot": 33,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -2759,8 +2776,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 36,
-    "face": 3,
+    "mugshot": 34,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -2776,8 +2793,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 37,
-    "face": 3,
+    "mugshot": 35,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -2793,8 +2810,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 38,
-    "face": 3,
+    "mugshot": 36,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -2810,8 +2827,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 39,
-    "face": 3,
+    "mugshot": 37,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -2827,8 +2844,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 40,
-    "face": 3,
+    "mugshot": 38,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -2844,8 +2861,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 41,
-    "face": 3,
+    "mugshot": 39,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -2861,8 +2878,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 42,
-    "face": 3,
+    "mugshot": 40,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -2878,8 +2895,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 43,
-    "face": 3,
+    "mugshot": 41,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -2895,8 +2912,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 44,
-    "face": 3,
+    "mugshot": 42,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -2912,8 +2929,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 45,
-    "face": 3,
+    "mugshot": 43,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -2929,8 +2946,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 46,
-    "face": 3,
+    "mugshot": 44,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -2946,8 +2963,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 47,
-    "face": 3,
+    "mugshot": 45,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -2963,8 +2980,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 48,
-    "face": 3,
+    "mugshot": 46,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -2980,8 +2997,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 49,
-    "face": 3,
+    "mugshot": 47,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -2997,8 +3014,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 50,
-    "face": 3,
+    "mugshot": 48,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3014,8 +3031,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 51,
-    "face": 3,
+    "mugshot": 49,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3031,8 +3048,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 52,
-    "face": 3,
+    "mugshot": 50,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3048,8 +3065,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 53,
-    "face": 3,
+    "mugshot": 51,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3065,8 +3082,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 54,
-    "face": 3,
+    "mugshot": 52,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3082,8 +3099,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 55,
-    "face": 3,
+    "mugshot": 53,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3099,8 +3116,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 56,
-    "face": 3,
+    "mugshot": 54,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3116,8 +3133,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 57,
-    "face": 3,
+    "mugshot": 55,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3133,8 +3150,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 58,
-    "face": 3,
+    "mugshot": 56,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3150,8 +3167,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 59,
-    "face": 3,
+    "mugshot": 57,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3167,8 +3184,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 60,
-    "face": 3,
+    "mugshot": 58,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3184,8 +3201,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 61,
-    "face": 3,
+    "mugshot": 59,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3201,8 +3218,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 62,
-    "face": 3,
+    "mugshot": 60,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3218,8 +3235,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 63,
-    "face": 3,
+    "mugshot": 61,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3235,8 +3252,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 64,
-    "face": 3,
+    "mugshot": 62,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3252,8 +3269,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 65,
-    "face": 3,
+    "mugshot": 63,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3269,8 +3286,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 66,
-    "face": 3,
+    "mugshot": 64,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3286,8 +3303,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 67,
-    "face": 3,
+    "mugshot": 65,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3303,8 +3320,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 68,
-    "face": 3,
+    "mugshot": 66,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3320,8 +3337,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 69,
-    "face": 3,
+    "mugshot": 67,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3337,8 +3354,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 70,
-    "face": 3,
+    "mugshot": 68,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3354,8 +3371,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 71,
-    "face": 3,
+    "mugshot": 69,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3371,8 +3388,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 72,
-    "face": 3,
+    "mugshot": 70,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3388,8 +3405,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 73,
-    "face": 3,
+    "mugshot": 71,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3405,8 +3422,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 74,
-    "face": 3,
+    "mugshot": 72,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3422,8 +3439,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 75,
-    "face": 3,
+    "mugshot": 73,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3439,8 +3456,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 76,
-    "face": 3,
+    "mugshot": 74,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3456,8 +3473,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 77,
-    "face": 3,
+    "mugshot": 75,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3473,8 +3490,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 78,
-    "face": 3,
+    "mugshot": 76,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3490,8 +3507,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 79,
-    "face": 3,
+    "mugshot": 77,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3507,8 +3524,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 80,
-    "face": 3,
+    "mugshot": 78,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3524,8 +3541,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 81,
-    "face": 3,
+    "mugshot": 79,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3541,8 +3558,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 82,
-    "face": 3,
+    "mugshot": 80,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3558,8 +3575,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 83,
-    "face": 3,
+    "mugshot": 81,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3575,8 +3592,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 84,
-    "face": 3,
+    "mugshot": 82,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3592,8 +3609,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 85,
-    "face": 3,
+    "mugshot": 83,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3609,8 +3626,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 86,
-    "face": 3,
+    "mugshot": 84,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3626,8 +3643,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 87,
-    "face": 3,
+    "mugshot": 85,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3643,8 +3660,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 88,
-    "face": 3,
+    "mugshot": 86,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3660,8 +3677,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 89,
-    "face": 3,
+    "mugshot": 87,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3677,8 +3694,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 90,
-    "face": 3,
+    "mugshot": 88,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3694,8 +3711,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 91,
-    "face": 3,
+    "mugshot": 89,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3711,8 +3728,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 92,
-    "face": 3,
+    "mugshot": 90,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3728,8 +3745,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 93,
-    "face": 3,
+    "mugshot": 91,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3745,8 +3762,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 94,
-    "face": 3,
+    "mugshot": 92,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3762,8 +3779,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 95,
-    "face": 3,
+    "mugshot": 93,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3779,8 +3796,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 96,
-    "face": 3,
+    "mugshot": 94,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3796,8 +3813,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 97,
-    "face": 3,
+    "mugshot": 95,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3813,8 +3830,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 98,
-    "face": 3,
+    "mugshot": 96,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3830,8 +3847,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 99,
-    "face": 3,
+    "mugshot": 97,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3847,8 +3864,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 100,
-    "face": 3,
+    "mugshot": 98,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3864,8 +3881,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 101,
-    "face": 3,
+    "mugshot": 99,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3881,8 +3898,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 102,
-    "face": 3,
+    "mugshot": 100,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3898,8 +3915,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 103,
-    "face": 3,
+    "mugshot": 101,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3915,8 +3932,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 104,
-    "face": 3,
+    "mugshot": 102,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3932,8 +3949,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 105,
-    "face": 3,
+    "mugshot": 103,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3949,8 +3966,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 106,
-    "face": 3,
+    "mugshot": 104,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3966,8 +3983,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 107,
-    "face": 3,
+    "mugshot": 105,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -3983,8 +4000,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 108,
-    "face": 3,
+    "mugshot": 106,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -4000,8 +4017,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 109,
-    "face": 3,
+    "mugshot": 107,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -4017,8 +4034,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 110,
-    "face": 3,
+    "mugshot": 108,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -4034,8 +4051,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 111,
-    "face": 3,
+    "mugshot": 109,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -4051,8 +4068,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 112,
-    "face": 3,
+    "mugshot": 110,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -4068,8 +4085,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 113,
-    "face": 3,
+    "mugshot": 111,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -4085,8 +4102,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 114,
-    "face": 3,
+    "mugshot": 112,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -4102,8 +4119,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 115,
-    "face": 3,
+    "mugshot": 113,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -4119,8 +4136,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 116,
-    "face": 3,
+    "mugshot": 114,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -4136,8 +4153,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 117,
-    "face": 3,
+    "mugshot": 115,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -4153,8 +4170,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 118,
-    "face": 3,
+    "mugshot": 116,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -4170,8 +4187,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 119,
-    "face": 3,
+    "mugshot": 117,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -4187,8 +4204,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 120,
-    "face": 3,
+    "mugshot": 118,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -4204,8 +4221,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 121,
-    "face": 3,
+    "mugshot": 119,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -4221,8 +4238,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 122,
-    "face": 3,
+    "mugshot": 120,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -4238,8 +4255,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 123,
-    "face": 3,
+    "mugshot": 121,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -4297,7 +4314,7 @@
   },
   {
    "from": 62,
-   "to": 63,
+   "to": 62,
    "signature": {
     "rows": 6,
     "left": [
@@ -4314,6 +4331,24 @@
    }
   },
   {
+   "from": 63,
+   "to": 63,
+   "signature": {
+    "rows": 6,
+    "left": [
+     "MODEL",
+     "USAGE"
+    ],
+    "right": [
+     "ACTIVITY"
+    ],
+    "mugshot": 27,
+    "face": 5,
+    "slots": null,
+    "clipped": false
+   }
+  },
+  {
    "from": 64,
    "to": 64,
    "signature": {
@@ -4325,8 +4360,8 @@
     "right": [
      "ACTIVITY"
     ],
-    "mugshot": 30,
-    "face": 3,
+    "mugshot": 28,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -6076,7 +6111,7 @@
   },
   {
    "from": 62,
-   "to": 63,
+   "to": 62,
    "signature": {
     "rows": 6,
     "left": [
@@ -6093,19 +6128,39 @@
    }
   },
   {
-   "from": 64,
-   "to": 64,
+   "from": 63,
+   "to": 63,
    "signature": {
-    "rows": 6,
+    "rows": 7,
     "left": [
      "MODEL",
      "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
-    "mugshot": 30,
-    "face": 3,
+    "mugshot": 27,
+    "face": 5,
+    "slots": null,
+    "clipped": false
+   }
+  },
+  {
+   "from": 64,
+   "to": 64,
+   "signature": {
+    "rows": 7,
+    "left": [
+     "MODEL",
+     "USAGE"
+    ],
+    "right": [
+     "PROJECT",
+     "ACTIVITY"
+    ],
+    "mugshot": 28,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
@@ -7949,7 +8004,7 @@
   },
   {
    "from": 62,
-   "to": 63,
+   "to": 62,
    "signature": {
     "rows": 6,
     "left": [
@@ -7966,19 +8021,39 @@
    }
   },
   {
-   "from": 64,
-   "to": 64,
+   "from": 63,
+   "to": 63,
    "signature": {
-    "rows": 6,
+    "rows": 7,
     "left": [
      "MODEL",
      "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
-    "mugshot": 30,
-    "face": 3,
+    "mugshot": 27,
+    "face": 5,
+    "slots": null,
+    "clipped": false
+   }
+  },
+  {
+   "from": 64,
+   "to": 64,
+   "signature": {
+    "rows": 7,
+    "left": [
+     "MODEL",
+     "USAGE"
+    ],
+    "right": [
+     "PROJECT",
+     "ACTIVITY"
+    ],
+    "mugshot": 28,
+    "face": 5,
     "slots": null,
     "clipped": false
    }

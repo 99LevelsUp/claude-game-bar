@@ -8,7 +8,8 @@
 //
 // The cases:
 //   snapshot  every case of test/games/render-snapshot.test.mjs, with its name: each bundled skin
-//             calm at 60, 100 and 200 columns and on the Raspberry Pi's 56x5 panel, every skin at
+//             calm at 60, 100 and 200 columns, on the Raspberry Pi's 56x5 panel and at 120 columns
+//             in every row budget from 1 to 5 (what a status line under the prompt grants), every skin at
 //             200 columns for each reaction (ouch, kill, god, dead, no lists), and the mixed user
 //             skin. The values and the reaction are the snapshot test's (the render's `session`),
 //             the clock its NOW; unlike the snapshots, the tick is floor(now), as in production.
@@ -103,6 +104,7 @@ const MOMENTS = {
 };
 const WIDTHS = [60, 100, 200];
 const PANEL = { width: 56, rows: 5 };
+const BUDGETS = { width: 120, rows: [1, 2, 3, 4, 5] };
 
 // The mixed user skin is one of the user's own skins.
 const userSkins = path.join(SANDBOX, "user", "skins", "mixed");
@@ -158,6 +160,8 @@ for (const skin of SKINS) {
   for (const width of skin.widths) at(`${skin.name}-${width}`, { width, session: MOMENTS.calm });
   if (skin.panel) at(`${skin.name}-${PANEL.width}x${PANEL.rows}`, { width: PANEL.width, rows: PANEL.rows, session: MOMENTS.calm });
   for (const moment of Object.keys(MOMENTS).filter((m) => m !== "calm")) at(`${skin.name}-200-${moment}`, { width: 200, session: MOMENTS[moment] });
+  // Last, so the cases before them keep the face cache they were harvested with.
+  if (skin.panel) for (const rows of BUDGETS.rows) at(`${skin.name}-${BUDGETS.width}x${rows}`, { width: BUDGETS.width, rows, session: MOMENTS.calm });
 }
 
 // Generated payloads. The values a skin's scripts are given (the session's name, the project, the

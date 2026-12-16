@@ -16,6 +16,17 @@ The ledger files next to this one were recorded on the 2.x skin engine. The skin
   - **Budgets 3, 4 and 5:** the compact bar from 58 (left 26, mugshot 6, right 10), the line below. No titles at 3 and 4 rows; at 5 rows MODEL and ACTIVITY keep their titles and USAGE gives its up.
   - **Budgets 1 and 2:** the line at every width.
 
+### Skins within five rows (16.12.2026)
+
+A status line under the prompt grants at most 5 rows, so DOOM gains a 5-row bar between the balanced and the compact bar: the balanced bar's four boxes around a 5-row mugshot, 10 columns wide and exactly central at `⌊(W − 10) / 2⌋`. PROJECT's pull request row is optional, so PROJECT fits five rows; every other box is as before.
+
+- **Budget 5:** the 5-row bar from 63 columns (it was the compact bar), the compact bar from 58 to 62, the line below. The signatures keep MODEL and ACTIVITY titled; the mugshot is 5 rows (`face`) and starts two columns further left.
+- **Budgets 6, 7 and 8 at 63 and 64 columns:** the 5-row bar too, two columns narrower than the balanced bar, where the compact bar was drawn. At budgets 7 and 8 it is as tall as its boxes (7 rows, PROJECT titled), as the balanced bar is from 65 columns.
+- **Budgets 1 to 4:** no change.
+- The pull request row's priority changes nothing at any other budget or width.
+
+doom-minimal has the 5-row bar too (the balanced bar in fewer rows, never taller than what the user chose), with the same changes; doom-compact does not.
+
 ## doom-minimal and doom-compact
 
 Recorded since #100 (24.11.2026), after the 3.0.0 regeneration: they start lower in the doom tree, so
@@ -33,4 +44,5 @@ widths, and never a taller bar. Every signature also records `face`, the mugshot
 - **The hotbar's visible slots stay equal in width.** The number of visible slots per width may change, because all cells now shrink together; the predicted counts are filled in before the new ledger is generated.
 - **No compact form (KTD9).** minecraft-compact is gone; at budgets below 6 rows the one tree gives up the hotbar (its slots have the lowest priority after the chat), so budgets 3 to 5 draw hearts, hunger and the XP bar in 2 rows, budget 2 the same, and budget 1 hearts and hunger in 1 row. 2.x drew its 3-row compact skin at every budget below 6.
   - **Corrected after the regeneration, accepted by the owner (23.11.2026):** the prediction left out the chat. It is optional and 18 columns at its narrowest, so from 75 columns (`⌊(W − 39) / 2⌋ ≥ 18` beside a 39-column HUD) it is drawn in the left half at budgets 3 to 5 too, as tall as the budget: 3, 4 or 5 rows from 75 columns.
+- **The whole HUD in five rows (16.12.2026).** At budget 5 the XP bar moves between the hearts and the hunger, on one row above the hotbar, so the hotbar is drawn at budget 5 with the same slot counts as at 6 (below). Under 52 columns that row has no room for the hunger, which gives way. Budgets 1 to 4 and 6 to 8 do not change.
 - **Predicted slot counts** at budgets 6 to 8: a cell is 5 to 7 columns, so n slots need `6n + 1` columns and the chat (18 columns, optional) needs `⌊(W − 73) / 2⌋ ≥ 18`: 6 slots at 40–42, 7 at 43–48, 8 at 49–54, 9 from 55, the same as 2.x.

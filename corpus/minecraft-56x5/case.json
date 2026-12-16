@@ -173,6 +173,36 @@
       {
         "value": "{package}\\packages\\minecraft"
       }
+    ],
+    "scripts.stamp": [
+      {
+        "value": "0:1793500000000"
+      },
+      {
+        "value": "0:1793500000000"
+      }
+    ],
+    "scripts.left": [
+      {
+        "value": 60000
+      }
+    ],
+    "scripts.results": [
+      {
+        "value": [
+          {
+            "status": "ok",
+            "output": {
+              "selected": 0,
+              "state": {
+                "cell": 0,
+                "id": "slot-reset",
+                "movedAt": 1793500000
+              }
+            }
+          }
+        ]
+      }
     ]
   },
   "files": {
@@ -227,6 +257,8 @@
       ]
     ]
   },
-  "tags": [],
+  "tags": [
+    "scripts"
+  ],
   "unrestorable": 0
 }

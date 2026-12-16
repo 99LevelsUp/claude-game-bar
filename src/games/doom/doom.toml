@@ -1,11 +1,14 @@
-# The DOOM game's skins: one tree with four alternatives (docs/ideation/2026-11-20-skin-component-
+# The DOOM game's skins: one tree with five alternatives (docs/ideation/2026-11-20-skin-component-
 # system.md §11.1). The root switch draws the first that fits the terminal: the tall bar (every box
-# around the Doomguy mugshot), the balanced bar (four boxes), the 3-row compact bar, and the 1-row
-# line. The tall bar loses SAVE from its left half and SYSTEM, then AGENTS and TASKS from its right
-# half before the switch moves on, and the mugshot is always exactly in the middle.
+# around the Doomguy mugshot), the balanced bar (four boxes), the 5-row bar (the balanced bar's boxes
+# around a 5-row mugshot, for a status line that grants 5 rows), the 3-row compact bar, and the
+# 1-row line. The tall bar loses SAVE from its left half and SYSTEM, then AGENTS and TASKS from its
+# right half before the switch moves on, and the mugshot is always exactly in the middle.
 #
 # The entries are what a user picks. doom-minimal and doom-compact start lower in the same tree, so
-# a user who chose a smaller size in 2.x never gets a taller bar.
+# a user who chose a smaller size in 2.x never gets a taller bar: doom-minimal (the balanced bar)
+# also has the 5-row bar, which is the balanced bar in fewer rows; doom-compact does not, as its
+# 5-row mugshot is larger than the compact bar's.
 version = 2
 game = "doom"
 
@@ -13,7 +16,7 @@ game = "doom"
 root = "bar"
 
 [skin.doom-minimal]
-root = { kind = "switch", children = ["balanced", "compact", "line"] }
+root = { kind = "switch", children = ["balanced", "five", "compact", "line"] }
 
 [skin.doom-compact]
 root = { kind = "switch", children = ["compact", "line"] }
@@ -23,7 +26,7 @@ root = "line"
 
 [element.bar]
 kind = "switch"
-children = ["tall", "balanced", "compact", "line"]
+children = ["tall", "balanced", "five", "compact", "line"]
 
 # --- the alternatives ---------------------------------------------------------------------------
 [element.tall]
@@ -52,6 +55,15 @@ children = ["activity", "agents", "tasks", "system"]
 kind = "anchor"
 left = { kind = "list", align = "end", cross = "stretch", gap = 1, children = ["model", "usage"] }
 center = "mugshot"
+right = { kind = "list", align = "start", cross = "stretch", gap = 1, children = ["project", "activity"] }
+
+# Five rows: the balanced bar's boxes around a mugshot of 5 rows, drawn from the same frames. A box
+# taller than that gives up its title row first, then its optional rows (USAGE keeps its five rows
+# without the title, PROJECT drops the pull request).
+[element.five]
+kind = "anchor"
+left = { kind = "list", align = "end", cross = "stretch", gap = 1, children = ["model", "usage"] }
+center = { kind = "sprite", frames = "doom:images/mugshot", script = "doom:scripts/mugshot.js", default_frame = "doom:images/mugshot/STFST01.png", rows = 5, glyphs = "octant", background = "#000000" }
 right = { kind = "list", align = "start", cross = "stretch", gap = 1, children = ["project", "activity"] }
 
 # Three rows: the same boxes, without their titles and their optional rows.
@@ -291,12 +303,14 @@ children = [
   { kind = "number", metric = "loc.removed", prefix = "-", color = "$bad", align = "start" },
 ]
 
+# Optional: the row PROJECT gives up in the 5-row bar.
 [element.pr]
 kind = "text"
 metric = "pr.state"
 icon = "⇧ "
 width = 11
 min_width = 8
+priority = 1
 
 # --- ACTIVITY -------------------------------------------------------------------------------------
 # In three rows the task count is optional.

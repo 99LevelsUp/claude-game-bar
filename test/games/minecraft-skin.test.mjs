@@ -4,7 +4,8 @@
 // happened and otherwise wanders) and its conversation library (the chat's Minecraft wording). These
 // pin the skin (it loads without a warning, hearts, hunger, the XP bar and the hotbar track their
 // metrics, the HUD sits exactly in the middle, every visible slot is equally wide at every width,
-// the slots drop before the hearts and hunger), the highlight script run through the skin (it
+// the slots drop before the hearts and hunger, what each row budget from 1 to 5 keeps), the
+// highlight script run through the skin (it
 // returns one index and the grid takes it), the library and the chat it makes, and the old names.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -112,9 +113,34 @@ try {
   {
     ok(draw({ rows: 6 }).lines.length === 6 && hotbarOf(draw({ rows: 6 })), "with room for six rows the whole HUD is drawn");
     const panel = draw({ width: 56, rows: 5 });
-    ok(panel.lines.length === 2 && panel.lines.every((l) => vlen(l) <= 56) && !panel.fit.clipped,
-      `a 56x5 panel draws the HUD without its hotbar, within the width (${panel.lines.length} rows)`);
-    ok(count(panel.plain[0], "♥") === 4 && count(panel.plain[0], "🍖") === 2 && /━ 31 ━/.test(panel.plain[1]), "it keeps the hearts, the hunger and the XP bar");
+    ok(panel.lines.length === 5 && panel.lines.every((l) => vlen(l) <= 56) && !panel.fit.clipped,
+      `a 56x5 panel draws the whole HUD in five rows, within the width (${panel.lines.length} rows)`);
+    ok(count(panel.plain[0], "♥") === 4 && count(panel.plain[0], "🍖") === 2 && /━ 31 ━/.test(panel.plain[0]),
+      "the hearts, the XP bar and the hunger share its first row");
+    ok(hotbarOf(panel)?.kids.length === 9 && Number.isInteger(panel.scripts[HOTBAR]?.selected), "the hotbar keeps its nine slots and its highlight");
+  }
+
+  console.log("row budgets 1 to 5, 40 to 250 columns:");
+  {
+    // What each budget keeps: in five rows the whole HUD (the hunger from 52 columns, where the one
+    // row of hearts, XP bar and hunger has room for it; the slots as at six rows); in two to four
+    // the hearts and hunger over the XP bar; in one the hearts and hunger.
+    const slotsAt = (w) => (w >= 55 ? 9 : w >= 49 ? 8 : w >= 43 ? 7 : 6);
+    const bad = [];
+    for (let rows = 1; rows <= 5; rows++) {
+      for (let width = 40; width <= 250; width++) {
+        const r = draw({ width, rows, scripts: false });
+        const hud = r.plain.join("\n");
+        const slots = hotbarOf(r)?.kids.length ?? 0;
+        const got = { hearts: /[♥♡]/.test(hud), hunger: /[🍖🦴]/u.test(hud), xp: /━/.test(hud), slots };
+        const want = rows === 5 ? { hearts: true, hunger: width >= 52, xp: true, slots: slotsAt(width) }
+          : { hearts: true, hunger: true, xp: rows >= 2, slots: 0 };
+        const whole = r.lines.length <= rows && r.lines.every((l) => vlen(l) <= width) && !r.fit.clipped
+          && (!slots || (hud.match(/[┏┗]/g) ?? []).length === 2);
+        if (!same(got, want) || !whole) bad.push(`${width}x${rows}: ${JSON.stringify(got)}${whole ? "" : " cut"}`);
+      }
+    }
+    ok(bad.length === 0, `each budget keeps its parts whole at every width${bad.length ? ` (${bad.slice(0, 5).join("; ")})` : ""}`);
   }
 
   console.log("hearts, hunger, the XP bar and the hotbar:");

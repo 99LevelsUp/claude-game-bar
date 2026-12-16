@@ -567,9 +567,9 @@ fn what_a_render_can_draw() {
         .join(&[&root, "src", "games", "doom", "doom.toml"]);
     let doom = SkinCache::new().load(&mut host, &doom_file);
     let d = doom.entry("doom").expect("the doom entry");
-    assert_eq!(d.built, 145, "DOOM's tall bar builds 145 nodes");
+    assert_eq!(d.built, 186, "DOOM's tall bar builds 186 nodes");
     assert!(
-        d.drawn < 145,
+        d.drawn < 186,
         "and draws fewer, one size at a time ({})",
         d.drawn
     );

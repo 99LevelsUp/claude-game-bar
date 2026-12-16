@@ -2,7 +2,7 @@
 // DOOM as data: its game folder holds its manifest and one skin file, and what is particular to
 // DOOM, the mugshot's frame for the session's reaction, is a script among its assets. These pin the
 // skin (it loads without a warning, the boxes each width shows, the exact centre, how the tall bar
-// narrows to the balanced, compact and line bars, the row budgets), the old skin names and presets,
+// narrows to the balanced, 5-row, compact and line bars, the row budgets), the old skin names and presets,
 // the mugshot script's frames, the default frame drawn when no script runs, and the glyph step.
 
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
@@ -42,7 +42,7 @@ function frameFor(reaction, now = NOW) {
   return r.status === "ok" ? r.output.frame : `(${r.status}: ${r.message})`;
 }
 
-// The column where the mugshot's 12 columns start: the anchor's left column.
+// The column where the mugshot starts: the anchor's left column.
 const mugshotAt = (fit) => {
   let p = fit.tree;
   while (p && p.r.kind === "switch") p = p.kids[0];
@@ -114,6 +114,14 @@ try {
       if (at !== null && ["tall", "balanced"].includes(alternative(d.fit)) && (at !== Math.floor((W - 12) / 2) || find(d.fit.tree, "mugshot").w !== 12)) { exact = false; break; }
     }
     ok(exact, "wherever the tall or balanced bar is drawn, the mugshot's 12 columns start at floor((W - 12) / 2)");
+    let exactFive = true, drawn = 0;
+    for (let W = 40; W <= 250; W++) {
+      const d = drawEntry("doom", { width: W, rows: 5 });
+      if (alternative(d.fit) !== "five") continue;
+      drawn++;
+      if (mugshotAt(d.fit) !== Math.floor((W - 10) / 2) || find(d.fit.tree, "five.2").w !== 10) { exactFive = false; break; }
+    }
+    ok(exactFive && drawn > 0, `wherever the 5-row bar is drawn, the mugshot's 10 columns start at floor((W - 10) / 2) (${drawn} widths)`);
     for (const W of [100, 140, 200, 250]) {
       const d = drawEntry("doom", { width: W });
       ok(d.lines.every((l) => vlen(l) <= W) && d.lines.length <= 7, `at ${W} columns the bar is within the width and 7 rows at most`);
@@ -130,7 +138,8 @@ try {
     const bal = at(80);
     ok(alternative(bal.fit) === "balanced" && same(titlesOf(bal.lines), ["MODEL", "USAGE", "PROJECT", "ACTIVITY"]),
       `then the balanced bar: MODEL and USAGE left, PROJECT and ACTIVITY right (${alternative(bal.fit)})`);
-    ok(alternative(at(60).fit) === "compact" && alternative(at(50).fit) === "line", "then the compact bar, then the line");
+    ok(alternative(at(64).fit) === "five" && alternative(at(63).fit) === "five", "at 63 and 64 columns the 5-row bar, two columns narrower than the balanced bar");
+    ok(alternative(at(62).fit) === "compact" && alternative(at(60).fit) === "compact" && alternative(at(50).fit) === "line", "then the compact bar, then the line");
   }
 
   console.log("row budgets:");
@@ -141,7 +150,16 @@ try {
     ok(alternative(six.fit) === "tall" && six.lines.length === 6 && !titlesOf(six.lines).includes("PROJECT"),
       `with 6 rows the tall bar still fits, PROJECT giving up its title row (${titlesOf(six.lines).join(" ")})`);
     const five = r(5);
-    ok(alternative(five.fit) === "compact" && five.lines.length === 5, `at a row budget of 5 the compact bar is drawn (${alternative(five.fit)})`);
+    ok(alternative(five.fit) === "five" && five.lines.length === 5, `at a row budget of 5 the 5-row bar is drawn (${alternative(five.fit)})`);
+    const face = find(five.fit.tree, "five.2");
+    ok(face && face.w === 10 && face.h === 5, `its mugshot spans all 5 rows, 10 columns wide (${face && `${face.w}x${face.h}`})`);
+    ok(five.lines.every((l) => /[\u{1CD00}-\u{1CDE5}\u{1FB00}-\u{1FBFF}\u2580-\u259F]/u.test(strip(l))), "the mugshot draws glyphs in every one of the 5 rows");
+    ok(same(titlesOf(five.lines), ["MODEL", "ACTIVITY"]) && same(ids(find(five.fit.tree, "project")), ["session", "cwd", "branch", "work", "churn"]),
+      `MODEL and ACTIVITY keep their titles, USAGE and PROJECT give theirs up, PROJECT drops the pull request (${titlesOf(five.lines).join(" ")})`);
+    const at120 = drawEntry("doom", { width: 120, rows: 5 });
+    ok(alternative(at120.fit) === "five" && at120.lines.every((l) => vlen(l) <= 120) && !at120.fit.clipped, "at 120 columns and 5 rows the 5-row bar is within the width, nothing cut");
+    ok(alternative(drawEntry("doom", { width: 120, rows: 6 }).fit) === "tall", "at 120 columns and 6 rows the tall bar");
+    ok(alternative(drawEntry("doom", { width: 120, rows: 4 }).fit) === "compact", "at 4 rows the compact bar");
     const three = r(3);
     const usage = find(three.fit.tree, "usage");
     ok(alternative(three.fit) === "compact" && three.lines.length === 3 && same(ids(usage), ["context", "limit-5h", "limit-7d"]),
@@ -156,7 +174,9 @@ try {
   {
     ok(findSkin("doom-full").name === "doom" && findSkin("doom-standard").name === "doom", "doom-full and doom-standard select doom");
     ok(alternative(drawEntry("doom-minimal", { width: 200 }).fit) === "balanced", "doom-minimal draws the balanced bar at 200 columns");
+    ok(alternative(drawEntry("doom-minimal", { width: 200, rows: 5 }).fit) === "five", "doom-minimal draws the 5-row bar at 5 rows, the balanced bar in fewer rows");
     ok(alternative(drawEntry("doom-compact", { width: 200 }).fit) === "compact", "doom-compact draws the compact bar at 200 columns");
+    ok(alternative(drawEntry("doom-compact", { width: 200, rows: 5 }).fit) === "compact", "doom-compact keeps the compact bar at 5 rows, never the larger 5-row mugshot");
     ok(findSkin("doom-line").name === "doom-line" && alternative(drawEntry("doom-line", { width: 200 }).fit) === "line", "doom-line draws the line");
   }
 

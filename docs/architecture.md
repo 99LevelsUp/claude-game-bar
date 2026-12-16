@@ -98,7 +98,7 @@ Claude Code runs the `statusLine` command about once a second and pipes the sess
    4. fits it (`src/kit/layout/fit.js`) to the terminal's width and to a third of its rows: every
       node shrinks toward its minimum; then, at the smallest container that overflows, decoration
       goes, optional nodes drop by priority, inner switches move on, and only then the enclosing
-      switch takes its next case (the tall DOOM bar, then the balanced, compact and line bars);
+      switch takes its next case (the tall DOOM bar, then the balanced, 5-row, compact and line bars);
    5. runs the scripts (`src/kit/skin/scripts.js`) of the nodes that stay, all of a session's in
       one batch;
    6. draws (`src/kit/layout/draw.js`) each node by its kind at the size the fit gave it, and adds

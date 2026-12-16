@@ -6,7 +6,8 @@
 #
 # As the terminal narrows the chat goes first, before any slot narrows, so the nine slots stay whole
 # beside it; narrower still the slots shrink together, then go from the right; the hearts, hunger
-# and XP bar go last.
+# and XP bar go last. In five rows the XP bar moves between the hearts and the hunger, so the whole
+# HUD fits; in fewer the hotbar goes.
 version = 2
 game = "minecraft"
 
@@ -35,13 +36,29 @@ priority = 1
 kind = "list"
 direction = "vertical"
 cross = "stretch"
-children = ["status", "xp", "hotbar"]
+children = ["top", "hotbar"]
+
+# Above the hotbar: the hearts and hunger over the XP bar, as in the game; in exactly five rows all
+# three on one row, so the hotbar still fits. The row budget alone picks the case: in fewer rows the
+# hotbar goes anyway, and two rows keep the hunger at any width.
+[element.top]
+kind = "switch"
+cases = [
+  { when = "= $rows <> 5", node = { kind = "list", direction = "vertical", cross = "stretch", children = ["status", "xp"] } },
+  { when = "= $rows = 5", node = "status-xp" },
+]
 
 # Hearts on the left, hunger on the right.
 [element.status]
 kind = "list"
 align = "between"
 children = ["hearts", "hunger"]
+
+# One row: the hearts, the XP bar between them and the hunger.
+[element.status-xp]
+kind = "list"
+gap = 1
+children = ["hearts", "xp", "hunger"]
 
 # A heart is one column, a shank of hunger two: two spaces between the hearts and one between the
 # shanks give both rows of ten about the same length, and the shanks room to breathe (PR #84). The

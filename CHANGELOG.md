@@ -32,6 +32,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   engine answering its script batch. The asset packages `@claude-game-bar/doom` and `@claude-game-bar/minecraft`
   move to 1.1.0 to carry them (CONTRIBUTING.md, *Script data forms*).
 
+### Changed
+
+- **Skins within five rows** (the most a status line under the prompt can grant):
+  - **DOOM has a 5-row bar** between the balanced and the compact bar: the balanced bar's four boxes
+    around a 5-row mugshot, drawn from the same frames and exactly central. It is drawn wherever
+    the row budget is 5 (`GAMEBAR_MAX_ROWS=5`, or a terminal of 15 to 17 lines) from 63 columns,
+    where the compact bar was drawn, and at 63 and 64 columns at any budget. doom-minimal has it too;
+    doom-compact does not. PROJECT's pull request row is now optional.
+  - **Minecraft keeps its hotbar in five rows:** the XP bar moves between the hearts and the hunger,
+    on one row above the hotbar. Other budgets draw as before.
+  - The corpus holds every bundled skin at 120 columns in every row budget from 1 to 5.
+
 ## [3.1.1] - 2026-11-25
 
 ### Changed
