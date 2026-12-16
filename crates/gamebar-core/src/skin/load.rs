@@ -3,7 +3,8 @@
 //! One skin file per game holds the game's components and its named skins:
 //!   version = 2           marks the format; a file without it is the old format and is not loaded
 //!   game                  the game the file belongs to (optional)
-//!   [skin.<name>]         a skin entry: root (an element id or an inline node), vars, before
+//!   [skin.<name>]         a skin entry: root (an element id or an inline node), vars, before,
+//!                         placements (the surfaces its parts are drawn on, `skin::placements`)
 //!   [element.<id>]        one table per component, keyed by id
 //!
 //! A child is an element id, an inline node (a table with a kind), a reference with its own
@@ -21,6 +22,9 @@
 //!   no-kind, unknown-kind, unavailable, unknown-metric, type-mismatch, missing-child, cycle,
 //!   unknown-param, invalid-param, bad-expression, room-outside-switch, jumping-param, bad-vars,
 //!   too-many-nodes, too-large
+//! except a placements table that does not hold, which skips its whole skin, so the session falls
+//! back to the default skin as for a file that does not parse, causes:
+//!   invalid-placement, unknown-placement, missing-node, two-under-prompt, bad-frame-cap
 //!
 //! Three caps keep a skin from stalling the render daemon's one thread, which draws every session:
 //!   MAX_BUILT  the nodes an entry builds, every switch case included. References that fan out
@@ -47,6 +51,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::expr::{CompileError, Expr, STACK_MESSAGE, compile, is_computed};
+use super::placements::{Placements, read_placements};
 use super::toml_doc::parse_toml;
 use super::vars::check_vars;
 use crate::host::{FsError, Host};
@@ -83,7 +88,7 @@ pub(crate) const VALUE_BYTES: usize = 32;
 /// out of stack building a chain of about 600 to 870 references (depending on the kinds), which
 /// failed the file with the same message.
 pub const MAX_DEPTH: usize = 48;
-const ENTRY_KEYS: [&str; 3] = ["root", "vars", "before"];
+const ENTRY_KEYS: [&str; 4] = ["root", "vars", "before", "placements"];
 /// The parameters that name a line set.
 const LINE_PARAMS: [&str; 3] = ["border", "lines", "selected_lines"];
 
@@ -141,12 +146,15 @@ impl Node {
     }
 }
 
-/// A skin entry: its tree, its [vars] and its node counts.
+/// A skin entry: its tree, its [vars], the surfaces its parts are drawn on and its node counts.
 #[derive(Debug)]
 pub struct Entry {
     pub name: String,
     pub root: Node,
     pub vars: Option<Obj>,
+    /// Where its parts are drawn: its placements table, or its whole tree under the prompt through
+    /// the mod.
+    pub placements: Placements,
     /// The nodes the entry builds, every switch case included.
     pub built: usize,
     /// The most nodes one render of it can draw.
@@ -160,12 +168,37 @@ pub struct SkinFile {
     pub game: Option<String>,
     /// The entries in the file's order.
     pub entries: Vec<(String, Rc<Entry>)>,
+    /// The entries skipped because their placements table does not hold, each with the number of
+    /// entries kept before it: a skin that would draw one draws none (`choose`).
+    pub rejected: Vec<(String, usize)>,
     pub warnings: Vec<Warning>,
 }
 
 impl SkinFile {
     pub fn entry(&self, name: &str) -> Option<&Rc<Entry>> {
         self.entries.iter().find(|(n, _)| n == name).map(|(_, e)| e)
+    }
+
+    /// The entry a skin draws: the first of `names` the file holds, else the file's first entry.
+    /// None when the file holds no entry, or when the entry found was skipped for its placements,
+    /// so the skin falls back as it does for a file that does not load.
+    pub fn choose(&self, names: &[&str]) -> Option<&Rc<Entry>> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        let rejected = |n: &str| self.rejected.iter().any(|(r, _)| r == n);
+        for n in names.iter().filter(|n| !n.is_empty()) {
+            if let Some(e) = self.entry(n) {
+                return Some(e);
+            }
+            if rejected(n) {
+                return None;
+            }
+        }
+        if self.rejected.iter().any(|(_, kept)| *kept == 0) {
+            return None;
+        }
+        Some(&self.entries[0].1)
     }
 }
 
@@ -1133,8 +1166,11 @@ fn too_many_bytes(w: &mut Warner, name: &str) {
     );
 }
 
+/// A file's built entries and the entries rejected for their placements (`SkinFile`).
+type Entries = (Vec<(String, Rc<Entry>)>, Vec<(String, usize)>);
+
 /// Builds every skin entry of a parsed file.
-fn build_file(data: &Obj, w: &mut Warner) -> Result<Vec<(String, Rc<Entry>)>, String> {
+fn build_file(data: &Obj, w: &mut Warner) -> Result<Entries, String> {
     let empty = Obj::new();
     let elements = match data.at("element") {
         Value::Obj(o) => o,
@@ -1149,6 +1185,7 @@ fn build_file(data: &Obj, w: &mut Warner) -> Result<Vec<(String, Rc<Entry>)>, St
         );
     }
     let mut entries = Vec::new();
+    let mut rejected = Vec::new();
     let skins = match data.at("skin") {
         Value::Obj(o) if !o.is_empty() => o,
         _ => {
@@ -1158,7 +1195,7 @@ fn build_file(data: &Obj, w: &mut Warner) -> Result<Vec<(String, Rc<Entry>)>, St
                 None,
                 "names no skin ([skin.<name>]); nothing to draw",
             );
-            return Ok(entries);
+            return Ok((entries, rejected));
         }
     };
     let mut b = Builder {
@@ -1266,18 +1303,28 @@ fn build_file(data: &Obj, w: &mut Warner) -> Result<Vec<(String, Rc<Entry>)>, St
             b.w.add("too-large", None, Some(&format!("skin.{name}")), &format!("skin \"{name}\" can draw {drawn} elements at once, more than {MAX_DRAWN}; skipped"));
             continue;
         }
+        let placements = if e.has("placements") {
+            read_placements(name, e.at("placements"), &root, b.w)
+        } else {
+            Some(Placements::whole_tree(&root))
+        };
+        let Some(placements) = placements else {
+            rejected.push((name.clone(), entries.len()));
+            continue;
+        };
         entries.push((
             name.clone(),
             Rc::new(Entry {
                 name: name.clone(),
                 root: *root,
                 vars,
+                placements,
                 built: b.built,
                 drawn,
             }),
         ));
     }
-    Ok(entries)
+    Ok((entries, rejected))
 }
 
 /// Builds a skin file from parsed TOML `data`. `file` names it in its warnings. Err when an
@@ -1288,15 +1335,16 @@ pub fn build_skin_file(
     file: Option<&str>,
 ) -> Result<SkinFile, String> {
     let mut w = Warner::new(host, file);
-    let done = |w: Warner, game: Option<String>, entries| SkinFile {
+    let done = |w: Warner, game: Option<String>, (entries, rejected): Entries| SkinFile {
         file: file.map(String::from),
         game,
         entries,
+        rejected,
         warnings: w.list,
     };
     let Value::Obj(data) = data else {
         w.add("parse-error", None, None, "is not a table of settings");
-        return Ok(done(w, None, Vec::new()));
+        return Ok(done(w, None, Entries::default()));
     };
     if !data.at("version").strict_eq(&Value::Num(2.0)) {
         w.add(
@@ -1305,7 +1353,7 @@ pub fn build_skin_file(
             None,
             "is in the skin format before 3.0.0 (it has no version = 2); it is not loaded",
         );
-        return Ok(done(w, None, Vec::new()));
+        return Ok(done(w, None, Entries::default()));
     }
     for k in data.keys() {
         if !TOP_KEYS.contains(&k.as_str()) {
@@ -1348,6 +1396,7 @@ fn failed(host: &dyn Host, file: &str, cause: &str, text: &str) -> SkinFile {
         file: Some(file.to_string()),
         game: None,
         entries: Vec::new(),
+        rejected: Vec::new(),
         warnings: w.list,
     }
 }

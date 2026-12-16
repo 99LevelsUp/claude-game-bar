@@ -20,14 +20,14 @@ use crate::metrics::reaction::{build_reaction, calm_reaction};
 use crate::metrics::try_collect_values;
 use crate::nodes::{FitEnv, RenderCtx, jmax, jmin};
 use crate::raster::glyph_level::effective_step;
-use crate::select::{Skin, find_skin, select_skin};
+use crate::select::{Skin, default_skin, drawn_skin, select_skin};
 use crate::skin::expr::{meter_values, values_too_large};
 use crate::skin::load::{GameStyle, SkinCache, game_style};
 use crate::skin::resolve::{Report, resolve_tree};
 use crate::skin::scripts::{Pass, ScriptOptions, run_scripts};
 use crate::skin::vars::Scope;
 use crate::skin::warnings::{make_warning, warning_line};
-use crate::skin_assets::{entry_games, entry_of};
+use crate::skin_assets::entry_games;
 use crate::warning::Warning;
 
 pub use crate::skin::scripts::ScriptState;
@@ -136,13 +136,6 @@ fn style_of(host: &dyn Host, game: Option<&Game>) -> Result<GameStyle, String> {
     }
 }
 
-/// The default game's default skin, or None.
-fn default_skin(host: &mut dyn Host, reg: &Registry) -> Option<Skin> {
-    let game = reg.default_game()?;
-    let name = game.default_skin.as_str()?.to_string();
-    find_skin(host, reg, &name)
-}
-
 /// What one render shares between the selected skin and its fallback.
 struct Render<'r, 'o> {
     reg: &'r Registry,
@@ -234,15 +227,13 @@ fn render_skin(
     selected: &Skin,
     mut warnings: Vec<Warning>,
 ) -> Result<Option<Vec<String>>, String> {
-    let mut skin = selected.clone();
-    let mut entry = entry_of(host, &mut r.cache, &skin);
-    if entry.is_none() {
+    let drawn = drawn_skin(host, r.reg, &mut r.cache, selected);
+    if drawn.fell_back {
         // A skin that has no file, does not load or is in the format before 3.0.0 draws the
         // default game's default skin; the file's own warnings say why.
-        if let Some(file) = &skin.file {
+        if let Some(file) = &selected.file {
             warnings.extend(r.cache.load(host, file).warnings.iter().cloned());
         }
-        let fallback = default_skin(host, r.reg);
         let name = &selected.name;
         warnings.push(make_warning(
             format!("selection|no-entry|{name}"),
@@ -250,16 +241,11 @@ fn render_skin(
             Some(name),
             format!(
                 "skin {name} cannot be drawn; drawing {}",
-                fallback.as_ref().map_or("nothing", |f| f.name.as_str())
+                drawn.skin.as_ref().map_or("nothing", |f| f.name.as_str())
             ),
         ));
-        let Some(fallback) = fallback else {
-            return Ok(None);
-        };
-        skin = fallback;
-        entry = entry_of(host, &mut r.cache, &skin);
     }
-    let Some(entry) = entry else {
+    let (Some(skin), Some(entry)) = (drawn.skin, drawn.entry) else {
         return Ok(None);
     };
     let Some(file) = skin.file.clone() else {
