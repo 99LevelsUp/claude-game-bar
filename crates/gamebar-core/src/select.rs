@@ -20,7 +20,7 @@ use crate::dirs::user_dir;
 use crate::games::{BundledSkin, Game, Registry};
 use crate::host::{FsError, Host, env_get, observe};
 use crate::js::{Value, json_parse, json_stringify, utf16_cmp};
-use crate::skin::load::SkinCache;
+use crate::skin::load::{Entry, SkinCache};
 use crate::skin::placements::Placements;
 use crate::skin::warnings::make_warning;
 use crate::skin_assets::entry_of;
@@ -183,6 +183,42 @@ pub fn default_skin(host: &mut dyn Host, reg: &Registry) -> Option<Skin> {
     find_skin(host, reg, &name)
 }
 
+/// The skin that draws for a selected skin, and its entry (`drawn_skin`).
+pub struct DrawnSkin {
+    /// The selected skin, or the default game's default skin when the selected one has no entry
+    /// that can be drawn; None when there is no default skin.
+    pub skin: Option<Skin>,
+    /// The entry `skin` draws; None when it has none either.
+    pub entry: Option<Rc<Entry>>,
+    /// The selected skin gave way to the default skin.
+    pub fell_back: bool,
+}
+
+/// The skin `selected` draws as. A skin with no entry that can be drawn (its file does not load,
+/// or its placements table does not hold) gives way to the default game's default skin. The render
+/// and `placements_of` both resolve through here, so the surfaces agree with the frame.
+pub fn drawn_skin(
+    host: &mut dyn Host,
+    reg: &Registry,
+    cache: &mut SkinCache,
+    selected: &Skin,
+) -> DrawnSkin {
+    if let Some(entry) = entry_of(host, cache, selected) {
+        return DrawnSkin {
+            skin: Some(selected.clone()),
+            entry: Some(entry),
+            fell_back: false,
+        };
+    }
+    let skin = default_skin(host, reg);
+    let entry = skin.as_ref().and_then(|s| entry_of(host, cache, s));
+    DrawnSkin {
+        skin,
+        entry,
+        fell_back: true,
+    }
+}
+
 /// The skin a session draws and the surfaces its parts are drawn on.
 #[derive(Clone, Debug)]
 pub struct PlacedSkin {
@@ -192,24 +228,18 @@ pub struct PlacedSkin {
     pub placements: Placements,
 }
 
-/// Where the parts of `selected` are drawn. A skin with no entry that can be drawn (its file does
-/// not load, or its placements table does not hold) gives way to the default game's default skin,
-/// as the render does before it draws, so the surfaces agree with the frame. A skin that fails
-/// while it is drawn (`render-failed`) is not known here and keeps its own placements. None when
-/// neither can be drawn.
+/// Where the parts of `selected` are drawn: those of the skin it draws as (`drawn_skin`). A skin
+/// that fails while it is drawn (`render-failed`) is not known here and keeps its own placements.
+/// None when neither it nor the default skin can be drawn.
 pub fn placements_of(
     host: &mut dyn Host,
     reg: &Registry,
     cache: &mut SkinCache,
     selected: &Skin,
 ) -> Option<PlacedSkin> {
-    let (skin, entry) = match entry_of(host, cache, selected) {
-        Some(entry) => (selected.clone(), entry),
-        None => {
-            let fallback = default_skin(host, reg)?;
-            let entry = entry_of(host, cache, &fallback)?;
-            (fallback, entry)
-        }
+    let drawn = drawn_skin(host, reg, cache, selected);
+    let (Some(skin), Some(entry)) = (drawn.skin, drawn.entry) else {
+        return None;
     };
     Some(PlacedSkin {
         skin,
