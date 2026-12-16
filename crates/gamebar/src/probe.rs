@@ -4,7 +4,8 @@
 //! `claude-game-bar probe-tick` reads the session payload from stdin, hands it to the daemon and
 //! prints the daemon's frame. With no daemon it prints its own frame and starts one detached
 //! (throttled by a claim file); with a daemon that does not answer by the deadline it prints its
-//! own frame and starts nothing. Either way it exits before its deadline.
+//! own frame and starts nothing. Either way it exits before its deadline. Its own frame carries a
+//! warning line while a daemon has left a note that another user holds the endpoint.
 //!
 //! `claude-game-bar probe-daemon` holds the endpoint, answers every tick with the fixed frame and
 //! runs the reaper. It has no idle exit; it runs at below-normal priority.
@@ -67,18 +68,26 @@ pub fn install_id() -> String {
 
 /// The file the daemon writes its pid into, next to its endpoint.
 pub fn pid_file(runtime_dir: &Path, install_id: &str) -> PathBuf {
-    runtime_dir.join(format!(
-        "{}.pid",
-        ipc::endpoint_name(install_id, runtime_dir)
-    ))
+    ipc::endpoint_file(install_id, runtime_dir, "pid")
 }
 
 /// The start claim file.
 pub fn claim_file(runtime_dir: &Path, install_id: &str) -> PathBuf {
-    runtime_dir.join(format!(
-        "{}.claim",
-        ipc::endpoint_name(install_id, runtime_dir)
-    ))
+    ipc::endpoint_file(install_id, runtime_dir, "claim")
+}
+
+/// The warning line a local frame carries while a daemon found the endpoint held by another user.
+pub const HELD_WARNING: &str = "gamebar: endpoint held by another user";
+
+/// The frame the tick draws on its own: the fixed local frame, and [`HELD_WARNING`] under it
+/// while the daemon's note that another user holds the endpoint is there.
+pub fn local_frame(runtime_dir: &Path, install_id: &str) -> String {
+    let mut s = frame(false);
+    if crate::daemon::held_file(runtime_dir, install_id).exists() {
+        s.push_str(HELD_WARNING);
+        s.push('\n');
+    }
+    s
 }
 
 fn ensure_dir(dir: &Path) -> io::Result<()> {
@@ -124,13 +133,13 @@ pub fn tick(
             Ok(TickOutcome::Live)
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            out.write_all(frame(false).as_bytes())?;
+            out.write_all(local_frame(dir, id).as_bytes())?;
             out.flush()?;
             let started = !inert() && start_daemon(dir, id).unwrap_or(false);
             Ok(TickOutcome::NoDaemon { started })
         }
         Err(_) => {
-            out.write_all(frame(false).as_bytes())?;
+            out.write_all(local_frame(dir, id).as_bytes())?;
             out.flush()?;
             Ok(TickOutcome::Unanswered)
         }

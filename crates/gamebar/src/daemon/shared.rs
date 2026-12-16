@@ -1,0 +1,254 @@
+//! What the daemon's threads share: its settings, how it stops, the files next to its endpoint and
+//! the asset installs it runs in the background.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use gamebar_core::render::{RenderOptions, render_session};
+
+use super::sessions::{millis, unrendered_ttl};
+use crate::host::{AssetInstall, LiveHost};
+use crate::identity::{self, Placed};
+use crate::install::{Record, folders::fold};
+use crate::ipc::{self, UserId};
+use crate::{assets, reap};
+
+/// 3.x's default for `GAMEBAR_REAP_TICK`: how often the reaper runs.
+pub const DEFAULT_REAP_EVERY: Duration = Duration::from_secs(15);
+
+/// 3.x's default for `GAMEBAR_MSYS_TTL`: how often a session's journal gets the bash count.
+pub const DEFAULT_MSYS_TTL: Duration = Duration::from_secs(4);
+
+/// The reaper: terminates stale statusLine wrappers and returns how many.
+pub type ReapFn = Arc<dyn Fn() -> usize + Send + Sync>;
+
+/// The render: a session's lines through the host, as `render_session` draws them.
+pub type RenderFn = fn(&mut LiveHost<'_>, RenderOptions<'_>) -> Result<Vec<String>, String>;
+
+/// The real render.
+pub fn render_with_core(
+    host: &mut LiveHost<'_>,
+    options: RenderOptions<'_>,
+) -> Result<Vec<String>, String> {
+    render_session(host, options)
+}
+
+/// Everything the daemon runs with, read once at its start. Only [`Config::from_process`] reads
+/// the process's environment, so tests can run a daemon in-process with settings of their own.
+#[derive(Clone)]
+pub struct Config {
+    pub install_id: String,
+    pub runtime_dir: PathBuf,
+    /// Where the asset store lives; `None` when no home directory is known.
+    pub user_dir: Option<PathBuf>,
+    /// The version folder the binary runs from, for a binary placed in an install.
+    pub placed: Option<Placed>,
+    /// The user this daemon runs as, and the only one it serves.
+    pub user: UserId,
+    /// `GAMEBAR_INERT=1`: no reaping, no reconciling, no asset fetching.
+    pub inert: bool,
+    /// `GAMEBAR_UNRENDERED_TTL`: a session not rendered this long is evicted.
+    pub unrendered_ttl: Duration,
+    /// `GAMEBAR_MSYS_TTL`: how often a session's journal gets the bash count.
+    pub msys_ttl: Duration,
+    /// Whether the reaper runs (off under `GAMEBAR_MSYS_REAP=0` or `GAMEBAR_INERT=1`).
+    pub reap_enabled: bool,
+    /// `GAMEBAR_REAP_TICK`: the time between two reaper runs.
+    pub reap_every: Duration,
+    pub reap: ReapFn,
+    /// The base every session's environment is built on: the daemon's own environment.
+    pub base_env: Arc<HashMap<String, String>>,
+    /// The folder holding `src/games/`.
+    pub package_root: String,
+    pub render: RenderFn,
+    /// Set to stop the daemon.
+    pub stop: Arc<AtomicBool>,
+}
+
+impl Config {
+    /// The settings from this process's environment and the binary's own place.
+    pub fn from_process() -> std::io::Result<Config> {
+        let user = ipc::current_user()?;
+        let mut config = Config::from_vars(crate::host::process_env(), user);
+        config.placed = identity::current().placed;
+        Ok(config)
+    }
+
+    /// The settings from the variables in `vars`, which also become the base environment. The
+    /// install id is `GAMEBAR_INSTALL_ID` when that is well formed, else the running binary's;
+    /// nothing is placed (see [`Config::from_process`]).
+    pub fn from_vars(vars: HashMap<String, String>, user: UserId) -> Config {
+        let get = |k: &str| vars.get(k).filter(|v| !v.is_empty()).cloned();
+        let install_id = get("GAMEBAR_INSTALL_ID")
+            .map(|id| id.to_ascii_lowercase())
+            .filter(|id| identity::is_install_id(id))
+            .unwrap_or_else(|| identity::of_exe(&std::env::current_exe().unwrap_or_default()).id);
+        let runtime_dir = get("GAMEBAR_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| crate::env::default_runtime_dir(get));
+        let user_dir = get("GAMEBAR_USER_DIR").map(PathBuf::from).or_else(|| {
+            get(crate::env::HOME_KEY)
+                .map(|home| PathBuf::from(home).join(".claude").join("claude-game-bar"))
+        });
+        let inert = get("GAMEBAR_INERT").as_deref() == Some("1");
+        let reap = reap::Settings::from_vars(|k| vars.get(k).cloned());
+        let ms = |k: &str, dflt: Duration| {
+            millis(gamebar_core::dirs::env_num(
+                get(k).as_deref(),
+                dflt.as_secs_f64() * 1000.0,
+            ))
+        };
+        Config {
+            install_id,
+            runtime_dir,
+            user_dir,
+            placed: None,
+            user,
+            inert,
+            unrendered_ttl: unrendered_ttl(get("GAMEBAR_UNRENDERED_TTL").as_deref()),
+            msys_ttl: ms("GAMEBAR_MSYS_TTL", DEFAULT_MSYS_TTL),
+            reap_enabled: reap.enabled && !inert,
+            reap_every: ms("GAMEBAR_REAP_TICK", DEFAULT_REAP_EVERY),
+            reap: Arc::new(move || reap::reap_stale(reap)),
+            base_env: Arc::new(vars),
+            package_root: crate::env::package_root().to_string_lossy().into_owned(),
+            render: render_with_core,
+            stop: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Whether this daemon is no longer its install's current version: it runs from a version
+    /// folder, and the install record names another folder as current. A record that names none
+    /// counts as naming this one, and a record that cannot be read retires nothing.
+    pub fn superseded(&self) -> bool {
+        let Some(placed) = &self.placed else {
+            return false;
+        };
+        match Record::try_read(&placed.install_dir) {
+            Ok(record) => record
+                .current
+                .is_some_and(|current| fold(&current) != fold(&placed.folder)),
+            Err(_) => false,
+        }
+    }
+}
+
+/// Why the daemon stopped, or did not start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Exit {
+    /// It answered a request after its install moved to another version.
+    Retired,
+    /// Its runtime directory went away.
+    RuntimeDirGone,
+    /// Its socket file went away (Unix).
+    EndpointGone,
+    /// Someone set its stop flag.
+    Stopped,
+    /// A daemon of this user already holds the endpoint.
+    AlreadyRunning,
+    /// Another user holds the endpoint; the note for the tick is written.
+    HeldByOtherUser,
+    /// It could not start.
+    Failed(String),
+}
+
+/// The stop flag and the first reason to stop.
+pub(super) struct Stopper {
+    flag: Arc<AtomicBool>,
+    why: Mutex<Option<Exit>>,
+}
+
+impl Stopper {
+    pub(super) fn new(flag: Arc<AtomicBool>) -> Stopper {
+        Stopper {
+            flag,
+            why: Mutex::new(None),
+        }
+    }
+
+    /// Asks every thread to stop, for `why` unless another reason came first.
+    pub(super) fn stop(&self, why: Exit) {
+        let mut slot = self.why.lock().unwrap_or_else(|e| e.into_inner());
+        slot.get_or_insert(why);
+        self.flag.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn stopping(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+
+    /// Why the daemon stopped; [`Exit::Stopped`] when the flag was set from outside.
+    pub(super) fn why(&self) -> Exit {
+        let slot = self.why.lock().unwrap_or_else(|e| e.into_inner());
+        slot.clone().unwrap_or(Exit::Stopped)
+    }
+}
+
+/// The note a daemon leaves when another user holds its endpoint, next to the endpoint:
+/// `gamebar-<16 hex>.held`. A tick that draws its own frame shows a warning while it is there; the
+/// next daemon that takes the endpoint removes it.
+pub fn held_file(runtime_dir: &Path, install_id: &str) -> PathBuf {
+    ipc::endpoint_file(install_id, runtime_dir, "held")
+}
+
+/// The daemon's pid, next to the endpoint (the probe daemon's file name).
+pub fn pid_file(runtime_dir: &Path, install_id: &str) -> PathBuf {
+    ipc::endpoint_file(install_id, runtime_dir, "pid")
+}
+
+/// Writes the held note: `{"reason": "endpoint held by another user", "pid": <this daemon>,
+/// "time": <ms since the epoch>}`.
+pub(super) fn write_held(file: &Path) -> std::io::Result<()> {
+    let note = serde_json::json!({
+        "reason": "endpoint held by another user",
+        "pid": std::process::id(),
+        "time": assets::now_ms(),
+    });
+    assets::write_atomic(file, &note.to_string())
+}
+
+/// Hands the asset installs renders ask for to the store, each on a thread of its own, one per
+/// package at a time.
+pub(super) struct Installer {
+    store: Arc<assets::Store>,
+    running: Arc<Mutex<HashSet<String>>>,
+}
+
+impl Installer {
+    pub(super) fn new(user_dir: &Path) -> Installer {
+        Installer {
+            store: Arc::new(assets::Store::new(user_dir, false)),
+            running: Arc::new(Mutex::new(HashSet::new())),
+        }
+    }
+
+    /// Starts the install a render asked for, unless it is not this binary's pin of the game or
+    /// the same package is being installed already.
+    pub(super) fn request(&self, install: &AssetInstall) {
+        let Some(pin) = assets::pin(&install.game).filter(|p| p.key == install.key) else {
+            return;
+        };
+        {
+            let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+            if !running.insert(pin.key.clone()) {
+                return;
+            }
+        }
+        let store = Arc::clone(&self.store);
+        let running = Arc::clone(&self.running);
+        let started = std::thread::Builder::new()
+            .name("gamebar-assets".into())
+            .spawn(move || {
+                let _ = store.install(pin, assets::now_ms(), false);
+                let mut running = running.lock().unwrap_or_else(|e| e.into_inner());
+                running.remove(&pin.key);
+            });
+        if started.is_err() {
+            let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+            running.remove(&pin.key);
+        }
+    }
+}

@@ -11,6 +11,7 @@ fn main() -> ExitCode {
             println!("claude-game-bar {VERSION}");
             ExitCode::SUCCESS
         }
+        [mode] if mode == "daemon" => gamebar::daemon::run(),
         // Hidden measurement modes: a native tick and daemon that exchange a fixed frame.
         [mode] if mode == "probe-tick" => gamebar::probe::run_tick(),
         [mode] if mode == "probe-daemon" => gamebar::probe::run_daemon(),

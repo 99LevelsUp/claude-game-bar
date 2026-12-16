@@ -54,6 +54,38 @@ pub fn default_runtime_dir(env: impl Fn(&str) -> Option<String>) -> PathBuf {
     }
 }
 
+/// The package root: the folder that holds `src/games/`, which a render reads the games from.
+///
+/// Looked for in the binary's own folder and in up to three folders above it, which covers a
+/// version folder that carries the games next to the binary, a package whose binary sits in a
+/// subfolder, and a checkout's `target/<profile>/` and `target/<profile>/deps/`. Failing that, the
+/// checkout this binary was built from, when it is still there (a binary copied out of its build
+/// folder, as the tests copy one into an install layout). Failing that too, the binary's own
+/// folder, where the render then finds no games and says so.
+pub fn package_root() -> PathBuf {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let exe = exe.to_string_lossy();
+    // Node's `path`, which the render's paths follow, does not know Windows' verbatim prefix.
+    let exe = PathBuf::from(exe.strip_prefix(r"\\?\").unwrap_or(&exe));
+    let exe_dir = exe.parent().map(PathBuf::from).unwrap_or_default();
+    let built_from = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(std::path::Path::parent)
+        .map(PathBuf::from);
+    exe_dir
+        .ancestors()
+        .take(4)
+        .map(PathBuf::from)
+        .chain(built_from)
+        .find(|dir| holds_games(dir))
+        .unwrap_or(exe_dir)
+}
+
+/// Whether `dir` holds the games, `src/games/`.
+fn holds_games(dir: &std::path::Path) -> bool {
+    dir.join("src").join("games").is_dir()
+}
+
 /// The variable that names the user's home directory.
 pub const HOME_KEY: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 

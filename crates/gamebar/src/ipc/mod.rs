@@ -58,6 +58,12 @@ pub fn endpoint_path(install_id: &str, runtime_dir: &Path) -> PathBuf {
     }
 }
 
+/// A file kept next to the endpoint: `<endpoint name>.<ext>` in the runtime directory (the
+/// daemon's pid, the start claim, the note that another user holds the endpoint).
+pub fn endpoint_file(install_id: &str, runtime_dir: &Path, ext: &str) -> PathBuf {
+    runtime_dir.join(format!("{}.{ext}", endpoint_name(install_id, runtime_dir)))
+}
+
 /// One spelling per directory: separators unified, case folded on Windows (paths there are case
 /// insensitive), trailing separators removed.
 fn normalize_dir(dir: &Path) -> String {
@@ -169,6 +175,33 @@ fn framed(msg: &[u8]) -> io::Result<Vec<u8>> {
     out.extend_from_slice(&len.to_le_bytes());
     out.extend_from_slice(msg);
     Ok(out)
+}
+
+/// Whether the endpoint of this install and runtime directory is held by a user other than `own`,
+/// for a daemon whose bind failed. A connect that is refused because the other end runs as
+/// another user (or, on Windows, because the pipe's access list keeps `own` out) says so; on Unix
+/// a lock or socket file owned by another uid says so too. A daemon of `own` holding it, no
+/// endpoint at all, or a busy one is not.
+pub fn held_by_other_user(install_id: &str, runtime_dir: &Path, own: &UserId) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(500);
+    if let Err(e) = connect_expecting(install_id, runtime_dir, deadline, own)
+        && e.kind() == io::ErrorKind::PermissionDenied
+    {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let name = endpoint_name(install_id, runtime_dir);
+        for ext in ["lock", "sock"] {
+            if let Ok(meta) = std::fs::symlink_metadata(runtime_dir.join(format!("{name}.{ext}")))
+                && own.0 != meta.uid().to_le_bytes()
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// One connection, at either end.
