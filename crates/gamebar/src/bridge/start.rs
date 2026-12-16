@@ -33,9 +33,23 @@ pub const INTERMEDIATE_MODE: &str = "mod-bridge-start";
 /// One daemon start per this window, for every bridge of an install together.
 pub const START_THROTTLE: Duration = Duration::from_secs(15);
 
-/// Starts a daemon for the install `id` in `dir` through the intermediate, when the start claim
-/// allows it. True when the intermediate was started. Never waits for it: a thread does.
+/// `GAMEBAR_BRIDGE_START=1`: an inert bridge still starts its daemon. The bridge's own tests set it
+/// next to `GAMEBAR_INERT=1`, each in a runtime directory of its own; nothing else does.
+pub const START_WHEN_INERT: &str = "GAMEBAR_BRIDGE_START";
+
+/// Whether this bridge may start a daemon: not when inert (`GAMEBAR_INERT=1`), which starts nothing
+/// detached, unless [`START_WHEN_INERT`] asks for it.
+pub fn may_start() -> bool {
+    !crate::env::inert() || std::env::var(START_WHEN_INERT).as_deref() == Ok("1")
+}
+
+/// Starts a daemon for the install `id` in `dir` through the intermediate, when the bridge may
+/// start one and the start claim allows it. True when the intermediate was started. Never waits
+/// for it: a thread does.
 pub fn start_daemon(dir: &Path, id: &str) -> io::Result<bool> {
+    if !may_start() {
+        return Ok(false);
+    }
     ipc::ensure_runtime_dir(dir)?;
     if !spawn::claim_start(&probe::claim_file(dir, id), spawn::now_ms(), START_THROTTLE)? {
         return Ok(false);

@@ -2,9 +2,10 @@
 //! its stdout.
 //!
 //! Every bridge here runs in a temporary root with its own runtime, user and home directories and
-//! an install id of its own, inert and with the reaper off; every daemon it starts inherits those
-//! settings. The bar's own settings of the environment the tests run in are dropped, so no bridge
-//! reaches the live daemon. A sandbox stops the daemon that answers on its endpoint when it drops.
+//! an install id of its own, inert and with the reaper off, and allowed to start its daemon even
+//! so; every daemon it starts inherits those settings. The bar's own settings of the environment
+//! the tests run in are dropped, so no bridge reaches the live daemon. A sandbox stops the daemon
+//! that answers on its endpoint when it drops.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -19,6 +20,7 @@ use serde_json::{Value, json};
 use gamebar::bridge::lines::{PROTOCOL, ShimLine};
 use gamebar::bridge::marker_file;
 use gamebar::bridge::payload::{ModSession, compose};
+use gamebar::bridge::start::START_WHEN_INERT;
 use gamebar::daemon::{self, Answer, Request};
 use gamebar::identity::{self, BIN_DIR};
 use gamebar::install::{self, Record};
@@ -95,6 +97,8 @@ impl Sandbox {
             ("USERPROFILE", s(self.home())),
             ("GAMEBAR_INSTALL_ID", self.id.clone()),
             ("GAMEBAR_INERT", "1".into()),
+            // Inert, yet its bridges start their daemon: this sandbox's endpoint is its own.
+            (START_WHEN_INERT, "1".into()),
             ("GAMEBAR_MSYS_REAP", "0".into()),
             ("GAMEBAR_MSYS_REAP_AGE", "86400000".into()),
         ]);
@@ -795,6 +799,24 @@ fn a_daemon_that_listens_but_never_answers_is_drawn_around_after_a_second() {
     assert!(!probe_claimed(&sb));
     stop.store(true, Ordering::SeqCst);
     mute.join().unwrap();
+}
+
+#[test]
+fn an_inert_bridge_starts_no_daemon_and_draws_on_its_own() {
+    let sb = Sandbox::new("inert");
+    let mut b = sb.bridge_at(Path::new(BIN), |cmd| {
+        cmd.env_remove(START_WHEN_INERT);
+    });
+    b.greet("s", 100, 5);
+    let (_, f) = b
+        .line_where(Duration::from_secs(10), |v| v["type"] == "frame")
+        .expect("no frame");
+    assert_eq!(f["source"], "local");
+    assert!(drawn(&f), "{f}");
+    // Long enough for a started daemon to answer.
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!probe_claimed(&sb), "a daemon start was claimed");
+    assert_eq!(sb.daemon_pid(), None, "a daemon was started");
 }
 
 /// Whether a daemon start was claimed in the sandbox.
