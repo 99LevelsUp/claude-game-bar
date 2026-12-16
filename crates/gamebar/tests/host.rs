@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gamebar::host::{AssetInstall, FORWARDED_ENV, LiveHost, ScriptHost};
 use gamebar_core::host::{DirEntry, FsError, Host};
@@ -266,6 +266,7 @@ fn cpu(h: &mut LiveHost) -> Vec<(f64, f64)> {
 #[test]
 fn each_core_has_its_times() {
     let mut h = host(&[], &[]);
+    let started = Instant::now();
     let before = cpu(&mut h);
     assert!(!before.is_empty());
     for (total, idle) in &before {
@@ -274,16 +275,19 @@ fn each_core_has_its_times() {
             "total {total}, idle {idle}"
         );
     }
-    // Each core's total grows with the wall clock, about one millisecond per millisecond: a total
-    // that counted the idle time twice would grow twice as fast on an idle machine.
-    std::thread::sleep(Duration::from_millis(600));
+    // Each core's total is all of its time, so it grows with the wall clock, one millisecond per
+    // millisecond, however busy the machine is. A total that counted the idle time twice would
+    // grow by the idle time more. The low bound leaves room for the time Node leaves out on Linux
+    // (iowait, softirq, steal on a virtual machine).
+    std::thread::sleep(Duration::from_millis(1000));
     let after = cpu(&mut h);
+    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(after.len(), before.len());
     let grown: f64 = after.iter().zip(&before).map(|(a, b)| a.0 - b.0).sum();
     let per_core = grown / before.len() as f64;
     assert!(
-        (300.0..1200.0).contains(&per_core),
-        "each core's total grew {per_core} ms in 600 ms"
+        (0.5 * elapsed..1.25 * elapsed).contains(&per_core),
+        "each core's total grew {per_core} ms in {elapsed} ms"
     );
 }
 
