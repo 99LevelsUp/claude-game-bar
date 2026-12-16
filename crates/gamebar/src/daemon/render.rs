@@ -221,7 +221,7 @@ mod tests {
         Ok(vec!["line".to_owned()])
     }
 
-    fn renderer(dir: &std::path::Path) -> Renderer {
+    fn renderer_with(dir: &std::path::Path, inert: &str) -> Renderer {
         let vars: HashMap<String, String> = [
             ("GAMEBAR_RUNTIME_DIR", dir.join("rt")),
             ("GAMEBAR_USER_DIR", dir.join("user")),
@@ -229,11 +229,22 @@ mod tests {
         ]
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v.to_string_lossy().into_owned()))
-        .chain([("GAMEBAR_INERT".to_owned(), "1".to_owned())])
+        .chain([("GAMEBAR_INERT".to_owned(), inert.to_owned())])
         .collect();
         let mut config = Config::from_vars(vars, UserId(vec![1]));
         config.render = fragile;
         Renderer::new(Arc::new(config))
+    }
+
+    fn renderer(dir: &std::path::Path) -> Renderer {
+        renderer_with(dir, "1")
+    }
+
+    #[test]
+    fn only_a_daemon_that_is_not_inert_fetches_assets() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(renderer_with(tmp.path(), "1").installer.is_none());
+        assert!(renderer_with(tmp.path(), "0").installer.is_some());
     }
 
     fn request(sid: &str) -> RenderRequest {

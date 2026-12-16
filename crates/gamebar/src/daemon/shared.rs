@@ -110,7 +110,8 @@ impl Config {
             inert,
             unrendered_ttl: unrendered_ttl(get("GAMEBAR_UNRENDERED_TTL").as_deref()),
             msys_ttl: ms("GAMEBAR_MSYS_TTL", DEFAULT_MSYS_TTL),
-            reap_enabled: reap.enabled && !inert,
+            // Off under GAMEBAR_MSYS_REAP=0 and GAMEBAR_INERT=1: the reaper's own settings say so.
+            reap_enabled: reap.enabled,
             reap_every: ms("GAMEBAR_REAP_TICK", DEFAULT_REAP_EVERY),
             reap: Arc::new(move || reap::reap_stale(reap)),
             base_env: Arc::new(vars),
