@@ -1,6 +1,7 @@
 //! Settings the binary reads from its environment, and the directories they point at.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// A variable's value, or None when it is unset or empty.
 pub fn env_nonempty(key: &str) -> Option<String> {
@@ -94,4 +95,19 @@ pub fn user_dir() -> Option<PathBuf> {
         return Some(PathBuf::from(dir));
     }
     home_dir().map(|home| home.join(".claude").join("claude-game-bar"))
+}
+
+/// A setting in milliseconds, as 3.x's `envNum` reads it: unset, empty or not a finite number
+/// means `default`; a negative value is none, one too large to hold is the longest there is.
+pub fn env_millis(setting: Option<&str>, default: Duration) -> Duration {
+    millis(gamebar_core::dirs::env_num(
+        setting,
+        default.as_secs_f64() * 1000.0,
+    ))
+}
+
+/// `ms` milliseconds as a duration: a negative count is none, one too large to hold is the
+/// longest there is.
+pub fn millis(ms: f64) -> Duration {
+    Duration::try_from_secs_f64(ms.max(0.0) / 1000.0).unwrap_or(Duration::MAX)
 }

@@ -7,6 +7,7 @@
 //! stopped drawing) is evicted and its state freed. The warning store is not per session: 3.x's
 //! daemon keeps one for the process, and so does this one.
 
+use crate::env::{env_millis, millis};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -88,21 +89,6 @@ impl Sessions {
 /// or not a finite number means the default; a negative value evicts at once.
 pub fn unrendered_ttl(setting: Option<&str>) -> Duration {
     env_millis(setting, DEFAULT_UNRENDERED_TTL)
-}
-
-/// A setting in milliseconds, as 3.x's `envNum` reads it: unset, empty or not a finite number
-/// means `default`; a negative value is none, one too large to hold is the longest there is.
-pub fn env_millis(setting: Option<&str>, default: Duration) -> Duration {
-    millis(gamebar_core::dirs::env_num(
-        setting,
-        default.as_secs_f64() * 1000.0,
-    ))
-}
-
-/// `ms` milliseconds as a duration: a negative count is none, one too large to hold is the
-/// longest there is.
-pub fn millis(ms: f64) -> Duration {
-    Duration::try_from_secs_f64(ms.max(0.0) / 1000.0).unwrap_or(Duration::MAX)
 }
 
 #[cfg(test)]

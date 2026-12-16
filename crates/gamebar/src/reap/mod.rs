@@ -123,10 +123,7 @@ impl Settings {
         let min_age = var("GAMEBAR_MSYS_REAP_AGE")
             .and_then(|v| v.trim().parse::<u64>().ok())
             .map_or(DEFAULT_MIN_AGE, Duration::from_millis);
-        let every = crate::daemon::sessions::env_millis(
-            var("GAMEBAR_REAP_TICK").as_deref(),
-            DEFAULT_REAP_EVERY,
-        );
+        let every = crate::env::env_millis(var("GAMEBAR_REAP_TICK").as_deref(), DEFAULT_REAP_EVERY);
         Settings {
             enabled: !off,
             min_age,

@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use gamebar_core::render::{RenderOptions, render_session};
 
-use super::sessions::{env_millis, unrendered_ttl};
+use super::sessions::unrendered_ttl;
+use crate::env::env_millis;
 use crate::host::{AssetInstall, LiveHost};
 use crate::identity::{self, Placed};
 use crate::install::{Record, folders::fold};
