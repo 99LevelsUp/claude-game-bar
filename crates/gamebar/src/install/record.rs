@@ -289,9 +289,9 @@ pub fn reconcile(install_dir: &Path) -> io::Result<Record> {
 
 /// Settles a pending mark in `record` (the caller holds the install lock). When a recorded
 /// settings file names the pending folder, the switch reached the settings: the pending folder
-/// becomes current and each recorded wiring takes the commands its file now holds for this
-/// install, so the next switch still recognises them as this install's own. Otherwise the pending
-/// mark is dropped.
+/// becomes current and each recorded wiring whose file still runs this install takes the
+/// commands the file now holds for it, so the next switch still recognises them as this
+/// install's own. Otherwise the pending mark is dropped.
 fn settle(install_dir: &Path, record: &mut Record) {
     let Some(pending) = record.pending.take() else {
         return;
@@ -306,8 +306,12 @@ fn settle(install_dir: &Path, record: &mut Record) {
         .flatten()
         .any(|c| folders_named(c, install_dir).contains(&fold(&pending)));
     if reached {
+        // A file that holds none of this install's commands any more keeps what was recorded,
+        // so it never reads as a fresh file this install may write.
         for (wiring, commands) in record.settings.iter_mut().zip(held) {
-            wiring.commands = commands;
+            if !commands.is_empty() {
+                wiring.commands = commands;
+            }
         }
         record.promote(pending);
     }

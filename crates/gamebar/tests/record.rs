@@ -298,6 +298,37 @@ fn a_switch_after_one_cut_short_settles_it_first_and_still_owns_the_settings() {
 }
 
 #[test]
+fn settling_keeps_the_recorded_commands_of_a_file_another_install_took_over() {
+    let user = tempfile::tempdir().unwrap();
+    let dir = new_install(user.path(), "7b7b7b7b7b", &["v1", "v2"]);
+    let other = identity::install_dir(user.path(), "8c8c8c8c8c");
+    let mine = user.path().join("mine.json");
+    let theirs = user.path().join("theirs.json");
+    let mine_v1 = write_settings(&mine, &dir, "v1", "v1");
+    let theirs_v1 = write_settings(&theirs, &dir, "v1", "v1");
+    Record {
+        current: Some("v1".into()),
+        settings: vec![mine_v1, theirs_v1.clone()],
+        ..Record::default()
+    }
+    .write(&dir)
+    .unwrap();
+
+    let result = install::switch(&dir, "v2", &[mine.clone(), theirs.clone()], |_| {
+        write_settings(&mine, &dir, "v2", "v2");
+        write_settings(&theirs, &other, "x1", "x1");
+        Err(io::Error::other("the process died here"))
+    });
+    assert!(result.is_err());
+    let settled = install::reconcile(&dir).unwrap();
+    assert_eq!(settled.current.as_deref(), Some("v2"));
+    assert_eq!(
+        settled.settings,
+        vec![wiring_for(&mine, &dir, "v2"), theirs_v1]
+    );
+}
+
+#[test]
 fn a_target_that_is_not_one_folder_name_is_refused() {
     let user = tempfile::tempdir().unwrap();
     let dir = new_install(user.path(), "5f5f5f5f5f", &["v1"]);
