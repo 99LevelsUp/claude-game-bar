@@ -17,7 +17,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
 use windows_sys::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_REVISION, AddAccessAllowedAce,
+    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_REVISION, AddAccessAllowedAceEx,
     DACL_SECURITY_INFORMATION, GetAce, GetLengthSid, GetTokenInformation, InitializeAcl,
     InitializeSecurityDescriptor, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
     SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SetSecurityDescriptorControl,
@@ -36,7 +36,7 @@ use windows_sys::Win32::System::Pipes::{
     PIPE_WAIT, WaitNamedPipeW,
 };
 use windows_sys::Win32::System::SystemServices::{
-    ACCESS_ALLOWED_ACE_TYPE, SECURITY_DESCRIPTOR_REVISION,
+    ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, SECURITY_DESCRIPTOR_REVISION,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, INFINITE, OpenProcess, OpenProcessToken,
@@ -77,6 +77,8 @@ const BUFFER_SIZE: u32 = 64 * 1024;
 #[derive(Debug)]
 pub struct Access {
     pub owner: UserId,
+    /// No access list at all, which lets everyone in.
+    pub null_dacl: bool,
     pub entries: Vec<AccessEntry>,
 }
 
@@ -178,14 +180,21 @@ pub fn process_user(pid: u32) -> io::Result<UserId> {
 /// An owner-only security descriptor: owner and the single allowed entry are the current user,
 /// and the access list is protected from inheritance. The buffers it points into live as long as
 /// the struct.
-struct OwnerOnly {
+pub(crate) struct OwnerOnly {
     _sid: Vec<u64>,
     _acl: Vec<u64>,
     sd: Box<SECURITY_DESCRIPTOR>,
 }
 
 impl OwnerOnly {
+    /// For a pipe: the owner's entry grants [`OWNER_ACCESS`] and is not inherited.
     fn new(user: &UserId) -> io::Result<OwnerOnly> {
+        OwnerOnly::with(user, OWNER_ACCESS, 0)
+    }
+
+    /// The owner's single entry grants `mask` and carries `ace_flags` (for a directory, the flags
+    /// that pass it on to the files and folders created inside).
+    pub(crate) fn with(user: &UserId, mask: u32, ace_flags: u32) -> io::Result<OwnerOnly> {
         let mut sid = aligned_sid(user);
         let psid: PSID = sid.as_mut_ptr().cast();
         let acl_len =
@@ -199,7 +208,7 @@ impl OwnerOnly {
         // SAFETY: every pointer refers to a live buffer of the size given.
         unsafe {
             if InitializeAcl(pacl, acl_len as u32, ACL_REVISION) == 0
-                || AddAccessAllowedAce(pacl, ACL_REVISION, OWNER_ACCESS, psid) == 0
+                || AddAccessAllowedAceEx(pacl, ACL_REVISION, ace_flags, mask, psid) == 0
                 || InitializeSecurityDescriptor(psd, SECURITY_DESCRIPTOR_REVISION) == 0
                 || SetSecurityDescriptorOwner(psd, psid, 0) == 0
                 || SetSecurityDescriptorDacl(psd, 1, pacl, 0) == 0
@@ -215,7 +224,7 @@ impl OwnerOnly {
         })
     }
 
-    fn attributes(&self) -> SECURITY_ATTRIBUTES {
+    pub(crate) fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: (&*self.sd as *const SECURITY_DESCRIPTOR).cast_mut().cast(),
@@ -435,8 +444,19 @@ fn access_of(h: HANDLE) -> io::Result<Access> {
     if rc != 0 {
         return Err(io::Error::from_raw_os_error(rc as i32));
     }
-    // SAFETY: `owner` and `dacl` point into `sd`, valid until LocalFree.
-    let result = unsafe {
+    // SAFETY: `owner` and `dacl` point into `sd`, valid until LocalFree below.
+    let result = unsafe { access_from(owner, dacl) };
+    // SAFETY: `sd` was allocated by GetSecurityInfo.
+    unsafe { LocalFree(sd) };
+    result
+}
+
+/// The owner and access list a security descriptor points at.
+///
+/// SAFETY: `owner` must point to a valid SID and `dacl` to a valid access list or be null.
+pub(crate) unsafe fn access_from(owner: PSID, dacl: *mut ACL) -> io::Result<Access> {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
         let owner = sid_bytes(owner);
         let mut entries = Vec::new();
         if !dacl.is_null() {
@@ -446,7 +466,19 @@ fn access_of(h: HANDLE) -> io::Result<Access> {
                     return Err(last_error());
                 }
                 let header = &*(ace as *const ACE_HEADER);
-                let allowed = u32::from(header.AceType) == ACCESS_ALLOWED_ACE_TYPE;
+                let kind = u32::from(header.AceType);
+                if kind != ACCESS_ALLOWED_ACE_TYPE && kind != ACCESS_DENIED_ACE_TYPE {
+                    // Conditional, object and other entry types lay out their SID elsewhere and
+                    // may grant access; one that is not decoded counts as granting everything to
+                    // someone else, so a check over these entries fails closed.
+                    entries.push(AccessEntry {
+                        allowed: true,
+                        mask: u32::MAX,
+                        user: UserId(Vec::new()),
+                    });
+                    continue;
+                }
+                let allowed = kind == ACCESS_ALLOWED_ACE_TYPE;
                 let body = &*(ace as *const ACCESS_ALLOWED_ACE);
                 let sid: PSID = (&body.SidStart as *const u32).cast_mut().cast();
                 entries.push(AccessEntry {
@@ -456,11 +488,12 @@ fn access_of(h: HANDLE) -> io::Result<Access> {
                 });
             }
         }
-        Ok(Access { owner, entries })
-    };
-    // SAFETY: `sd` was allocated by GetSecurityInfo.
-    unsafe { LocalFree(sd) };
-    result
+        Ok(Access {
+            owner,
+            null_dacl: dacl.is_null(),
+            entries,
+        })
+    }
 }
 
 pub fn connect(
