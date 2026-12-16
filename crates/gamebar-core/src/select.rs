@@ -20,7 +20,10 @@ use crate::dirs::user_dir;
 use crate::games::{BundledSkin, Game, Registry};
 use crate::host::{FsError, Host, env_get, observe};
 use crate::js::{Value, json_parse, json_stringify, utf16_cmp};
+use crate::skin::load::SkinCache;
+use crate::skin::placements::Placements;
 use crate::skin::warnings::make_warning;
+use crate::skin_assets::entry_of;
 use crate::theme::chosen_theme;
 use crate::warning::Warning;
 
@@ -171,6 +174,56 @@ fn find_skin_at(host: &mut dyn Host, reg: &Registry, name: &Value, depth: usize)
     }
     let game = reg.find_game(name)?;
     find_skin_at(host, reg, &game.default_skin, depth + 1)
+}
+
+/// The default game's default skin, or None.
+pub fn default_skin(host: &mut dyn Host, reg: &Registry) -> Option<Skin> {
+    let game = reg.default_game()?;
+    let name = game.default_skin.as_str()?.to_string();
+    find_skin(host, reg, &name)
+}
+
+/// The skin a session draws and the surfaces its parts are drawn on.
+#[derive(Clone, Debug)]
+pub struct PlacedSkin {
+    /// The skin drawn: the selected one, or the default skin when the selected one has no entry
+    /// that can be drawn.
+    pub skin: Skin,
+    pub placements: Placements,
+}
+
+/// Where the parts of `selected` are drawn. A skin with no entry that can be drawn (its file does
+/// not load, or its placements table does not hold) gives way to the default game's default skin,
+/// as the render does, so the surfaces agree with the frame. None when neither can be drawn.
+pub fn placements_of(
+    host: &mut dyn Host,
+    reg: &Registry,
+    cache: &mut SkinCache,
+    selected: &Skin,
+) -> Option<PlacedSkin> {
+    let (skin, entry) = match entry_of(host, cache, selected) {
+        Some(entry) => (selected.clone(), entry),
+        None => {
+            let fallback = default_skin(host, reg)?;
+            let entry = entry_of(host, cache, &fallback)?;
+            (fallback, entry)
+        }
+    };
+    Some(PlacedSkin {
+        skin,
+        placements: entry.placements.clone(),
+    })
+}
+
+/// Where the parts of the skin this session draws go: `select_skin`, then `placements_of`. Err as
+/// `select_skin` errs; None when nothing can be drawn.
+pub fn select_placements(
+    host: &mut dyn Host,
+    reg: &Registry,
+    cache: &mut SkinCache,
+) -> Result<Option<PlacedSkin>, String> {
+    let selected = select_skin(host, reg)?;
+    Ok(placements_of(host, reg, cache, &selected.skin))
 }
 
 /// The skin after `name` in `list_skins` order, wrapping; the first skin when `name` is not

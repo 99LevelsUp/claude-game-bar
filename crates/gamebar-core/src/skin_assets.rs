@@ -112,21 +112,15 @@ pub fn entry_games(entry: &Entry) -> Vec<String> {
 
 /// The skin entry a selected skin draws: its entry of the file, else the entry named like the
 /// skin, else the file's first entry; None when the file holds no entry (it does not load, or it is
-/// in the format before 3.0.0).
+/// in the format before 3.0.0) or that entry was skipped for its placements.
 pub fn entry_of(host: &mut dyn Host, cache: &mut SkinCache, skin: &Skin) -> Option<Rc<Entry>> {
     let file = skin.file.as_ref()?;
     let f = cache.load(host, file);
-    if f.entries.is_empty() {
-        return None;
-    }
-    let name = [skin.entry.as_deref(), Some(skin.name.as_str())]
+    let names: Vec<&str> = [skin.entry.as_deref(), Some(skin.name.as_str())]
         .into_iter()
         .flatten()
-        .find(|n| !n.is_empty() && f.entry(n).is_some());
-    match name {
-        Some(n) => f.entry(n).cloned(),
-        None => Some(f.entries[0].1.clone()),
-    }
+        .collect();
+    f.choose(&names).cloned()
 }
 
 /// The asset store's pin of a game (`pinOf` of src/platform/assets.js): the name of the store

@@ -20,7 +20,7 @@ use crate::metrics::reaction::{build_reaction, calm_reaction};
 use crate::metrics::try_collect_values;
 use crate::nodes::{FitEnv, RenderCtx, jmax, jmin};
 use crate::raster::glyph_level::effective_step;
-use crate::select::{Skin, find_skin, select_skin};
+use crate::select::{Skin, default_skin, select_skin};
 use crate::skin::expr::{meter_values, values_too_large};
 use crate::skin::load::{GameStyle, SkinCache, game_style};
 use crate::skin::resolve::{Report, resolve_tree};
@@ -134,13 +134,6 @@ fn style_of(host: &dyn Host, game: Option<&Game>) -> Result<GameStyle, String> {
             Some(&g.manifest),
         ),
     }
-}
-
-/// The default game's default skin, or None.
-fn default_skin(host: &mut dyn Host, reg: &Registry) -> Option<Skin> {
-    let game = reg.default_game()?;
-    let name = game.default_skin.as_str()?.to_string();
-    find_skin(host, reg, &name)
 }
 
 /// What one render shares between the selected skin and its fallback.
