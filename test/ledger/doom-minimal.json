@@ -2648,7 +2648,7 @@
   },
   {
    "from": 64,
-   "to": 65,
+   "to": 64,
    "signature": {
     "rows": 5,
     "left": [
@@ -2664,24 +2664,26 @@
    }
   },
   {
-   "from": 66,
-   "to": 66,
+   "from": 65,
+   "to": 65,
    "signature": {
     "rows": 5,
     "left": [
-     "MODEL"
+     "MODEL",
+     "USAGE"
     ],
     "right": [
+     "PROJECT",
      "ACTIVITY"
     ],
-    "mugshot": 31,
-    "face": 3,
+    "mugshot": 28,
+    "face": 5,
     "slots": null,
     "clipped": false
    }
   },
   {
-   "from": 67,
+   "from": 66,
    "to": 67,
    "signature": {
     "rows": 5,

@@ -163,11 +163,13 @@ try {
     ok(same(ids(find(five.fit.tree, "usage-five")), ["context", "limit-5h", "limit-7d", "cost"]), "USAGE draws the context, both limits and the cost, no RAM");
     ok(same(ids(find(five.fit.tree, "project-five")), ["session", "cwd", "branch", "work"]), "PROJECT draws the session, folder, branch and working tree, no line counts");
     const activity = find(five.fit.tree, "activity-five");
-    ok(same(ids(activity), ["activity-five.1", "cpu", "activity-five.2"]) && /👹 2 +🎯 2\/5/u.test(strip(five.lines[1])) && strip(five.lines[2]).includes("🔥"),
-      `ACTIVITY draws the agents and tasks on one row, then a column per CPU core, then the tool activity; no error count (${ids(activity).join(" ")})`);
+    const row = (i) => strip(five.lines[i]).trimEnd();
+    ok(ids(activity).length === 3 && /🔥 [▁-█]+$/u.test(row(1)) && /📟 .*\S$/u.test(row(2)) && /👹 2 +🎯 2\/5$/u.test(row(3))
+      && !/[🔥📟👹🎯💢]/u.test(row(4)),
+      `ACTIVITY draws a column per CPU core without the percentage, then the tool activity, then the agents and tasks on one row; its last row empty, no error count (${ids(activity).join(" ")})`);
     const from = [];
     for (let W = 40; W <= 250; W++) if (alternative(drawEntry("doom", { width: W, rows: 5 }).fit) === "five") from.push(W);
-    ok(from[0] === 67 && from.length === 250 - 67 + 1, `at a budget of 5 the 5-row bar from 67 columns, the compact bar below (${from[0]})`);
+    ok(from[0] === 65 && from.length === 250 - 65 + 1, `at a budget of 5 the 5-row bar from 65 columns, the compact bar below (${from[0]})`);
     const at120 = drawEntry("doom", { width: 120, rows: 5 });
     ok(alternative(at120.fit) === "five" && at120.lines.every((l) => vlen(l) <= 120) && !at120.fit.clipped, "at 120 columns and 5 rows the 5-row bar is within the width, nothing cut");
     ok(alternative(drawEntry("doom", { width: 120, rows: 6 }).fit) === "tall", "at 120 columns and 6 rows the tall bar");

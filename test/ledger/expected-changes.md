@@ -18,10 +18,10 @@ The ledger files next to this one were recorded on the 2.x skin engine. The skin
 
 ### Skins within five rows (16.12.2026)
 
-A status line under the prompt grants at most 5 rows, so DOOM gains a 5-row bar between the balanced and the compact bar: the balanced bar's four boxes, each titled over at most four rows, around a 5-row mugshot, 10 columns wide and exactly central at `⌊(W − 10) / 2⌋`. MODEL is the shared box; USAGE, PROJECT and ACTIVITY are 5-row forms of their own (USAGE without RAM, PROJECT without the line counts and the pull request, ACTIVITY with the agents and tasks on one row and the CPU columns, without the error count). The boxes of the other bars do not change.
+A status line under the prompt grants at most 5 rows, so DOOM gains a 5-row bar between the balanced and the compact bar: the balanced bar's four boxes, each titled over at most four rows, around a 5-row mugshot, 10 columns wide and exactly central at `⌊(W − 10) / 2⌋`. MODEL is the shared box; USAGE, PROJECT and ACTIVITY are 5-row forms of their own (USAGE without RAM, PROJECT without the line counts and the pull request, ACTIVITY with the CPU columns without the percentage, the tool activity, and the agents and tasks on one row, without the error count). The boxes of the other bars do not change.
 
-- **Budget 5:** the 5-row bar from 67 columns (it was the compact bar), the compact bar from 58 to 66, the line below. The signatures show all four titles; the mugshot is 5 rows (`face`).
-- **Every other budget:** no change; the 5-row bar is wider than the balanced bar, so it is drawn only where the rows rule the balanced bar out.
+- **Budget 5:** the 5-row bar from 65 columns (it was the compact bar), the compact bar from 58 to 64, the line below. The signatures show all four titles; the mugshot is 5 rows (`face`).
+- **Every other budget:** no change; the 5-row bar needs at least the balanced bar's 65 columns and comes after it in the switch, so it is drawn only where the rows rule the balanced bar out.
 
 doom-minimal has the 5-row bar too (the balanced bar in fewer rows, never taller than what the user chose), with the same changes; doom-compact does not.
 
