@@ -63,7 +63,7 @@
   <li>a start throttle with a claim file;</li>
   <li>an intermediate starter, so the daemon survives the mod child that started it (measured: a daemon started directly dies with that child's process tree);</li>
   <li>a sessions table with eviction and connection caps;</li>
-  <li>one render thread shared by all sessions with a 500&nbsp;ms pass budget, because the script host is not <code>Send</code>.</li>
+  <li>one render thread shared by all sessions, because the script host is not <code>Send</code>. Its scripts also share one 200&nbsp;ms budget per 500&nbsp;ms pass. That sharing is a deliberate copy of 3.x's loop, not a consequence of the shared host, so a per-session process would keep the same pass unless that parity choice is revisited.</li>
 </ul>
 <p><strong>What is genuinely cross-session:</strong></p>
 <ul>
@@ -73,7 +73,7 @@
 </ul>
 <p><strong>The mod bridge</strong> (#171) is already a per-session Rust child. It exits within a second when stdin closes, and it can draw a frame on its own while no daemon answers (<code>bridge/local.rs</code>).</p>
 <p><strong>Layout today.</strong> It is a TOML tree of containers and visuals. A 969-line fit engine measures the tree and then degrades it in a fixed order: shrink, drop decoration, drop optional nodes, move inner switches, next case. The 3.x conformance corpus pins that behaviour byte for byte, and the 4.0 cutover gate requires that parity. Scripts were converted to data, so 4.0 ships no script VM, and Luau is planned for 4.x behind a narrow script interface. Glyph conversion is our own chafa-like converter, with a per-image disk cache and no memory tier. 3D does not exist yet: #75 decided real-time portraits from 3D models.</p>
-<p><strong>Plan conflicts.</strong> "The resident daemon stays" (R6/R7/R9) is a settled decision, so idea 1 needs an explicit superseding note. Its stated reason was that sessions share the rate-limit pool and metrics measured once.</p>
+<p><strong>Plan conflicts.</strong> "The resident daemon stays" (R6/R7/R9) is a settled decision, so idea 1 needs an explicit superseding note. Its stated reason covers the rate-limit pool and the git and system metrics, "which are measured once". The alternative it rejected was a daemon-less per-session render, because "shared metrics must not be measured per session". A second settled decision is also in play: "Animation as data first, Luau later" (R17/R18) ships 4.0 with no script VM, and the language rule allows Luau "only if data cannot express" the skins. The owner's scripted layout supersedes that rule whenever it ships, and shipping it in 4.0 would also reopen the Luau toolchain choice for every target.</p>
 <p><strong>External context.</strong></p>
 <ul>
   <li>gitstatusd runs one small daemon per shell with no supervision. beachcomber shows the shared-daemon upkeep. ra-multiplex shares only because an instance costs gigabytes.</li>
@@ -110,7 +110,7 @@
 <article class="idea" id="idea-1">
   <h3>1. The bridge becomes the bar</h3>
   <div class="chips"><span class="chip">Process lifecycle and ownership</span><span class="chip hi">Confidence 85%</span><span class="chip">Complexity: High</span></div>
-  <p>The per-session child the mod already starts (the bridge, #171) becomes the whole bar. It reads the metrics, runs the script, owns the frame clock and draws, all on one thread, and it dies when the session closes its stdin. The shared daemon goes away, and so does everything that exists only because of it: the intermediate starter, the claim file and throttle, endpoint identity, retirement, the sessions table and caps, the stream protocol and the shared render thread.</p>
+  <p>The per-session child the mod already starts (the bridge, #171) becomes the whole bar. It reads the metrics, runs the script, owns the frame clock and draws, all on one thread, and it ends when the mod closes its stdin. That happens at session end, but also on every plugin update, <code>/reload-plugins</code>, saved file under <code>--plugin-dir</code> and <code>/clear</code> (plan flow F5): the shared daemon was built to survive exactly those events. The shared daemon goes away, and so does everything that exists only because of it: the intermediate starter, the claim file and throttle, endpoint identity, retirement, the sessions table and caps, the stream protocol and the shared render thread.</p>
   <p>Hooks and the <code>tick</code> reach the session's process at an endpoint derived from their own <code>session_id</code>. When nobody listens, a hook appends one journal line, which the process drains when it starts. At startup, an exclusive bind or lock proves that a crashed predecessor is gone. Old and new versions simply run side by side. The few chores that need one doer, the MSYS count and the reaper (only on the <code>tick</code> path), go to whichever session holds an OS lock, which is released when its holder dies. A test pins the promise: kill N sessions, and no process or <code>gamebar-*</code> directory survives.</p>
   <figure>
     <svg viewBox="0 0 640 210" width="100%" role="img" aria-label="Before: many sessions feed one shared daemon. After: each session owns its own bar process.">
@@ -137,9 +137,9 @@
     <figcaption>Illustrative. Each session owns its bar; only a file and a lock are shared.</figcaption>
   </figure>
   <dl>
-    <dt>Basis</dt><dd>direct: <code>crates/gamebar/src/bridge/local.rs:1</code> (PR #171): "The bridge's own render, while no daemon serves it". The per-session render already exists. direct: <code>crates/gamebar/src/daemon/render.rs:3</code>: the script host "is not <code>Send</code>", and <code>:52</code> sets <code>PASS_PERIOD</code> to 500&nbsp;ms. That shared ceiling exists only because sessions share one host. external: gitstatusd runs one daemon per shell, with no supervision or version skew.</dd>
+    <dt>Basis</dt><dd>direct: <code>crates/gamebar/src/bridge/local.rs:1</code> (PR #171): "The bridge's own render, while no daemon serves it". The per-session render already exists. direct: <code>crates/gamebar/src/daemon/render.rs:3</code>: the script host "is not <code>Send</code>", so every session renders on one thread in turn; <code>:52</code> sets <code>PASS_PERIOD</code> to 500&nbsp;ms, which is 3.x's loop period, kept for parity. external: gitstatusd runs one daemon per shell, with no supervision or version skew.</dd>
     <dt>Rationale</dt><dd>The shared daemon's hardest code (survival of a killed process tree, retirement, version handover) solves a problem a session-owned process does not have. The Rust bar is cheap enough to run per session. A per-session loop also frees each session's frame rate, which the WC3 animation goal needs.</dd>
-    <dt>Downsides</dt><dd>It supersedes a settled decision (R6/R7/R9) and reworks merged and open work: #166, #170, #171 and the plan's U11, U12, U13 and U24. The bridge's render is read-only with scripts off today, so it must gain the writes and the script host, not just be promoted. Each session samples CPU and git on its own.</dd>
+    <dt>Downsides</dt><dd>It supersedes a settled decision (R6/R7/R9) and reworks merged and open work: #166, #170, #171 and the plan's U11, U12, U13 and U24. The bridge's render is read-only with scripts off today, so it must gain the writes and the script host, not just be promoted. Every reload, update and <code>/clear</code> restarts the process, so all in-memory state (the mugshot's health series, conversation progress, script state, the raster memory tier) resets then, not only on a rare daemon restart. Each session samples CPU and git on its own, which is the cost the settled decision ruled out; the only Windows soak (R11) measured one resident daemon, so the cost of N per-session processes on Windows and the Pi is unmeasured.</dd>
   </dl>
 </article>
 
@@ -149,7 +149,7 @@
   <p>The fit engine and the TOML skins become functions the script calls: <code>fit(tree, size)</code>, the node constructors, and <code>toml_skin(name, size)</code>. The shipped DOOM script is a few lines: pick by surface size and delegate. It therefore keeps byte parity with the 3.x corpus. A script that wants full control returns its own placements instead. TOML stays the 4.0 default, and the first skin with a script-owned layout is one with no 3.x ancestor (WC3, or an experimental DOOM variant). That way the 4.0 cutover never waits on Luau or on its per-target C++ toolchain. <code>rows = "fill"</code> (#129) becomes plain arithmetic in a script.</p>
   <dl>
     <dt>Basis</dt><dd>direct: <code>crates/gamebar-core/src/layout/fit.rs:1-2</code>: "The fit: a resolved tree, the bar's width and its row budget become a placed tree". direct: the plan's R3 gates 4.0 on corpus parity (R1), and line 54 keeps Luau for 4.x. external: World of Warcraft's own default UI (FrameXML) uses the same API as addons, so addons can wrap or replace any part.</dd>
-    <dt>Rationale</dt><dd>It gives the owner's "the script decides the layout" from day one without throwing away the module that already carries corpus parity. Each skin then moves to a script when it is ready, not in one flag day.</dd>
+    <dt>Rationale</dt><dd>It gives the owner's "the script decides the layout" as soon as Luau ships (see Plan conflicts) without throwing away the module that already carries corpus parity. Each skin then moves to a script when it is ready, not in one flag day.</dd>
     <dt>Downsides</dt><dd>Two ways to define a skin coexist for a while. The script API must expose the node vocabulary cleanly. Rewriting the degrade ladder itself in Luau was considered and rejected, because it endangers byte parity.</dd>
   </dl>
 </article>
@@ -171,7 +171,7 @@
   <div class="chips"><span class="chip">Host render services</span><span class="chip hi">Confidence 80%</span><span class="chip">Complexity: Low</span></div>
   <p><code>raster(key, image, rows, …)</code> returns glyphs. The script's key names the identity. The host adds a stamp of every input that changes the output (rows, glyph step, background, source stamp, converter stamp), so the same key with a different size can never return stale glyphs. A memory tier, private to the session and evicted by last frame used, sits in front of the existing disk cache. A repeated call costs a lookup, not a conversion. The call returns a handle, so a 60&nbsp;fps surface blits without copying strings. No new disk tier and no new per-key files.</p>
   <dl>
-    <dt>Basis</dt><dd>direct: <code>crates/gamebar-core/src/raster/asset_raster.rs:14</code>: "the disk cache is read on every call and nothing is kept in memory". That choice suited the one-shot 3.x tick and is wrong for a resident per-session loop. external: Dear ImGui: the script owns identity, the host owns storage. Bazel and Nix: hash the inputs, never trust a name alone.</dd>
+    <dt>Basis</dt><dd>direct: <code>crates/gamebar-core/src/raster/asset_raster.rs:14</code>: "the disk cache is read on every call and nothing is kept in memory". 3.x did keep a memory tier, except while a render was recorded or replayed; 4.0 dropped it on purpose so every render reads and writes like a new process, which the corpus harness (R2) and trace replay (R45) rely on. The new memory tier must therefore be bypassed, or invisible, for recorded and replayed renders. external: Dear ImGui: the script owns identity, the host owns storage. Bazel and Nix: hash the inputs, never trust a name alone.</dd>
     <dt>Rationale</dt><dd>This is the owner's caching idea in a form that cannot return wrong glyphs or leak memory, and it is the interface the 3D renderer plugs into.</dd>
     <dt>Downsides</dt><dd>Memory per session grows with the number of keys in use, so the eviction rule needs a byte cap. A key with a missing stamp part would show up only as an odd drawing, so the stamp must be complete.</dd>
   </dl>
@@ -180,11 +180,11 @@
 <article class="idea" id="idea-5">
   <h3>5. Rate limits shared without a daemon</h3>
   <div class="chips"><span class="chip">Shared state without a daemon</span><span class="chip md">Confidence 65%</span><span class="chip">Complexity: Low</span></div>
-  <p>The rate-limit pool stays one account-wide file. A write merges instead of overwriting: within a window it keeps the highest usage seen, and a newer window replaces an older one. Windows match by reset time with a tolerance, because the reported reset time jitters. The merge runs under a short file lock, so two sessions cannot regress each other. Every session reads the file each pass, so all terminals show the same, newest value, and the mugshot's health estimator reads the merged series.</p>
+  <p>The rate-limit pool already works without a daemon and stays as it is: one account-wide file that every render merges into. Its merge rule stays too: a window is matched by its reset time with a 60&nbsp;s tolerance, a newer window wins, and within one window the reading that changed last wins (the higher one only when neither side knows when it changed), because a manual usage reset drops the percentage while the reset time stays. The only new piece is a short file lock around the pool's read-merge-write, which today is atomic per write but unlocked, so two per-session processes writing at once cannot drop each other's reading.</p>
   <dl>
-    <dt>Basis</dt><dd>direct: <code>crates/gamebar-core/src/metrics/ratelimits.rs:1-2</code>: "the account-wide rate limits pooled across sessions"; <code>:192</code>: "Every session of the account reads and writes this file". external: Claude Code users report the 5h percentage drifting between terminals. ccstatus and ccusage share the newest usage through one small file.</dd>
-    <dt>Rationale</dt><dd>It answers the stated reason for the shared daemon ("the rate-limit pool is measured once"), so idea 1 can supersede it honestly. It also fixes a visible drift between terminals that 3.x has.</dd>
-    <dt>Downsides</dt><dd>File locks behave differently on Windows (mandatory) and Unix (advisory). The merge rule assumes usage never falls within a window, which needs checking against real payloads.</dd>
+    <dt>Basis</dt><dd>direct: <code>crates/gamebar-core/src/metrics/ratelimits.rs:204-217</code>: "Every render pools what it sees into one shared file and renders the freshest reading any session has seen", and within one window "the reading that changed last wins"; <code>:192</code>: "Every session of the account reads and writes this file. A write is atomic". external: Claude Code users report the 5h percentage drifting between terminals. ccstatus and ccusage share the newest usage through one small file.</dd>
+    <dt>Rationale</dt><dd>It answers the rate-limit part of the settled decision's reason. It does not answer the git and system metrics part, which idea 1 leaves measured per session. More writers make the unlocked read-merge-write window matter, so the lock is cheap insurance.</dd>
+    <dt>Downsides</dt><dd>File locks behave differently on Windows (mandatory) and Unix (advisory).</dd>
   </dl>
 </article>
 
@@ -230,6 +230,36 @@
   </tbody>
 </table>
 </div>
+</section>
+
+<section id="deferred-open-questions">
+<h2>Deferred / Open Questions</h2>
+<p>Review items left for the author. They do not block the brainstorm.</p>
+<h3>From 2026-12-17 review</h3>
+<ul>
+  <li><strong>Release placement of the per-session bar and of the Luau layout</strong> — Codebase Context (Plan conflicts); ideas 1 and 2 (P1, product-lens, adversarial, coherence, confidence 75)
+    <p>Owner decision. The brainstorm cannot scope 4.0 until it knows whether the per-session bar (idea 1) and the scripted layout (ideas 2-4) land before the 4.0 cutover or in 4.x. Every 4.0 step still built on the shared daemon (the 5-row DOOM bar, the mod bridge, the plan's daemon units) is work idea 1 later deletes. Landing idea 1 first would also remove release-gate items the plan still has to verify, such as the daemon's survival across a reload and version retirement. Luau in 4.0 supersedes "Animation as data first, Luau later" and brings its toolchain onto win-x64, linux-x64 and linux-arm64 before cutover.</p></li>
+  <li><strong>All in-memory state resets on every reload</strong> — Idea 1; Rejection Summary row 4 (P1, adversarial, confidence 75)
+    <p>Owner decision. With the bar process ending on every plugin update, reload, saved file under the dev plugin folder and <code>/clear</code>, the mugshot's health series, conversation progress and script state reset often, not only on a rare daemon restart. Rejection 4 dismissed a <code>finalize</code> snapshot by pointing to the accepted restart gap, which was accepted for rare restarts. The owner should say whether a reset on every reload is acceptable or whether per-session state must survive a reload, which would reopen rejection 4.</p></li>
+  <li><strong>Raster call has two return contracts</strong> — Ideas 4 and 6 (P2, coherence, confidence 75)
+    <p>Idea 4 returns glyphs from a call whose cache miss converts synchronously, while idea 6 says the same call must be non-blocking with last-good glyphs and a <code>fresh</code> flag from its first version. Building idea 4 first would ship the blocking shape idea 6 says must not ship, and idea 3 already notes that a long native call cannot be interrupted.</p>
+    <p>Change: define the raster call in idea 4 as returning a handle and a <code>fresh</code> flag from the first version, with a miss bounded or served as last-good or placeholder glyphs; idea 6 then adds only the mesh source.</p></li>
+  <li><strong>Input-only replay cannot reproduce asynchronous render results</strong> — Ideas 3, 6 and 7 (P2, adversarial and whole-doc cross-model reviews, confidence 75)
+    <p>The same recorded loop input can produce different frames depending on whether a render worker had finished and what the cache held, so golden comparisons and hot reload would fail without any script change.</p>
+    <p>Change: have the replay record the render-service results each loop call saw (content identity and freshness) and replay those results instead of consulting live workers or caches.</p></li>
+  <li><strong>Per-session endpoint still needs the owner-only peer check</strong> — Idea 1 (P2, feasibility, confidence 75)
+    <p>Idea 1 lists the peer check among the machinery that goes away, yet hooks and the <code>tick</code> still send session data to an endpoint, now named from a guessable session id. R6 requires every endpoint to be reachable only by the installing OS user; dropping the check would let another local user receive or inject hook events.</p>
+    <p>Change: keep the owner-only endpoint and the peer check for the per-session endpoint; only the install-wide naming, retirement and version handover go away.</p></li>
+  <li><strong>The session id can change under a running bar process</strong> — Idea 1 (P2, feasibility, confidence 75)
+    <p>The bridge already follows session changes while it runs (for example on <code>/resume</code>). With an endpoint named from the session id, hooks of the new session would find no listener, and two Claude Code processes resuming one session would collide on the exclusive bind that idea 1 treats as proof of a crashed predecessor.</p>
+    <p>Change: rebind to the new session's endpoint and drain its journal on every session change; a second process that finds the session already bound draws read-only instead of treating the bind as a crash check.</p></li>
+  <li><strong>The statusLine <code>tick</code> has no fallback when no process answers</strong> — Idea 1 (P2, coherence, adversarial, confidence 75)
+    <p>Hooks fall back to a journal line, but the <code>tick</code> gets nothing during a reload or before the mod's first request starts the process, so bars taller than 5 rows would blank or lose state exactly where the shared daemon kept them drawing. The plan already makes the mod required for every bar, so every session does get a bar process; the gap is only these windows.</p>
+    <p>Change: state that the <code>tick</code> draws the local read-only frame with a marker when no session process answers, and list the lost state during reloads as a downside.</p></li>
+  <li><strong>Idea 2 skips the obvious first scripted skin</strong> — Idea 2 (P2, product-lens, confidence 75)
+    <p>The first script-owned layout is pointed at skins that do not exist yet, while the 5-row DOOM bar (R38) has no 3.x corpus ancestor, is the default under the mod and is being redesigned now, so a scripted layout there costs no parity and would be seen at once.</p>
+    <p>Change: name the 5-row DOOM bar as the first candidate for a script-owned layout, and keep the 3.x-parity skins delegating to the fit and TOML services.</p></li>
+</ul>
 </section>
 
 <footer class="composition-signal">Composed 2026-12-17T08:30Z by ce-ideate from the owner's request of 16.12.2026 (a per-session daemon and a Luau-scripted layout).</footer>
