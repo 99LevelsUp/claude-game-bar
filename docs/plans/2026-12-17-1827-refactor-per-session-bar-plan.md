@@ -44,6 +44,7 @@ The saving on the other side is small. The Rust binary is lean, and what the ses
 - **No command hooks.** Governs R9, R20, R29. (session-settled: user-directed — chosen over keeping a command hook as a fallback where a mod event falls short: command hooks served the statusLine path, and the mod has its own events.)
 - **Updates come through Claude Code's plugin updates; the standalone updater goes.** Governs R25. (session-settled: user-approved — chosen over moving the 4.0 plan's background updater into another process: install is plugin-only, and the daemon that ran it is gone.)
 - **3.x leftovers clean themselves up.** Governs R24, R29. (session-settled: user-directed — chosen over keeping no-op hook forwarders indefinitely and over a fixed one-release window: the forwarder that runs anyway removes the wiring it belongs to.)
+- **A binary behind its plugin still draws, and catches up on its own.** Governs R32. (session-settled: user-directed — chosen over drawing only a notice: plugin and binary ship together, so a gap is rare, and a partial bar is better than none.)
 - **The binary's version follows the mod's.** Governs R4, R25, R31. (session-settled: user-approved — chosen over a plugin that carries the binaries and over moving the binary only through install: a plugin update then also moves the binary, and older sessions finish on their own version.)
 - **The mod ends a silent child and starts a new one.** Governs R3. (session-settled: user-approved — chosen over no supervision at all: a hung child would leave a lost bar and could hold the shared lock.)
 - **The per-session cost is measured before the daemon is removed.** Governs R23. (session-settled: user-approved — chosen over measuring only with area A: a bad result is cheaper to act on while the daemon still exists.)
@@ -58,6 +59,7 @@ The saving on the other side is small. The Rust binary is lean, and what the ses
 - R4. Processes of different versions run side by side without coordinating; each session runs the version its mod loaded.
 - R30. The process writes no per-session file; per-session state lives only in its memory.
 - R31. The mod starts the binary whose version equals the plugin's; a version not installed yet is installed by the binary under the install lock before the mod starts it.
+- R32. When the wanted version cannot be installed yet, the bar still draws what the installed binary can, with a one-line notice that it is behind, and switches to the wanted version as soon as it becomes available.
 - R5. Until the first frame arrives the mod draws an empty bar, and a cold start of about one second with empty values is accepted.
 
 **What the process reads**
@@ -195,7 +197,7 @@ The other planning questions are answered in the Planning Contract: what a resta
 
 ### Product Contract preservation
 
-Changed during planning by owner decisions of 17.12.2026: R3 (the mod ends a silent child), R24 (the forwarder cleans up the 3.x wiring itself) and R29 (no fixed one-release window). Added: R30 (no per-session files, a clarification of R2 and R10 forced by the core's own per-session writes) and R31 (the binary's version follows the mod's). Clarified: R17 names the CPU sample cache. No other R, F or AE changed.
+Changed during planning by owner decisions of 17.12.2026: R3 (the mod ends a silent child), R24 (the forwarder cleans up the 3.x wiring itself) and R29 (no fixed one-release window). Added: R30 (no per-session files, a clarification of R2 and R10 forced by the core's own per-session writes) R31 (the binary's version follows the mod's) and R32 (a binary behind its plugin still draws and catches up). Clarified: R17 names the CPU sample cache. No other R, F or AE changed.
 
 ### Key Technical Decisions
 
@@ -213,7 +215,7 @@ Changed during planning by owner decisions of 17.12.2026: R3 (the mod ends a sil
   2. Verify the staged copy with the binary's embedded keys under KTD14's version and target rule.
   3. Rename it into the folder named for the signed version, record it, and answer `restart` with the path.
 
-  Until that verification exists, and whenever it fails, no version is promoted and the process answers a `notice` naming the remedy. A binary that finds its own version is not the wanted one answers the same way. Downloading a missing version stays with the 4.0 plan's distribution work. Governs R4, R25, R31. (session-settled: user-approved — chosen over a plugin that carries binaries and over install-only updates: one update path, and older sessions finish on their own version.)
+  Until that verification exists, and whenever it fails, no version is promoted. The installed binary then draws anyway when its protocol is in range, with a notice that it is behind, and checks again about once a minute; when the wanted version appears, it answers `restart` with that path (R32). With no protocol in range, it answers the `notice` alone. Downloading a missing version stays with the 4.0 plan's distribution work. Governs R4, R25, R31. (session-settled: user-approved — chosen over a plugin that carries binaries and over install-only updates: one update path, and older sessions finish on their own version.)
 - KTD11. **The 3.x wiring is retired by the Rust binary.** A new mode `retire-3x` reads the statusLine payload from stdin and checks two things: Claude Code's `version` in the payload meets the mod's floor, and the settings enable the plugin. Only then does it remove the bar's 3.x statusLine and hooks, matched by 3.x's ownership marks (`src/install/settings.js:36-45`), from the user, project and local settings files that hold them. It does this under the install lock and keeps a `.bak`. Otherwise it prints R24's line. The 3.x shell forwarders exec this mode; `src/hook.js` becomes a Node no-op. Both ship under the approved npm-shim exception. Governs R20, R24, R28, R29. (session-settled: user-directed — chosen over permanent no-op hooks and a one-release window: the forwarder that runs anyway removes its own wiring.)
 - KTD12. **The cost is measured by a `bar` arm of `cargo xtask measure`.** It starts N session processes fed by a fake shim over the line protocol and samples CPU and memory. The owner runs it on the Pi and on Windows. Removal of the daemon (PR B3) waits on the owner's judgment. Governs R23.
 - KTD15. **The `bar` process creates and checks its private runtime directory itself.** `ensure_runtime_dir`, `ensure_private_dir` and the Windows owner-only helpers move out of `crates/gamebar/src/ipc/` into a module that survives the daemon's removal (`crates/gamebar/src/ipc/mod.rs:85-94`, `crates/gamebar/src/ipc/unix.rs:67-87`; `crates/gamebar/src/install/private_dir.rs` imports the Windows ones). A process start calls it before its first account-file read or lock. If the check fails, the process draws without the shared file and writes nothing there. Governs R12, R16.
@@ -469,7 +471,7 @@ Waits on: PR B1, merge order only. A separate PR because the owner reviews and a
 
 **Goal:** each session runs the binary of its plugin's version, and a plugin update moves the binary too.
 
-**Requirements:** R4, R25, R31
+**Requirements:** R4, R25, R31, R32
 
 **Dependencies:** U4; the 4.0 plan's signing and verification work (KTD13, KTD14 there) for promotion itself
 
@@ -483,7 +485,9 @@ Waits on: PR B1, merge order only. A separate PR because the owner reviews and a
 **Test scenarios:**
 - `hello` wants the binary's own version: frames follow.
 - It wants another installed version: the process answers `restart` with that folder's binary and exits.
-- It wants a version that is not installed and no verification is available: a `notice` names the remedy, no folder is created and no frame is drawn.
+- It wants a version that is not installed and no verification is available: no folder is created, frames follow from the installed binary with a notice that it is behind.
+- The wanted version appears while the behind binary is drawing: within the next check the process answers `restart` with its path.
+- The installed binary's protocol is out of range: only the `notice` is answered and no frame is drawn.
 - With verification available, a correctly signed package binary for the wanted version and this target is staged, verified, renamed into its folder, recorded and answered.
 - An unsigned or wrongly signed binary, or one signed for another target, is not promoted and the `notice` is answered.
 - A promotion killed in the middle of copying leaves no version folder, and the next start promotes cleanly.
@@ -624,7 +628,7 @@ Waits on: PR B2 to merge first, merge order only. The owner's judgment of the U8
 
 ## Definition of Done
 
-- Every requirement R1-R31 is met and every acceptance example AE1-AE9 has a passing test or a recorded live check, with two named exceptions. The `install` command's parts of R20, R28 and AE6 are met through U10's retirement rule here and finished by the 4.0 plan's U15. Promotion of a missing binary version under R31 works once that plan's signing and verification land; until then a missing version answers the notice.
+- Every requirement R1-R32 is met and every acceptance example AE1-AE9 has a passing test or a recorded live check, with two named exceptions. The `install` command's parts of R20, R28 and AE6 are met through U10's retirement rule here and finished by the 4.0 plan's U15. Promotion of a missing binary version under R31 works once that plan's signing and verification land; until then the installed binary draws behind its plugin as R32 says.
 - The owner has judged the U8 measurement before PR B3 merged.
 - The U7 event check is recorded on #173, and anything R9 drops has the owner's confirmation.
 - No per-session file is written by the process; the runtime directory holds only shared caches, the account file and its lock.
@@ -640,10 +644,10 @@ These entries are review items left for the author; they do not block implementa
 
 ### From 2026-12-17 review
 
-- **A plugin update leaves sessions without a bar until the npm package catches up** — KTD10 - Versions are pinned through version folders (P1, adversarial, feasibility, security, confidence 75)
+- **Older plugins may want an older binary than the rule against downgrades allows** — KTD10 - Versions are pinned through version folders (P2, security, confidence 75)
 
-  The marketplace plugin and the npm package update separately. A plugin at version N+1 over binaries at N asks for a binary nobody can supply until downloads land, so every new or restarted session shows only a notice. The rule that blocks installing an older signed version also collides with older plugins that legitimately want older binaries.
-  Change: decide whether, until downloads exist, the record's current binary keeps drawing when its protocol is in range, with a notice that the binary is behind; and whether a lower version may be promoted only when it is exactly the mod's pinned version and correctly signed.
+  The 4.0 plan accepts only a version higher than the highest one recorded, to stop an old signed binary with a known flaw from coming back. An older plugin that legitimately wants its own older binary would then get no binary of its own.
+  Change: decide whether a lower version may be promoted only when it is exactly the version the mod asks for and correctly signed.
 
 - **A reading skipped under a held lock may never reach the shared file** — R15 - lock timeout / U2, U3 (P1, codex, confidence 75)
 
