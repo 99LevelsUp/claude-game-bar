@@ -201,16 +201,23 @@ Changed during planning by owner decisions of 17.12.2026: R3 (the mod ends a sil
 
 - KTD1. **The session process grows from the mod bridge of PR #171, as the mode `bar`.** The bridge's stdio line protocol, greeting, session composition and keepalive stay; its daemon link, intermediate start and endpoint code go. The shim's argv changes with it. Governs R1-R3.
 - KTD2. **One render thread with the daemon's 8 MiB stack owns the script host and every core call; a reader thread feeds it lines.** The main thread's default stack (1 MiB on MSVC) is too small for a skin's recursive tree (`crates/gamebar/src/daemon/mod.rs:57-59`). Pacing copies the daemon stream: render on input or at each whole second, at most once per 100 ms, send only when bytes or size differ (`crates/gamebar/src/daemon/stream.rs:42-43`, `:261-312`). This loop is where area A's widgets will run.
-- KTD3. **Per-session state lives in an overlay host.** It wraps `LiveHost`, keeps every file `session_paths` names (checkpoint, journal, advisor, savings, git, msys; `crates/gamebar-core/src/dirs.rs:87-103`) in memory and passes shared files through, so the core stays unchanged. The bridge's `ReadOnly` wrapper is the pattern (`crates/gamebar/src/bridge/local.rs:24-83`). Governs R10, R30.
+- KTD3. **Per-session state lives in an overlay host.** It wraps `LiveHost`, keeps every file `session_paths` names (checkpoint, journal, advisor, savings, git, msys; `crates/gamebar-core/src/dirs.rs:87-103`) in memory and passes shared files through, so the core stays unchanged. The bridge's `ReadOnly` wrapper is the pattern (`crates/gamebar/src/bridge/local.rs:24-83`). The overlay forwards the shared-file update method of KTD7 to `LiveHost` explicitly, so the locked implementation is never replaced by the trait's unlocked default. Governs R10, R22, R30.
 - KTD4. **Events travel as `event` lines in 3.x's slim shape.** The mod listens to `classic.<Event>` for the 11 events of R8 plus `StopFailure`, which the fold already counts, and to `tool.call` for the agent id of a call inside a subagent. It projects each input in TypeScript the way `src/hook.js:34-50` does: `tool` becomes `tool_name`, spread arguments become `tool_input`. The process folds each line with `fold_event` (`crates/gamebar-core/src/metrics/journal.rs:248-271`). A send never awaits, and events with no child to receive them are dropped (R10). Governs R8, R9.
 - KTD5. **Git is probed on a background thread of the process** with 3.x's three commands, a 1 s timeout each, the same triggers (session start, Stop, write tools, cwd change) and the 4 s throttle (`src/platform/snapshots.js:10-51`). The result is folded as a `git` event. Children still running when the process exits are killed. Governs R6.
 - KTD6. **One shared file per account holds pool and health:** `claude-game-bar-ratelimits-<key>.json` in the runtime directory, as `{v: 1, pool, health}` plus any field a newer version added, and a sibling lock file that is never deleted. The name stays outside the `gamebar_*` pattern that 3.x's sweep deletes. A file with a higher `v` is read but never written. When the file is missing, the first locked writer seeds it once from 3.x's `gamebar_ratelimits_<key>.json` and `gamebar_ratehealth_<key>.json`, falling back to the global health file. `GAMEBAR_RATELIMITS` keeps overriding the path. Governs R12, R14, R26, R27.
 - KTD7. **The lock enters through one new object-safe `Host` method that updates a shared file through a closure.** Its default reads, calls and writes, so `MemHost`, the replay host and the corpus keep today's behaviour. `LiveHost` takes the file lock with a short bound, re-reads, calls, writes and unlocks; on a timeout it skips the write and still returns the merge of the unlocked read. The core computes the pool merge and the health update in that one closure, health right after the merge. Each frame reads the file without the lock. Governs R12, R15, R16, R22, R26.
 - KTD8. **`InstallLock` becomes a general `FileLock` over a path**, keeping `File::try_lock`, 10 ms polling and a wait bound (`crates/gamebar/src/install/lock.rs`). Install keeps using it under its own file name. Governs R16.
-- KTD9. **The mod restarts and watches its child.** It restarts when the session id changes: a new id from `session.load`, or `classic.SessionStart` with source `clear`, `resume` or `fork`, but never on compact. A restart ends the old child's stdin with `$.process.end` and opens a new one. A child that sent no line for 5 s, with keepalives once a second, gets its tree closed and is started again with the existing 1-30 s backoff. Children start only on an interactive terminal surface, which keeps AE7. Governs R2, R3. (session-settled: user-approved — chosen over no supervision: a hung child would leave a lost bar and could hold the shared lock.)
-- KTD10. **Versions are pinned through version folders.** The plugin option names the install directory instead of a binary path, and the mod looks up the folder for its own version in the install record. When that folder is missing, the mod starts the record's current binary with its wanted version in `hello`. That binary, under the install lock, promotes the version from the npm package's platform binary when it is there and answers `restart` with the path; otherwise it answers a `notice` naming `claude-game-bar install`. A binary that finds its own version is not the wanted one answers the same way. Downloading and signature checking stay with the 4.0 plan's distribution work (KTD13, KTD14 there). Governs R4, R25, R31. (session-settled: user-approved — chosen over a plugin that carries binaries and over install-only updates: one update path, and older sessions finish on their own version.)
+- KTD9. **The mod restarts and watches its child.** It restarts on whichever comes first: `session.end` with reason `clear` or `resume`, a new id from `session.load`, or `classic.SessionStart` with source `clear`, `resume` or `fork`. Restarts are deduplicated by session id and never happen on compact. A `session.end` with any other reason ends the child for good. A restart ends the old child's stdin with `$.process.end` and opens a new one. The child sends a keepalive once a second from its reader thread from the moment it starts, independent of rendering or any lock wait. A child that sent no line for 5 s gets its tree closed and is started again with the existing 1-30 s backoff. Children start only on an interactive terminal surface, which keeps AE7. Governs R2, R3. (session-settled: user-approved — chosen over no supervision: a hung child would leave a lost bar and could hold the shared lock.)
+- KTD10. **Versions are pinned through version folders.** The plugin option names the install directory instead of a binary path, and the mod looks up the folder for its own version in the install record. When that folder is missing, the mod starts the record's current binary with its wanted version in `hello`. That binary promotes the version only through the 4.0 plan's KTD13 flow, which this plan keeps:
+  1. Copy the package binary and its detached signature into a staging folder inside the owner-only install directory.
+  2. Verify the staged copy with the binary's embedded keys under KTD14's version and target rule.
+  3. Rename it into the folder named for the signed version, record it, and answer `restart` with the path.
+
+  Until that verification exists, and whenever it fails, no version is promoted and the process answers a `notice` naming the remedy. A binary that finds its own version is not the wanted one answers the same way. Downloading a missing version stays with the 4.0 plan's distribution work. Governs R4, R25, R31. (session-settled: user-approved — chosen over a plugin that carries binaries and over install-only updates: one update path, and older sessions finish on their own version.)
 - KTD11. **The 3.x wiring is retired by the Rust binary.** A new mode `retire-3x` reads the statusLine payload from stdin and checks two things: Claude Code's `version` in the payload meets the mod's floor, and the settings enable the plugin. Only then does it remove the bar's 3.x statusLine and hooks, matched by 3.x's ownership marks (`src/install/settings.js:36-45`), from the user, project and local settings files that hold them. It does this under the install lock and keeps a `.bak`. Otherwise it prints R24's line. The 3.x shell forwarders exec this mode; `src/hook.js` becomes a Node no-op. Both ship under the approved npm-shim exception. Governs R20, R24, R28, R29. (session-settled: user-directed — chosen over permanent no-op hooks and a one-release window: the forwarder that runs anyway removes its own wiring.)
 - KTD12. **The cost is measured by a `bar` arm of `cargo xtask measure`.** It starts N session processes fed by a fake shim over the line protocol and samples CPU and memory. The owner runs it on the Pi and on Windows. Removal of the daemon (PR B3) waits on the owner's judgment. Governs R23.
+- KTD15. **The `bar` process creates and checks its private runtime directory itself.** `ensure_runtime_dir`, `ensure_private_dir` and the Windows owner-only helpers move out of `crates/gamebar/src/ipc/` into a module that survives the daemon's removal (`crates/gamebar/src/ipc/mod.rs:85-94`, `crates/gamebar/src/ipc/unix.rs:67-87`; `crates/gamebar/src/install/private_dir.rs` imports the Windows ones). A process start calls it before its first account-file read or lock. If the check fails, the process draws without the shared file and writes nothing there. Governs R12, R16.
+- KTD16. **The `bar` process starts the asset installs its renders ask for.** The daemon's `Installer` (`crates/gamebar/src/daemon/shared.rs:245-286`) moves to the process. Each render drains `take_installs()` into it on a background thread, under the asset store's own lock (R17).
 
 ### High-Level Technical Design
 
@@ -236,12 +243,12 @@ stateDiagram-v2
   Starting --> Waiting: hello sent, empty bar drawn
   Waiting --> Drawing: first frame
   Drawing --> Drawing: frames and keepalives
-  Drawing --> Restarting: new session id
-  Waiting --> Restarting: restart line or new session id
+  Drawing --> Restarting: new session id, or session end by clear or resume
+  Waiting --> Restarting: restart line, new session id, or session end by clear or resume
   Drawing --> Killed: no line for 5 s
   Killed --> Starting: after backoff
   Restarting --> Starting: old stdin ended
-  Drawing --> [*]: reload, update, unload, session end
+  Drawing --> [*]: reload, update, unload, or session end for another reason
 ```
 
 One shared write:
@@ -277,6 +284,7 @@ The line protocol keeps PR #171's version 1 framing, one JSON object per line. I
 - Whether `claude plugin test` runs headless in GitHub Actions, so the mod's tests can join CI.
 - Whether the session process keeps `lower_priority` (U9).
 - How the savings value behaves when its log offset starts from zero after a restart.
+- Which fields the install record gains for KTD10: a version-to-folder map, the npm package root as a promotion source, and which version folders count as in use now that settings name none.
 
 ### Risks
 
@@ -392,21 +400,24 @@ Waits on: PR B1, merge order only. A separate PR because the owner reviews and a
 
 **Goal:** the binary runs as the session's whole bar: it reads the mod's lines, renders on its own thread and exits when stdin closes, with no per-session file.
 
-**Requirements:** R1, R2, R3, R5, R10, R21, R30; AE8
+**Requirements:** R1, R2, R3, R5, R10, R12, R21, R22, R30; AE8
 
 **Dependencies:** U3
 
 **Files:**
 - Create: `crates/gamebar/src/bar/` (`mod.rs`, `lines.rs`, `payload.rs`, `render.rs`, `overlay.rs`), carried over from PR #171's `crates/gamebar/src/bridge/`
 - Modify: `crates/gamebar/src/main.rs`
-- Move: `frame_text`, `placements` and `sized_env` out of `crates/gamebar/src/daemon/` into `bar/`
+- Move: `frame_text`, `placements`, `sized_env` and the asset `Installer` out of `crates/gamebar/src/daemon/` into `bar/` (KTD16)
+- Move: `ensure_runtime_dir`, `ensure_private_dir` and the Windows owner-only helpers out of `crates/gamebar/src/ipc/` into `crates/gamebar/src/runtime_dir.rs`, updating `crates/gamebar/src/install/private_dir.rs` (KTD15)
 - Test: `crates/gamebar/tests/bar.rs`, `crates/gamebar/tests/fixtures/mod-session.json`
 
 **Approach:**
 1. Start from PR #171's bridge. Drop the daemon link, `start.rs` and the 3.x marker.
 2. Render on one thread with `THREAD_STACK` and pace as KTD2 says.
-3. Wrap `LiveHost` in the overlay host of KTD3.
-4. On stdin end, let the render thread finish a write in progress before the process exits, so no `<file>.<pid>.tmp` is left behind.
+3. Wrap `LiveHost` in the overlay host of KTD3, forwarding the shared-file update.
+4. Create and check the runtime directory at start (KTD15), and drain asset installs after each render (KTD16).
+5. Send keepalives from the reader thread from the first moment (KTD9).
+6. On stdin end, let the render thread finish a write in progress before the process exits, so no `<file>.<pid>.tmp` is left behind.
 
 **Patterns to follow:** `crates/gamebar/src/daemon/render.rs` `draw`, `crates/gamebar/src/daemon/stream.rs` `Pump::run`, and the sandbox in PR #171's `tests/bridge.rs`.
 
@@ -417,6 +428,11 @@ Waits on: PR B1, merge order only. A separate PR because the owner reviews and a
 - A whole session of renders leaves no checkpoint, advisor, savings, git or msys file on disk (R30).
 - The tall DOOM skin renders without a stack overflow.
 - A panic inside the core draws the next frame normally.
+- With the runtime directory missing at start, it is created owner-only and the account file and its lock appear there.
+- A runtime directory owned by another user, or open to group or others, is refused: frames still draw and nothing is written into it.
+- A render that asks for a missing pinned asset package starts one install, and later frames draw the assets once it lands.
+- Two `bar` processes merge different readings at once through the overlay host; the account file ends with both.
+- A render thread blocked for longer than 5 s still lets keepalives through.
 
 **Verification:** `bar.rs` passes on all three CI targets; no process or `gamebar-*` directory survives the tests.
 
@@ -455,23 +471,25 @@ Waits on: PR B1, merge order only. A separate PR because the owner reviews and a
 
 **Requirements:** R4, R25, R31
 
-**Dependencies:** U4
+**Dependencies:** U4; the 4.0 plan's signing and verification work (KTD13, KTD14 there) for promotion itself
 
 **Files:**
 - Create: `crates/gamebar/src/bar/version.rs`
 - Modify: `crates/gamebar/src/install/record.rs`, `crates/gamebar/src/install/folders.rs`
 - Test: `crates/gamebar/tests/bar_version.rs`
 
-**Approach:** implement KTD10. Promotion copies the platform binary from the installed npm package into a new version folder under the install lock and records it. With no source, the process answers the notice.
+**Approach:** implement KTD10. Lookup and handover (`restart` to an installed folder) land now. Promotion stages, verifies and renames by the 4.0 plan's KTD13 flow; until that plan's verification code exists, promotion is disabled and a missing version always answers the `notice`.
 
 **Test scenarios:**
 - `hello` wants the binary's own version: frames follow.
 - It wants another installed version: the process answers `restart` with that folder's binary and exits.
-- It wants a version that is not installed, with a matching package binary present: one folder is created, recorded, and its path answered.
+- It wants a version that is not installed and no verification is available: a `notice` names the remedy, no folder is created and no frame is drawn.
+- With verification available, a correctly signed package binary for the wanted version and this target is staged, verified, renamed into its folder, recorded and answered.
+- An unsigned or wrongly signed binary, or one signed for another target, is not promoted and the `notice` is answered.
+- A promotion killed in the middle of copying leaves no version folder, and the next start promotes cleanly.
 - Two processes promote the same version at once: one folder results.
-- No source exists: a `notice` names `claude-game-bar install` and no frame is drawn.
 
-**Verification:** an existing version folder is never overwritten.
+**Verification:** an existing version folder is never overwritten, and only a verified binary ever enters one.
 
 ### U7. The mod: events, restart, watchdog and version
 
@@ -487,7 +505,7 @@ Waits on: PR B1, merge order only. A separate PR because the owner reviews and a
 
 **Approach:**
 1. Forward events by KTD4.
-2. Restart and watch the child by KTD9.
+2. Restart and watch the child by KTD9, with restarts deduplicated by session id.
 3. Start by version by KTD10, and follow a `restart` line.
 4. Remove `namesTick`, the `command` placement and the matching state type.
 
@@ -497,8 +515,11 @@ Waits on: PR B1, merge order only. A separate PR because the owner reviews and a
 
 **Test scenarios:**
 - Covers AE1. `session.load` with a new id ends the old child's stdin and starts a new child that gets the new `session` line.
+- `session.end` with reason `clear` restarts the child once, even when `session.load` with the new id follows.
+- `session.end` with another reason ends the child and starts none.
 - `classic.SessionStart` with source `compact` restarts nothing.
 - A child that sends nothing for 5 s is closed and started again after the backoff.
+- A child that sends only keepalives for 10 s, while it waits on a lock, is not closed.
 - `classic.PreToolUse` for an `Agent` call sends an `event` line with `tool_name` and `tool_input.subagent_type`.
 - A `tool.call` inside a subagent sends the agent id.
 - The event hook returns before the child has read the line.
@@ -537,13 +558,13 @@ Waits on: PR B2 to merge first, merge order only. The owner's judgment of the U8
 **Dependencies:** U4, U8
 
 **Files:**
-- Delete: `crates/gamebar/src/daemon/`, `crates/gamebar/src/ipc/`, `crates/gamebar/src/reap/`, `crates/gamebar/src/spawn/`, `crates/gamebar/src/probe.rs`
+- Delete: `crates/gamebar/src/daemon/`, the endpoint code of `crates/gamebar/src/ipc/` (its runtime-directory and owner-only helpers moved in U4), `crates/gamebar/src/reap/`, `crates/gamebar/src/spawn/`, `crates/gamebar/src/probe.rs`
 - Delete: `crates/gamebar/tests/daemon.rs`, `crates/gamebar/tests/stream.rs`, `crates/gamebar/tests/ipc.rs`, `crates/gamebar/tests/spawn_fds.rs`
 - Modify: `crates/gamebar/src/main.rs`, `crates/gamebar/src/lib.rs`, `crates/gamebar/Cargo.toml`, `crates/xtask/src/measure.rs`
 - Modify: `docs/architecture.md`, `CLAUDE.md`, `CONTRIBUTING.md`
 
 **Approach:**
-1. Move `install::reconcile` from the daemon's start to the start of a `bar` process, under the install lock.
+1. Move `install::reconcile` from the daemon's start to the start of a `bar` process, under the install lock, after the first keepalive has gone out.
 2. Keep `lower_priority` only if the owner wants the session process lowered; otherwise delete it with `spawn/`.
 3. Point the docs at the per-session process.
 
@@ -603,10 +624,43 @@ Waits on: PR B2 to merge first, merge order only. The owner's judgment of the U8
 
 ## Definition of Done
 
-- Every requirement R1-R31 is met and every acceptance example AE1-AE9 has a passing test or a recorded live check.
+- Every requirement R1-R31 is met and every acceptance example AE1-AE9 has a passing test or a recorded live check, with two named exceptions. The `install` command's parts of R20, R28 and AE6 are met through U10's retirement rule here and finished by the 4.0 plan's U15. Promotion of a missing binary version under R31 works once that plan's signing and verification land; until then a missing version answers the notice.
 - The owner has judged the U8 measurement before PR B3 merged.
 - The U7 event check is recorded on #173, and anything R9 drops has the owner's confirmation.
 - No per-session file is written by the process; the runtime directory holds only shared caches, the account file and its lock.
 - `docs/architecture.md`, `CLAUDE.md` and `CONTRIBUTING.md` describe the per-session process; nothing describes the shared daemon or the statusLine path as current.
 - Code from abandoned approaches is removed from the diff; PRs #169, #170, #171 and #172 are closed or superseded with a note pointing at this plan.
 - Every test cleans up its processes and temporary directories.
+
+---
+
+## Deferred / Open Questions
+
+These entries are review items left for the author; they do not block implementation.
+
+### From 2026-12-17 review
+
+- **A plugin update leaves sessions without a bar until the npm package catches up** — KTD10 - Versions are pinned through version folders (P1, adversarial, feasibility, security, confidence 75)
+
+  The marketplace plugin and the npm package update separately. A plugin at version N+1 over binaries at N asks for a binary nobody can supply until downloads land, so every new or restarted session shows only a notice. The rule that blocks installing an older signed version also collides with older plugins that legitimately want older binaries.
+  Change: decide whether, until downloads exist, the record's current binary keeps drawing when its protocol is in range, with a notice that the binary is behind; and whether a lower version may be promoted only when it is exactly the mod's pinned version and correctly signed.
+
+- **A reading skipped under a held lock may never reach the shared file** — R15 - lock timeout / U2, U3 (P1, codex, confidence 75)
+
+  A process writes only when its own readings change, so a session that timed out on the lock and then goes idle never retries, and other sessions never see its reading.
+  Change: keep a pending flag after a skipped write and retry on the next frames until a locked write succeeds, keeping the reading's original change time; add a test of a timeout followed by release with no new input.
+
+- **The forwarder could write through links or into the wrong project** — KTD11 - 3.x wiring retired by the Rust binary / U10 (P1, codex, confidence 75)
+
+  The statusLine forwarder now rewrites user, project and local settings files on its own. Without trusted discovery of the config home and project root and without refusing linked settings or backup paths, a crafted path could redirect the write.
+  Change: derive the settings paths from the user's config home and the payload's project root only, refuse links and reparse points for settings and backups, replace atomically, and add tests for linked files and misleading payload paths.
+
+- **3.x's ownership marks can match another package's hook** — KTD11 / U10 (P2, codex, confidence 75)
+
+  The marks accept any command ending in the 3.x hook script's path, so another package with the same script name would lose its hook when the forwarder cleans up.
+  Change: remove an entry only when its path resolves to a claude-game-bar package root, keep ambiguous entries and report them, and add a fixture with another package's same-named script.
+
+- **Older writers can still drop newer fields inside nested objects** — R14 - format version / U2 (P2, codex, confidence 75)
+
+  The plan keeps unknown top-level and pool fields, but the health state and the per-session and per-window records are rebuilt from scratch, so an older process would erase fields a newer one added there.
+  Change: merge known-field changes into the stored objects at every level, and add round-trip tests with unknown health, session-record and window fields.
