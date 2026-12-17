@@ -37,7 +37,8 @@ The saving on the other side is small. The Rust binary is lean, and what the ses
 - **The statusLine path ends in 4.0 on Linux and Windows.** Governs R18-R20, R24, R28. (session-settled: user-approved — chosen over keeping statusLine on Linux, or on both with the Git Bash risk on Windows: the mod draws the bar under the prompt, and only the statusLine path needed the `tick`, the wrapper reaper and the MSYS count.)
 - **Per-session state resets on every restart.** Governs R10, R11. (session-settled: user-directed — chosen over a per-session file that survives a reload: only what Claude Code still holds is read again.)
 - **One cross-process lock, for the rate-limit pool and rate health only.** Governs R12-R17, R26, R27. (session-settled: user-approved — chosen over a database server and over locking every shared cache: only these values lose data in a race; a lost cache write only costs a conversion.)
-- **The process is reachable only by its own mod.** It has no endpoint, and events arrive over its stdin. Governs R3, R8, R9.
+- **The process is reachable only by its own mod.** It has no endpoint, and events arrive over its stdin. Governs R3, R8.
+- **No command hooks.** Governs R9, R20, R29. (session-settled: user-directed — chosen over keeping a command hook as a fallback where a mod event falls short: command hooks served the statusLine path, and the mod has its own events.)
 - **Updates come through Claude Code's plugin updates; the standalone updater goes.** Governs R25. (session-settled: user-approved — chosen over moving the 4.0 plan's background updater into another process: install is plugin-only, and the daemon that ran it is gone.)
 - **For one release the 3.x statusLine forwarder asks for an install.** Governs R24. (session-settled: user-approved — chosen over drawing a bar or nothing: the `tick` it ran is gone.)
 - **The per-session cost is measured before the daemon is removed.** Governs R23. (session-settled: user-approved — chosen over measuring only with area A: a bad result is cheaper to act on while the daemon still exists.)
@@ -46,7 +47,7 @@ The saving on the other side is small. The Rust binary is lean, and what the ses
 
 **Process lifecycle**
 
-- R1. Each session's bar is one process that the game-bar mod starts as its child; the two speak only over the child's stdin and stdout, the journal of R9 being the one exception if it is ever kept.
+- R1. Each session's bar is one process that the game-bar mod starts as its child; the two speak only over the child's stdin and stdout.
 - R2. The process exits when the mod closes its stdin: the mod does so, and starts a new process, when the session ends or changes its id (`/clear`, `/resume`), and a reload, update or unload ends it too; no process and no per-session runtime file outlives it.
 - R3. The process opens no endpoint, starts no process that outlives it, and has no idle exit, version handover or supervision.
 - R4. Processes of different versions run side by side without coordinating; each session runs the version its mod loaded.
@@ -57,7 +58,7 @@ The saving on the other side is small. The Rust binary is lean, and what the ses
 - R6. The process measures metrics, git and system values itself, and runs git off the render path so a slow git never stalls a frame.
 - R7. Session values that Claude Code holds (context, rate limits, cost, model) come from the mod, read from `$.session`.
 - R8. The process receives, from the mod's `classic.<Event>` hooks and other mod events, everything the 11 hook events of 3.x feed today: SessionStart, PreToolUse, PostToolUse, PostToolUseFailure, PermissionDenied, Stop, SubagentStart, SubagentStop, TaskCreated, TaskCompleted and SessionEnd.
-- R9. Install registers no command hook, unless the prototype in Outstanding Questions shows that the mod's events miss part of R8; a hook kept for that reason appends to a journal that the process reads, deletes when it exits and a new process ignores, and reaches no endpoint.
+- R9. The bar uses no command hooks; what the mod's events do not carry, the bar does without.
 
 **Restart**
 
@@ -83,6 +84,7 @@ The saving on the other side is small. The Rust binary is lean, and what the ses
 - R24. For one release, the 3.x statusLine forwarder draws one line asking to run `claude-game-bar install` instead of a bar.
 - R25. There is no standalone updater; the bar updates through Claude Code's plugin updates.
 - R28. Install changes the 3.x wiring only once the plugin is installed and Claude Code meets the mod's lowest version; otherwise it leaves that wiring and prints one line saying why.
+- R29. For one release, the 3.x hook commands stay as forwarders that do nothing and exit 0, so a settings file not yet rewired never blocks a tool.
 
 **Verification**
 
@@ -158,7 +160,7 @@ This plan covers area B: the per-session process and the shared rate-limit file.
 
 **Deferred to Planning**
 
-- Do the mod's `classic.<Event>` hooks fire for all 11 events of R8, tool calls inside subagents included? A mod prototype decides R9.
+- Do the mod's `classic.<Event>` hooks fire for all 11 events of R8, tool calls inside subagents included? A mod prototype decides what R9 leaves out.
 - What R11 rebuilds from `$.session` (for example tasks and subagents from the messages), and what stays empty until new events arrive.
 - The lock bound of R15, and the layout: one file for pool and health, or two files under one lock.
 - What happens to the account fallback file of rate health, and whether `GAMEBAR_RATELIMITS` survives.
