@@ -23,6 +23,21 @@ test('a bridge of an unknown protocol draws one notice line and no frame', async
   await ui.unmount()
 })
 
+test('a frame before the hello is not drawn', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  const child = host.child()
+  child.frame('too early', 116, 1)
+  await settle(host)
+  expect(await answer(host, ui)).toEqual({ empty: true })
+  child.hello()
+  child.frame('bar', 116, 1)
+  await settle(host)
+  expect(await answer(host, ui)).toEqual({ text: 'bar' })
+  await ui.unmount()
+})
+
 test("the bridge's notice replaces the frame until a frame arrives", async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())
