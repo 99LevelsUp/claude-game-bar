@@ -28,6 +28,21 @@ test('no line for 5 s draws the frame faint, and the next line restores it', asy
   await ui.unmount()
 })
 
+test('faint skips 256-colour and true-colour parameters and keeps OSC 8 links', async ($, on) => {
+  const link = '\x1b]8;;https://example.com\x1b\\L\x1b]8;;\x1b\\'
+  const bar = `\x1b[38;2;0;22;0mA\x1b[1;22mB\x1b[38;5;0;48;5;22mC${link}\x1b[0m`
+  const faint = `\x1b[2m\x1b[38;2;0;22;0mA\x1b[1;22m\x1b[2mB\x1b[38;5;0;48;5;22mC${link}\x1b[0m\x1b[2m\x1b[22m`
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine(116, 5))
+  await settle(host)
+  host.child().hello()
+  host.child().frame(bar, 116, 1)
+  await settle(host)
+  await host.clock.advance(5_000)
+  expect(await answer(host, ui)).toEqual({ text: faint })
+  await ui.unmount()
+})
+
 test('no line for 30 s draws the notice line, until a line arrives', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine(116, 5))
