@@ -14,7 +14,9 @@
 use std::collections::HashMap;
 
 use gamebar_core::dirs::session_paths;
-use gamebar_core::host::{DirEntry, FileStat, FsError, Host, SharedUpdate, read_update_write};
+use gamebar_core::host::{
+    DirEntry, FileStat, FsError, Host, SharedUpdate, env_get, read_update_write,
+};
 use gamebar_core::js::Value;
 use gamebar_core::path::Paths;
 
@@ -88,29 +90,39 @@ impl<'h, 's> Overlay<'h, 's> {
         hidden_dir: Option<&str>,
     ) -> Overlay<'h, 's> {
         let p = session_paths(inner, session_id);
-        let own = [p.checkpoint, p.journal, p.git, p.msys, p.adv, p.savings]
-            .iter()
-            .map(|f| spelling(f))
-            .collect();
+        let mut own_paths = vec![p.checkpoint, p.journal, p.git, p.msys, p.adv, p.savings];
+        // The savings accumulator the settings name in place of the session's own is the
+        // session's all the same: the metric writes it there (`lean_ctx_savings`).
+        if let Some(set) = env_get(inner, "SAVINGS_STATE").filter(|s| !s.is_empty()) {
+            own_paths.push(set);
+        }
+        let own = own_paths.iter().map(|f| key_of(inner, f)).collect();
+        let hidden = hidden_dir.map(|d| key_of(inner, d));
         Overlay {
             inner,
             files,
             own,
-            hidden: hidden_dir.map(spelling),
+            hidden,
         }
     }
 
     /// The key of `path` when it is one of the session's own files.
     fn own_key(&self, path: &str) -> Option<String> {
-        let key = spelling(path);
+        let key = key_of(self.inner, path);
         self.own.contains(&key).then_some(key)
     }
 
     fn is_hidden(&self, path: &str) -> bool {
         self.hidden
             .as_deref()
-            .is_some_and(|dir| within(&spelling(path), dir))
+            .is_some_and(|dir| within(&key_of(self.inner, path), dir))
     }
+}
+
+/// The one spelling of `path` the overlay compares: `.`, `..` and doubled separators resolved,
+/// then spelled by [`spelling`], so no way of writing a path slips past a check.
+fn key_of(host: &LiveHost<'_>, path: &str) -> String {
+    spelling(&host.paths().normalize(path))
 }
 
 /// The error of a shared file's update in a hidden directory.
@@ -294,6 +306,46 @@ mod tests {
         assert_eq!(o.read(&s(&checkpoint)).unwrap(), b"{\"offset\":0}");
         let journal = format!("{}.jsonl", s(&checkpoint));
         assert_eq!(o.read(&journal), Err(FsError::NotFound));
+    }
+
+    #[test]
+    fn a_hidden_directory_spelled_with_dots_still_hides_what_is_inside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rt = tmp.path().join("rt");
+        std::fs::create_dir(&rt).unwrap();
+        let planted = rt.join("rates.json");
+        std::fs::write(&planted, "planted").unwrap();
+        let mut host = live(&rt);
+        let mut files = SessionFiles::new();
+        let sep = std::path::MAIN_SEPARATOR;
+        for spelled in [
+            format!("{}{sep}.", s(&rt)),
+            format!("{}{sep}x{sep}..", s(&rt)),
+            format!("{}{sep}{sep}", s(&rt)),
+        ] {
+            let mut o = Overlay::new(&mut host, &mut files, &Value::str("abc"), Some(&spelled));
+            assert_eq!(o.read(&s(&planted)), Err(FsError::NotFound), "{spelled}");
+            let dotted = format!("{}{sep}.{sep}rates.json", s(&rt));
+            assert_eq!(o.read(&dotted), Err(FsError::NotFound), "{spelled}");
+        }
+    }
+
+    #[test]
+    fn a_savings_accumulator_the_settings_name_stays_in_memory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let named = tmp.path().join("savings.json");
+        // The name the savings metric reads (`env_get`, as here).
+        let env = [
+            ("GAMEBAR_RUNTIME_DIR".to_owned(), s(tmp.path())),
+            ("GAMEBAR_SAVINGS_STATE".to_owned(), s(&named)),
+        ]
+        .into();
+        let mut host = LiveHost::new("/", Arc::new(HashMap::new()), env);
+        let mut files = SessionFiles::new();
+        let mut o = Overlay::new(&mut host, &mut files, &Value::str("abc"), None);
+        o.write(&s(&named), b"{\"n\":1}").unwrap();
+        assert_eq!(o.read(&s(&named)).unwrap(), b"{\"n\":1}");
+        assert!(!named.exists(), "the accumulator reached the disk");
     }
 
     #[test]

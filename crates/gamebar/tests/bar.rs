@@ -752,19 +752,27 @@ fn still(_host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, Str
     Ok(vec!["the same".to_owned()])
 }
 
+static UNCHANGED: AtomicUsize = AtomicUsize::new(0);
+
+/// The same frame every time, counted for this test alone: `still` is drawn by other tests too.
+fn unchanged(_host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+    UNCHANGED.fetch_add(1, Ordering::SeqCst);
+    Ok(vec!["the same".to_owned()])
+}
+
 #[test]
 fn an_unchanged_frame_is_drawn_each_second_but_sent_once() {
-    let p = InProcess::start(still);
+    let p = InProcess::start(unchanged);
     line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "frame").expect("no frame");
-    let renders = STILL.load(Ordering::SeqCst);
+    let renders = UNCHANGED.load(Ordering::SeqCst);
     let again = line_where(&p.lines, Duration::from_millis(2500), |v| {
         v["type"] == "frame"
     });
     assert!(again.is_none(), "sent again: {again:?}");
     assert!(
-        STILL.load(Ordering::SeqCst) >= renders + 2,
+        UNCHANGED.load(Ordering::SeqCst) >= renders + 2,
         "drawn {} times in 2.5 s",
-        STILL.load(Ordering::SeqCst) - renders
+        UNCHANGED.load(Ordering::SeqCst) - renders
     );
 }
 
@@ -1009,6 +1017,59 @@ fn a_slow_git_holds_no_frame_back_and_dies_with_the_process() {
     }
 }
 
+/// Stands in for a git launcher (the `git` on a Windows PATH): runs [`fake_git_sleeps`] as its own
+/// child, sharing its output, and waits for it. Run on its own, it does nothing.
+#[test]
+fn fake_git_launches() {
+    if std::env::var("GAMEBAR_TEST_FAKE_GIT_LAUNCH").is_err() {
+        return;
+    }
+    let _ = Command::new(std::env::current_exe().unwrap())
+        .args(["fake_git_sleeps", "--exact", "--nocapture", "--"])
+        .env_remove("GAMEBAR_TEST_FAKE_GIT_LAUNCH")
+        .status();
+}
+
+#[test]
+fn a_git_that_runs_out_of_time_ends_with_every_process_it_started() {
+    let pids = tempfile::Builder::new()
+        .prefix("gamebar-bar-test-")
+        .tempdir()
+        .unwrap();
+    let pid_dir = pids.path().to_path_buf();
+    let mut p = InProcess::start_with(state_dump, |_, c| {
+        c.git = GitCommand {
+            program: std::env::current_exe().unwrap(),
+            prefix: ["fake_git_launches", "--exact", "--nocapture", "--"]
+                .map(String::from)
+                .to_vec(),
+            env: vec![
+                (
+                    "GAMEBAR_TEST_FAKE_GIT".to_owned(),
+                    pid_dir.to_string_lossy().into_owned(),
+                ),
+                ("GAMEBAR_TEST_FAKE_GIT_LAUNCH".to_owned(), "1".to_owned()),
+            ],
+        };
+    });
+    p.send(json!({ "type": "session", "cwd": pids.path().to_string_lossy() }));
+    assert!(eventually(Duration::from_secs(10), || !fake_git_pids(
+        pids.path()
+    )
+    .is_empty()));
+    // The process runs on: only the probe's timeout may end the launched git.
+    for pid in fake_git_pids(pids.path()) {
+        assert!(
+            eventually(GIT_TIMEOUT + Duration::from_secs(3), || {
+                !gamebar::reap::is_alive(pid)
+            }),
+            "git {pid}, started by the launcher, still runs"
+        );
+    }
+    p.input = None;
+    p.served.take().unwrap().join().unwrap();
+}
+
 #[test]
 fn a_restarted_process_shows_the_tasks_on_disk_and_no_tool_counts() {
     let mut p = InProcess::start_with(state_dump, |root, c| {
@@ -1161,12 +1222,13 @@ fn a_missing_wanted_version_draws_behind_and_takes_over_once_it_appears() {
         placed_dir = placed.install_dir.clone();
         c.placed = Some(placed);
     });
-    let notice = line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "notice")
-        .expect("no notice")
+    // A warning, kept as a toast: a notice would go with the first frame.
+    let warning = line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "warning")
+        .expect("no warning")
         .1;
     assert!(
-        notice["text"].as_str().unwrap().contains("test"),
-        "{notice}"
+        warning["text"].as_str().unwrap().contains("test"),
+        "{warning}"
     );
     line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "frame")
         .expect("no frame while behind");

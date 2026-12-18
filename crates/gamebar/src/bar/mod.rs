@@ -565,9 +565,10 @@ impl Bar {
                 self.restarting = true;
             }
             version::Wanted::Missing => {
-                // A refused mod has its notice already.
+                // A refused mod has its notice already. A warning, not a notice: the bar draws
+                // while behind, and its first frame takes a notice's place.
                 if self.behind.is_none() && self.greeting != Greeting::Refused {
-                    self.out.say(&BarLine::Notice(&format!(
+                    self.out.say(&BarLine::Warning(&format!(
                         "gamebar: the bar's plugin wants version {wanted} and this binary is \
                          {own}; it draws what it can until {wanted} is installed"
                     )));

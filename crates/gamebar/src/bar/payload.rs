@@ -14,8 +14,8 @@
 //! | `rate_limits.five_hour`, `rate_limits.seven_day` | `usage().rateLimits` of that `kind`: `percentUsed` as `used_percentage`, `resetsAt` (ISO 8601) as `resets_at` (seconds since the epoch) |
 //! | `cost.total_cost_usd` | `usage().cost.usd` |
 //! | `cost.total_duration_ms` | the process's clock minus `usage().startedAt` |
-//! | `effort.level` | the `effort` of a tool event's input |
-//! | `output_style.name` | the output style `prompt.compose` names |
+//! | `effort.level` | the `effort` of the main loop's `turn.step` |
+//! | `output_style.name` | the settings' `outputStyle` (`$.settings.read()`) |
 //!
 //! Every other field of the statusLine payload has no source under the mod and is left out,
 //! never set to null or zero: the lines added and removed, the session name, the pull request,
