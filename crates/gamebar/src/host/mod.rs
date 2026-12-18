@@ -26,7 +26,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gamebar_core::host::{DirEntry, FileStat, FsError, Host};
+use gamebar_core::host::{DirEntry, FileStat, FsError, Host, SharedUpdate};
+
+use crate::lock::FileLock;
 use gamebar_core::js::Value;
 use gamebar_core::path::{Paths, Platform};
 use gamebar_core::script::batch::ScriptRunner;
@@ -198,6 +200,11 @@ impl<'s> LiveHost<'s> {
     }
 }
 
+/// How long an update of a shared file waits for another process's lock before it skips its write.
+/// The write it waits for is one small file, so the lock is held for a few milliseconds; one held
+/// longer belongs to a process that is stuck, and a frame does not wait for it.
+pub const SHARED_LOCK_WAIT: Duration = Duration::from_millis(50);
+
 fn fs_error(e: std::io::Error) -> FsError {
     match e.kind() {
         std::io::ErrorKind::NotFound => FsError::NotFound,
@@ -347,6 +354,23 @@ impl Host for LiveHost<'_> {
 
     fn mkdir_all(&mut self, path: &str) -> Result<(), FsError> {
         std::fs::create_dir_all(path).map_err(fs_error)
+    }
+
+    /// The update under the file lock of `<path>.lock`, a sibling that is never deleted, so the
+    /// readers of the shared file never meet it. A lock still held after [`SHARED_LOCK_WAIT`]
+    /// skips the update: a frame never waits longer for another process's write.
+    fn update_shared(&mut self, path: &str, update: &mut SharedUpdate<'_>) -> Result<(), FsError> {
+        let _lock = FileLock::acquire(Path::new(&format!("{path}.lock")), SHARED_LOCK_WAIT)
+            .map_err(fs_error)?;
+        let current = match self.read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(FsError::NotFound) => None,
+            Err(e) => return Err(e),
+        };
+        match update(current.as_deref()) {
+            Some(bytes) => self.write(path, &bytes),
+            None => Ok(()),
+        }
     }
 }
 
