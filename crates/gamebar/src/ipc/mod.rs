@@ -26,8 +26,6 @@ use sha2::{Digest, Sha256};
 mod unix;
 #[cfg(unix)]
 use unix as imp;
-#[cfg(unix)]
-pub use unix::ensure_private_dir;
 #[cfg(windows)]
 pub mod windows;
 #[cfg(windows)]
@@ -78,19 +76,6 @@ pub fn write_pid(runtime_dir: &Path, install_id: &str) -> io::Result<()> {
         &pid_file(runtime_dir, install_id),
         &std::process::id().to_string(),
     )
-}
-
-/// Makes the runtime directory when it is missing: owner-only on Unix (`ensure_private_dir`), a
-/// plain directory on Windows.
-pub fn ensure_runtime_dir(dir: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        ensure_private_dir(dir)
-    }
-    #[cfg(windows)]
-    {
-        std::fs::create_dir_all(dir)
-    }
 }
 
 /// One spelling per directory: separators unified, case folded on Windows (paths there are case

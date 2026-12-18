@@ -5,10 +5,10 @@
 //! file held for the daemon's life, and a socket file left by a dead daemon is removed only after
 //! a connect to it is refused. Both ends check the peer's uid from the kernel's peer credentials.
 
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -64,28 +64,6 @@ pub fn peer_user(stream: &UnixStream) -> io::Result<UserId> {
     Ok(uid_bytes(uid))
 }
 
-/// Creates the runtime directory (0700) when it is missing, then accepts it only when it is a
-/// real directory of this user that no one else can enter.
-pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
-    if !dir.exists() {
-        match DirBuilder::new().mode(0o700).create(dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
-        }
-    }
-    let meta = fs::symlink_metadata(dir)?;
-    // SAFETY: geteuid cannot fail.
-    let euid = unsafe { libc::geteuid() };
-    if !meta.file_type().is_dir() || meta.uid() != euid || meta.mode() & 0o077 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "the runtime directory is not a private directory of this user",
-        ));
-    }
-    Ok(())
-}
-
 pub struct Server {
     listener: UnixListener,
     path: PathBuf,
@@ -98,7 +76,7 @@ pub struct Server {
 
 impl Server {
     pub fn bind(name: &str, runtime_dir: &Path, peer: UserId) -> io::Result<Server> {
-        ensure_private_dir(runtime_dir)?;
+        crate::runtime_dir::ensure_private_dir(runtime_dir)?;
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
