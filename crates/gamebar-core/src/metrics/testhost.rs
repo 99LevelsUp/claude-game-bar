@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
-use crate::host::{DirEntry, FileStat, FsError, Host};
+use crate::host::{DirEntry, FileStat, FsError, Host, SharedUpdate, read_update_write};
 use crate::js::Value;
 use crate::path::{Paths, Platform};
 
@@ -17,6 +17,11 @@ pub struct MemHost {
     pub clock_ms: f64,
     /// Bumped on every write, so each write gives the file a new modification time.
     tick: f64,
+    /// How many writes were made, the test's own included.
+    pub writes: usize,
+    /// A file another process writes between a render's read and its update: written (path,
+    /// text) as the next `update_shared` starts.
+    pub before_update: Option<(String, String)>,
 }
 
 impl MemHost {
@@ -31,6 +36,8 @@ impl MemHost {
             live: HashMap::new(),
             clock_ms: 1_793_500_000_000.0,
             tick: 1_000_000.0,
+            writes: 0,
+            before_update: None,
         }
     }
 
@@ -124,6 +131,7 @@ impl Host for MemHost {
     }
     fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), FsError> {
         self.tick += 1.0;
+        self.writes += 1;
         self.files
             .insert(path.to_string(), (bytes.to_vec(), self.tick));
         Ok(())
@@ -174,5 +182,11 @@ impl Host for MemHost {
     }
     fn mkdir_all(&mut self, _path: &str) -> Result<(), FsError> {
         Ok(())
+    }
+    fn update_shared(&mut self, path: &str, update: &mut SharedUpdate<'_>) -> Result<(), FsError> {
+        if let Some((file, text)) = self.before_update.take() {
+            self.put(&file, &text);
+        }
+        read_update_write(self, path, update)
     }
 }

@@ -8,6 +8,7 @@ pub mod host;
 pub mod identity;
 pub mod install;
 pub mod ipc;
+pub mod lock;
 pub mod probe;
 pub mod reap;
 pub mod spawn;

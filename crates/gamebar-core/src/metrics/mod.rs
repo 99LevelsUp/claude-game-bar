@@ -75,14 +75,16 @@ pub fn try_collect_values<H: Host + ?Sized>(
     // Account-wide limits: the freshest reading any session of the same Claude account has seen
     // (see `ratelimits::sync_rate_limits`; the account comes from `account`). A brand-new chat that
     // has not called the API yet gets them too. GAMEBAR_RATELIMITS_SHARE=0 turns it off.
+    let mut shared_rates = None;
     if env_get(host, "RATELIMITS_SHARE").as_deref() != Some("0") {
         let mine = data.get("rate_limits").clone();
         let sid = data.get("session_id").clone();
         // On a failure the session keeps its own.
-        if let Ok(merged) = ratelimits::sync_rate_limits(host, &mine, &sid)
+        if let Ok((merged, rates)) = ratelimits::sync_rate_limits(host, &mine, &sid)
             && let Some(o) = data.as_obj_mut()
         {
             o.set("rate_limits", merged);
+            shared_rates = Some(rates);
         }
         let empty = match data.get("rate_limits") {
             Value::Obj(o) => o.is_empty(),
@@ -123,7 +125,7 @@ pub fn try_collect_values<H: Host + ?Sized>(
     let god_until = session::god_flash(host, data, &adv_ts, now);
     // The rate-based mugshot health: when present, the health row prefers it over the snapshot
     // headroom.
-    if let Some(headroom) = ratelimits::rate_health_value(host, data)? {
+    if let Some(headroom) = ratelimits::rate_health_value(host, data, shared_rates)? {
         values.set("health.headroom", Value::Num(headroom));
     }
     // The model family the chat casts from, learned from the models this session runs.
@@ -181,7 +183,11 @@ mod tests {
         );
         let after = crate::js::json_parse(&h.text(POOL).unwrap()).unwrap();
         assert_eq!(
-            after.get("seven_day").get("used_percentage").as_num(),
+            after
+                .get("pool")
+                .get("seven_day")
+                .get("used_percentage")
+                .as_num(),
             Some(16.0),
             "the pool keeps its values"
         );
