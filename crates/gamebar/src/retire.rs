@@ -15,9 +15,13 @@
 //! is a link is left alone, and so is a file that does not parse. An entry goes only when the
 //! script path it runs leads into a claude-game-bar package (a folder whose `package.json` names
 //! the package); an entry that only looks like one is kept and counted in the line. Before a file
-//! is replaced, its content as it was goes to `<file>.bak`; both are written whole, through a
-//! temporary file renamed into place. The rewrite holds a lock in the user directory, so two
-//! sessions running it at once rewrite each file once. With `GAMEBAR_INERT=1` nothing is written.
+//! is replaced, its content as it was goes to `<file>.3x.bak`, unless that copy exists already:
+//! 3.x's own `<file>.bak`, which may hold the user's status line from before 3.x, is never
+//! touched. Both are written whole, through a temporary file renamed into place, with the
+//! permissions of the settings file. The rewrite holds a lock in the user directory, so two
+//! sessions running it at once rewrite each file once. Claude Code and editors take no such lock:
+//! a file that changed since it was read is read again and the work starts over from it, a few
+//! times, before the run leaves it to the next one. With `GAMEBAR_INERT=1` nothing is written.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -37,6 +41,12 @@ pub const LOCK_FILE: &str = "retire-3x.lock";
 
 /// How long a run waits for another run's rewrite before it leaves the work to that one.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
+
+/// The suffix of the copy kept of a settings file as it was before the rewrite.
+const BACKUP: &str = ".3x.bak";
+
+/// How many times a file that keeps changing under the rewrite is read again.
+const TRIES: usize = 3;
 
 /// The most of the payload read; Claude Code's payload is a few kilobytes.
 const MAX_PAYLOAD: u64 = 1 << 20;
@@ -192,7 +202,7 @@ fn meets(version: &str, floor: &str) -> bool {
 }
 
 /// Which file a setting comes from, lowest precedence first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scope {
     User,
     Project,
@@ -280,9 +290,10 @@ fn load(file: &Path) -> Result<Option<Settings>, Skip> {
 }
 
 /// Whether the plugin `name` is enabled: the file of highest precedence that names it decides.
+/// `read` is in rising precedence (user, project, local), so the last file naming it wins.
 fn plugin_enabled(read: &[(Scope, PathBuf, Settings)], name: &str) -> bool {
-    let mut decided: Option<(Scope, bool)> = None;
-    for (scope, _, s) in read {
+    let mut enabled = false;
+    for (_, _, s) in read {
         let Some(plugins) = s.value.get("enabledPlugins").and_then(Value::as_object) else {
             continue;
         };
@@ -291,15 +302,11 @@ fn plugin_enabled(read: &[(Scope, PathBuf, Settings)], name: &str) -> bool {
             .filter(|(key, _)| key.split('@').next() == Some(name))
             .map(|(_, on)| on.as_bool() == Some(true))
             .collect();
-        if entries.is_empty() {
-            continue;
-        }
-        let on = entries.contains(&true);
-        if decided.is_none_or(|(at, _)| *scope >= at) {
-            decided = Some((*scope, on));
+        if !entries.is_empty() {
+            enabled = entries.contains(&true);
         }
     }
-    decided.is_some_and(|(_, on)| on)
+    enabled
 }
 
 /// One file's settings with the 3.x wiring removed.
@@ -471,9 +478,9 @@ fn package_of(path: &str, mark: &str) -> Owner {
     }
 }
 
-/// Writes `bytes` to `file` whole: into a temporary file next to it, renamed into place. A file
-/// that exists keeps its permissions.
-fn write_whole(file: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Writes `bytes` to `file` whole: into a temporary file next to it, renamed into place. The
+/// result takes the permissions of `like`; until then the temporary file is its owner's alone.
+fn write_whole(file: &Path, bytes: &[u8], like: &Path) -> io::Result<()> {
     let name = file
         .file_name()
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
@@ -484,14 +491,15 @@ fn write_whole(file: &Path, bytes: &[u8]) -> io::Result<()> {
         crate::assets::now_ms()
     ));
     let result = (|| {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut f = options.open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        if let Ok(meta) = fs::metadata(file) {
+        if let Ok(meta) = fs::metadata(like) {
             fs::set_permissions(&tmp, meta.permissions())?;
         }
         fs::rename(&tmp, file)
@@ -502,36 +510,66 @@ fn write_whole(file: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
-/// Replaces `file` with `value`, after keeping `before` in `<file>.bak`.
-fn rewrite(file: &Path, before: &str, value: &Value) -> Result<(), Outcome> {
+/// Replaces `file`, read as `before`, with `value`, after keeping `before` in `<file>.3x.bak`
+/// when no such copy exists yet. `false` when the file changed since it was read and was left as
+/// it is.
+fn rewrite(file: &Path, before: &str, value: &Value) -> Result<bool, Outcome> {
     let mut bak = file.as_os_str().to_owned();
-    bak.push(".bak");
+    bak.push(BACKUP);
     let bak = PathBuf::from(bak);
+    let failed = |_| Outcome::Failed(file.to_path_buf());
     match fs::symlink_metadata(&bak) {
         Ok(meta) if is_link(&meta) || !meta.is_file() => return Err(Outcome::Refused(bak)),
-        _ => {}
-    }
-    let failed = |_| Outcome::Failed(file.to_path_buf());
-    if fs::read_to_string(&bak).ok().as_deref() != Some(before) {
-        write_whole(&bak, before.as_bytes()).map_err(failed)?;
+        Ok(_) => {}
+        Err(_) => write_whole(&bak, before.as_bytes(), file).map_err(failed)?,
     }
     let mut text = serde_json::to_string_pretty(value).map_err(|_| Outcome::Failed(file.into()))?;
     text.push('\n');
-    write_whole(file, text.as_bytes()).map_err(failed)
+    // Claude Code and editors take no lock: a write of theirs since the read wins.
+    if fs::read_to_string(file).ok().as_deref() != Some(before) {
+        return Ok(false);
+    }
+    write_whole(file, text.as_bytes(), file).map_err(failed)?;
+    Ok(true)
+}
+
+/// Reads one settings file; `None` when it does not exist.
+fn load_or_end(file: &Path) -> Result<Option<Settings>, Outcome> {
+    match load(file) {
+        Ok(s) => Ok(s),
+        Err(Skip::Unreadable) => Err(Outcome::Unreadable(file.into())),
+        Err(Skip::Refused) => Err(Outcome::Refused(file.into())),
+    }
 }
 
 /// Reads the settings files of `payload`; the first that cannot be used ends the run.
 fn read_all(files: &[(Scope, PathBuf)]) -> Result<Vec<(Scope, PathBuf, Settings)>, Outcome> {
     let mut read = Vec::new();
     for (scope, file) in files {
-        match load(file) {
-            Ok(Some(s)) => read.push((*scope, file.clone(), s)),
-            Ok(None) => {}
-            Err(Skip::Unreadable) => return Err(Outcome::Unreadable(file.clone())),
-            Err(Skip::Refused) => return Err(Outcome::Refused(file.clone())),
+        if let Some(s) = load_or_end(file)? {
+            read.push((*scope, file.clone(), s));
         }
     }
     Ok(read)
+}
+
+/// Removes the 3.x wiring from one file; how many entries went and how many were kept. A file
+/// that keeps changing under the rewrite is left to the next run.
+fn retire_file(file: &Path, mut settings: Settings) -> Result<(usize, usize), Outcome> {
+    for _ in 0..TRIES {
+        let p = plan(&settings.value);
+        if p.removed == 0 {
+            return Ok((0, p.kept));
+        }
+        if rewrite(file, &settings.text, &p.value)? {
+            return Ok((p.removed, p.kept));
+        }
+        match load_or_end(file)? {
+            Some(s) => settings = s,
+            None => return Ok((0, 0)),
+        }
+    }
+    Err(Outcome::Busy)
 }
 
 /// Removes the 3.x wiring from the settings files of `payload` when Claude Code and the settings
@@ -567,7 +605,8 @@ pub fn retire(payload: &Value, places: &Places) -> Outcome {
     }
     let _lock = match FileLock::acquire(&lock_dir.join(LOCK_FILE), LOCK_WAIT) {
         Ok(l) => l,
-        Err(_) => return Outcome::Busy,
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => return Outcome::Busy,
+        Err(_) => return Outcome::Failed(lock_dir.join(LOCK_FILE)),
     };
     // Read again under the lock: another run may have finished the work meanwhile.
     let read = match read_all(&files) {
@@ -576,16 +615,14 @@ pub fn retire(payload: &Value, places: &Places) -> Outcome {
     };
     let mut removed = 0;
     let mut kept = 0;
-    for (_, file, settings) in &read {
-        let p = plan(&settings.value);
-        kept += p.kept;
-        if p.removed == 0 {
-            continue;
+    for (_, file, settings) in read {
+        match retire_file(&file, settings) {
+            Ok((gone, left)) => {
+                removed += gone;
+                kept += left;
+            }
+            Err(why) => return why,
         }
-        if let Err(why) = rewrite(file, &settings.text, &p.value) {
-            return why;
-        }
-        removed += p.removed;
     }
     if removed == 0 {
         Outcome::Nothing { kept }

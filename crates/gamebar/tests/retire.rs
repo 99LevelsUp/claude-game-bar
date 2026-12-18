@@ -204,10 +204,16 @@ fn read(file: &Path) -> Value {
     serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
 }
 
-fn bak(file: &Path) -> PathBuf {
+/// `file` with `suffix` appended to its name.
+fn with_suffix(file: &Path, suffix: &str) -> PathBuf {
     let mut s = file.as_os_str().to_owned();
-    s.push(".bak");
+    s.push(suffix);
     PathBuf::from(s)
+}
+
+/// The copy retire-3x keeps of a file as it was.
+fn bak(file: &Path) -> PathBuf {
+    with_suffix(file, ".3x.bak")
 }
 
 /// Every command a settings value's hooks run, flattened.
@@ -292,6 +298,105 @@ fn an_entry_whose_package_cannot_be_told_is_kept_and_counted() {
 
     let line = sb.run(&sb.payload(NEW_CC), &[]);
     assert!(line.contains("run `claude-game-bar install`"), "{line}");
+}
+
+#[test]
+fn backups_that_exist_are_never_replaced() {
+    let sb = Sandbox::new();
+    let file = sb.user_settings();
+    // 3.x's own backup, which may hold the user's status line from before 3.x.
+    let own = with_suffix(&file, ".bak");
+    std::fs::write(&own, "before 3.x\n").unwrap();
+    write(&file, &sb.settings_3x());
+    let line = sb.run(&sb.payload(NEW_CC), &[]);
+    assert!(line.contains("are removed"), "{line}");
+    assert_eq!(std::fs::read_to_string(&own).unwrap(), "before 3.x\n");
+
+    // A copy left by an earlier run stays when 3.x wires the file again.
+    std::fs::write(bak(&file), "earlier copy\n").unwrap();
+    write(&file, &sb.settings_3x());
+    let line = sb.run(&sb.payload(NEW_CC), &[]);
+    assert!(line.contains("are removed"), "{line}");
+    assert_eq!(
+        std::fs::read_to_string(bak(&file)).unwrap(),
+        "earlier copy\n"
+    );
+    assert!(read(&file).get("statusLine").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_backup_and_the_rewrite_keep_a_private_files_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new();
+    let file = sb.user_settings();
+    write(&file, &sb.settings_3x());
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let line = sb.run(&sb.payload(NEW_CC), &[]);
+    assert!(line.contains("are removed"), "{line}");
+    for f in [file.clone(), bak(&file)] {
+        let mode = std::fs::metadata(&f).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{}", f.display());
+    }
+}
+
+/// A status line command a test sets, and whether the line counts it as only looking like 3.x's.
+type StatusLineCase = (&'static str, fn(&Sandbox) -> String, bool);
+
+#[test]
+fn a_status_line_that_is_not_3xs_stays() {
+    let bare_script = |sb: &Sandbox| {
+        let bare = sb.path("bare");
+        std::fs::create_dir_all(bare.join("src")).unwrap();
+        std::fs::write(bare.join("src").join("statusline.js"), "").unwrap();
+        format!(
+            "node \"{}\"",
+            slash(&bare.join("src").join("statusline.js"))
+        )
+    };
+    let cases: [StatusLineCase; 3] = [
+        ("the user's own", |_| "bash ~/my-line.sh".to_owned(), false),
+        (
+            "another package's of the same name",
+            |sb| format!(". \"{}\"", sb.script("other", "gamebar-client.sh")),
+            false,
+        ),
+        ("one with no package", bare_script, true),
+    ];
+    for (what, command, counted) in cases {
+        let sb = Sandbox::new();
+        let file = sb.user_settings();
+        let mut settings = sb.settings_3x();
+        let command = command(&sb);
+        settings["statusLine"]["command"] = json!(command);
+        write(&file, &settings);
+        let line = sb.run(&sb.payload(NEW_CC), &[]);
+        assert!(line.contains("are removed"), "{what}: {line}");
+        assert_eq!(line.contains("that only look"), counted, "{what}: {line}");
+        assert_eq!(
+            read(&file)["statusLine"]["command"],
+            json!(command),
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn the_posix_status_line_3x_wrote_goes() {
+    let sb = Sandbox::new();
+    let file = sb.user_settings();
+    let mut settings = sb.settings_3x();
+    // As 3.x's install writes it on Linux and macOS (src/install/shell.js).
+    settings["statusLine"]["command"] = json!(format!(
+        "b='/usr/bin/bash'; f='{}'; if [ -r \"$f\" ] && [ -x \"$b\" ]; then unset BASH_ENV; \
+         exec \"$b\" --norc --noprofile \"$f\" 0123456789; else echo 'gamebar: offline'; fi",
+        sb.script("pkg", "gamebar-client.sh")
+    ));
+    write(&file, &settings);
+    let line = sb.run(&sb.payload(NEW_CC), &[]);
+    assert!(line.contains("are removed"), "{line}");
+    assert!(!line.contains("kept"), "{line}");
+    assert!(read(&file).get("statusLine").is_none());
 }
 
 #[test]
@@ -447,7 +552,7 @@ fn a_linked_settings_folder_is_left_alone() {
         std::fs::read_to_string(target.join("settings.json")).unwrap(),
         before
     );
-    assert!(!target.join("settings.json.bak").exists());
+    assert!(!target.join("settings.json.3x.bak").exists());
 }
 
 #[test]
