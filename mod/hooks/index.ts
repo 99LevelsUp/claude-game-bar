@@ -310,7 +310,12 @@ type Ev = Record<string, unknown>
  * An event as 3.x's hook journalled it. Sent and never awaited, so a hook that forwards one goes
  * on at once; with no child to take it, it is dropped.
  */
-function forward($: EngineInterface, name: string, ev: Ev, to: Bar | undefined = bar) {
+function forward($: EngineInterface, name: string, ev: Ev) {
+  forwardTo($, bar, name, ev)
+}
+
+/** An event for the child `to` alone: dropped when there is none, or another child draws now. */
+function forwardTo($: EngineInterface, to: Bar | undefined, name: string, ev: Ev) {
   // Every 3.x hook event carried the permission mode; the fold takes it from any of them.
   if (to && to === bar) send($, to, { type: 'event', name, ev: permissionMode ? { ...ev, permission_mode: permissionMode } : ev })
 }
@@ -344,14 +349,14 @@ function createdTaskId(result: unknown): string | undefined {
 function afterTool($: EngineInterface, e: Ev, ev: Ev, origin: Bar | undefined, answer: { deny?: unknown; isError?: unknown; result?: unknown }) {
   // A refused permission comes back as the tool's error: both are a failed call to the bar.
   const isFailed = answer.deny !== undefined || answer.isError === true
-  forward($, isFailed ? 'PostToolUseFailure' : 'PostToolUse', ev, origin)
+  forwardTo($, origin, isFailed ? 'PostToolUseFailure' : 'PostToolUse', ev)
   if (isFailed) return
   if (e.tool === 'TaskCreate') {
     const id = createdTaskId(answer.result)
     // With no id the task list on disk still shows it.
-    if (id !== undefined) forward($, 'TaskCreated', { task_id: id, task_subject: e.subject, agent_id: ev.agent_id }, origin)
+    if (id !== undefined) forwardTo($, origin, 'TaskCreated', { task_id: id, task_subject: e.subject, agent_id: ev.agent_id })
   } else if (e.tool === 'TaskUpdate' && e.status === 'completed' && e.taskId !== undefined) {
-    forward($, 'TaskCompleted', { task_id: String(e.taskId), agent_id: ev.agent_id }, origin)
+    forwardTo($, origin, 'TaskCompleted', { task_id: String(e.taskId), agent_id: ev.agent_id })
   }
 }
 

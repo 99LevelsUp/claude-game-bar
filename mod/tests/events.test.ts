@@ -112,6 +112,28 @@ test("a call that ends after the session changed never reaches the new session's
   await ui.unmount()
 })
 
+test('a call that started with no child never reaches the child started since', async ($, on) => {
+  const host = fakeHost(on)
+  let finishCall: () => void = () => undefined
+  const held = new Promise<void>(resolve => (finishCall = resolve))
+  on('tool.call', async () => {
+    await held
+    return { result: {} } as never
+  })
+  // No status line ask yet, so no child: the call starts unseen.
+  const call = $.tool.call({ tool: 'Bash', command: 'sleep 9' } as never)
+  await settle(host)
+  expect(host.children).toHaveLength(0)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  await started(host)
+  finishCall()
+  await call
+  await settle(host)
+  expect(events(host)).toEqual([])
+  await ui.unmount()
+})
+
 test('a spawned subagent sends SubagentStart, its turn end SubagentStop, the main turn Stop', async ($, on) => {
   const host = fakeHost(on)
   on('agent.spawn', () => ({ model: 'haiku', agentId: 'a9' }) as never)

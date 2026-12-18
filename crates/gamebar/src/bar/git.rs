@@ -167,9 +167,12 @@ fn snapshot(command: &GitCommand, cwd: &str, stop: &AtomicBool) -> Ran {
     Ran::Done(json!({ "cwd": cwd, "br": br, "lr": lr, "st": st }))
 }
 
+/// The most output one command may give, as 3.x's `spawnSync` buffer; more fails the command.
+const MAX_OUTPUT: u64 = 1024 * 1024;
+
 /// One git command, killed with every process it started when it runs out of time or the probe
 /// stops. Its output counts against the same time: a process it started that keeps the output
-/// open does not hold the probe.
+/// open does not hold the probe. Output over [`MAX_OUTPUT`] is not kept: the command fails.
 fn run(command: &GitCommand, cwd: &str, args: &[&str], stop: &AtomicBool) -> Ran {
     let mut cmd = Command::new(&command.program);
     cmd.args(&command.prefix)
@@ -186,40 +189,49 @@ fn run(command: &GitCommand, cwd: &str, args: &[&str], stop: &AtomicBool) -> Ran
     let Ok(mut child) = cmd.spawn() else {
         return Ran::Done(Value::Null);
     };
-    let tree = tree::contain(&child);
-    let (sent, text) = mpsc::channel();
-    if let Some(mut out) = child.stdout.take() {
+    let tree = tree::start(&child);
+    let (sent, output) = mpsc::channel();
+    if let Some(out) = child.stdout.take() {
         std::thread::spawn(move || {
-            let mut text = String::new();
-            let _ = out.read_to_string(&mut text);
+            let mut bytes = Vec::new();
+            let read = out.take(MAX_OUTPUT + 1).read_to_end(&mut bytes);
+            // Past the limit the reader stops: the command then blocks on a full pipe until the
+            // timeout ends it.
+            let text = (read.is_ok() && bytes.len() as u64 <= MAX_OUTPUT)
+                .then(|| String::from_utf8_lossy(&bytes).into_owned());
             let _ = sent.send(text);
         });
     }
     let end = Instant::now() + GIT_TIMEOUT;
-    let status = loop {
+    // The command's leader is not reaped before its tree is done with, so the tree's id is still
+    // its own whenever it is ended.
+    let exited = loop {
         if stop.load(Ordering::SeqCst) {
             end_child(&mut child, &tree);
             return Ran::Stopped;
         }
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
-            Ok(None) => {
+        match tree::has_exited(&mut child) {
+            Ok(true) => break true,
+            Ok(false) if Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
+            Ok(false) => {
                 end_child(&mut child, &tree);
                 return Ran::TimedOut;
             }
-            Err(_) => {
-                end_child(&mut child, &tree);
-                break None;
-            }
+            Err(_) => break false,
         }
     };
-    let Ok(text) = text.recv_timeout(end.saturating_duration_since(Instant::now())) else {
-        tree::end(&tree);
-        return Ran::TimedOut;
-    };
-    Ran::Done(match status {
-        Some(s) if s.success() => Value::String(text.trim().to_owned()),
+    let text = output.recv_timeout(end.saturating_duration_since(Instant::now()));
+    if !exited || text.is_err() {
+        end_child(&mut child, &tree);
+        return if exited {
+            Ran::TimedOut
+        } else {
+            Ran::Done(Value::Null)
+        };
+    }
+    let status = child.wait();
+    Ran::Done(match (status, text) {
+        (Ok(s), Ok(Some(text))) if s.success() => Value::String(text.trim().to_owned()),
         _ => Value::Null,
     })
 }
@@ -245,12 +257,42 @@ mod tree {
         cmd.process_group(0);
     }
 
-    pub fn contain(child: &Child) -> Option<Tree> {
+    pub fn start(child: &Child) -> Option<Tree> {
         libc::pid_t::try_from(child.id()).ok().map(Tree)
     }
 
-    /// Kills the group. Called only while its leader is not yet reaped, so the group id is still
-    /// the command's own.
+    /// Whether the command has exited, leaving it unreaped: while it is, no other process or
+    /// group can take its id, so [`end`] can only reach the command's own group.
+    #[cfg(target_os = "linux")]
+    pub fn has_exited(child: &mut Child) -> std::io::Result<bool> {
+        let pid: libc::id_t = child.id();
+        // SAFETY: zeroed is a valid siginfo_t, which waitid fills.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` lives on this stack for the call; WNOWAIT leaves the child waitable for
+        // the `wait` that reaps it.
+        let r = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                &raw mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if r != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: waitid filled `info`; with WNOHANG and no exit it leaves si_pid zero.
+        Ok(unsafe { info.si_pid() } != 0)
+    }
+
+    /// Whether the command has exited. Off Linux it is reaped here; its group id can then be
+    /// taken again only once no process of the group is left, as for a group that has ended.
+    #[cfg(not(target_os = "linux"))]
+    pub fn has_exited(child: &mut Child) -> std::io::Result<bool> {
+        Ok(child.try_wait()?.is_some())
+    }
+
+    /// Kills the group.
     pub fn end(tree: &Option<Tree>) {
         if let Some(Tree(pgid)) = tree {
             // SAFETY: kill takes no pointers; a negative pid names the process group.
@@ -270,18 +312,23 @@ mod tree {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
         SetInformationJobObject, TerminateJobObject,
     };
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
     /// A job holding the command; closing it ends whatever of the command still runs.
     pub struct Tree(OwnedHandle);
 
+    /// No console window flashes up for the command.
     pub fn prepare(cmd: &mut Command) {
-        // CREATE_NO_WINDOW: no console window flashes up for the command.
-        cmd.creation_flags(0x0800_0000);
+        cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    /// Puts the command in a job that ends with it. A process the command starts before this
-    /// returns is not in the job; a launcher starts its git after it has loaded, well after.
-    pub fn contain(child: &Child) -> Option<Tree> {
+    /// Puts the running command in a job that ends with it. A process it starts before this
+    /// returns stays out of the job; a launcher starts its git only once it has loaded, after.
+    /// The command is not started suspended to close that gap: a bar killed between the start and
+    /// the resume would leave a suspended git for good, holding the bar's pipes, where a git left
+    /// out of the job at worst finishes its command by itself. A job that cannot be made leaves
+    /// the command to its own kill.
+    pub fn start(child: &Child) -> Option<Tree> {
         // SAFETY: plain Win32 calls; the job handle is owned at once, and the limit structure
         // lives on this stack for the call that reads it.
         unsafe {
@@ -303,6 +350,11 @@ mod tree {
             }
             Some(tree)
         }
+    }
+
+    /// Whether the command has exited.
+    pub fn has_exited(child: &mut Child) -> std::io::Result<bool> {
+        Ok(child.try_wait()?.is_some())
     }
 
     pub fn end(tree: &Option<Tree>) {

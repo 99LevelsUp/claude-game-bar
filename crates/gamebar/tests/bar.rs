@@ -1017,6 +1017,49 @@ fn a_slow_git_holds_no_frame_back_and_dies_with_the_process() {
     }
 }
 
+/// Stands in for a git that prints far more than a probe keeps, then succeeds. Run on its own, it
+/// does nothing.
+#[test]
+fn fake_git_floods() {
+    if std::env::var("GAMEBAR_TEST_FAKE_GIT_FLOOD").is_err() {
+        return;
+    }
+    let line = "x".repeat(1023) + "\n";
+    let mut out = std::io::stdout().lock();
+    for _ in 0..3 * 1024 {
+        if out.write_all(line.as_bytes()).is_err() {
+            return;
+        }
+    }
+}
+
+#[test]
+fn a_git_that_prints_more_than_is_kept_gives_no_value() {
+    let dir = tempfile::Builder::new()
+        .prefix("gamebar-bar-test-")
+        .tempdir()
+        .unwrap();
+    let mut p = InProcess::start_with(state_dump, |_, c| {
+        c.git = GitCommand {
+            program: std::env::current_exe().unwrap(),
+            prefix: ["fake_git_floods", "--exact", "--nocapture", "--quiet", "--"]
+                .map(String::from)
+                .to_vec(),
+            env: vec![("GAMEBAR_TEST_FAKE_GIT_FLOOD".to_owned(), "1".to_owned())],
+        };
+    });
+    p.send(json!({ "type": "session", "cwd": dir.path().to_string_lossy() }));
+    let st = p
+        .state_where(Duration::from_secs(10), |st| st["git"].is_object())
+        .expect("no git state");
+    let br = &st["git"]["br"];
+    assert!(
+        br.is_null(),
+        "a branch of {} bytes was kept",
+        br.as_str().map_or(0, str::len)
+    );
+}
+
 /// Stands in for a git launcher (the `git` on a Windows PATH): runs [`fake_git_sleeps`] as its own
 /// child, sharing its output, and waits for it. Run on its own, it does nothing.
 #[test]
@@ -1024,10 +1067,18 @@ fn fake_git_launches() {
     if std::env::var("GAMEBAR_TEST_FAKE_GIT_LAUNCH").is_err() {
         return;
     }
-    let _ = Command::new(std::env::current_exe().unwrap())
+    let Ok(mut child) = Command::new(std::env::current_exe().unwrap())
         .args(["fake_git_sleeps", "--exact", "--nocapture", "--"])
         .env_remove("GAMEBAR_TEST_FAKE_GIT_LAUNCH")
-        .status();
+        .spawn()
+    else {
+        return;
+    };
+    // Noted at once, so a child killed before it notes itself is still counted.
+    if let Ok(dir) = std::env::var("GAMEBAR_TEST_FAKE_GIT") {
+        let _ = std::fs::write(Path::new(&dir).join(format!("{}.pid", child.id())), "");
+    }
+    let _ = child.wait();
 }
 
 #[test]
@@ -1052,11 +1103,18 @@ fn a_git_that_runs_out_of_time_ends_with_every_process_it_started() {
             ],
         };
     });
-    p.send(json!({ "type": "session", "cwd": pids.path().to_string_lossy() }));
-    assert!(eventually(Duration::from_secs(10), || !fake_git_pids(
-        pids.path()
-    )
-    .is_empty()));
+    // On a loaded machine the launcher may not reach its child before the probe's timeout ends
+    // it: each new directory asks for another probe until one does.
+    let mut launched = false;
+    for attempt in 0..10 {
+        let cwd = pids.path().join(format!("try-{attempt}"));
+        p.send(json!({ "type": "session", "cwd": cwd.to_string_lossy() }));
+        launched = eventually(GIT_TIMEOUT * 3, || !fake_git_pids(pids.path()).is_empty());
+        if launched {
+            break;
+        }
+    }
+    assert!(launched, "the launcher never started its git");
     // The process runs on: only the probe's timeout may end the launched git.
     for pid in fake_git_pids(pids.path()) {
         assert!(
