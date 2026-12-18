@@ -33,6 +33,7 @@ pub mod lines;
 pub mod overlay;
 pub mod payload;
 pub mod render;
+pub mod version;
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, Read, Write};
@@ -103,6 +104,11 @@ pub struct Config {
     /// How git is started, and `GAMEBAR_GIT_TTL`.
     pub git: GitCommand,
     pub git_ttl: Duration,
+    /// This binary's version, the version folder it runs from, and how often a process that is
+    /// behind the mod's version looks for that version again.
+    pub version: String,
+    pub placed: Option<crate::identity::Placed>,
+    pub recheck: Duration,
 }
 
 impl Config {
@@ -129,6 +135,9 @@ impl Config {
             count_bash: crate::reap::msys_count,
             git: GitCommand::default(),
             git_ttl,
+            version: crate::VERSION.to_owned(),
+            placed: crate::identity::current().placed,
+            recheck: version::RECHECK,
         }
     }
 }
@@ -339,6 +348,10 @@ struct Bar {
     warnings: Obj,
     /// Each runtime directory checked, and whether it is private.
     runtime_dirs: HashMap<String, bool>,
+    /// When the process, behind the version the mod wants, looks for it again.
+    behind: Option<(String, Instant)>,
+    /// The binary to restart into has been named: the process ends.
+    restarting: bool,
     /// Journal lines not yet in the journal: events and git probes since the last render.
     pending: Vec<Vec<u8>>,
     git: GitProbe,
@@ -354,6 +367,8 @@ struct Bar {
 impl Bar {
     fn new(config: Config, out: Out) -> Bar {
         Bar {
+            behind: None,
+            restarting: false,
             pending: Vec::new(),
             git: GitProbe::start(config.git.clone(), config.git_ttl),
             own_env: config
@@ -387,8 +402,14 @@ impl Bar {
         let mut next_tick = Instant::now();
         let mut last_cycle: Option<Instant> = None;
         loop {
-            if self.out.is_broken() {
+            if self.out.is_broken() || self.restarting {
                 return;
+            }
+            if let Some((wanted, at)) = self.behind.clone()
+                && Instant::now() >= at
+            {
+                self.want_version(&wanted);
+                continue;
             }
             for snap in self.git.take() {
                 let ts = (self.config.clock)();
@@ -445,11 +466,14 @@ impl Bar {
     fn take_line(&mut self, line: ShimLine) -> bool {
         match (self.greeting, line) {
             (Greeting::Refused, _) => false,
-            (Greeting::Waiting, ShimLine::Hello { protocol }) if protocol == PROTOCOL => {
+            (Greeting::Waiting, ShimLine::Hello { protocol, version }) if protocol == PROTOCOL => {
                 self.greeting = Greeting::Spoken;
+                if let Some(wanted) = version {
+                    self.want_version(&wanted);
+                }
                 true
             }
-            (Greeting::Waiting, ShimLine::Hello { protocol }) => {
+            (Greeting::Waiting, ShimLine::Hello { protocol, .. }) => {
                 self.refuse(&format!(
                     "the bar's mod speaks protocol {protocol} and its binary {PROTOCOL}; \
                      update the two to matching versions"
@@ -485,6 +509,29 @@ impl Bar {
                     self.git.ask(&cwd, true, Instant::now());
                 }
                 changed
+            }
+        }
+    }
+
+    /// Settles which binary draws: this one, the installed one of version `wanted` (answered with
+    /// `restart`, after which the process ends), or this one behind, looking again later.
+    fn want_version(&mut self, wanted: &str) {
+        let (own, placed) = (&self.config.version, self.config.placed.as_ref());
+        match version::look_up(wanted, own, placed) {
+            version::Wanted::Own => self.behind = None,
+            version::Wanted::Installed(exe) => {
+                self.out.say(&BarLine::Restart(&exe.to_string_lossy()));
+                self.behind = None;
+                self.restarting = true;
+            }
+            version::Wanted::Missing => {
+                if self.behind.is_none() {
+                    self.out.say(&BarLine::Notice(&format!(
+                        "gamebar: the bar's plugin wants version {wanted} and this binary is \
+                         {own}; it draws what it can until {wanted} is installed"
+                    )));
+                }
+                self.behind = Some((wanted.to_owned(), Instant::now() + self.config.recheck));
             }
         }
     }
@@ -708,6 +755,9 @@ mod tests {
             count_bash: || Some(3),
             git: GitCommand::default(),
             git_ttl: GIT_TTL,
+            version: "4.0.0".into(),
+            placed: None,
+            recheck: version::RECHECK,
         }
     }
 

@@ -19,8 +19,10 @@ use serde_json::{Value, json};
 
 use gamebar::bar::git::{GIT_TIMEOUT, GIT_TTL, GitCommand};
 use gamebar::bar::lines::PROTOCOL;
-use gamebar::bar::{Config, EXIT_GRACE, Out, serve, wall_clock};
+use gamebar::bar::{Config, EXIT_GRACE, Out, serve, version, wall_clock};
 use gamebar::host::AssetInstall;
+use gamebar::identity::{BIN_DIR, Placed};
+use gamebar::install;
 use gamebar_core::dirs::{runtime_dir, session_paths};
 use gamebar_core::host::Host;
 use gamebar_core::js::json_stringify;
@@ -299,8 +301,12 @@ fn closed_processes_end_within_a_second_and_leave_no_session_file() {
             let mut b = sb.bar();
             b.greet(sid, 100, 3);
             // Events, so each session has a journal and a checkpoint to keep.
-            b.send(&json!({ "type": "event", "name": "PreToolUse", "ev": { "tool_name": "Read" } }));
-            b.send(&json!({ "type": "event", "name": "PostToolUse", "ev": { "tool_name": "Read" } }));
+            b.send(
+                &json!({ "type": "event", "name": "PreToolUse", "ev": { "tool_name": "Read" } }),
+            );
+            b.send(
+                &json!({ "type": "event", "name": "PostToolUse", "ev": { "tool_name": "Read" } }),
+            );
             b
         })
         .collect();
@@ -524,6 +530,10 @@ impl InProcess {
             count_bash: || None,
             git: GitCommand::default(),
             git_ttl: GIT_TTL,
+            // The version every test's hello names, so a bar draws as its own version.
+            version: "test".into(),
+            placed: None,
+            recheck: Duration::from_secs(60),
         };
         adjust(root.path(), &mut config);
         let served = std::thread::spawn(move || {
@@ -925,4 +935,102 @@ fn a_restarted_process_shows_the_tasks_on_disk_and_no_tool_counts() {
     assert_eq!(task["title"], "Carried over", "{st}");
     assert_eq!(st["errors"].as_f64().unwrap_or(0.0), 0.0);
     assert!(st["spans"].as_array().is_none_or(|s| s.is_empty()), "{st}");
+}
+
+// Versions: every in-process bar's hello wants version "test".
+
+/// An owner-only install under `root` with version folders `folders`, each holding a binary.
+fn install_at(root: &Path, folders: &[&str]) -> Placed {
+    let dir = root.join("install");
+    install::ensure_owner_only(&dir).unwrap();
+    install::ensure_owner_only(&dir.join(BIN_DIR)).unwrap();
+    for f in folders {
+        add_version(&dir, f);
+    }
+    Placed {
+        install_dir: dir,
+        folder: "4.0.0-0123456789".into(),
+    }
+}
+
+/// Adds version folder `folder` with a binary to the install at `dir`; returns the binary.
+fn add_version(dir: &Path, folder: &str) -> PathBuf {
+    let path = dir.join(BIN_DIR).join(folder);
+    install::ensure_owner_only(&path).unwrap();
+    let exe = path.join(version::binary_name());
+    std::fs::write(&exe, "binary").unwrap();
+    exe
+}
+
+#[test]
+fn the_wanted_version_of_its_own_draws_without_a_notice() {
+    let p = InProcess::start(still);
+    let first = line_where(&p.lines, Duration::from_secs(5), |v| {
+        v["type"] == "frame" || v["type"] == "notice" || v["type"] == "restart"
+    })
+    .expect("nothing drawn")
+    .1;
+    assert_eq!(first["type"], "frame", "{first}");
+}
+
+#[test]
+fn an_installed_wanted_version_takes_over() {
+    let mut want = PathBuf::new();
+    let mut p = InProcess::start_with(still, |root, c| {
+        c.version = "4.0.0".into();
+        let placed = install_at(root, &["4.0.0-0123456789"]);
+        want = add_version(&placed.install_dir, "test-aaaaaaaaaa");
+        c.placed = Some(placed);
+    });
+    let restart = line_where(&p.lines, Duration::from_secs(5), |v| {
+        v["type"] == "restart" || v["type"] == "frame"
+    })
+    .expect("no answer")
+    .1;
+    assert_eq!(restart["type"], "restart", "{restart}");
+    assert_eq!(restart["path"], want.to_string_lossy().as_ref());
+    // The process ends without the mod closing its stdin.
+    let served = p.served.take().unwrap();
+    assert!(eventually(Duration::from_secs(3), || served.is_finished()));
+}
+
+#[test]
+fn a_missing_wanted_version_draws_behind_and_takes_over_once_it_appears() {
+    let mut placed_dir = PathBuf::new();
+    let p = InProcess::start_with(still, |root, c| {
+        c.version = "4.0.0".into();
+        c.recheck = Duration::from_millis(300);
+        let placed = install_at(root, &["4.0.0-0123456789"]);
+        placed_dir = placed.install_dir.clone();
+        c.placed = Some(placed);
+    });
+    let notice = line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "notice")
+        .expect("no notice")
+        .1;
+    assert!(
+        notice["text"].as_str().unwrap().contains("test"),
+        "{notice}"
+    );
+    line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "frame")
+        .expect("no frame while behind");
+    let bin = std::fs::read_dir(placed_dir.join(BIN_DIR)).unwrap().count();
+    assert_eq!(bin, 1, "a folder was made for the missing version");
+    let exe = add_version(&placed_dir, "test-bbbbbbbbbb");
+    let restart = line_where(&p.lines, Duration::from_secs(3), |v| v["type"] == "restart")
+        .expect("no restart once the version appeared")
+        .1;
+    assert_eq!(restart["path"], exe.to_string_lossy().as_ref());
+}
+
+#[test]
+fn a_mod_of_another_protocol_gets_a_notice_and_no_frame() {
+    let sb = Sandbox::new();
+    let mut b = sb.bar();
+    b.send(&json!({ "type": "hello", "protocol": PROTOCOL + 1, "version": "test" }));
+    b.send(&json!({ "type": "site", "columns": 80, "maxRows": 3 }));
+    b.send(&json!({ "type": "session", "id": "s" }));
+    let notice =
+        line_where(&b.lines, Duration::from_secs(5), |v| v["type"] == "notice").expect("no notice");
+    assert!(notice.1["text"].as_str().unwrap().contains("protocol"));
+    assert!(line_where(&b.lines, Duration::from_secs(2), |v| v["type"] == "frame").is_none());
 }

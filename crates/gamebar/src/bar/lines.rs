@@ -35,10 +35,12 @@
 //! {"type": "notice", "text": "<why the bar cannot be drawn>"}
 //! {"type": "warning", "text": "<something the user should know>"}
 //! {"type": "error", "text": "<what went wrong>"}
+//! {"type": "restart", "path": "<the binary of the version the mod wants>"}
 //! ```
 //!
 //! A frame carries the size it was drawn for and the surfaces of the session's skin (null when
-//! none can be drawn).
+//! none can be drawn). `restart` names the binary to start in this process's place; the process
+//! ends right after it. The shim's `hello` names the plugin's version, the version it wants.
 
 use std::collections::HashMap;
 
@@ -58,6 +60,8 @@ pub const MAX_LINE: usize = 1 << 20;
 pub enum ShimLine {
     Hello {
         protocol: u64,
+        /// The plugin's version, the version of the binary it wants.
+        version: Option<String>,
     },
     /// The status line's site: its width and the rows an answer may take.
     Site {
@@ -110,6 +114,7 @@ impl ShimLine {
                     .get("protocol")
                     .and_then(Value::as_u64)
                     .ok_or("hello names no protocol version")?,
+                version: optional_text(&obj, "version")?,
             }),
             "site" => Ok(ShimLine::Site {
                 columns: size(&obj, "columns")?,
@@ -211,6 +216,7 @@ pub enum BarLine<'a> {
     Notice(&'a str),
     Warning(&'a str),
     Error(&'a str),
+    Restart(&'a str),
 }
 
 impl BarLine<'_> {
@@ -233,6 +239,7 @@ impl BarLine<'_> {
             BarLine::Notice(t) => json!({ "type": "notice", "text": t }),
             BarLine::Warning(t) => json!({ "type": "warning", "text": t }),
             BarLine::Error(t) => json!({ "type": "error", "text": t }),
+            BarLine::Restart(path) => json!({ "type": "restart", "path": path }),
         };
         v.to_string()
     }
@@ -259,7 +266,10 @@ mod tests {
     fn every_shim_line_reads() {
         assert_eq!(
             ShimLine::decode(r#"{"type":"hello","protocol":1,"version":"x"}"#).unwrap(),
-            ShimLine::Hello { protocol: 1 }
+            ShimLine::Hello {
+                protocol: 1,
+                version: Some("x".into())
+            }
         );
         assert_eq!(
             ShimLine::decode(r#"{"type":"site","columns":80,"maxRows":3}"#).unwrap(),

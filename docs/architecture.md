@@ -268,6 +268,11 @@ skin), `keepalive`, `notice`, `warning` and `error`.
   commands, at the session's start, at each turn's end, after a write tool and on a new directory,
   and its result becomes a `git` line; a probe that runs out of time gives none, so the branch
   stays. After a restart only the task list on disk carries over.
+- The mod's `hello` names the plugin's version. A process of another version looks for that
+  version among its install's owner-only version folders and, when it is there, answers `restart`
+  with its binary and ends. When it is not, the process draws anyway with a notice that it is
+  behind and looks again once a minute. No version is promoted into a folder yet: that needs the
+  signature check of the 4.0 plan.
 - The runtime directory is made before the first render that uses it, owner-only. On Unix one
   that is not a private directory of this user is hidden from every render, with a warning: the
   bar then draws without the shared rate limits and writes nothing there.
