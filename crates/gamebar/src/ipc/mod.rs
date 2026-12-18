@@ -93,15 +93,7 @@ fn normalize_dir(dir: &Path) -> String {
     s
 }
 
-/// The operating-system user a process runs as: the user SID's bytes on Windows, the uid's bytes
-/// elsewhere.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UserId(pub Vec<u8>);
-
-/// The user this process runs as.
-pub fn current_user() -> io::Result<UserId> {
-    imp::current_user()
-}
+pub use crate::owner::{UserId, current_user};
 
 /// Accepts the peer only when it runs as `own`. An unknown identity (empty) never matches.
 pub fn check_peer(own: &UserId, peer: &UserId) -> io::Result<()> {

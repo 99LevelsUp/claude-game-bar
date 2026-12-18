@@ -14,20 +14,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::{FileKey, UserId, check_peer};
+use crate::owner::uid_bytes;
 
 /// The device and inode of `path` itself.
 pub fn file_key(path: &Path) -> io::Result<FileKey> {
     let meta = fs::symlink_metadata(path)?;
     Ok(FileKey(meta.dev(), meta.ino()))
-}
-
-fn uid_bytes(uid: u32) -> UserId {
-    UserId(uid.to_le_bytes().to_vec())
-}
-
-pub fn current_user() -> io::Result<UserId> {
-    // SAFETY: geteuid cannot fail.
-    Ok(uid_bytes(unsafe { libc::geteuid() }))
 }
 
 /// The uid of the process at the other end of a connected socket, from the kernel.

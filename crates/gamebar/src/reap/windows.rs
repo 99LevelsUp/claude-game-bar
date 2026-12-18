@@ -25,7 +25,7 @@ use windows_sys::Win32::System::Threading::{
 
 use super::{ProcInfo, is_shell_name, select_stale};
 use crate::ipc::UserId;
-use crate::ipc::windows::{current_user, token_user};
+use crate::owner::windows::{current_user, token_user};
 use crate::win::OwnedHandle;
 
 /// Every process as (pid, image name).

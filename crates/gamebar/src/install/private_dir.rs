@@ -51,8 +51,8 @@ pub(crate) fn create_owner_only(dir: &Path) -> io::Result<()> {
     use windows_sys::Win32::Security::{CONTAINER_INHERIT_ACE, OBJECT_INHERIT_ACE};
     use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, FILE_ALL_ACCESS};
 
-    let me = crate::ipc::windows::current_user()?;
-    let sec = crate::ipc::windows::OwnerOnly::with(
+    let me = crate::owner::windows::current_user()?;
+    let sec = crate::owner::windows::OwnerOnly::with(
         &me,
         FILE_ALL_ACCESS,
         CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE,
@@ -117,11 +117,11 @@ pub fn check_owner_only(dir: &Path) -> io::Result<()> {
         return Err(io::Error::from_raw_os_error(rc as i32));
     }
     // SAFETY: `owner` and `dacl` point into `sd`, valid until LocalFree below.
-    let access = unsafe { crate::ipc::windows::access_from(owner, dacl) };
+    let access = unsafe { crate::owner::windows::access_from(owner, dacl) };
     // SAFETY: `sd` was allocated by GetNamedSecurityInfoW.
     unsafe { LocalFree(sd) };
     let access = access?;
-    let me = crate::ipc::windows::current_user()?;
+    let me = crate::owner::windows::current_user()?;
     let others_write = access
         .entries
         .iter()

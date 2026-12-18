@@ -10,6 +10,7 @@ pub mod identity;
 pub mod install;
 pub mod ipc;
 pub mod lock;
+pub mod owner;
 pub mod probe;
 pub mod reap;
 pub mod runtime_dir;
