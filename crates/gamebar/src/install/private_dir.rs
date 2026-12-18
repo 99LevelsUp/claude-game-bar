@@ -45,8 +45,9 @@ fn wide(path: &Path) -> Vec<u16> {
         .collect()
 }
 
+/// Creates `dir` with an access list that grants only this user (its parent must exist).
 #[cfg(windows)]
-fn create_owner_only(dir: &Path) -> io::Result<()> {
+pub(crate) fn create_owner_only(dir: &Path) -> io::Result<()> {
     use windows_sys::Win32::Security::{CONTAINER_INHERIT_ACE, OBJECT_INHERIT_ACE};
     use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, FILE_ALL_ACCESS};
 
