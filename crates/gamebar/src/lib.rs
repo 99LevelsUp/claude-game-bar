@@ -3,18 +3,16 @@
 
 pub mod assets;
 pub mod bar;
-pub mod daemon;
 pub mod env;
 pub mod host;
 pub mod identity;
 pub mod install;
-pub mod ipc;
 pub mod lock;
+#[cfg(windows)]
 pub mod owner;
-pub mod probe;
-pub mod reap;
+pub mod procs;
+pub mod retire;
 pub mod runtime_dir;
-pub mod spawn;
 #[cfg(windows)]
 mod win;
 

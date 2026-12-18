@@ -2,8 +2,8 @@
 //! which was current before, which a switch is moving to, and which settings files this install
 //! wrote with which commands.
 //!
-//! The record is a cache. The settings files are the ground truth, and the daemon reconciles a
-//! record a crashed switch left pending against the commands the settings actually hold. A
+//! The record is a cache. The settings files are the ground truth, and the first bar process
+//! after a crash reconciles a record a crashed switch left pending against the commands the settings actually hold. A
 //! missing or unreadable record leaves the binary working: it counts as current and owns no
 //! settings.
 

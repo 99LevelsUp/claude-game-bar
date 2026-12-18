@@ -1,4 +1,4 @@
-//! Windows helpers shared by the IPC and the reaper.
+//! Windows helpers shared by the modules that hold kernel handles.
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 

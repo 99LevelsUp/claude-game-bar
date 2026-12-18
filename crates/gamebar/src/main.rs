@@ -11,12 +11,10 @@ fn main() -> ExitCode {
             println!("claude-game-bar {VERSION}");
             ExitCode::SUCCESS
         }
-        [mode] if mode == "daemon" => gamebar::daemon::run(),
         // One session's bar, the child the Claude Code mod holds.
         [mode] if mode == "bar" => gamebar::bar::run(),
-        // Hidden measurement modes: a native tick and daemon that exchange a fixed frame.
-        [mode] if mode == "probe-tick" => gamebar::probe::run_tick(),
-        [mode] if mode == "probe-daemon" => gamebar::probe::run_daemon(),
+        // Run in place of 3.x's status line: removes 3.x's wiring once the plugin can take over.
+        [mode] if mode == "retire-3x" => gamebar::retire::run(),
         _ => {
             eprintln!("claude-game-bar {VERSION}: only --version is supported yet");
             ExitCode::from(2)

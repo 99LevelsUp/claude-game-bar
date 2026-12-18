@@ -23,6 +23,8 @@ Layers under `src/`:
   - `doom/`: skins `doom` (tall, balanced, compact and line in one tree), `doom-minimal`, `doom-compact` and `doom-line`; the 2.x names `doom-full` and `doom-standard` map to `doom`;
   - `minecraft/`: skin `minecraft`; the 2.x name `minecraft-compact` maps to it.
 
+The Rust rewrite, 4.0, lives in `crates/` (`gamebar-core`, the render core; `gamebar`, the binary; `xtask`, developer tooling) and does not ship yet. In 4.0 each session's bar is one process, `claude-game-bar bar`, the child of the Claude Code mod in `mod/`; there is no shared daemon. `claude-game-bar retire-3x` removes 3.x's settings wiring once the plugin can take over.
+
 Game assets (images, scripts, conversation libraries) live in `packages/<game>/`, the source of the npm package `@claude-game-bar/<game>`, pinned by version and integrity in the game's manifest.
 
 `bin/cli.js` is the `claude-game-bar` command. `docs/architecture.md` describes how the bar is built; `CONTRIBUTING.md` describes how to add a game, the skin format, the skin script interface and releases. Open proposals and bugs are GitHub Issues (`docs/BACKLOG.md` only maps the old backlog IDs).

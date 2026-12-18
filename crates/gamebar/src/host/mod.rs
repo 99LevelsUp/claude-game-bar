@@ -147,7 +147,7 @@ pub struct LiveHost<'s> {
 }
 
 impl<'s> LiveHost<'s> {
-    /// A host for the package at `package_root` with the environment `base` (shared, so a daemon
+    /// A host for the package at `package_root` with the environment `base` (shared, so a process
     /// reads its own environment once) and the session's forwarded variables `session` over it. Without a script host ([`LiveHost::with_scripts`])
     /// the pass has no time left and every script call is skipped.
     pub fn new(

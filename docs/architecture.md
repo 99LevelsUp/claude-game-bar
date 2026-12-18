@@ -219,35 +219,11 @@ step (half, quadrant, sextant, wedge, octant) comes from the terminal's identity
 `claude-game-bar test-card` shows which steps a terminal really draws, and the step the user
 confirms there is kept in the user directory for that class of terminal and wins over the guess.
 
-## The 4.0 daemon's protocol
-
-Nothing below ships yet: it is the Rust daemon of 4.0 (`crates/gamebar/src/daemon/`), which takes
-the place of `src/daemon.js` at the cutover. It listens on an owner-only endpoint of its install
-(a named pipe on Windows, a Unix socket in the private runtime directory elsewhere,
-`crates/gamebar/src/ipc/`). Every message, either way, is one JSON object behind a 4-byte
-little-endian length, and names the protocol version, `{"v": 1, ...}`. The request's `kind` says
-what is asked (`crates/gamebar/src/daemon/protocol.rs` has every field):
-
-- `render`: one frame of a session from its statusLine payload and forwarded settings, answered
-  with `{"v": 1, "frame": "<lines>"}` or `{"v": 1, "error": "<why>"}`. The client has 2 seconds
-  for the whole exchange.
-- `status`: the daemon's pid, version, session count and whether its reaper runs.
-- `stream`: a connection held open for one session, with the size of the surface it draws on
-  (`"columns"`, `"rows"`). The client sends `update` messages (a new payload, settings, size) and
-  the daemon sends `frame` messages, each tagged with the columns and rows it was drawn for and with
-  the placements of the session's skin, or `error` messages. The daemon draws on each update and at
-  each whole second, at that whole second, at most ten times a second, and sends a frame only when
-  its bytes or its size differ from the last one sent. A stream has no deadline as a whole; each
-  message must arrive within 2 seconds of its length, and the daemon reads updates on a thread of
-  their own while it writes a frame. A session with an open stream is never evicted; its time to
-  live starts when the stream closes. At most 32 streams are open, so one-shot requests keep room
-  under the 64-connection cap, and a daemon that retires closes every stream.
-
 ## The 4.0 session process
 
-Nothing below ships yet either: `claude-game-bar bar` (`crates/gamebar/src/bar/`) is one session's
-whole bar, the child the Claude Code mod holds, and it is meant to replace the shared daemon. The
-mod and the process speak one JSON object per line on the process's stdin and stdout
+Nothing below ships yet: `claude-game-bar bar` (`crates/gamebar/src/bar/`) is one session's whole
+bar, the child the Claude Code mod holds. At the cutover it takes the place of `src/daemon.js` and of
+the statusLine command; 4.0 has no shared daemon, no endpoint and no reaper. The mod and the process speak one JSON object per line on the process's stdin and stdout
 (`crates/gamebar/src/bar/lines.rs`): the mod sends `hello` with the protocol version, the status
 line's `site` (columns and rows), the `session`, its `usage` and the settings it sees; the process
 sends `hello`, `frame` (the text, the size it was drawn for and the placements of the session's
@@ -264,7 +240,7 @@ so until the mod reloads.
 
 - A keepalive goes out once a second from a thread of its own, whatever the render is doing, so the
   mod can tell a live process from a stuck one.
-- One render thread with the daemon's 8 MiB stack owns the script host and every core call. It
+- One render thread with an 8 MiB stack owns the script host and every core call. It
   draws on each change and at each whole second, at most ten times a second, and sends a frame only
   when its bytes or its size differ from the last one sent.
 - Renders go through an overlay host (`crates/gamebar/src/bar/overlay.rs`): every file the core
@@ -288,12 +264,43 @@ so until the mod reloads.
   with its binary and ends. When it is not, the process draws anyway with a notice that it is
   behind and looks again once a minute. No version is promoted into a folder yet: that needs the
   signature check of the 4.0 plan.
+- The process lowers its own priority at its start, so the bar yields to the work the machine is
+  for. A process placed in an install directory settles the install record a crashed switch left
+  pending, on a thread of its own, since it may wait for the install lock.
 - The runtime directory is made before the first render that uses it, owner-only. On Unix one
   that is not a private directory of this user is hidden from every render, with a warning: the
   bar then draws without the shared rate limits and writes nothing there.
 - When stdin closes or stdout breaks, the render in progress finishes, so no write is left half
   done, and the process exits; a render still running 0.8 seconds later is left to the process's
   end.
+
+## Retiring 3.x's wiring
+
+`claude-game-bar retire-3x` (`crates/gamebar/src/retire.rs`) is meant to run in place of 3.x's
+status line once 4.0 ships: Claude Code hands it the status line's payload and shows the one line
+it prints. When the payload's `version` meets the mod's lowest Claude Code version
+(`engines["claude-code"]` in `mod/.claude-plugin/plugin.json`) and the settings enable the game-bar
+plugin, it removes 3.x's status line and hooks from the user's settings in Claude Code's config
+home and from the project's two settings files under the payload's `workspace.project_dir`; other
+settings and other packages' hooks stay. Otherwise it changes nothing and its line names the
+remedy: update Claude Code and run `claude-game-bar install`, or stay on claude-game-bar 3.
+
+- An entry goes only when the script path it runs lies in a claude-game-bar package, told by the
+  `package.json` above its `src/`. An entry that only looks like 3.x's (its package cannot be told)
+  stays and is counted in the line.
+- A settings file, its folder or its backup that is a link is left alone, and so is a file that does
+  not parse. A project root that is relative or holds `.` or `..` is not used.
+- Each file's content as it was goes to `<file>.3x.bak` unless that copy exists already; 3.x's own
+  `<file>.bak` is never touched. Both are written whole through a temporary file renamed into place,
+  with the settings file's permissions, under a lock in the user directory, so two sessions at once
+  rewrite each file once. Claude Code and editors take no such lock: a file that changed since it
+  was read is read again and the work starts over, and one that keeps changing is left to the next
+  run. `GAMEBAR_INERT=1` writes nothing.
+- The plugin enabled in any of the three files is enough to remove the wiring from all of them,
+  the user's file included (owner's decision 2026-12-18).
+
+3.x's scripts (`src/gamebar-client.sh`, `src/doombar-client.sh`, `src/statusline.js`) start running
+it only at the 4.0 cutover; until then they are still 3.x's working bar.
 
 ## Where the design came from
 

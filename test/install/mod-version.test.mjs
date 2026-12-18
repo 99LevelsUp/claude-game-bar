@@ -46,4 +46,8 @@ const binaryProtocol = /^pub const PROTOCOL: u64 = (\d+);\r?$/m.exec(lines);
 ok(modProtocol !== null && binaryProtocol !== null, "the mod and the binary each declare PROTOCOL");
 ok(modProtocol?.[1] === binaryProtocol?.[1], `the mod speaks protocol ${modProtocol?.[1]} and the binary ${binaryProtocol?.[1]}`);
 
+// The binary's `retire-3x` mode removes 3.x's wiring only for a Claude Code at the mod's lowest
+// version or later. It reads that floor from this same manifest, in the `>=X.Y.Z` form it parses.
+ok(/^>=\d+\.\d+\.\d+$/.test(manifest.engines?.["claude-code"] ?? ""), `the mod's floor ${manifest.engines?.["claude-code"]} reads as >=X.Y.Z`);
+
 if (failures > 0) process.exit(1);
