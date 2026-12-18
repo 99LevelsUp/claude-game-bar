@@ -559,6 +559,7 @@ impl InProcess {
             version: "test".into(),
             placed: None,
             recheck: Duration::from_secs(60),
+            lower_priority: false,
         };
         adjust(root.path(), &mut config);
         let served = std::thread::spawn(move || {
@@ -692,6 +693,7 @@ fn a_render_still_running_when_stdout_breaks_ends_within_the_grace() {
         version: "test".into(),
         placed: None,
         recheck: Duration::from_secs(60),
+        lower_priority: false,
     };
     let served = std::thread::spawn(move || {
         serve(
@@ -1236,6 +1238,48 @@ fn add_version(dir: &Path, folder: &str) -> PathBuf {
     let exe = path.join(version::binary_name());
     std::fs::write(&exe, "binary").unwrap();
     exe
+}
+
+/// Whether the process `pid` runs below normal priority.
+fn runs_lowered(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            BELOW_NORMAL_PRIORITY_CLASS, GetPriorityClass, OpenProcess,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        // SAFETY: plain calls; the handle is closed once.
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                return false;
+            }
+            let class = GetPriorityClass(h);
+            CloseHandle(h);
+            class == BELOW_NORMAL_PRIORITY_CLASS
+        }
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: plain call; the process's nice value.
+        let nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, pid as libc::id_t) };
+        nice > 0
+    }
+}
+
+#[test]
+fn a_bar_lowers_its_priority_once_it_has_said_hello() {
+    let sb = Sandbox::new();
+    let mut bar = sb.bar();
+    line_where(&bar.lines, Duration::from_secs(5), |v| v["type"] == "hello").expect("no hello");
+    let pid = bar.child.id();
+    assert!(
+        eventually(Duration::from_secs(2), || runs_lowered(pid)),
+        "the bar still runs at normal priority"
+    );
+    bar.close_stdin();
+    assert!(bar.exits_within(Duration::from_secs(2)));
 }
 
 #[test]

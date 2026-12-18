@@ -112,6 +112,9 @@ pub struct Config {
     pub version: String,
     pub placed: Option<crate::identity::Placed>,
     pub recheck: Duration,
+    /// Whether the process lowers its own priority once its hello is out (off for a bar served
+    /// inside another program, such as a test).
+    pub lower_priority: bool,
 }
 
 impl Config {
@@ -141,6 +144,7 @@ impl Config {
             version: crate::VERSION.to_owned(),
             placed: crate::identity::current().placed,
             recheck: version::RECHECK,
+            lower_priority: true,
         }
     }
 }
@@ -211,7 +215,6 @@ impl Out {
 
 /// `claude-game-bar bar`.
 pub fn run() -> ExitCode {
-    let _ = crate::procs::lower_priority();
     let out = Out::new(Box::new(io::stdout()));
     let input = Box::new(io::BufReader::new(io::stdin()));
     serve(input, out, Config::from_process());
@@ -227,6 +230,12 @@ pub fn serve(input: Box<dyn BufRead + Send>, out: Out, config: Config) {
     let (signal, signals) = mpsc::channel::<Signal>();
     out.tell_on_break(signal.clone());
     out.say(&BarLine::Hello);
+    // Lowered once the hello is out, and before the other threads start so they inherit it: on a
+    // busy machine a below-normal process can wait seconds for its first time slice, and the mod
+    // ends a child that stays silent too long.
+    if config.lower_priority {
+        let _ = crate::procs::lower_priority();
+    }
     // A switch that crashed left its install record pending; the first bar after it settles the
     // record, off the render's way, since it may wait for the install lock.
     if !config.inert
@@ -821,6 +830,7 @@ mod tests {
             version: "4.0.0".into(),
             placed: None,
             recheck: version::RECHECK,
+            lower_priority: false,
         }
     }
 
