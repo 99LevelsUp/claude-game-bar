@@ -69,15 +69,6 @@ fn alive_os(pid: u32) -> bool {
     }
 }
 
-#[cfg(test)]
-mod alive_tests {
-    #[test]
-    fn this_process_is_alive_and_pid_zero_is_not() {
-        assert!(super::is_alive(std::process::id()));
-        assert!(!super::is_alive(0));
-    }
-}
-
 /// The number of live `bash.exe` and `sh.exe` processes; `None` off Windows or when the process
 /// list cannot be read.
 pub fn msys_count() -> Option<usize> {
@@ -166,5 +157,14 @@ mod windows {
                 assert_eq!(is_shell_name(name), shell, "{name}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod alive_tests {
+    #[test]
+    fn this_process_is_alive_and_pid_zero_is_not() {
+        assert!(super::is_alive(std::process::id()));
+        assert!(!super::is_alive(0));
     }
 }
