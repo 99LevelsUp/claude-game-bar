@@ -4,10 +4,13 @@
 //! protocol as the Claude Code mod feeds it: hello, the site, the session and its usage, then a
 //! steady trickle of hook events and a usage update every second. Each process's CPU time and
 //! resident memory are sampled every `--sample-ms` for `--secs`. The report gives, per process and
-//! in total, the CPU share of one core over the run, the mean and peak resident memory, and the
-//! frames and keepalives it sent. Everything runs in a sandbox under the temp directory, inert, so
-//! the live bar's files are never touched. The owner runs it on the Pi and on Windows before the
-//! shared daemon is removed.
+//! in total, the CPU share of one core over the run, the first, last, mean and peak resident
+//! memory, and the frames, keepalives, warnings, notices and errors it sent, and whether the
+//! account's shared rate file held the readings at the end, so a run in which the bars drew
+//! without it shows. Everything runs in a sandbox under the temp directory, inert, so the live
+//! bar's files are never touched; the bars make the sandbox's runtime directory themselves, as
+//! they make the real one. The owner runs it on the Pi and on Windows before the shared daemon is
+//! removed.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -100,6 +103,8 @@ struct Session {
     stdin: Option<ChildStdin>,
     frames: Arc<AtomicU64>,
     keepalives: Arc<AtomicU64>,
+    /// Warning, notice and error lines.
+    complaints: Arc<AtomicU64>,
     /// Every sample: the process's CPU time in seconds and resident memory in bytes.
     samples: Vec<(f64, u64)>,
 }
@@ -111,10 +116,14 @@ pub fn run(argv: &[String]) -> Result<ExitCode, String> {
     };
     let sandbox =
         std::env::temp_dir().join(format!("gamebar-measure-bar-{}", gamebar::spawn::now_ms()));
-    for d in ["rt", "user", "home"] {
+    // The runtime directory is left to the bars, which make it private.
+    for d in ["user", "home"] {
         std::fs::create_dir_all(sandbox.join(d)).map_err(|e| format!("sandbox: {e}"))?;
     }
-    let result = measure(&cfg, &sandbox);
+    let result = measure(&cfg, &sandbox).map(|mut report| {
+        report["shared_file_holds_readings"] = json!(shared_file_holds_readings(&sandbox));
+        report
+    });
     let _ = std::fs::remove_dir_all(&sandbox);
     let report = result?;
     std::fs::create_dir_all(&cfg.out).map_err(|e| format!("{}: {e}", cfg.out.display()))?;
@@ -230,17 +239,29 @@ fn start(cfg: &Config, sandbox: &Path, i: usize) -> Result<Session, String> {
         .map_err(|e| format!("{}: {e}", cfg.exe.display()))?;
     let stdin = child.stdin.take();
     let stdout = child.stdout.take().ok_or("no stdout")?;
-    let (frames, keepalives) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+    let frames = Arc::new(AtomicU64::new(0));
+    let keepalives = Arc::new(AtomicU64::new(0));
+    let complaints = Arc::new(AtomicU64::new(0));
     {
-        let (frames, keepalives) = (Arc::clone(&frames), Arc::clone(&keepalives));
+        let (frames, keepalives, complaints) = (
+            Arc::clone(&frames),
+            Arc::clone(&keepalives),
+            Arc::clone(&complaints),
+        );
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { return };
-                if line.contains("\"type\":\"frame\"") {
-                    frames.fetch_add(1, Ordering::Relaxed);
-                } else if line.contains("\"type\":\"keepalive\"") {
-                    keepalives.fetch_add(1, Ordering::Relaxed);
-                }
+                let kind = serde_json::from_str::<Value>(&line)
+                    .ok()
+                    .and_then(|v| v["type"].as_str().map(str::to_owned));
+                match kind.as_deref() {
+                    Some("frame") => frames.fetch_add(1, Ordering::Relaxed),
+                    Some("keepalive") => keepalives.fetch_add(1, Ordering::Relaxed),
+                    Some("warning" | "notice" | "error") => {
+                        complaints.fetch_add(1, Ordering::Relaxed)
+                    }
+                    _ => 0,
+                };
             }
         });
     }
@@ -249,6 +270,7 @@ fn start(cfg: &Config, sandbox: &Path, i: usize) -> Result<Session, String> {
         stdin,
         frames,
         keepalives,
+        complaints,
         samples: Vec::new(),
     };
     let version = gamebar::VERSION;
@@ -284,12 +306,53 @@ fn event(n: u64) -> Value {
     json!({ "type": "event", "name": name, "ev": ev })
 }
 
+/// A usage line whose readings the rate pool takes: windows that reset within their length.
 fn usage(percent: u64) -> Value {
+    let now = (gamebar::spawn::now_ms() / 1000) as i64;
     json!({ "type": "usage", "usage": {
         "context": { "window": 1_000_000, "percent": percent, "tokens": percent * 10_000 },
-        "rateLimits": [{ "kind": "five_hour", "percentUsed": percent / 2 }],
+        "rateLimits": [
+            { "kind": "five_hour", "percentUsed": percent / 2, "resetsAt": iso(now + 7200) },
+            { "kind": "seven_day", "percentUsed": percent / 4, "resetsAt": iso(now + 3 * 86_400) },
+        ],
         "cost": { "usd": percent as f64 / 10.0 },
     }})
+}
+
+/// `secs` since the epoch as an ISO 8601 time in UTC.
+fn iso(secs: i64) -> String {
+    let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
+/// Whether the account's shared rate file in the sandbox holds a five-hour reading.
+fn shared_file_holds_readings(sandbox: &Path) -> bool {
+    let Ok(dir) = std::fs::read_dir(sandbox.join("rt")) else {
+        return false;
+    };
+    dir.filter_map(Result::ok)
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with("claude-game-bar-ratelimits-") && name.ends_with(".json")
+        })
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .filter_map(|t| serde_json::from_str::<Value>(&t).ok())
+        .any(|v| v["pool"]["five_hour"]["used_percentage"].is_number())
 }
 
 fn wait_exit(child: &mut Child, within: Duration) -> bool {
@@ -324,10 +387,13 @@ fn summary(i: usize, s: &Session, wall: f64, ended: bool) -> Value {
         "session": i,
         "pid": s.child.id(),
         "cpu_percent": cpu.map(round1),
+        "rss_first_mib": rss.first().copied().map(round1),
+        "rss_last_mib": rss.last().copied().map(round1),
         "rss_mean_mib": mean.map(round1),
         "rss_peak_mib": peak.map(round1),
         "frames": s.frames.load(Ordering::Relaxed),
         "keepalives": s.keepalives.load(Ordering::Relaxed),
+        "warnings_notices_errors": s.complaints.load(Ordering::Relaxed),
         "exited_on_stdin_close": ended,
         "samples": s.samples.len(),
     })
@@ -339,7 +405,7 @@ fn round1(x: f64) -> f64 {
 
 fn markdown(r: &Value) -> String {
     let mut s = format!(
-        "## Bar arm: {} sessions, {} s, {} on {}\n\n| session | CPU % of one core | RSS mean MiB | RSS peak MiB | frames | keepalives | exited |\n|---|---|---|---|---|---|---|\n",
+        "## Bar arm: {} sessions, {} s, {} on {}\n\n| session | CPU % of one core | RSS first MiB | RSS last MiB | RSS mean MiB | RSS peak MiB | frames | keepalives | warnings | exited |\n|---|---|---|---|---|---|---|---|---|---|\n",
         r["sessions"],
         r["secs"],
         r["os"].as_str().unwrap_or_default(),
@@ -347,20 +413,23 @@ fn markdown(r: &Value) -> String {
     );
     for p in r["processes"].as_array().into_iter().flatten() {
         s += &format!(
-            "| {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             p["session"],
             p["cpu_percent"],
+            p["rss_first_mib"],
+            p["rss_last_mib"],
             p["rss_mean_mib"],
             p["rss_peak_mib"],
             p["frames"],
             p["keepalives"],
+            p["warnings_notices_errors"],
             p["exited_on_stdin_close"]
         );
     }
     let t = &r["total"];
     s += &format!(
-        "| total | {} | {} | {} | | | |\n",
-        t["cpu_percent"], t["rss_mean_mib"], t["rss_peak_mib"]
+        "| total | {} | | | {} | {} | | | | |\n\nThe shared rate file held the readings: {}\n",
+        t["cpu_percent"], t["rss_mean_mib"], t["rss_peak_mib"], r["shared_file_holds_readings"]
     );
     s
 }

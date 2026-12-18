@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use gamebar::bar::git::{GIT_TIMEOUT, GIT_TTL, GitCommand};
 use gamebar::bar::lines::PROTOCOL;
-use gamebar::bar::{Config, EXIT_GRACE, Out, serve, version, wall_clock};
+use gamebar::bar::{Config, EXIT_GRACE, Out, events, serve, version, wall_clock};
 use gamebar::host::AssetInstall;
 use gamebar::identity::{BIN_DIR, Placed};
 use gamebar::install;
@@ -510,6 +510,16 @@ impl InProcess {
         render: gamebar::bar::RenderFn,
         adjust: impl FnOnce(&Path, &mut Config),
     ) -> InProcess {
+        let hello = json!({ "type": "hello", "protocol": PROTOCOL, "version": "test" });
+        InProcess::start_greeted(render, adjust, hello)
+    }
+
+    /// As [`InProcess::start_with`], greeted with `hello`.
+    fn start_greeted(
+        render: gamebar::bar::RenderFn,
+        adjust: impl FnOnce(&Path, &mut Config),
+        hello: Value,
+    ) -> InProcess {
         let root = tempfile::Builder::new()
             .prefix("gamebar-bar-test-")
             .tempdir()
@@ -552,7 +562,7 @@ impl InProcess {
             _root: root,
         };
         for v in [
-            json!({ "type": "hello", "protocol": PROTOCOL, "version": "test" }),
+            hello,
             json!({ "type": "site", "columns": 40, "maxRows": 2 }),
             json!({ "type": "session", "id": "s" }),
         ] {
@@ -937,6 +947,59 @@ fn a_restarted_process_shows_the_tasks_on_disk_and_no_tool_counts() {
     assert!(st["spans"].as_array().is_none_or(|s| s.is_empty()), "{st}");
 }
 
+/// The state `journal` folds into, through the core's own fold, with the offset left out.
+fn fold_journal(dir: &Path, name: &str, journal: &[u8]) -> Value {
+    let checkpoint = dir.join(name);
+    std::fs::write(dir.join(format!("{name}.jsonl")), journal).unwrap();
+    let env: HashMap<String, String> = [(
+        "GAMEBAR_STATE".to_owned(),
+        checkpoint.to_string_lossy().into_owned(),
+    )]
+    .into();
+    let mut host = gamebar::host::LiveHost::new("/", Arc::new(HashMap::new()), env);
+    let data = gamebar_core::obj! { "session_id" => "s" };
+    let st = tasks::load_state(&mut host, &data).unwrap();
+    let mut st: Value = serde_json::from_str(&json_stringify(&st, "").unwrap()).unwrap();
+    st.as_object_mut().unwrap().remove("offset");
+    st
+}
+
+#[test]
+fn a_3x_journal_replayed_as_event_lines_folds_the_same() {
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../corpus/journal-doom-200-tick5/state/before/runtime/gamebar_session-1.json.jsonl",
+    );
+    let recorded = std::fs::read(&corpus).unwrap();
+    // Each line as the mod's event line becomes one: cut down, at the time it came. A git line
+    // comes from the probe, as it is.
+    let mut replayed = Vec::new();
+    let mut names = Vec::new();
+    for line in String::from_utf8(recorded.clone()).unwrap().lines() {
+        let v: Value = serde_json::from_str(line).unwrap();
+        let name = v["name"].as_str().unwrap();
+        let ts = v["ts"].as_f64().unwrap();
+        let ev = if name == "git" {
+            v["ev"].clone()
+        } else {
+            events::slim(&v["ev"])
+        };
+        replayed.extend(events::journal_line(name, &ev, ts));
+        names.push(name.to_owned());
+    }
+    assert!(names.len() >= 8, "a journal worth replaying: {names:?}");
+    let dir = tempfile::Builder::new()
+        .prefix("gamebar-bar-test-")
+        .tempdir()
+        .unwrap();
+    let want = fold_journal(dir.path(), "recorded.json", &recorded);
+    let got = fold_journal(dir.path(), "replayed.json", &replayed);
+    assert!(
+        want["squad"].is_object() && want["tasks"].is_object(),
+        "{want}"
+    );
+    assert_eq!(got, want);
+}
+
 // Versions: every in-process bar's hello wants version "test".
 
 /// An owner-only install under `root` with version folders `folders`, each holding a binary.
@@ -1019,6 +1082,38 @@ fn a_missing_wanted_version_draws_behind_and_takes_over_once_it_appears() {
     let restart = line_where(&p.lines, Duration::from_secs(3), |v| v["type"] == "restart")
         .expect("no restart once the version appeared")
         .1;
+    assert_eq!(restart["path"], exe.to_string_lossy().as_ref());
+}
+
+#[test]
+fn a_mod_of_another_protocol_hands_over_once_its_version_appears() {
+    let mut placed_dir = PathBuf::new();
+    let hello = json!({ "type": "hello", "protocol": PROTOCOL + 1, "version": "test" });
+    let p = InProcess::start_greeted(
+        still,
+        |root, c| {
+            c.version = "4.0.0".into();
+            c.recheck = Duration::from_millis(300);
+            let placed = install_at(root, &["4.0.0-0123456789"]);
+            placed_dir = placed.install_dir.clone();
+            c.placed = Some(placed);
+        },
+        hello,
+    );
+    let notice = line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "notice")
+        .expect("no notice")
+        .1;
+    assert!(
+        notice["text"].as_str().unwrap().contains("protocol"),
+        "{notice}"
+    );
+    let exe = add_version(&placed_dir, "test-cccccccccc");
+    let restart = line_where(&p.lines, Duration::from_secs(3), |v| {
+        v["type"] == "restart" || v["type"] == "frame"
+    })
+    .expect("no restart once the version appeared")
+    .1;
+    assert_eq!(restart["type"], "restart", "{restart}");
     assert_eq!(restart["path"], exe.to_string_lossy().as_ref());
 }
 

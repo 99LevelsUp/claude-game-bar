@@ -473,11 +473,15 @@ impl Bar {
                 }
                 true
             }
-            (Greeting::Waiting, ShimLine::Hello { protocol, .. }) => {
+            (Greeting::Waiting, ShimLine::Hello { protocol, version }) => {
                 self.refuse(&format!(
                     "the bar's mod speaks protocol {protocol} and its binary {PROTOCOL}; \
                      update the two to matching versions"
                 ));
+                // The version the mod wants speaks its protocol: it takes over once it is there.
+                if let Some(wanted) = version {
+                    self.want_version(&wanted);
+                }
                 false
             }
             (Greeting::Waiting, _) => {
@@ -525,7 +529,8 @@ impl Bar {
                 self.restarting = true;
             }
             version::Wanted::Missing => {
-                if self.behind.is_none() {
+                // A refused mod has its notice already.
+                if self.behind.is_none() && self.greeting != Greeting::Refused {
                     self.out.say(&BarLine::Notice(&format!(
                         "gamebar: the bar's plugin wants version {wanted} and this binary is \
                          {own}; it draws what it can until {wanted} is installed"
