@@ -25,11 +25,14 @@ fn a_second_acquire_waits_its_bound_and_then_times_out() {
 }
 
 #[test]
-fn an_acquire_after_the_holder_drops_the_lock_succeeds_at_once() {
+fn an_acquire_after_the_holder_drops_the_lock_succeeds() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("shared.lock");
     drop(FileLock::acquire(&path, Duration::ZERO).unwrap());
-    FileLock::acquire(&path, Duration::ZERO).unwrap();
+    // Not at once: on Unix the lock belongs to the open file, and a child another test spawns in
+    // this process holds a copy of it from its fork to its exec, so the release can come a moment
+    // after the drop.
+    FileLock::acquire(&path, Duration::from_secs(2)).unwrap();
 }
 
 #[test]

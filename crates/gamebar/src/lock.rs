@@ -3,6 +3,10 @@
 //! It is an operating-system lock on a file that is never deleted, so it ends with the process
 //! that holds it and two holders can never both take it, however long one of them pauses. The
 //! lock file is separate from the data it guards, so readers of that data never meet the lock.
+//!
+//! On Unix the lock belongs to the open file, and a child the process spawns while it holds the
+//! lock shares that file from its fork until its exec, so a release can come that much after the
+//! drop. The waits other holders allow cover it.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
