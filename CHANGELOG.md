@@ -50,7 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the child of the Claude Code mod, over lines on its stdin and stdout. It keeps the session's own
   files in memory, so a session leaves none on disk, updates the account's shared rate file under
   its lock, sends a keepalive every second whatever its render is doing, and exits when its stdin
-  closes. Nothing starts it yet (docs/architecture.md, *The 4.0 session process*).
+  closes. It folds the hook events the mod forwards and probes git itself, so it needs no hooks.
+  Nothing starts it yet (docs/architecture.md, *The 4.0 session process*).
 
 ## [3.1.1] - 2026-11-25
 

@@ -262,6 +262,12 @@ skin), `keepalive`, `notice`, `warning` and `error`.
   names for the session (checkpoint, journal, advisor cache, savings, git and bash-count markers)
   lives in memory for the life of the process, so a session leaves none on disk and starts empty
   after a restart. The account's shared rate file is updated under its file lock.
+- The mod forwards Claude Code's hook events as `event` lines. Each becomes the line 3.x's hook
+  appends to the session's journal, cut down to what the fold reads, so activity, the squad, tasks
+  and errors fold as they did with hooks. Git is probed on a thread of its own with 3.x's three
+  commands, at the session's start, at each turn's end, after a write tool and on a new directory,
+  and its result becomes a `git` line; a probe that runs out of time gives none, so the branch
+  stays. After a restart only the task list on disk carries over.
 - The runtime directory is made before the first render that uses it, owner-only. On Unix one
   that is not a private directory of this user is hidden from every render, with a warning: the
   bar then draws without the shared rate limits and writes nothing there.

@@ -17,12 +17,14 @@
 //! {"type": "env", "env": {"GAMEBAR_SKIN": "doom", "GAMEBAR_THEME": null}}
 //! {"type": "effort", "level": "high"}
 //! {"type": "outputStyle", "name": "default"}
+//! {"type": "event", "name": "PreToolUse", "ev": {"tool_name": "Edit", "agent_id": "a1"}}
 //! ```
 //!
 //! Each field of `session` is optional, and one that is present replaces the one held (`repo`
 //! may be null). `usage` is `$.session.usage()` as the mod gets it, whole. In `env` a null value
 //! unsets the variable; names outside the forwarded list are dropped. `effort` and `outputStyle`
-//! take null to clear.
+//! take null to clear. `event` is a Claude Code hook event, its input as the mod projects it
+//! (`tool_name`, `tool_input` and the ids); the process keeps only what the fold reads.
 //!
 //! The bar process sends:
 //!
@@ -69,6 +71,11 @@ pub enum ShimLine {
     Env(HashMap<String, Option<String>>),
     Effort(Option<String>),
     OutputStyle(Option<String>),
+    /// A hook event: its name and its input.
+    Event {
+        name: String,
+        ev: Value,
+    },
     /// A line of a type this process does not know.
     Unknown(String),
 }
@@ -116,6 +123,7 @@ impl ShimLine {
             "env" => decode_env(obj.get("env")).map(ShimLine::Env),
             "effort" => optional_text(&obj, "level").map(ShimLine::Effort),
             "outputStyle" => optional_text(&obj, "name").map(ShimLine::OutputStyle),
+            "event" => decode_event(&obj),
             other => Ok(ShimLine::Unknown(other.to_owned())),
         }
     }
@@ -161,6 +169,19 @@ fn decode_session(obj: &Map<String, Value>) -> Result<SessionLine, String> {
         model: text_field(obj, "model")?,
         remote,
     })
+}
+
+fn decode_event(obj: &Map<String, Value>) -> Result<ShimLine, String> {
+    let name = match obj.get("name") {
+        Some(Value::String(s)) if !s.is_empty() => s.clone(),
+        _ => return Err("the event names no event".to_owned()),
+    };
+    let ev = match obj.get("ev") {
+        None | Some(Value::Null) => Value::Object(Map::new()),
+        Some(v @ Value::Object(_)) => v.clone(),
+        Some(_) => return Err("the event's input is not a JSON object".to_owned()),
+    };
+    Ok(ShimLine::Event { name, ev })
 }
 
 fn decode_env(v: Option<&Value>) -> Result<HashMap<String, Option<String>>, String> {
@@ -290,6 +311,13 @@ mod tests {
             ShimLine::decode(r#"{"type":"surfaces","open":[]}"#).unwrap(),
             ShimLine::Unknown("surfaces".into())
         );
+        assert_eq!(
+            ShimLine::decode(r#"{"type":"event","name":"Stop"}"#).unwrap(),
+            ShimLine::Event {
+                name: "Stop".into(),
+                ev: json!({})
+            }
+        );
     }
 
     #[test]
@@ -304,6 +332,8 @@ mod tests {
             r#"{"type":"session","id":7}"#,
             r#"{"type":"usage","usage":[]}"#,
             r#"{"type":"env","env":{"GAMEBAR_SKIN":1}}"#,
+            r#"{"type":"event","ev":{}}"#,
+            r#"{"type":"event","name":"Stop","ev":[]}"#,
         ] {
             assert!(ShimLine::decode(bad).is_err(), "{bad}");
         }

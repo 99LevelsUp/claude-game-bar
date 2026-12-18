@@ -14,6 +14,9 @@
 //!   It draws on each change and at each whole second, at most once per [`MIN_GAP`], and sends a
 //!   frame only when its bytes or its size differ from the last one sent.
 //!
+//! The mod's hook events ([`events`]) and the git probe's results ([`git`]) become lines of the
+//! session's journal, which the render folds into the session's state as it folds 3.x's.
+//!
 //! Renders go through an [`overlay::Overlay`]: the session's own files live in memory, so the
 //! process leaves none on disk, and the account's shared rate file is updated under its lock. The
 //! runtime directory is made and checked before the first render that uses it; one that is not
@@ -23,6 +26,8 @@
 //! is left half done, and the process exits; a render that does not finish within [`EXIT_GRACE`]
 //! is left to the process's end.
 
+pub mod events;
+pub mod git;
 pub mod installer;
 pub mod lines;
 pub mod overlay;
@@ -47,6 +52,7 @@ use gamebar_core::render::{RenderOptions, ScriptState, Scripts, WarningStore, re
 use crate::daemon::StreamFrame;
 use crate::host::{AssetInstall, FORWARDED_ENV, LiveHost, ScriptHost};
 
+use git::{GIT_TTL, GitCommand, GitProbe};
 use installer::Installer;
 use lines::{BarLine, MAX_LINE, PROTOCOL, ShimLine};
 use overlay::{Overlay, SessionFiles};
@@ -94,6 +100,9 @@ pub struct Config {
     pub clock: fn() -> f64,
     /// Counts the live Git Bash shells (always None off Windows).
     pub count_bash: fn() -> Option<usize>,
+    /// How git is started, and `GAMEBAR_GIT_TTL`.
+    pub git: GitCommand,
+    pub git_ttl: Duration,
 }
 
 impl Config {
@@ -102,6 +111,7 @@ impl Config {
         let vars = crate::host::process_env();
         let get = |k: &str| vars.get(k).filter(|v| !v.is_empty()).cloned();
         let inert = vars.get("GAMEBAR_INERT").map(String::as_str) == Some("1");
+        let git_ttl = crate::env::env_millis(get("GAMEBAR_GIT_TTL").as_deref(), GIT_TTL);
         let install = match (crate::env::user_dir_from(get), inert) {
             (Some(dir), false) => {
                 let installer = Installer::new(&dir);
@@ -117,6 +127,8 @@ impl Config {
             render: render_session,
             clock: wall_clock,
             count_bash: crate::reap::msys_count,
+            git: GitCommand::default(),
+            git_ttl,
         }
     }
 }
@@ -327,6 +339,9 @@ struct Bar {
     warnings: Obj,
     /// Each runtime directory checked, and whether it is private.
     runtime_dirs: HashMap<String, bool>,
+    /// Journal lines not yet in the journal: events and git probes since the last render.
+    pending: Vec<Vec<u8>>,
+    git: GitProbe,
     /// The bash count last put into the journal, and when the count was last taken.
     bash: Option<usize>,
     bash_at: Option<Instant>,
@@ -339,6 +354,8 @@ struct Bar {
 impl Bar {
     fn new(config: Config, out: Out) -> Bar {
         Bar {
+            pending: Vec::new(),
+            git: GitProbe::start(config.git.clone(), config.git_ttl),
             own_env: config
                 .base_env
                 .iter()
@@ -372,6 +389,12 @@ impl Bar {
         loop {
             if self.out.is_broken() {
                 return;
+            }
+            for snap in self.git.take() {
+                let ts = (self.config.clock)();
+                let ev = serde_json::json!({ "git": snap });
+                self.pending.push(events::journal_line("git", &ev, ts));
+                dirty = true;
             }
             let now = Instant::now();
             let earliest = last_cycle.map_or(now, |t| t + MIN_GAP);
@@ -442,7 +465,27 @@ impl Bar {
                 self.site = Some((columns, max_rows));
                 true
             }
-            (Greeting::Spoken, line) => self.session.apply(&line),
+            (Greeting::Spoken, ShimLine::Event { name, ev }) => {
+                let ts = (self.config.clock)();
+                self.pending
+                    .push(events::journal_line(&name, &events::slim(&ev), ts));
+                if events::wants_git(&name, &ev)
+                    && let Some(cwd) = self.session.cwd.clone()
+                {
+                    self.git.ask(&cwd, name == "SessionStart", Instant::now());
+                }
+                true
+            }
+            (Greeting::Spoken, line) => {
+                let changed = self.session.apply(&line);
+                // A directory the probe has not seen is probed at once.
+                if let Some(cwd) = self.session.cwd.clone()
+                    && self.git.last_dir() != Some(cwd.as_str())
+                {
+                    self.git.ask(&cwd, true, Instant::now());
+                }
+                changed
+            }
         }
     }
 
@@ -538,6 +581,7 @@ impl Bar {
         let (files, warnings, runtime_dirs) =
             (&mut self.files, &mut self.warnings, &mut self.runtime_dirs);
         let bash = &mut self.bash;
+        let mut lines_in = std::mem::take(&mut self.pending);
         let mut hidden_dir = None;
         let drawn = catch_unwind(AssertUnwindSafe(|| {
             let mut live = LiveHost::new(root, base, env).with_scripts(scripts);
@@ -552,9 +596,14 @@ impl Bar {
             if let Some(n) = count
                 && *bash != Some(n)
             {
-                let journal = state_paths(&mut live, &sid).journal;
-                files.append(&journal, &msys_line(n, now_s));
+                lines_in.push(msys_line(n, now_s));
                 *bash = Some(n);
+            }
+            if !lines_in.is_empty() {
+                let journal = state_paths(&mut live, &sid).journal;
+                for line in lines_in.drain(..) {
+                    files.append(&journal, &line);
+                }
             }
             let mut host = Overlay::new(&mut live, files, &sid, hidden_dir.as_deref());
             let lines = render(
@@ -657,6 +706,8 @@ mod tests {
             render: render_session,
             clock: wall_clock,
             count_bash: || Some(3),
+            git: GitCommand::default(),
+            git_ttl: GIT_TTL,
         }
     }
 

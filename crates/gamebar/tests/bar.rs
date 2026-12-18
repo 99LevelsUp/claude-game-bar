@@ -17,11 +17,14 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use gamebar::bar::git::{GIT_TIMEOUT, GIT_TTL, GitCommand};
 use gamebar::bar::lines::PROTOCOL;
 use gamebar::bar::{Config, EXIT_GRACE, Out, serve, wall_clock};
 use gamebar::host::AssetInstall;
 use gamebar_core::dirs::{runtime_dir, session_paths};
 use gamebar_core::host::Host;
+use gamebar_core::js::json_stringify;
+use gamebar_core::metrics::tasks;
 use gamebar_core::render::RenderOptions;
 
 const BIN: &str = env!("CARGO_BIN_EXE_claude-game-bar");
@@ -295,6 +298,9 @@ fn closed_processes_end_within_a_second_and_leave_no_session_file() {
         .map(|sid| {
             let mut b = sb.bar();
             b.greet(sid, 100, 3);
+            // Events, so each session has a journal and a checkpoint to keep.
+            b.send(&json!({ "type": "event", "name": "PreToolUse", "ev": { "tool_name": "Read" } }));
+            b.send(&json!({ "type": "event", "name": "PostToolUse", "ev": { "tool_name": "Read" } }));
             b
         })
         .collect();
@@ -490,6 +496,14 @@ struct InProcess {
 
 impl InProcess {
     fn start(render: gamebar::bar::RenderFn) -> InProcess {
+        InProcess::start_with(render, |_, _| {})
+    }
+
+    /// A bar whose config `adjust` changes, given the test's root directory.
+    fn start_with(
+        render: gamebar::bar::RenderFn,
+        adjust: impl FnOnce(&Path, &mut Config),
+    ) -> InProcess {
         let root = tempfile::Builder::new()
             .prefix("gamebar-bar-test-")
             .tempdir()
@@ -498,7 +512,7 @@ impl InProcess {
         let (out_read, out_write) = std::io::pipe().unwrap();
         let rt = root.path().join("rt").to_string_lossy().into_owned();
         let env: HashMap<String, String> = [("GAMEBAR_RUNTIME_DIR".to_owned(), rt)].into();
-        let config = Config {
+        let mut config = Config {
             package_root: root.path().to_string_lossy().into_owned(),
             base_env: Arc::new(env),
             inert: true,
@@ -508,7 +522,10 @@ impl InProcess {
             render,
             clock: wall_clock,
             count_bash: || None,
+            git: GitCommand::default(),
+            git_ttl: GIT_TTL,
         };
+        adjust(root.path(), &mut config);
         let served = std::thread::spawn(move || {
             serve(
                 Box::new(BufReader::new(in_read)),
@@ -668,4 +685,244 @@ fn keepalives_go_on_while_a_render_is_blocked() {
         keepalives >= 4,
         "{keepalives} keepalives in 5 s of a blocked render"
     );
+}
+
+// Events, git and the restart.
+
+/// A render that draws the session's folded state as one JSON line: the journal folded into the
+/// checkpoint, with the task list on disk laid over it, as the metrics read it.
+fn state_dump(host: &mut dyn Host, o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+    let st = tasks::load_state(host, &o.data)?;
+    let dir = tasks::tasks_dir(&*host, o.data.get("session_id"));
+    let disk = tasks::read_disk_tasks(host, &dir)?;
+    let st = tasks::merge_disk_tasks(st, &disk);
+    Ok(vec![json_stringify(&st, "").unwrap_or_default()])
+}
+
+impl InProcess {
+    fn send(&mut self, v: Value) {
+        let input = self.input.as_mut().unwrap();
+        writeln!(input, "{v}").unwrap();
+        input.flush().unwrap();
+    }
+
+    fn event(&mut self, name: &str, ev: Value) {
+        self.send(json!({ "type": "event", "name": name, "ev": ev }));
+    }
+
+    /// The state of the next frame for which `pred` holds, within `within`.
+    fn state_where(&self, within: Duration, pred: impl Fn(&Value) -> bool) -> Option<Value> {
+        line_where(&self.lines, within, |v| {
+            v["type"] == "frame"
+                && serde_json::from_str::<Value>(v["text"].as_str().unwrap().trim_end())
+                    .is_ok_and(|st| pred(&st))
+        })
+        .map(|(_, v)| serde_json::from_str(v["text"].as_str().unwrap().trim_end()).unwrap())
+    }
+}
+
+#[test]
+fn a_tool_call_opens_and_closes_a_span() {
+    let mut p = InProcess::start(state_dump);
+    p.event("PreToolUse", json!({ "tool_name": "Read" }));
+    let st = p
+        .state_where(Duration::from_secs(5), |st| {
+            st["spans"].as_array().is_some_and(|s| s.len() == 1)
+        })
+        .expect("no open span");
+    assert!(st["spans"][0][1].is_null(), "{st}");
+    p.event("PostToolUse", json!({ "tool_name": "Read" }));
+    p.state_where(Duration::from_secs(5), |st| st["spans"][0][1].is_number())
+        .expect("the span did not close");
+}
+
+#[test]
+fn a_subagent_joins_the_squad_and_leaves_it() {
+    let mut p = InProcess::start(state_dump);
+    p.event(
+        "PreToolUse",
+        json!({ "tool_name": "Agent", "tool_input": { "subagent_type": "Explore", "description": "look around", "prompt": "long" } }),
+    );
+    p.event(
+        "SubagentStart",
+        json!({ "agent_id": "a1", "agent_type": "Explore" }),
+    );
+    let st = p
+        .state_where(Duration::from_secs(5), |st| st["squad"]["a1"].is_object())
+        .expect("no squad member");
+    assert_eq!(st["squad"]["a1"]["desc"], "look around");
+    p.event("SubagentStop", json!({ "agent_id": "a1" }));
+    p.state_where(Duration::from_secs(5), |st| {
+        st["squad"].as_object().is_some_and(|s| s.is_empty())
+    })
+    .expect("the member did not leave");
+}
+
+#[test]
+fn tasks_and_errors_are_counted() {
+    let mut p = InProcess::start(state_dump);
+    p.event(
+        "TaskCreated",
+        json!({ "task_id": "1", "task_subject": "Do it" }),
+    );
+    p.state_where(Duration::from_secs(5), |st| {
+        st["tasks"]["1"]["status"] == "pending"
+    })
+    .expect("no task");
+    p.event("TaskCompleted", json!({ "task_id": "1" }));
+    p.state_where(Duration::from_secs(5), |st| {
+        st["tasks"]["1"]["status"] == "completed"
+    })
+    .expect("the task did not complete");
+    for name in ["PostToolUseFailure", "PermissionDenied", "StopFailure"] {
+        p.event(name, json!({ "tool_name": "Bash" }));
+    }
+    p.state_where(Duration::from_secs(5), |st| st["errors"] == 3)
+        .expect("not three errors");
+}
+
+/// Runs git in `dir`, panicking when it fails.
+fn git(dir: &Path, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(ok, "git {args:?}");
+}
+
+#[test]
+fn the_branch_shows_after_the_first_probe() {
+    let repo = tempfile::Builder::new()
+        .prefix("gamebar-bar-test-")
+        .tempdir()
+        .unwrap();
+    git(
+        repo.path(),
+        &["-c", "init.defaultBranch=trunk", "init", "-q"],
+    );
+    let mut p = InProcess::start(state_dump);
+    p.send(json!({ "type": "session", "cwd": repo.path().to_string_lossy() }));
+    let st = p
+        .state_where(Duration::from_secs(10), |st| st["git"]["br"].is_string())
+        .expect("no branch");
+    assert_eq!(st["git"]["br"], "trunk");
+}
+
+/// Stands in for git when the bar's probe runs this test binary: notes its pid in the directory
+/// `GAMEBAR_TEST_FAKE_GIT` names, then sleeps far past the probe's timeout. Run on its own, it
+/// does nothing.
+#[test]
+fn fake_git_sleeps() {
+    let Ok(dir) = std::env::var("GAMEBAR_TEST_FAKE_GIT") else {
+        return;
+    };
+    let pid = std::process::id();
+    std::fs::write(Path::new(&dir).join(format!("{pid}.pid")), "").unwrap();
+    std::thread::sleep(Duration::from_secs(30));
+}
+
+/// The pids the fake git noted in `dir`.
+fn fake_git_pids(dir: &Path) -> Vec<u32> {
+    std::fs::read_dir(dir)
+        .map(|d| {
+            d.filter_map(|e| {
+                let name = e.ok()?.file_name().to_string_lossy().into_owned();
+                name.strip_suffix(".pid")?.parse().ok()
+            })
+            .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_slow_git_holds_no_frame_back_and_dies_with_the_process() {
+    let pids = tempfile::Builder::new()
+        .prefix("gamebar-bar-test-")
+        .tempdir()
+        .unwrap();
+    let pid_dir = pids.path().to_path_buf();
+    let mut p = InProcess::start_with(state_dump, |_, c| {
+        c.git = GitCommand {
+            program: std::env::current_exe().unwrap(),
+            prefix: ["fake_git_sleeps", "--exact", "--nocapture", "--"]
+                .map(String::from)
+                .to_vec(),
+            env: vec![(
+                "GAMEBAR_TEST_FAKE_GIT".to_owned(),
+                pid_dir.to_string_lossy().into_owned(),
+            )],
+        };
+    });
+    p.send(json!({ "type": "session", "cwd": pids.path().to_string_lossy() }));
+    assert!(eventually(Duration::from_secs(10), || !fake_git_pids(
+        pids.path()
+    )
+    .is_empty()));
+    // The probe runs; a change still draws at once.
+    let sent = Instant::now();
+    p.event(
+        "TaskCreated",
+        json!({ "task_id": "9", "task_subject": "Now" }),
+    );
+    p.state_where(Duration::from_secs(3), |st| st["tasks"]["9"].is_object())
+        .expect("no frame while git runs");
+    assert!(
+        sent.elapsed() < Duration::from_millis(700),
+        "took {:?}",
+        sent.elapsed()
+    );
+    // A probe that ran out of time gives no git state, also once all three commands have.
+    std::thread::sleep(3 * GIT_TIMEOUT + Duration::from_millis(500));
+    p.event("TaskCompleted", json!({ "task_id": "9" }));
+    let st = p
+        .state_where(Duration::from_secs(3), |st| {
+            st["tasks"]["9"]["status"] == "completed"
+        })
+        .expect("no frame");
+    assert!(st["git"].is_null(), "{st}");
+    // Its stdin closed, the process leaves no git behind.
+    p.input = None;
+    p.served.take().unwrap().join().unwrap();
+    for pid in fake_git_pids(pids.path()) {
+        assert!(
+            eventually(Duration::from_secs(2), || !gamebar::reap::is_alive(pid)),
+            "git {pid} still runs"
+        );
+    }
+}
+
+#[test]
+fn a_restarted_process_shows_the_tasks_on_disk_and_no_tool_counts() {
+    let mut p = InProcess::start_with(state_dump, |root, c| {
+        let dir = root.join("tasks");
+        std::fs::create_dir_all(&dir).unwrap();
+        let task = json!({ "id": "1", "subject": "Carried over", "description": "", "status": "in_progress" });
+        std::fs::write(dir.join("1.json"), task.to_string()).unwrap();
+        let mut env = (*c.base_env).clone();
+        env.insert(
+            "GAMEBAR_TASKS_DIR".to_owned(),
+            dir.to_string_lossy().into_owned(),
+        );
+        c.base_env = Arc::new(env);
+    });
+    p.send(json!({ "type": "site", "columns": 40, "maxRows": 2 }));
+    let st = p
+        .state_where(Duration::from_secs(5), |st| {
+            st["tasks"].as_object().is_some_and(|t| !t.is_empty())
+        })
+        .expect("no tasks from disk");
+    let task = st["tasks"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    assert_eq!(task["title"], "Carried over", "{st}");
+    assert_eq!(st["errors"].as_f64().unwrap_or(0.0), 0.0);
+    assert!(st["spans"].as_array().is_none_or(|s| s.is_empty()), "{st}");
 }
