@@ -108,6 +108,42 @@ test('a spawned subagent sends SubagentStart, its turn end SubagentStop, the mai
   await ui.unmount()
 })
 
+test("the permission mode is the settings' default until a spawn names the live one", async ($, on) => {
+  const host = fakeHost(on)
+  host.settings.permissions = { defaultMode: 'plan' }
+  on('tool.call', () => ({ result: {} }) as never)
+  on('agent.spawn', () => ({ model: 'haiku', agentId: 'a9' }) as never)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  const start = host.child().sent.find(l => l.type === 'event' && l.name === 'SessionStart')
+  expect(start).toMatchObject({ ev: { permission_mode: 'plan' } })
+  await started(host)
+  await $.agent.spawn({ prompt: 'p', description: 'd', subagentType: 'Explore', permissionMode: 'acceptEdits' } as never)
+  await $.tool.call({ tool: 'Bash', command: 'ls' } as never)
+  await settle(host)
+  // The settings read again with the usage name the same default: the spawn's mode stands.
+  for (let i = 0; i < 16; i++) {
+    await host.clock.advance(1_000)
+    host.child().say({ type: 'keepalive' })
+    await settle(host)
+  }
+  await $.tool.call({ tool: 'Bash', command: 'ls' } as never)
+  await settle(host)
+  expect(events(host).filter(e => e.name === 'PreToolUse').map(e => e.ev.permission_mode)).toEqual(['acceptEdits', 'acceptEdits'])
+
+  // A changed default in the settings is taken.
+  host.settings.permissions = { defaultMode: 'auto' }
+  for (let i = 0; i < 16; i++) {
+    await host.clock.advance(1_000)
+    host.child().say({ type: 'keepalive' })
+    await settle(host)
+  }
+  await $.tool.call({ tool: 'Bash', command: 'ls' } as never)
+  await settle(host)
+  expect(events(host).filter(e => e.name === 'PreToolUse').at(-1)?.ev.permission_mode).toBe('auto')
+  await ui.unmount()
+})
+
 test('a tool call goes on before the child has read its event', async ($, on) => {
   const host = fakeHost(on)
   on('tool.call', () => ({ result: {} }) as never)

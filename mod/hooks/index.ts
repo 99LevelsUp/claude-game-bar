@@ -88,6 +88,13 @@ let sentSession = ''
 let sentEnv = ''
 /** The main loop's effort, as its last request carried it. */
 let effort: string | undefined
+/**
+ * The permission mode as last seen: the settings' default, then the mode each subagent's spawn
+ * names. No event carries the live mode, so a switch shows at the next spawn.
+ */
+let permissionMode: string | undefined
+/** The settings' default permission mode as last read: a change to it is taken. */
+let settingsMode: string | undefined
 let outputStyle: string | null | undefined
 let viewChain: Promise<void> = Promise.resolve()
 
@@ -260,13 +267,16 @@ async function greet($: EngineInterface, b: Bar) {
   await sendUsage($)
   if (effort !== undefined) send($, b, { type: 'effort', level: effort })
   outputStyle = undefined
-  await sendOutputStyle($)
+  await readSettings($)
   // Each child starts its session's bar afresh, as 3.x's bar did at the session's start.
-  send($, b, { type: 'event', name: 'SessionStart', ev: {} })
+  forward($, 'SessionStart', {})
 }
 
-/** The output style the settings name, sent when it changed; null when they name none. */
-async function sendOutputStyle($: EngineInterface) {
+/**
+ * What the bar takes from the settings: the output style, sent when it changed (null when they
+ * name none), and the default permission mode, taken when it changed.
+ */
+async function readSettings($: EngineInterface) {
   const b = bar
   if (!b) return
   let settings: Settings
@@ -274,6 +284,12 @@ async function sendOutputStyle($: EngineInterface) {
     settings = await $.settings.read()
   } catch {
     return
+  }
+  const mode = (settings as { permissions?: { defaultMode?: unknown } }).permissions?.defaultMode
+  const defaultMode = typeof mode === 'string' && mode !== '' ? mode : undefined
+  if (defaultMode !== settingsMode) {
+    settingsMode = defaultMode
+    if (defaultMode !== undefined) permissionMode = defaultMode
   }
   const style = (settings as { outputStyle?: unknown }).outputStyle
   const name = typeof style === 'string' && style !== '' ? style : null
@@ -291,7 +307,8 @@ type Ev = Record<string, unknown>
  * on at once; with no child to take it, it is dropped.
  */
 function forward($: EngineInterface, name: string, ev: Ev) {
-  if (bar) send($, bar, { type: 'event', name, ev })
+  // Every 3.x hook event carried the permission mode; the fold takes it from any of them.
+  if (bar) send($, bar, { type: 'event', name, ev: permissionMode ? { ...ev, permission_mode: permissionMode } : ev })
 }
 
 /**
@@ -608,7 +625,7 @@ async function slowTick($: EngineInterface) {
   await sendUsage($)
   await sendSession($)
   await sendEnv($)
-  await sendOutputStyle($)
+  await readSettings($)
 }
 
 // ---- drawing ---------------------------------------------------------------------------------
@@ -702,6 +719,11 @@ export const register: Register = on => {
   })
 
   on('agent.spawn', ($, e, next) => {
+    try {
+      if (typeof e.permissionMode === 'string' && e.permissionMode !== '') permissionMode = e.permissionMode
+    } catch {
+      // Reading the mode never touches the spawn.
+    }
     const answered = next(e)
     answered.then(
       answer => {
