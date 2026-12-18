@@ -21,7 +21,7 @@ test('session.start alone starts no child; the first status line ask starts one'
   await ui.unmount()
 })
 
-test('a new child is sent hello, the site, the session, the env, the usage, then the session start', async ($, on) => {
+test('a new child is sent hello, the site, the session, the env, the usage, the style, then the start', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine(116, 5))
   await settle(host)
@@ -38,7 +38,8 @@ test('a new child is sent hello, the site, the session, the env, the usage, then
   })
   expect(sent[3]).toMatchObject({ type: 'env', env: { GAMEBAR_SKIN: 'doom', GAMEBAR_THEME: null } })
   expect(sent[4]).toMatchObject({ type: 'usage', usage: { context: { window: 1_000_000 } } })
-  expect(sent[5]).toEqual({ type: 'event', name: 'SessionStart', ev: {} })
+  expect(sent[5]).toEqual({ type: 'outputStyle', name: null })
+  expect(sent[6]).toEqual({ type: 'event', name: 'SessionStart', ev: {} })
 
   // A changed site is sent once; the same site again is not.
   await answer(host, ui, { columns: 90, maxRows: 3 })

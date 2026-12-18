@@ -17,6 +17,11 @@ The mod keeps one child per session:
 - a child that names the binary of the version the mod wants (`restart`) hands over to it; a
   handed-over binary that names yet another is not followed, and a notice says so.
 
+It forwards the events 3.x's hooks journalled, made from its own events (`tool.call`,
+`agent.spawn`, `turn.complete`, `turn.step`) and never from classic hooks, which an organization's
+required plugin can keep from a user's mod. Each event is sent without waiting, and a hook calls
+`next` once and returns its answer untouched, so a call never waits on the bar.
+
 `claude-game-bar install` wires it: it installs the plugin from this repository's marketplace and
 writes the binary's path into the plugin's `bridgePath` option (`pluginConfigs` in the settings
 file it owns, under the key `game-bar`, `game-bar@inline` or `game-bar@<marketplace>`). The mod

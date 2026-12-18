@@ -271,10 +271,13 @@ so until the mod reloads.
   names for the session (checkpoint, journal, advisor cache, savings, git and bash-count markers)
   lives in memory for the life of the process, so a session leaves none on disk and starts empty
   after a restart. The account's shared rate file is updated under its file lock.
-- The mod forwards Claude Code's events as `event` lines, taken from its own events (`tool.call`
-  and others), not from classic hooks, which an organization's required plugin can keep from a
-  user's mod; which events reach a mod is still being measured, and the mod sends only
-  `SessionStart` so far, at each child's start. Each becomes the line 3.x's hook
+- The mod forwards Claude Code's events as `event` lines, made from its own events, not from
+  classic hooks, which an organization's required plugin can keep from a user's mod (measured:
+  none reached one). `tool.call` gives PreToolUse, then PostToolUse or PostToolUseFailure (a
+  refused permission is a failed call too: it cannot be told apart), TaskCreated and
+  TaskCompleted; `agent.spawn` gives SubagentStart, a subagent's `turn.complete` SubagentStop, the
+  main loop's Stop or, on an error, StopFailure; each child gets SessionStart at its start. The
+  effort comes from the main loop's `turn.step`, the output style from the settings. Each becomes the line 3.x's hook
   appends to the session's journal, cut down to what the fold reads, so activity, the squad, tasks
   and errors fold as they did with hooks. Git is probed on a thread of its own with 3.x's three
   commands, at the session's start, at each turn's end, after a write tool and on a new directory,

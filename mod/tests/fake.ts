@@ -104,6 +104,8 @@ export function fakeHost(on: On, init: { bridgePath?: string | null; statusLine?
     toasts,
     refuse: init.refuse,
     sessionId: 'session-1',
+    /** While set, `$.process.send` answers only once it settles: a child that reads slowly. */
+    sendGate: undefined as Promise<void> | undefined,
     /** While set, `$.process.close` answers only once it settles: a close that takes its time. */
     closeGate: undefined as Promise<void> | undefined,
     /** What the status line was last handed by the plugin; `undefined` when it drew a tree. */
@@ -137,7 +139,8 @@ export function fakeHost(on: On, init: { bridgePath?: string | null; statusLine?
     children.push(new FakeChild(e.argv))
     return { value: { token: `c${children.length - 1}` as Child, pid: 4000 + children.length } } as never
   })
-  on('process.send', ($, e) => {
+  on('process.send', async ($, e) => {
+    if (host.sendGate) await host.sendGate
     const c = childOf(e.token)
     for (const line of e.text.split('\n').filter(Boolean)) c?.sent.push(JSON.parse(line) as Record<string, unknown>)
     return { value: undefined } as never

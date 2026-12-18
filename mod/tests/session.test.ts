@@ -14,33 +14,31 @@ test('session.measure sends the usage again', async ($, on) => {
   await ui.unmount()
 })
 
-test('the output style is sent once per change, and again to a new child', async ($, on) => {
+test('the output style comes from the settings, once per change, and again to a new child', async ($, on) => {
   const host = fakeHost(on)
-  on('prompt.compose', ($, e) => e as never)
   const ui = await $.ui.mount(statusLine())
   await settle(host)
-  const compose = {
-    model: 'claude-opus-5-5',
-    promptModel: 'claude-opus-5-5',
-    surfaces: [],
-    tools: [],
-    outputStyle: { name: 'Explanatory', isKeepingCodingInstructions: true },
-    traits: [],
-    sections: [],
-  } as never
-  await $.prompt.compose(compose)
-  await $.prompt.compose(compose)
-  await settle(host)
-  const first = host.child().sent.filter(l => l.type === 'effort' || l.type === 'outputStyle')
-  expect(first).toEqual([{ type: 'outputStyle', name: 'Explanatory' }])
+  const keepAlive = () => host.child().say({ type: 'keepalive' })
+  host.settings.outputStyle = 'Explanatory'
+  // The settings are read again with the usage, every 15 s.
+  for (let i = 0; i < 31; i++) {
+    await host.clock.advance(1_000)
+    keepAlive()
+    await settle(host)
+  }
+  const first = host.child().sent.filter(l => l.type === 'outputStyle')
+  expect(first).toEqual([
+    { type: 'outputStyle', name: null },
+    { type: 'outputStyle', name: 'Explanatory' },
+  ])
 
   host.child().exit()
   await settle(host)
   await host.clock.advance(1_000)
   await settle(host)
   expect(host.children).toHaveLength(2)
-  const again = host.child(1).sent.filter(l => l.type === 'effort' || l.type === 'outputStyle')
-  expect(again).toEqual(first)
+  const again = host.child(1).sent.filter(l => l.type === 'outputStyle')
+  expect(again).toEqual([{ type: 'outputStyle', name: 'Explanatory' }])
   await ui.unmount()
 })
 

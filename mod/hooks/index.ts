@@ -86,6 +86,8 @@ let lastTickAt = Number.POSITIVE_INFINITY
 let site: { columns: number; maxRows: number } | undefined
 let sentSession = ''
 let sentEnv = ''
+/** The main loop's effort, as its last request carried it. */
+let effort: string | undefined
 let outputStyle: string | null | undefined
 let viewChain: Promise<void> = Promise.resolve()
 
@@ -256,9 +258,77 @@ async function greet($: EngineInterface, b: Bar) {
   await sendSession($, true)
   await sendEnv($, true)
   await sendUsage($)
-  if (outputStyle !== undefined) send($, b, { type: 'outputStyle', name: outputStyle })
+  if (effort !== undefined) send($, b, { type: 'effort', level: effort })
+  outputStyle = undefined
+  await sendOutputStyle($)
   // Each child starts its session's bar afresh, as 3.x's bar did at the session's start.
   send($, b, { type: 'event', name: 'SessionStart', ev: {} })
+}
+
+/** The output style the settings name, sent when it changed; null when they name none. */
+async function sendOutputStyle($: EngineInterface) {
+  const b = bar
+  if (!b) return
+  let settings: Settings
+  try {
+    settings = await $.settings.read()
+  } catch {
+    return
+  }
+  const style = (settings as { outputStyle?: unknown }).outputStyle
+  const name = typeof style === 'string' && style !== '' ? style : null
+  if (bar !== b || name === outputStyle) return
+  outputStyle = name
+  send($, b, { type: 'outputStyle', name })
+}
+
+// ---- events ----------------------------------------------------------------------------------
+
+type Ev = Record<string, unknown>
+
+/**
+ * An event as 3.x's hook journalled it. Sent and never awaited, so a hook that forwards one goes
+ * on at once; with no child to take it, it is dropped.
+ */
+function forward($: EngineInterface, name: string, ev: Ev) {
+  if (bar) send($, bar, { type: 'event', name, ev })
+}
+
+/**
+ * A tool call's input cut down as 3.x's hook cut it (`src/hook.js`, `slim`): a write tool's input
+ * carries the whole file body, which never goes to the child.
+ */
+function toolInput(e: Ev): Ev | undefined {
+  switch (e.tool) {
+    case 'TaskUpdate':
+      return { taskId: e.taskId, status: e.status }
+    case 'Agent':
+      return { subagent_type: e.subagent_type, description: e.description }
+    default:
+      return typeof e.subject === 'string' && e.subject !== '' ? { subject: e.subject } : undefined
+  }
+}
+
+/** The id a TaskCreate's result names, whichever spelling it has; undefined when it names none. */
+function createdTaskId(result: unknown): string | undefined {
+  const r = result as { task?: { id?: unknown }; taskId?: unknown; id?: unknown } | null | undefined
+  const id = r?.task?.id ?? r?.taskId ?? r?.id
+  return typeof id === 'string' || typeof id === 'number' ? String(id) : undefined
+}
+
+/** What a finished tool call tells the bar, as the hooks after it told 3.x's. */
+function afterTool($: EngineInterface, e: Ev, ev: Ev, answer: { deny?: unknown; isError?: unknown; result?: unknown }) {
+  // A refused permission comes back as the tool's error: both are a failed call to the bar.
+  const isFailed = answer.deny !== undefined || answer.isError === true
+  forward($, isFailed ? 'PostToolUseFailure' : 'PostToolUse', ev)
+  if (isFailed) return
+  if (e.tool === 'TaskCreate') {
+    const id = createdTaskId(answer.result)
+    // With no id the task list on disk still shows it.
+    if (id !== undefined) forward($, 'TaskCreated', { task_id: id, task_subject: e.subject, agent_id: ev.agent_id })
+  } else if (e.tool === 'TaskUpdate' && e.status === 'completed' && e.taskId !== undefined) {
+    forward($, 'TaskCompleted', { task_id: String(e.taskId), agent_id: ev.agent_id })
+  }
 }
 
 // ---- the child's life ------------------------------------------------------------------------
@@ -538,6 +608,7 @@ async function slowTick($: EngineInterface) {
   await sendUsage($)
   await sendSession($)
   await sendEnv($)
+  await sendOutputStyle($)
 }
 
 // ---- drawing ---------------------------------------------------------------------------------
@@ -604,12 +675,69 @@ export const register: Register = on => {
     return result
   })
 
-  on('prompt.compose', ($, e, next) => {
-    const name = e.outputStyle?.name ?? null
-    if (name !== outputStyle) {
-      outputStyle = name
-      if (bar) send($, bar, { type: 'outputStyle', name })
+  // The bar's events come from the mod's own events, never from classic hooks: an organization's
+  // required plugin can keep every classic hook from a user's mod. Each hook calls `next` once,
+  // returns what it answered untouched, and does its own work where nothing it throws can reach
+  // the call it watches.
+  on('tool.call', ($, e, next) => {
+    let ev: Ev | undefined
+    try {
+      ev = { tool_name: e.tool, tool_input: toolInput(e as Ev), agent_id: e.agentId }
+      forward($, 'PreToolUse', ev)
+    } catch {
+      ev = undefined
+    }
+    const answered = next(e)
+    answered.then(
+      answer => {
+        try {
+          if (ev) afterTool($, e as Ev, ev, answer)
+        } catch {
+          // Forwarding never touches the call.
+        }
+      },
+      () => undefined,
+    )
+    return answered
+  })
+
+  on('agent.spawn', ($, e, next) => {
+    const answered = next(e)
+    answered.then(
+      answer => {
+        try {
+          const id = (answer as { agentId?: unknown }).agentId
+          if (typeof id === 'string' && id !== '') forward($, 'SubagentStart', { agent_id: id, agent_type: e.subagentType })
+        } catch {
+          // Forwarding never touches the spawn.
+        }
+      },
+      () => undefined,
+    )
+    return answered
+  })
+
+  on('turn.complete', ($, e, next) => {
+    try {
+      if (e.agentId) forward($, 'SubagentStop', { agent_id: e.agentId })
+      else if (e.reason === 'error') forward($, 'StopFailure', {})
+      // An interrupted turn ran no Stop hook in 3.x either.
+      else if (e.reason !== 'aborted') forward($, 'Stop', {})
+    } catch {
+      // Forwarding never touches the turn.
     }
     return next(e)
+  })
+
+  on('turn.step', async function* ($, e, next) {
+    try {
+      if (!e.agentId && typeof e.effort === 'string' && e.effort !== effort) {
+        effort = e.effort
+        if (bar) send($, bar, { type: 'effort', level: e.effort })
+      }
+    } catch {
+      // Forwarding never touches the step.
+    }
+    return yield* next(e)
   })
 }
