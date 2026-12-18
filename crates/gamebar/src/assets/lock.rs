@@ -1,6 +1,5 @@
-//! The store's lock file and the process checks it rests on: `<store>/install.lock` (`{pid, time}`)
-//! names the process installing or cleaning up, and is taken over when that process is gone or
-//! after [`LOCK_STALE_MS`].
+//! The store's lock file: `<store>/install.lock` (`{pid, time}`) names the process installing or
+//! cleaning up, and is taken over when that process is gone or after [`LOCK_STALE_MS`].
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -10,6 +9,7 @@ use std::time::SystemTime;
 use serde_json::{Value, json};
 
 use super::store::read_json;
+pub(super) use crate::procs::is_alive as alive;
 
 /// When the store's lock counts as abandoned even though its process lives.
 pub const LOCK_STALE_MS: i64 = 10 * 60 * 1000;
@@ -116,58 +116,9 @@ fn read_lock(path: &Path) -> Option<Held> {
     })
 }
 
-/// Is process `pid` alive? A process of another user still counts. Asked of the system directly,
-/// never through a shell or a process listing.
-pub(crate) fn alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    alive_os(pid)
-}
-
-#[cfg(unix)]
-fn alive_os(pid: u32) -> bool {
-    let Ok(pid) = i32::try_from(pid) else {
-        return false;
-    };
-    // SAFETY: signal 0 only checks that the process exists and may be signalled.
-    if unsafe { libc::kill(pid, 0) } == 0 {
-        return true;
-    }
-    io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
-
-#[cfg(windows)]
-fn alive_os(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_ACCESS_DENIED, GetLastError, STILL_ACTIVE,
-    };
-    use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    // SAFETY: the handle is checked before use and closed once; the exit code is written into a
-    // local.
-    unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() {
-            return GetLastError() == ERROR_ACCESS_DENIED;
-        }
-        let mut code = 0u32;
-        let ok = GetExitCodeProcess(handle, &mut code);
-        CloseHandle(handle);
-        ok == 0 || code == STILL_ACTIVE as u32
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn this_process_is_alive_and_pid_zero_is_not() {
-        assert!(alive(std::process::id()));
-        assert!(!alive(0));
-    }
 
     #[test]
     fn an_unreadable_lock_is_aged_by_its_file() {

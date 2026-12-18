@@ -26,9 +26,56 @@ pub fn lower_priority() -> io::Result<()> {
     }
 }
 
-/// Whether a process with this pid is running; a process of another user still counts.
+/// Whether a process with this pid is running; a process of another user still counts. Asked of
+/// the system directly, never through a shell or a process listing.
 pub fn is_alive(pid: u32) -> bool {
-    crate::assets::alive(pid)
+    if pid == 0 {
+        return false;
+    }
+    alive_os(pid)
+}
+
+#[cfg(unix)]
+fn alive_os(pid: u32) -> bool {
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: signal 0 only checks that the process exists and may be signalled.
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return true;
+    }
+    io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(windows)]
+fn alive_os(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_ACCESS_DENIED, GetLastError, STILL_ACTIVE,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: the handle is checked before use and closed once; the exit code is written into a
+    // local.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(handle, &mut code);
+        CloseHandle(handle);
+        ok == 0 || code == STILL_ACTIVE as u32
+    }
+}
+
+#[cfg(test)]
+mod alive_tests {
+    #[test]
+    fn this_process_is_alive_and_pid_zero_is_not() {
+        assert!(super::is_alive(std::process::id()));
+        assert!(!super::is_alive(0));
+    }
 }
 
 /// The number of live `bash.exe` and `sh.exe` processes; `None` off Windows or when the process

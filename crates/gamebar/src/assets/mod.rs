@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub(crate) use lock::{alive, write_atomic, write_atomic_bytes};
+pub(crate) use lock::{write_atomic, write_atomic_bytes};
 pub use store::{Failure, FailureKind, Found, Install, Removal, Retry, Store};
 
 /// The prefix of an npm integrity string, `sha512-<base64>`.

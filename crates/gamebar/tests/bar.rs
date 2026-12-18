@@ -106,7 +106,6 @@ impl Sandbox {
             ("USERPROFILE", s(self.home())),
             ("CLAUDE_CONFIG_DIR", s(self.home())),
             ("GAMEBAR_INERT", "1".into()),
-            ("GAMEBAR_MSYS_REAP", "0".into()),
         ]);
         cmd.envs(env.iter().copied());
         cmd.stdin(Stdio::piped())
@@ -458,7 +457,7 @@ fn iso(secs: i64) -> String {
 
 #[test]
 /// A smoke check of a real tall skin. It does not prove the render thread's stack: the tall DOOM
-/// tree draws even on 256 KiB, and the 8 MiB is the daemon's margin for deeper skins.
+/// tree draws even on 256 KiB, and the 8 MiB (`RENDER_STACK`) is the margin for deeper skins.
 fn the_tall_doom_skin_draws() {
     let sb = Sandbox::new();
     let mut b = sb.bar_with(&[("GAMEBAR_SKIN", "doom")]);
@@ -466,6 +465,24 @@ fn the_tall_doom_skin_draws() {
     let f = b.frame(Duration::from_secs(15));
     assert!(drawn(&f), "{f}");
     assert!(f["text"].as_str().unwrap().lines().count() > 3, "{f}");
+}
+
+#[test]
+fn a_frame_reports_where_the_sessions_skin_draws() {
+    let sb = Sandbox::new();
+    let mut b = sb.bar_with(&[("GAMEBAR_SKIN", "doom")]);
+    b.greet("s", 100, 3);
+    let f = b.frame(Duration::from_secs(15));
+    assert!(drawn(&f), "{f}");
+    // A skin without a placements table draws its whole tree under the prompt through the mod.
+    let placements = f["placements"].as_array().expect("doom can be drawn");
+    assert_eq!(placements.len(), 1, "{f}");
+    assert_eq!(placements[0]["surface"], "under_prompt_mod", "{f}");
+    assert!(placements[0]["maxFps"].is_null(), "{f}");
+    assert!(
+        !placements[0]["node"].as_str().unwrap_or("").is_empty(),
+        "{f}"
+    );
 }
 
 // In-process: a render of the test's own.
