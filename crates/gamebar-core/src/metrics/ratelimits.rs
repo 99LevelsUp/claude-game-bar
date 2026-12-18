@@ -11,9 +11,9 @@ use super::account::account_key;
 use super::ops::{js_add, js_max, js_min, or_empty, sha256_hex, spread};
 use super::wall_clock;
 
-/// The account-wide files, one per Claude account: `<name>_<key>.json`, or `<name>_global.json`,
+/// 3.x's account-wide files, one per Claude account: `<name>_<key>.json`, or `<name>_global.json`,
 /// the one file every account shared before accounts were told apart, when the account is not
-/// known.
+/// known. 4.0 reads them only as seeds of the shared file (`shared_rates_file_name`).
 pub fn account_file_name(name: &str, key: &Value) -> String {
     format!("{FILE_PREFIX}{name}_{}.json", account_label(key))
 }
@@ -224,11 +224,16 @@ pub fn rate_health_value<H: Host + ?Sized>(
     }
     let mut headroom = out.headroom;
     if out.write.is_some() {
-        // The same step again, on the file as the writer reads it.
+        // The same step again, on the file as the writer reads it. A file that stopped parsing
+        // since the read above was never asked about, so it is left for the next render to judge.
+        let asked = out.unread;
         let mut locked = None;
         let written = host.update_shared(&rates.file, &mut |current| {
             let current = current.map(|b| String::from_utf8_lossy(b).into_owned());
             let o = step.run(current.as_deref());
+            if o.unread.is_some() && o.unread != asked {
+                return None;
+            }
             let bytes = o.write.clone().map(String::into_bytes);
             locked = Some(o);
             bytes
@@ -564,7 +569,7 @@ struct HealthInput {
 }
 
 /// Which file a keep-or-replace question is about.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Unread {
     /// The shared file is there but does not parse.
     Shared,
@@ -777,7 +782,11 @@ impl Step {
             out.unread = Some(Unread::Shared);
         }
         let blocked = !doc.writable || (doc.unreadable && self.keep);
-        if blocked || (new_pool.is_none() && new_health.is_none()) {
+        // A part the file lacks and a seed supplies is written even when nothing else changed,
+        // so 3.x's files are read once.
+        let seeded = (!matches!(doc.pool, Value::Obj(_)) && matches!(pool_read, Value::Obj(_)))
+            || (!doc.has_health() && matches!(health_kept, Value::Obj(_)));
+        if blocked || (new_pool.is_none() && new_health.is_none() && !seeded) {
             return out;
         }
         let mut file = Obj::new();

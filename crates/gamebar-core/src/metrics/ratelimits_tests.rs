@@ -131,6 +131,45 @@ fn a_file_that_does_not_parse_is_left_alone_for_a_minute() {
     );
 }
 
+#[test]
+fn a_file_that_stops_parsing_before_the_write_is_left_alone() {
+    let mut h = MemHost::new();
+    health(&mut h, 20.0, 30.0);
+    let torn = r#"{"v":1,"health":{"p5":2"#;
+    h.before_update = Some((SHARED.to_string(), torn.to_string()));
+    health(&mut h, 25.0, 30.0);
+    assert_eq!(h.text(SHARED).unwrap(), torn, "judged by a later render");
+}
+
+#[test]
+fn seeds_move_into_the_file_even_when_nothing_else_changes() {
+    let mut h = MemHost::new();
+    let wn = soon(&h);
+    let mine = rl(w(30.0, wn - 3600.0), w(10.0, wn));
+    frame(&mut h, "A", &mine);
+    // The same state, as 3.x's two files, with no shared file yet.
+    let (pool, acc) = (pool_of(&h, SHARED), health_of(&h, SHARED));
+    h.files.clear();
+    let pool_3x = "/rt/gamebar_ratelimits_global.json";
+    h.put(pool_3x, &json_stringify(&pool, "").unwrap());
+    h.put(GLOBAL_HEALTH, &json_stringify(&acc, "").unwrap());
+    frame(&mut h, "A", &mine);
+    assert_eq!(
+        json_stringify(&pool_of(&h, SHARED), "").unwrap(),
+        json_stringify(&pool, "").unwrap()
+    );
+    assert_eq!(
+        json_stringify(&health_of(&h, SHARED), "").unwrap(),
+        json_stringify(&acc, "").unwrap()
+    );
+    // Read once: 3.x's files are no longer looked at.
+    h.put(pool_3x, "{}");
+    h.put(GLOBAL_HEALTH, "{}");
+    let writes = h.writes;
+    frame(&mut h, "A", &mine);
+    assert_eq!(h.writes, writes);
+}
+
 // --- the pool ---
 
 fn w(p: f64, r: f64) -> Value {

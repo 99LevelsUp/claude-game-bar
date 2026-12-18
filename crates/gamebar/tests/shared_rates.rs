@@ -179,8 +179,32 @@ fn rates_worker() {
     let j: usize = parts[2].parse().unwrap();
     let base: f64 = parts[3].parse().unwrap();
     for i in 0..FRAMES {
-        frame(dir, sid, &reading(base, i * WORKERS + j + 1));
+        let k = i * WORKERS + j + 1;
+        // A write skipped on a lock held past the bound is redrawn, as a live session redraws it
+        // on its next refresh, so a loaded machine cannot drop a reading from the sequence.
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            frame(dir, sid, &reading(base, k));
+            if pooled(dir, k as f64) || Instant::now() >= until {
+                break;
+            }
+        }
     }
+}
+
+/// Does the shared file hold a session whose last 5-hour reading is `k`?
+fn pooled(dir: &Path, k: f64) -> bool {
+    let Ok(text) = std::fs::read_to_string(shared_file(dir)) else {
+        return false;
+    };
+    let Ok(file) = json_parse(&text) else {
+        return false;
+    };
+    file.get("pool").get("sessions").as_obj().is_some_and(|s| {
+        s.entries()
+            .into_iter()
+            .any(|(_, r)| pct(r, "five_hour") == Some(k))
+    })
 }
 
 #[test]
@@ -217,6 +241,8 @@ fn a_killed_holder_does_not_block_the_next_write() {
     wait_for(&mut holder, "held");
     holder.kill().unwrap();
     holder.wait().unwrap();
+    // The system may release a dead process's lock a moment after it exits.
+    drop(FileLock::acquire(&lock, Duration::from_secs(2)).unwrap());
 
     frame(dir.path(), "A", &reading(now_s(), 3));
     assert_eq!(pct(read(dir.path()).get("pool"), "five_hour"), Some(3.0));
