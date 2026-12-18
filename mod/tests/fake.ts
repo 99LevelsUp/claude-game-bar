@@ -15,6 +15,8 @@ export const statusLine = (columns = 116, maxRows = 5) =>
     props: { text: null, isManaged: false, isWorking: false, maxRows, columns },
   }) as const
 
+type Piece = { text: string } | { base64: string } | { exit: number }
+
 /** One child the shim opened. */
 export class FakeChild {
   readonly sent: Record<string, unknown>[] = []
@@ -24,7 +26,7 @@ export class FakeChild {
   /** The shim ended its input: the bar ends by itself, as the real one does. */
   isEnded = false
   private hasExited = false
-  private queue: ({ text: string } | { exit: number })[] = []
+  private queue: Piece[] = []
   private wake: (() => void) | undefined
 
   constructor(argv: readonly string[]) {
@@ -41,18 +43,23 @@ export class FakeChild {
     this.push({ text })
   }
 
+  /** Writes raw bytes to the shim, as the engine hands over output that is no whole UTF-8. */
+  writeBytes(bytes: Uint8Array) {
+    this.push({ base64: btoa(String.fromCharCode(...bytes)) })
+  }
+
   hello(protocol = 1) {
     this.say({ type: 'hello', protocol, version: '4.0.0' })
   }
 
-  frame(text: string, columns: number, rows: number, surface = 'under_prompt_mod') {
+  /** A frame line as the bar sends it. */
+  frame(text: string, columns: number, rows: number) {
     this.say({
       type: 'frame',
       text,
       columns,
       rows,
-      placements: [{ surface, node: 'hud', path: 'hud', maxFps: null }],
-      source: 'daemon',
+      placements: [{ surface: 'under_prompt_mod', node: 'hud', path: 'hud', maxFps: null }],
     })
   }
 
@@ -66,12 +73,12 @@ export class FakeChild {
     return this.sent.map(l => l.type)
   }
 
-  async next(): Promise<{ text: string } | { exit: number }> {
+  async next(): Promise<Piece> {
     while (this.queue.length === 0) await new Promise<void>(resolve => (this.wake = resolve))
     return this.queue.shift()!
   }
 
-  private push(piece: { text: string } | { exit: number }) {
+  private push(piece: Piece) {
     this.queue.push(piece)
     const wake = this.wake
     this.wake = undefined
@@ -150,7 +157,7 @@ export function fakeHost(on: On, init: { bridgePath?: string | null; statusLine?
     if (!c) return { value: { exit: { code: 1, signal: null } } } as never
     const piece = await c.next()
     if ('exit' in piece) return { value: { exit: { code: piece.exit, signal: null } } } as never
-    return { value: { stream: 'stdout', text: piece.text } } as never
+    return { value: { stream: 'stdout', ...piece } } as never
   })
   on('process.end', ($, e) => {
     const c = childOf(e.token)

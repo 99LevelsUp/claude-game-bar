@@ -12,7 +12,7 @@ test("the child's frame is drawn whatever a statusLine command printed", async (
   await settle(host)
   expect(await answer(host, ui, { columns: 116, maxRows: 5, text: COMMAND_OUTPUT } as never)).toEqual({ empty: true })
   host.child().hello()
-  host.child().frame('mod bar', 116, 1, 'under_prompt_command')
+  host.child().frame('mod bar', 116, 1)
   await settle(host)
   expect(await answer(host, ui, { columns: 116, maxRows: 5, text: COMMAND_OUTPUT } as never)).toEqual({
     text: 'mod bar',

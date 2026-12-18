@@ -14,6 +14,8 @@ const VERSION = '4.0.0-alpha.0'
 /** The line protocol this shim speaks. */
 const PROTOCOL = 1
 
+// The engine takes a `$.state` reference only with literal plugin and key strings, so it can list
+// what a module reads and writes: not the PLUGIN constant.
 const FRAME = { plugin: 'game-bar', key: 'frame' } as const
 const VIEW = { plugin: 'game-bar', key: 'view' } as const
 
@@ -54,6 +56,8 @@ const LOAD = crypto.randomUUID()
 type Bar = {
   token: Child
   buf: string
+  /** Raw output after the last line break, not yet decoded. */
+  bytes: Uint8Array
   /** Where the child's hello stands: frames count only after a hello of this protocol. */
   greeting: 'waiting' | 'spoken' | 'refused'
   /** Sends in the order they were made. */
@@ -279,13 +283,9 @@ async function greet($: EngineInterface, b: Bar) {
 async function readSettings($: EngineInterface) {
   const b = bar
   if (!b) return
-  let settings: Settings
-  try {
-    settings = await $.settings.read()
-  } catch {
-    return
-  }
-  const mode = (settings as { permissions?: { defaultMode?: unknown } }).permissions?.defaultMode
+  const settings = await attempt(() => $.settings.read())
+  if (!settings) return
+  const mode =(settings as { permissions?: { defaultMode?: unknown } }).permissions?.defaultMode
   const defaultMode = typeof mode === 'string' && mode !== '' ? mode : undefined
   if (defaultMode !== settingsMode) {
     settingsMode = defaultMode
@@ -352,15 +352,33 @@ function afterTool($: EngineInterface, e: Ev, ev: Ev, answer: { deny?: unknown; 
 
 /** Starts a child unless one runs, one is starting, a restart waits, or nothing may start. */
 function kick($: EngineInterface) {
+  if (isOver) return
   if (timers.length === 0) {
     timers = [
-      $.clock.every(1_000, () => void liveness($)),
-      $.clock.every(USAGE_MS, () => void slowTick($)),
+      $.clock.every(1_000, () => background(liveness($))),
+      $.clock.every(USAGE_MS, () => background(slowTick($))),
     ]
   }
-  if (bar || isStarting || retry || latched !== undefined || isOver) return
+  if (bar || isStarting || retry || latched !== undefined) return
   isStarting = true
-  $.clock.after(0, () => void start($))
+  $.clock.after(0, () => background(start($)))
+}
+
+/**
+ * Runs work no one waits on. Its failure is dropped: once the module unloads, the engine refuses
+ * every call it makes, and a rejection nothing handles would be reported against the session.
+ */
+function background(work: Promise<unknown>) {
+  work.catch(() => undefined)
+}
+
+/** Runs a mod hook's own side work so that nothing it throws reaches the call the hook watches. */
+function quietly(work: () => void) {
+  try {
+    work()
+  } catch {
+    // The call goes on whatever the bar's side of it did.
+  }
 }
 
 /** Starts again after a death or a failed start: never sooner than a second after the last start. */
@@ -373,7 +391,7 @@ function scheduleRestart($: EngineInterface, now: number) {
     // A status line ask may have started a child meanwhile.
     if (bar || isStarting) return
     isStarting = true
-    void start($)
+    background(start($))
   })
 }
 
@@ -399,11 +417,8 @@ async function start($: EngineInterface) {
     // so a version switch reaches a running session when its child ends.
     let path = handover
     if (path === undefined) {
-      try {
-        path = bridgePathOf(await $.settings.read())
-      } catch {
-        path = undefined
-      }
+      const settings = await attempt(() => $.settings.read())
+      path = settings && bridgePathOf(settings)
     }
     if (path === undefined) {
       await patchView($, () => ({ notice: NO_PATH }))
@@ -423,6 +438,7 @@ async function start($: EngineInterface) {
     const b: Bar = {
       token,
       buf: '',
+      bytes: new Uint8Array(0),
       greeting: 'waiting',
       chain: Promise.resolve(),
       toasts: new Set(),
@@ -435,7 +451,7 @@ async function start($: EngineInterface) {
     void patchView($, () => ({ notice: null }))
     sentSession = ''
     sentEnv = ''
-    void readLoop($, b)
+    background(readLoop($, b))
     await greet($, b)
   } finally {
     isStarting = false
@@ -462,6 +478,8 @@ function finish($: EngineInterface) {
   isOver = true
   retry?.cancel()
   retry = undefined
+  for (const timer of timers) timer.cancel()
+  timers = []
   const b = bar
   if (!b) return
   retire($, b)
@@ -478,7 +496,7 @@ async function readLoop($: EngineInterface, b: Bar) {
     }
     if ('exit' in piece) break
     if (piece.stream !== 'stdout') continue
-    b.buf += 'text' in piece ? piece.text : new TextDecoder().decode(Uint8Array.from(atob(piece.base64), c => c.charCodeAt(0)))
+    b.buf += 'text' in piece ? piece.text : decodeLines(b, Uint8Array.from(atob(piece.base64), c => c.charCodeAt(0)))
     for (let nl = b.buf.indexOf('\n'); nl >= 0; nl = b.buf.indexOf('\n')) {
       const line = b.buf.slice(0, nl)
       b.buf = b.buf.slice(nl + 1)
@@ -488,6 +506,20 @@ async function readLoop($: EngineInterface, b: Bar) {
     if (b.buf.length > MAX_LINE) b.buf = ''
   }
   await onExit($, b)
+}
+
+/**
+ * The text of a piece of raw output, up to its last line break. The bytes after it wait for the
+ * next piece: a character two pieces split is decoded whole, since a line break is never inside one.
+ */
+function decodeLines(b: Bar, piece: Uint8Array): string {
+  const bytes = new Uint8Array(b.bytes.length + piece.length)
+  bytes.set(b.bytes)
+  bytes.set(piece, b.bytes.length)
+  const end = bytes.lastIndexOf(0x0a) + 1
+  b.bytes = bytes.slice(end)
+  if (b.bytes.length > MAX_LINE) b.bytes = new Uint8Array(0)
+  return new TextDecoder().decode(bytes.subarray(0, end))
 }
 
 async function onExit($: EngineInterface, b: Bar) {
@@ -675,7 +707,7 @@ export const register: Register = on => {
   })
 
   on('session.measure', ($, e, next) => {
-    void sendUsage($)
+    background(sendUsage($))
     return next(e)
   })
 
@@ -686,80 +718,62 @@ export const register: Register = on => {
     } else {
       // A /clear or a resume, or an end this mod does not know: the process may go on under
       // another id, which `$.session.id()` gives once it is there.
-      $.clock.after(0, () => void checkSession($))
-      $.clock.after(1_000, () => void checkSession($))
+      $.clock.after(0, () => background(checkSession($)))
+      $.clock.after(1_000, () => background(checkSession($)))
     }
     return result
   })
 
   // The bar's events come from the mod's own events, never from classic hooks: an organization's
-  // required plugin can keep every classic hook from a user's mod. Each hook calls `next` once,
-  // returns what it answered untouched, and does its own work where nothing it throws can reach
-  // the call it watches.
+  // required plugin can keep every classic hook from a user's mod. Each hook calls `next` once
+  // and returns what it answered untouched.
   on('tool.call', ($, e, next) => {
     let ev: Ev | undefined
-    try {
+    quietly(() => {
       ev = { tool_name: e.tool, tool_input: toolInput(e as Ev), agent_id: e.agentId }
       forward($, 'PreToolUse', ev)
-    } catch {
-      ev = undefined
-    }
+    })
     const answered = next(e)
     answered.then(
-      answer => {
-        try {
-          if (ev) afterTool($, e as Ev, ev, answer)
-        } catch {
-          // Forwarding never touches the call.
-        }
-      },
+      answer => quietly(() => ev && afterTool($, e as Ev, ev, answer)),
       () => undefined,
     )
     return answered
   })
 
   on('agent.spawn', ($, e, next) => {
-    try {
+    quietly(() => {
       if (typeof e.permissionMode === 'string' && e.permissionMode !== '') permissionMode = e.permissionMode
-    } catch {
-      // Reading the mode never touches the spawn.
-    }
+    })
     const answered = next(e)
     answered.then(
-      answer => {
-        try {
+      answer =>
+        quietly(() => {
           const id = (answer as { agentId?: unknown }).agentId
           if (typeof id === 'string' && id !== '') forward($, 'SubagentStart', { agent_id: id, agent_type: e.subagentType })
-        } catch {
-          // Forwarding never touches the spawn.
-        }
-      },
+        }),
       () => undefined,
     )
     return answered
   })
 
   on('turn.complete', ($, e, next) => {
-    try {
+    quietly(() => {
       if (e.agentId) forward($, 'SubagentStop', { agent_id: e.agentId })
       else if (e.reason === 'error') forward($, 'StopFailure', {})
       // An interrupted turn ran no Stop hook in 3.x either.
       else if (e.reason !== 'aborted') forward($, 'Stop', {})
-    } catch {
-      // Forwarding never touches the turn.
-    }
+    })
     return next(e)
   })
 
   on('turn.step', async function* ($, e, next) {
-    try {
+    quietly(() => {
       if (!e.agentId && typeof e.effort === 'string' && e.effort !== effort) {
         effort = e.effort
         if (bar) send($, bar, { type: 'effort', level: e.effort })
       }
-    } catch {
-      // Forwarding never touches the step.
-    }
+    })
     return yield* next(e)
   })
 }

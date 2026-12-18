@@ -28,4 +28,14 @@ const workspace = /^\[workspace\.package\]\r?\n(?:(?!\[).*\r?\n)*?version = "([^
 ok(workspace !== null, "Cargo.toml names the workspace's version");
 ok(workspace?.[1] === manifest.version, `the binary's version ${workspace?.[1]} is the manifest's ${manifest.version}`);
 
+// The mod reads each forwarded setting by a literal name (`$.env.get` takes no other), so its list
+// and the binary's `FORWARDED_ENV` are kept in step here. COLUMNS and LINES are left out on purpose:
+// the child draws for the status line's own size.
+const host = readFileSync(path.join(root, "crates/gamebar/src/host/mod.rs"), "utf8");
+const forwarded = /pub const FORWARDED_ENV: &\[&str\] = &\[([^\]]*)\]/.exec(host);
+ok(forwarded !== null, "crates/gamebar/src/host/mod.rs declares FORWARDED_ENV");
+const binaryNames = [...(forwarded?.[1] ?? "").matchAll(/"([A-Z_]+)"/g)].map(m => m[1]).filter(n => n !== "COLUMNS" && n !== "LINES").sort();
+const modNames = [...shim.matchAll(/\$\.env\.get\('([A-Z_]+)'\)/g)].map(m => m[1]).sort();
+ok(binaryNames.length > 0 && JSON.stringify(modNames) === JSON.stringify(binaryNames), `the mod forwards the binary's settings (mod ${modNames.length}, binary ${binaryNames.length})`);
+
 if (failures > 0) process.exit(1);
