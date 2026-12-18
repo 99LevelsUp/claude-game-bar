@@ -66,8 +66,8 @@ The saving on the other side is small. The Rust binary is lean, and what the ses
 
 - R6. The process measures metrics, git and system values itself, and runs git off the render path so a slow git never stalls a frame.
 - R7. Session values that Claude Code holds (context, rate limits, cost, model) come from the mod, read from `$.session`.
-- R8. The process receives, from the mod's `classic.<Event>` hooks and other mod events, everything the 11 hook events of 3.x feed today: SessionStart, PreToolUse, PostToolUse, PostToolUseFailure, PermissionDenied, Stop, SubagentStart, SubagentStop, TaskCreated, TaskCompleted and SessionEnd.
-- R9. The bar uses no command hooks; what the mod's events do not carry, the bar does without.
+- R8. The process receives, from the mod's own events (`tool.call`, `agent.spawn`, `turn.complete`, `session.start`), everything the 11 hook events of 3.x feed today: SessionStart, PreToolUse, PostToolUse, PostToolUseFailure, PermissionDenied, Stop, SubagentStart, SubagentStop, TaskCreated, TaskCompleted and SessionEnd. Not the `classic.<Event>` hooks: an organization's required security plugin can pass them by every user mod (measured 18.12.2026: none of 12 reached a probe mod, while `tool.call` did, subagent calls included).
+- R9. The bar uses no command hooks and no `classic.<Event>` hooks; what the mod's own events do not carry, the bar does without.
 
 **Restart**
 
@@ -175,7 +175,7 @@ This plan covers area B: the per-session process and the shared rate-limit file.
 
 **Deferred to Implementation**
 
-- Do the mod's `classic.<Event>` hooks fire at run time for all 11 events of R8, tool calls inside subagents included? The check at the start of U7 decides what R9 leaves out.
+- Resolved 18.12.2026: the mod's `classic.<Event>` hooks did not fire at all in a session with an organization's required security plugin (`cc-plugin-sec-default`), which passes them by every user mod; `tool.call` did, two of 18 calls inside a subagent with their `agentId`. KTD4 now takes every event from the mod's own events.
 
 The other planning questions are answered in the Planning Contract: what a restart rebuilds (U5), the file layout and the 3.x files (KTD6), per-session files (R30), git sampling (KTD5) and a child that dies or hangs (KTD9).
 
@@ -204,12 +204,12 @@ Changed during planning by owner decisions of 17.12.2026: R3 (the mod ends a sil
 - KTD1. **The session process grows from the mod bridge of PR #171, as the mode `bar`.** The bridge's stdio line protocol, greeting, session composition and keepalive stay; its daemon link, intermediate start and endpoint code go. The shim's argv changes with it. Governs R1-R3.
 - KTD2. **One render thread with the daemon's 8 MiB stack owns the script host and every core call; a reader thread feeds it lines.** The main thread's default stack (1 MiB on MSVC) is too small for a skin's recursive tree (`crates/gamebar/src/daemon/mod.rs:57-59`). Pacing copies the daemon stream: render on input or at each whole second, at most once per 100 ms, send only when bytes or size differ (`crates/gamebar/src/daemon/stream.rs:42-43`, `:261-312`). This loop is where area A's widgets will run.
 - KTD3. **Per-session state lives in an overlay host.** It wraps `LiveHost`, keeps every file `session_paths` names (checkpoint, journal, advisor, savings, git, msys; `crates/gamebar-core/src/dirs.rs:87-103`) in memory and passes shared files through, so the core stays unchanged. The bridge's `ReadOnly` wrapper is the pattern (`crates/gamebar/src/bridge/local.rs:24-83`). The overlay forwards the shared-file update method of KTD7 to `LiveHost` explicitly, so the locked implementation is never replaced by the trait's unlocked default. Governs R10, R22, R30.
-- KTD4. **Events travel as `event` lines in 3.x's slim shape.** The mod listens to `classic.<Event>` for the 11 events of R8 plus `StopFailure`, which the fold already counts, and to `tool.call` for the agent id of a call inside a subagent. It projects each input in TypeScript the way `src/hook.js:34-50` does: `tool` becomes `tool_name`, spread arguments become `tool_input`. The process folds each line with `fold_event` (`crates/gamebar-core/src/metrics/journal.rs:248-271`). A send never awaits, and events with no child to receive them are dropped (R10). Governs R8, R9.
+- KTD4. **Events travel as `event` lines in 3.x's slim shape, made from the mod's own events.** `tool.call` sends PreToolUse (`tool_name`, `tool_input`, `agent_id` from `agentId`) before `next`, and after it PermissionDenied on a `deny`, PostToolUseFailure on `isError`, else PostToolUse; a TaskCreate that succeeded also sends TaskCreated, a TaskUpdate to `completed` TaskCompleted. `agent.spawn` sends SubagentStart with the `agentId` its `next` gives; `turn.complete` sends SubagentStop when it carries an `agentId`, else StopFailure on `reason` `error` and Stop otherwise; `session.start` sends SessionStart. The process folds each line through the core's journal fold. A send never awaits, and events with no child to receive them are dropped (R10). Governs R8, R9. (session-settled: user-approved 18.12.2026 — chosen over `classic.<Event>` hooks, which an organization's required security plugin passes by every user mod.)
 - KTD5. **Git is probed on a background thread of the process** with 3.x's three commands, a 1 s timeout each, the same triggers (session start, Stop, write tools, cwd change) and the 4 s throttle (`src/platform/snapshots.js:10-51`). The result is folded as a `git` event. Children still running when the process exits are killed. Governs R6.
 - KTD6. **One shared file per account holds pool and health:** `claude-game-bar-ratelimits-<key>.json` in the runtime directory, as `{v: 1, pool, health}` plus any field a newer version added, and a sibling lock file that is never deleted. The name stays outside the `gamebar_*` pattern that 3.x's sweep deletes. A file with a higher `v` is read but never written. When the file is missing, the first locked writer seeds it once from 3.x's `gamebar_ratelimits_<key>.json` and `gamebar_ratehealth_<key>.json`, falling back to the global health file. `GAMEBAR_RATELIMITS` keeps overriding the path. Governs R12, R14, R26, R27.
 - KTD7. **The lock enters through one new object-safe `Host` method that updates a shared file through a closure.** Its default reads, calls and writes, so `MemHost`, the replay host and the corpus keep today's behaviour. `LiveHost` takes the file lock with a short bound, re-reads, calls, writes and unlocks; on a timeout it skips the write and still returns the merge of the unlocked read. The core computes the pool merge and the health update in that one closure, health right after the merge. Each frame reads the file without the lock. Governs R12, R15, R16, R22, R26.
 - KTD8. **`InstallLock` becomes a general `FileLock` over a path**, keeping `File::try_lock`, 10 ms polling and a wait bound (`crates/gamebar/src/install/lock.rs`). Install keeps using it under its own file name. Governs R16.
-- KTD9. **The mod restarts and watches its child.** It restarts on whichever comes first: `session.end` with reason `clear` or `resume`, a new id from `session.load`, or `classic.SessionStart` with source `clear`, `resume` or `fork`. Restarts are deduplicated by session id and never happen on compact. A `session.end` with any other reason ends the child for good. A restart ends the old child's stdin with `$.process.end` and opens a new one. The child sends a keepalive once a second from its reader thread from the moment it starts, independent of rendering or any lock wait. A child that sent no line for 5 s gets its tree closed and is started again with the existing 1-30 s backoff. Children start only on an interactive terminal surface, which keeps AE7. Governs R2, R3. (session-settled: user-approved — chosen over no supervision: a hung child would leave a lost bar and could hold the shared lock.)
+- KTD9. **The mod restarts and watches its child.** It restarts on whichever comes first: `session.end` with reason `clear` or `resume`, or a new id from `session.load` (a resume or a fork binds one). Restarts are deduplicated by session id and never happen on compact. A `session.end` with any other reason ends the child for good. A restart ends the old child's stdin with `$.process.end` and opens a new one. The child sends a keepalive once a second from its reader thread from the moment it starts, independent of rendering or any lock wait. A child that sent no line for 5 s gets its tree closed and is started again with the existing 1-30 s backoff. Children start only on an interactive terminal surface, which keeps AE7. Governs R2, R3. (session-settled: user-approved — chosen over no supervision: a hung child would leave a lost bar and could hold the shared lock.)
 - KTD10. **Versions are pinned through version folders.** The plugin option names the install directory instead of a binary path, and the mod looks up the folder for its own version in the install record. When that folder is missing, the mod starts the record's current binary with its wanted version in `hello`. That binary promotes the version only through the 4.0 plan's KTD13 flow, which this plan keeps:
   1. Copy the package binary and its detached signature into a staging folder inside the owner-only install directory.
   2. Verify the staged copy with the binary's embedded keys under KTD14's version and target rule.
@@ -292,7 +292,7 @@ The line protocol keeps PR #171's version 1 framing, one JSON object per line. I
 
 | Risk | Mitigation |
 |---|---|
-| `classic.<Event>` hooks may not fire for calls inside subagents | The U7 prototype checks them first; per R9 the bar does without what they miss, and the owner confirms the list |
+| An organization's required plugin passes `classic.<Event>` hooks by every user mod (measured 18.12.2026) | KTD4 takes every event from the mod's own events (`tool.call`, `agent.spawn`, `turn.complete`, `session.start`), which reached the probe |
 | The per-session cost is too high on the Pi | KTD12 measures before any shared code is deleted; git and system sampling rates are the first levers |
 | Windows keeps a running exe locked | Version folders are never overwritten (KTD10); a new version gets a new folder |
 | A forwarder rewrites a settings file wrongly | The install lock, the `.bak` copy, 3.x's ownership marks, and an untouched file when it does not parse (KTD11) |
@@ -513,7 +513,7 @@ Waits on: PR B1, merge order only. A separate PR because the owner reviews and a
 3. Start by version by KTD10, and follow a `restart` line.
 4. Remove `namesTick`, the `command` placement and the matching state type.
 
-**Execution note:** start with a throwaway check in a real session: log which `classic.<Event>` hooks fire, inside and outside a subagent, for all 11 events. Record the result on #173. Anything that never fires is what R9 drops; stop for the owner's confirmation if that list is not empty.
+**Execution note:** the throwaway check ran on 18.12.2026 (a probe mod counting `classic.*` and `tool.call`): no classic event reached it, `tool.call` did, inside subagents too. The owner approved taking every event from the mod's own events (KTD4). Record the result on #173.
 
 **Patterns to follow:** PR #172's `restart.test.ts`, `staleness.test.ts` and its fake child.
 
@@ -521,10 +521,12 @@ Waits on: PR B1, merge order only. A separate PR because the owner reviews and a
 - Covers AE1. `session.load` with a new id ends the old child's stdin and starts a new child that gets the new `session` line.
 - `session.end` with reason `clear` restarts the child once, even when `session.load` with the new id follows.
 - `session.end` with another reason ends the child and starts none.
-- `classic.SessionStart` with source `compact` restarts nothing.
+- A compaction (`session.compact`) restarts nothing.
 - A child that sends nothing for 5 s is closed and started again after the backoff.
 - A child that sends only keepalives for 10 s, while it waits on a lock, is not closed.
-- `classic.PreToolUse` for an `Agent` call sends an `event` line with `tool_name` and `tool_input.subagent_type`.
+- A `tool.call` for an `Agent` call sends a PreToolUse `event` line with `tool_name` and `tool_input.subagent_type`; after `next`, a `deny` sends PermissionDenied, an `isError` PostToolUseFailure, else PostToolUse.
+- An `agent.spawn` sends SubagentStart with the started `agentId`; its `turn.complete` sends SubagentStop; the main loop's `turn.complete` sends Stop, or StopFailure on `reason` `error`.
+- A TaskCreate that succeeded sends TaskCreated; a TaskUpdate to `completed` sends TaskCompleted.
 - A `tool.call` inside a subagent sends the agent id.
 - The event hook returns before the child has read the line.
 - Covers AE7. With no terminal surface, no child starts.
