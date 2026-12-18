@@ -111,6 +111,35 @@ test('a child that sends nothing for 5 s is closed and started again after the b
   await ui.unmount()
 })
 
+test('a status line ask while a silent child is being closed starts the only next child', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  host.child().hello()
+  await settle(host)
+  let release = () => {}
+  host.closeGate = new Promise<void>(resolve => (release = resolve))
+  await host.clock.advance(5_000)
+  await settle(host)
+  expect(host.child(0).isClosed).toBe(true)
+
+  // The close is still under way: the ask starts the next child.
+  await answer(host, ui)
+  await settle(host)
+  expect(host.children).toHaveLength(2)
+  host.closeGate = undefined
+  release()
+  await settle(host)
+  for (let i = 0; i < 3; i++) {
+    await host.clock.advance(1_000)
+    host.child(1).say({ type: 'keepalive' })
+    await settle(host)
+  }
+  expect(host.children).toHaveLength(2)
+  expect(host.child(1).isClosed).toBe(false)
+  await ui.unmount()
+})
+
 test('a child that sends only keepalives, as while it waits on a lock, is not closed', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())

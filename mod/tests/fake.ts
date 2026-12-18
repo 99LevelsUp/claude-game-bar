@@ -104,6 +104,8 @@ export function fakeHost(on: On, init: { bridgePath?: string | null; statusLine?
     toasts,
     refuse: init.refuse,
     sessionId: 'session-1',
+    /** While set, `$.process.close` answers only once it settles: a close that takes its time. */
+    closeGate: undefined as Promise<void> | undefined,
     /** What the status line was last handed by the plugin; `undefined` when it drew a tree. */
     handed: undefined as string | null | undefined,
     child(i = children.length - 1): FakeChild {
@@ -155,12 +157,13 @@ export function fakeHost(on: On, init: { bridgePath?: string | null; statusLine?
     }
     return { value: undefined } as never
   })
-  on('process.close', ($, e) => {
+  on('process.close', async ($, e) => {
     const c = childOf(e.token)
     if (c) {
       c.isClosed = true
       c.exit(137)
     }
+    if (host.closeGate) await host.closeGate
     return { value: undefined } as never
   })
   on('ui.toast', ($, e) => {

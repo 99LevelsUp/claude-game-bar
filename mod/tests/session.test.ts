@@ -14,14 +14,11 @@ test('session.measure sends the usage again', async ($, on) => {
   await ui.unmount()
 })
 
-test('effort and output style are sent once per change, and again to a new child', async ($, on) => {
+test('the output style is sent once per change, and again to a new child', async ($, on) => {
   const host = fakeHost(on)
-  on('classic.Stop', () => ({}) as never)
   on('prompt.compose', ($, e) => e as never)
   const ui = await $.ui.mount(statusLine())
   await settle(host)
-  await $.classic.Stop({ stop_hook_active: false, effort: { level: 'high' } } as never)
-  await $.classic.Stop({ stop_hook_active: false, effort: { level: 'high' } } as never)
   const compose = {
     model: 'claude-opus-5-5',
     promptModel: 'claude-opus-5-5',
@@ -35,10 +32,7 @@ test('effort and output style are sent once per change, and again to a new child
   await $.prompt.compose(compose)
   await settle(host)
   const first = host.child().sent.filter(l => l.type === 'effort' || l.type === 'outputStyle')
-  expect(first).toEqual([
-    { type: 'effort', level: 'high' },
-    { type: 'outputStyle', name: 'Explanatory' },
-  ])
+  expect(first).toEqual([{ type: 'outputStyle', name: 'Explanatory' }])
 
   host.child().exit()
   await settle(host)
@@ -86,6 +80,20 @@ test('/clear starts one new child, however many signals see the new id', async (
     await settle(host)
   }
   expect(host.children.filter(c => c.sent.some(l => l.type === 'session' && l.id === 'session-2'))).toHaveLength(1)
+  await ui.unmount()
+})
+
+test('an end the mod does not know is taken as a possible new id, not as the end', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  const child = host.child()
+  child.hello()
+  await settle(host)
+  await $.session.end({ reason: 'some_future_reason', sessionId: 'session-1', resume: { id: 'session-1' } } as never)
+  await settle(host)
+  expect(child.isEnded).toBe(false)
+  expect(host.children).toHaveLength(1)
   await ui.unmount()
 })
 

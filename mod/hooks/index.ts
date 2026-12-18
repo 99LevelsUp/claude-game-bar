@@ -26,6 +26,10 @@ const LOST_MS = 30_000
  * every second from its own thread, whatever its rendering or a lock wait is doing.
  */
 const SILENT_MS = 5_000
+/** A liveness tick this long after the last one, instead of a second, came late. */
+const LATE_TICK_MS = 2_500
+/** The ends of a session after which the process goes on under no other session id. */
+const FINAL_ENDS = new Set(['prompt_input_exit', 'logout', 'other', 'unload'])
 /** The fastest a child is ever started again. */
 const MIN_RESTART_MS = 1_000
 /** The slowest a dead child is started again. */
@@ -78,10 +82,10 @@ let isOver = false
 /** The binary a child named for the version the mod wants: started in place of the settings' path. */
 let handoverPath: string | undefined
 let lastLineAt = 0
+let lastTickAt = Number.POSITIVE_INFINITY
 let site: { columns: number; maxRows: number } | undefined
 let sentSession = ''
 let sentEnv = ''
-let effort: string | null | undefined
 let outputStyle: string | null | undefined
 let viewChain: Promise<void> = Promise.resolve()
 
@@ -252,7 +256,6 @@ async function greet($: EngineInterface, b: Bar) {
   await sendSession($, true)
   await sendEnv($, true)
   await sendUsage($)
-  if (effort !== undefined) send($, b, { type: 'effort', level: effort })
   if (outputStyle !== undefined) send($, b, { type: 'outputStyle', name: outputStyle })
   // Each child starts its session's bar afresh, as 3.x's bar did at the session's start.
   send($, b, { type: 'event', name: 'SessionStart', ev: {} })
@@ -280,6 +283,8 @@ function scheduleRestart($: EngineInterface, now: number) {
   restartMs = Math.min(restartMs * 2, MAX_RESTART_MS)
   retry = $.clock.after(wait, () => {
     retry = undefined
+    // A status line ask may have started a child meanwhile.
+    if (bar || isStarting) return
     isStarting = true
     void start($)
   })
@@ -287,7 +292,8 @@ function scheduleRestart($: EngineInterface, now: number) {
 
 async function start($: EngineInterface) {
   const now = await $.clock.now()
-  if (isOver || latched !== undefined) {
+  // One child at a time: a second would be left running with its input open.
+  if (isOver || latched !== undefined || bar) {
     isStarting = false
     return
   }
@@ -510,7 +516,12 @@ function raiseWarning($: EngineInterface, b: Bar, text: string) {
 
 async function liveness($: EngineInterface) {
   const now = await $.clock.now()
+  // A tick that comes late means the mod itself was held (a suspend, a busy host): the silence
+  // it sees is its own, so each child's count starts over instead of a healthy one being closed.
+  const isLate = now - lastTickAt > LATE_TICK_MS
+  lastTickAt = now
   const b = bar
+  if (b && isLate) b.heardAt = now
   if (b && now - b.heardAt >= SILENT_MS) {
     // Not even a keepalive: the child hangs. Its tree is closed and another starts.
     retire($, b)
@@ -582,24 +593,16 @@ export const register: Register = on => {
 
   on('session.end', async ($, e, next) => {
     const result = await next(e)
-    if (e.reason === 'clear' || e.reason === 'resume') {
-      // The process goes on under another id, which `$.session.id()` gives once it is there.
+    if (FINAL_ENDS.has(e.reason)) {
+      finish($)
+    } else {
+      // A /clear or a resume, or an end this mod does not know: the process may go on under
+      // another id, which `$.session.id()` gives once it is there.
       $.clock.after(0, () => void checkSession($))
       $.clock.after(1_000, () => void checkSession($))
-    } else {
-      finish($)
     }
     return result
   })
-
-  on('classic.Stop', ($, e, next) => {
-    const level = e.effort?.level
-    if (typeof level === 'string' && level !== effort) {
-      effort = level
-      if (bar) send($, bar, { type: 'effort', level })
-    }
-    return next(e)
-  }).catch(($, e, next) => next(e))
 
   on('prompt.compose', ($, e, next) => {
     const name = e.outputStyle?.name ?? null
