@@ -11,6 +11,7 @@ pub mod lock;
 #[cfg(windows)]
 pub mod owner;
 pub mod procs;
+pub mod retire;
 pub mod runtime_dir;
 #[cfg(windows)]
 mod win;

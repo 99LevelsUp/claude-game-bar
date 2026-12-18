@@ -274,6 +274,29 @@ so until the mod reloads.
   done, and the process exits; a render still running 0.8 seconds later is left to the process's
   end.
 
+## Retiring 3.x's wiring
+
+`claude-game-bar retire-3x` (`crates/gamebar/src/retire.rs`) is meant to run in place of 3.x's
+status line once 4.0 ships: Claude Code hands it the status line's payload and shows the one line
+it prints. When the payload's `version` meets the mod's lowest Claude Code version
+(`engines["claude-code"]` in `mod/.claude-plugin/plugin.json`) and the settings enable the game-bar
+plugin, it removes 3.x's status line and hooks from the user's settings in Claude Code's config
+home and from the project's two settings files under the payload's `workspace.project_dir`; other
+settings and other packages' hooks stay. Otherwise it changes nothing and its line names the
+remedy: update Claude Code and run `claude-game-bar install`, or stay on claude-game-bar 3.
+
+- An entry goes only when the script path it runs lies in a claude-game-bar package, told by the
+  `package.json` above its `src/`. An entry that only looks like 3.x's (its package cannot be told)
+  stays and is counted in the line.
+- A settings file, its folder or its backup that is a link is left alone, and so is a file that does
+  not parse. A project root that is relative or holds `.` or `..` is not used.
+- Each file's content as it was goes to `<file>.bak`, and both are written whole through a
+  temporary file renamed into place, under a lock in the user directory, so two sessions at once
+  rewrite each file once. `GAMEBAR_INERT=1` writes nothing.
+
+3.x's scripts (`src/gamebar-client.sh`, `src/doombar-client.sh`, `src/statusline.js`) start running
+it only at the 4.0 cutover; until then they are still 3.x's working bar.
+
 ## Where the design came from
 
 - `docs/plans/`: the plans of the larger changes, newest last; each starts with its status.
