@@ -9,6 +9,7 @@ use std::process::ExitCode;
 
 mod args;
 mod measure;
+mod measure_bar;
 mod spawn_loop;
 
 const USAGE: &str = "usage: cargo xtask <measure|spawn-loop> [options]

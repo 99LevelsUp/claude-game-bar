@@ -36,7 +36,8 @@ const HELP: &str = "usage: cargo xtask measure [options]
   --sessions N            concurrent sessions per window (default 3; a gate run needs 3 or more)
   --window-secs S         length of one window (default 900)
   --windows W             number of windows, arms alternating (default 16)
-  --arms LIST             3x,native (default), or one of them (not a gate run)
+  --arms LIST             3x,native (default), or one of them (not a gate run); `bar` alone
+                          measures per-session bar processes instead (`--arms bar --help`)
   --interval-ms MS        time from one tick's start to the next, per session (default 1000)
   --frozen-secs S         a session with no live frame for longer is a frozen bar (default 10)
   --tick-timeout-secs S   a tick still running then is killed and counted (default 30)
@@ -996,6 +997,10 @@ fn window_is_dead(summary: &Value) -> bool {
 }
 
 pub fn run(argv: &[String]) -> Result<ExitCode, String> {
+    // The bar arm runs on its own: per-session processes, not ticks in alternating windows.
+    if argv.windows(2).any(|w| w[0] == "--arms" && w[1] == "bar") {
+        return crate::measure_bar::run(argv);
+    }
     let Some(cfg) = Config::parse(argv)? else {
         return Ok(ExitCode::SUCCESS);
     };
