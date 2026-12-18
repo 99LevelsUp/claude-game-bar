@@ -1,84 +1,95 @@
 // The game-bar mod, claude-game-bar's Claude Code plugin: a thin shim between Claude Code's
-// status line and the bar's own binary. It starts `<binary> mod-bridge` as a held child,
-// forwards the session's data to it as JSON lines, and answers the status line with the newest
-// frame the bridge relays. It renders nothing: every frame is the binary's bytes, passed on as
-// the status line's text.
+// status line and the session's own bar process. It starts `<binary> bar` as a held child, one
+// per session, forwards the session's data to it as JSON lines, and answers the status line with
+// the newest frame the child sends. It renders nothing: every frame is the binary's bytes, passed
+// on as the status line's text. It starts another child when the session's id changes, when the
+// child dies or goes silent, and when the child names the binary of the version the mod wants.
 import type { Child, EngineInterface, Register, RenderElement, Settings, Timer } from 'claude-code'
 
-import type {
-  GameBarFrame,
-  GameBarLink,
-  GameBarPlacement,
-  GameBarView,
-} from '../types'
+import type { GameBarFrame, GameBarLink, GameBarView } from '../types'
 
 const PLUGIN = 'game-bar'
 /** The plugin's version, as `.claude-plugin/plugin.json` names it. */
 const VERSION = '4.0.0-alpha.0'
-/** The bridge protocol this shim speaks. */
+/** The line protocol this shim speaks. */
 const PROTOCOL = 1
 
 const FRAME = { plugin: 'game-bar', key: 'frame' } as const
 const VIEW = { plugin: 'game-bar', key: 'view' } as const
 
-/** No line from the bridge for this long draws the last frame faint. */
+/** No line from the child for this long draws the last frame faint. */
 const FAINT_MS = 5_000
-/** No line from the bridge for this long draws the notice line instead of the frame. */
+/** No line from the child for this long draws the notice line instead of the frame. */
 const LOST_MS = 30_000
-/** The fastest a bridge is ever started again. */
+/**
+ * No line from one child for this long closes it and starts another: a child sends a keepalive
+ * every second from its own thread, whatever its rendering or a lock wait is doing.
+ */
+const SILENT_MS = 5_000
+/** The fastest a child is ever started again. */
 const MIN_RESTART_MS = 1_000
-/** The slowest a dead bridge is started again. */
+/** The slowest a dead child is started again. */
 const MAX_RESTART_MS = 30_000
-/** How often the session's usage goes to the bridge besides each `session.measure`. */
+/** How often the session's usage goes to the child besides each `session.measure`. */
 const USAGE_MS = 15_000
 /** How long a warning's toast stays on the bar: the longest a toast may. */
 const WARNING_MS = 60_000
 /** How soon a frame the host refused to store is stored again. */
 const FRAME_RETRY_MS = 50
-/** A line longer than this from the bridge is dropped. */
+/** A line longer than this from the child is dropped. */
 const MAX_LINE = 1 << 22
 
-const NO_PATH = 'claude-game-bar: no bridge is set up; run `claude-game-bar install`'
+const NO_PATH = 'claude-game-bar: no bar binary is set up; run `claude-game-bar install`'
 const LOST = 'claude-game-bar: the bar has not answered for 30 s'
+const HANDED_OVER_TWICE =
+  'claude-game-bar: the bar binary the mod was handed over to names another one; run `claude-game-bar install`'
 
 /** This load of the module: frames and views of another load are never drawn. */
 const LOAD = crypto.randomUUID()
 
-type Bridge = {
+type Bar = {
   token: Child
   buf: string
-  /** Where the bridge's hello stands: frames count only after a hello of this protocol. */
+  /** Where the child's hello stands: frames count only after a hello of this protocol. */
   greeting: 'waiting' | 'spoken' | 'refused'
   /** Sends in the order they were made. */
   chain: Promise<void>
-  /** The keys of the warnings this bridge raised as toasts. */
+  /** The keys of the warnings this child raised as toasts. */
   toasts: Set<string>
   seq: number
+  /** When this child last sent a line, or started. */
+  heardAt: number
+  /** The session id its session lines named: a child draws one session. */
+  sessionId: string | undefined
+  /** Started from a binary another child named: a `restart` from it is not followed. */
+  isHandedOver: boolean
 }
 
-let bridge: Bridge | undefined
+let bar: Bar | undefined
 let isStarting = false
 let lastStartAt = Number.NEGATIVE_INFINITY
 let restartMs = MIN_RESTART_MS
 let retry: Timer | undefined
 let timers: Timer[] = []
-/** A protocol mismatch: drawn until the module reloads, and no bridge is started again. */
+/** A protocol mismatch or a handover loop: drawn until the module reloads, and no child starts. */
 let latched: string | undefined
+/** The session ended for good: no child starts again. */
+let isOver = false
+/** The binary a child named for the version the mod wants: started in place of the settings' path. */
+let handoverPath: string | undefined
 let lastLineAt = 0
 let site: { columns: number; maxRows: number } | undefined
 let sentSession = ''
 let sentEnv = ''
 let effort: string | null | undefined
 let outputStyle: string | null | undefined
-/** Whether the current settings name this install's `tick`, until the next liveness tick. */
-let tickNamed: boolean | undefined
 let viewChain: Promise<void> = Promise.resolve()
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
 // ---- state -----------------------------------------------------------------------------------
 
-const freshView = (): GameBarView => ({ load: LOAD, link: 'live', notice: null, placement: null })
+const freshView = (): GameBarView => ({ load: LOAD, link: 'live', notice: null })
 
 async function readView($: EngineInterface): Promise<GameBarView> {
   const { value } = await $.state.get(VIEW)
@@ -99,7 +110,7 @@ function patchView($: EngineInterface, patch: (v: GameBarView) => Partial<GameBa
 
 type PluginConfigs = Record<string, { options?: Record<string, unknown> } | undefined>
 
-/** The bridge path the plugin's `pluginConfigs` entry holds, read from the current settings. */
+/** The bar binary's path the plugin's `pluginConfigs` entry holds, read from the current settings. */
 function bridgePathOf(settings: Settings): string | undefined {
   const configs = settings.pluginConfigs as PluginConfigs | undefined
   if (!configs || typeof configs !== 'object') return undefined
@@ -111,36 +122,9 @@ function bridgePathOf(settings: Settings): string | undefined {
   return undefined
 }
 
-const samePath = (a: string, b: string) => {
-  const norm = (p: string) => p.replace(/\\/g, '/')
-  const isWindows = /^[A-Za-z]:/.test(a) || /^[A-Za-z]:/.test(b)
-  return isWindows ? norm(a).toLowerCase() === norm(b).toLowerCase() : norm(a) === norm(b)
-}
+// ---- lines to the child ----------------------------------------------------------------------
 
-/** Whether the settings' statusLine command is this install's `tick`: the bridge binary, then `tick`. */
-function namesTick(settings: Settings, path: string | undefined): boolean {
-  const statusLine = settings.statusLine as { command?: unknown } | undefined
-  if (!path || typeof statusLine?.command !== 'string') return false
-  const m = /^\s*(?:"([^"]+)"|'([^']+)'|(\S+))\s+tick\s*$/.exec(statusLine.command)
-  const head = m?.[1] ?? m?.[2] ?? m?.[3]
-  return head !== undefined && samePath(head, path)
-}
-
-async function settingsNameTick($: EngineInterface): Promise<boolean> {
-  if (tickNamed === undefined) {
-    try {
-      const settings = await $.settings.read()
-      tickNamed = namesTick(settings, bridgePathOf(settings))
-    } catch {
-      tickNamed = false
-    }
-  }
-  return tickNamed
-}
-
-// ---- lines to the bridge ---------------------------------------------------------------------
-
-function send($: EngineInterface, b: Bridge, line: Record<string, unknown>) {
+function send($: EngineInterface, b: Bar, line: Record<string, unknown>) {
   const text = `${JSON.stringify(line)}\n`
   b.chain = b.chain.then(() => $.process.send({ token: b.token, text })).catch(() => undefined)
 }
@@ -175,7 +159,7 @@ async function sessionLine($: EngineInterface): Promise<Record<string, unknown>>
 async function envLine($: EngineInterface): Promise<Record<string, unknown>> {
   // `$.env.get` takes literal names only.
   const reads: Record<string, Promise<string | undefined>> = {
-    // COLUMNS and LINES are left out: the site's own size is what the bridge draws for.
+    // COLUMNS and LINES are left out: the site's own size is what the child draws for.
     GAMEBAR_PRESET: $.env.get('GAMEBAR_PRESET'),
     DOOMBAR_PRESET: $.env.get('DOOMBAR_PRESET'),
     GAMEBAR_THEME: $.env.get('GAMEBAR_THEME'),
@@ -216,18 +200,36 @@ async function envLine($: EngineInterface): Promise<Record<string, unknown>> {
   return { type: 'env', env }
 }
 
+/**
+ * Sends what the mod knows of the session when it changed. A child draws one session, so a new
+ * session id is never sent to it: it is replaced by a child that gets the new id first.
+ */
 async function sendSession($: EngineInterface, isForced = false) {
-  const b = bridge
+  const b = bar
   if (!b) return
   const line = await sessionLine($)
+  if (bar !== b) return
+  if (typeof line.id === 'string' && b.sessionId !== undefined && line.id !== b.sessionId) {
+    replace($, b)
+    return
+  }
   const text = JSON.stringify(line)
   if (!isForced && text === sentSession) return
   sentSession = text
+  if (typeof line.id === 'string') b.sessionId = line.id
   send($, b, line)
 }
 
+/** Replaces the child once the session's id is another than the one it draws. */
+async function checkSession($: EngineInterface) {
+  const b = bar
+  if (!b || b.sessionId === undefined) return
+  const id = await attempt(() => $.session.id())
+  if (bar === b && id !== undefined && id !== b.sessionId) replace($, b)
+}
+
 async function sendEnv($: EngineInterface, isForced = false) {
-  const b = bridge
+  const b = bar
   if (!b) return
   const line = await envLine($)
   const text = JSON.stringify(line)
@@ -237,14 +239,14 @@ async function sendEnv($: EngineInterface, isForced = false) {
 }
 
 async function sendUsage($: EngineInterface) {
-  const b = bridge
+  const b = bar
   if (!b) return
   const usage = await attempt(() => $.session.usage())
   if (usage !== undefined) send($, b, { type: 'usage', usage })
 }
 
-/** Everything the bridge needs to draw, sent again to each new bridge. */
-async function greet($: EngineInterface, b: Bridge) {
+/** Everything a child needs to draw, sent again to each new child. */
+async function greet($: EngineInterface, b: Bar) {
   send($, b, { type: 'hello', protocol: PROTOCOL, version: VERSION })
   if (site) send($, b, { type: 'site', columns: site.columns, maxRows: site.maxRows })
   await sendSession($, true)
@@ -252,11 +254,13 @@ async function greet($: EngineInterface, b: Bridge) {
   await sendUsage($)
   if (effort !== undefined) send($, b, { type: 'effort', level: effort })
   if (outputStyle !== undefined) send($, b, { type: 'outputStyle', name: outputStyle })
+  // Each child starts its session's bar afresh, as 3.x's bar did at the session's start.
+  send($, b, { type: 'event', name: 'SessionStart', ev: {} })
 }
 
-// ---- the bridge's life -----------------------------------------------------------------------
+// ---- the child's life ------------------------------------------------------------------------
 
-/** Starts a bridge unless one runs, one is starting, a restart waits or a mismatch is latched. */
+/** Starts a child unless one runs, one is starting, a restart waits, or nothing may start. */
 function kick($: EngineInterface) {
   if (timers.length === 0) {
     timers = [
@@ -264,14 +268,14 @@ function kick($: EngineInterface) {
       $.clock.every(USAGE_MS, () => void slowTick($)),
     ]
   }
-  if (bridge || isStarting || retry || latched !== undefined) return
+  if (bar || isStarting || retry || latched !== undefined || isOver) return
   isStarting = true
   $.clock.after(0, () => void start($))
 }
 
 /** Starts again after a death or a failed start: never sooner than a second after the last start. */
 function scheduleRestart($: EngineInterface, now: number) {
-  if (retry || latched !== undefined) return
+  if (retry || latched !== undefined || isOver) return
   const wait = Math.max(restartMs, lastStartAt + MIN_RESTART_MS - now)
   restartMs = Math.min(restartMs * 2, MAX_RESTART_MS)
   retry = $.clock.after(wait, () => {
@@ -283,24 +287,30 @@ function scheduleRestart($: EngineInterface, now: number) {
 
 async function start($: EngineInterface) {
   const now = await $.clock.now()
+  if (isOver || latched !== undefined) {
+    isStarting = false
+    return
+  }
   if (now - lastStartAt < MIN_RESTART_MS) {
     isStarting = false
     scheduleRestart($, now)
     return
   }
   lastStartAt = now
-  // Staleness counts from the last line any bridge of this load sent, so a bridge that dies
-  // at every start never makes the last frame look live again.
+  // Staleness counts from the last line any child of this load sent, so a child that dies at
+  // every start never makes the last frame look live again.
   if (lastLineAt === 0) lastLineAt = now
-  tickNamed = undefined
   try {
+    const handover = handoverPath
     // The path comes from the current settings at every start, never from the load's options,
-    // so a version switch reaches a running session when its bridge ends.
-    let path: string | undefined
-    try {
-      path = bridgePathOf(await $.settings.read())
-    } catch {
-      path = undefined
+    // so a version switch reaches a running session when its child ends.
+    let path = handover
+    if (path === undefined) {
+      try {
+        path = bridgePathOf(await $.settings.read())
+      } catch {
+        path = undefined
+      }
     }
     if (path === undefined) {
       await patchView($, () => ({ notice: NO_PATH }))
@@ -309,14 +319,26 @@ async function start($: EngineInterface) {
     }
     let token: Child
     try {
-      ;({ token } = await $.process.open({ argv: [path, 'mod-bridge'] }))
+      ;({ token } = await $.process.open({ argv: [path, 'bar'] }))
     } catch (err) {
-      await patchView($, () => ({ notice: `claude-game-bar: the bar's bridge did not start (${message(err)})` }))
+      // A handed-over binary that cannot start gives way to the settings' own.
+      if (handover !== undefined) handoverPath = undefined
+      await patchView($, () => ({ notice: `claude-game-bar: the bar did not start (${message(err)})` }))
       scheduleRestart($, now)
       return
     }
-    const b: Bridge = { token, buf: '', greeting: 'waiting', chain: Promise.resolve(), toasts: new Set(), seq: 0 }
-    bridge = b
+    const b: Bar = {
+      token,
+      buf: '',
+      greeting: 'waiting',
+      chain: Promise.resolve(),
+      toasts: new Set(),
+      seq: 0,
+      heardAt: now,
+      sessionId: undefined,
+      isHandedOver: handover !== undefined,
+    }
+    bar = b
     void patchView($, () => ({ notice: null }))
     sentSession = ''
     sentEnv = ''
@@ -327,7 +349,33 @@ async function start($: EngineInterface) {
   }
 }
 
-async function readLoop($: EngineInterface, b: Bridge) {
+/** Lets go of a child: it is no longer the one drawn, and its toasts go. */
+function retire($: EngineInterface, b: Bar) {
+  if (bar === b) bar = undefined
+  for (const key of b.toasts) $.ui.toast(undefined, { place: 'bar', key })
+  b.toasts.clear()
+}
+
+/** Ends a child's input, so it ends by itself, and starts the next one at once. */
+function replace($: EngineInterface, b: Bar) {
+  if (bar !== b) return
+  retire($, b)
+  void attempt(() => $.process.end({ token: b.token }))
+  kick($)
+}
+
+/** The session ended for good: its child ends and none starts again. */
+function finish($: EngineInterface) {
+  isOver = true
+  retry?.cancel()
+  retry = undefined
+  const b = bar
+  if (!b) return
+  retire($, b)
+  void attempt(() => $.process.end({ token: b.token }))
+}
+
+async function readLoop($: EngineInterface, b: Bar) {
   for (;;) {
     let piece: Awaited<ReturnType<EngineInterface['process']['read']>>
     try {
@@ -349,19 +397,17 @@ async function readLoop($: EngineInterface, b: Bridge) {
   await onExit($, b)
 }
 
-async function onExit($: EngineInterface, b: Bridge) {
-  if (bridge !== b) return
-  bridge = undefined
-  for (const key of b.toasts) $.ui.toast(undefined, { place: 'bar', key })
-  b.toasts.clear()
+async function onExit($: EngineInterface, b: Bar) {
   await attempt(() => $.process.close({ token: b.token }))
+  if (bar !== b) return
+  retire($, b)
   scheduleRestart($, await $.clock.now())
 }
 
 type Line = { type?: unknown; [k: string]: unknown }
 
-async function onLine($: EngineInterface, b: Bridge, text: string) {
-  if (bridge !== b) return
+async function onLine($: EngineInterface, b: Bar, text: string) {
+  if (bar !== b) return
   let line: Line
   try {
     line = JSON.parse(text) as Line
@@ -369,7 +415,9 @@ async function onLine($: EngineInterface, b: Bridge, text: string) {
     return
   }
   if (typeof line !== 'object' || line === null) return
-  lastLineAt = await $.clock.now()
+  const now = await $.clock.now()
+  lastLineAt = now
+  b.heardAt = now
   switch (line.type) {
     case 'hello':
       if (line.protocol === PROTOCOL) {
@@ -395,44 +443,49 @@ async function onLine($: EngineInterface, b: Bridge, text: string) {
     case 'warning':
       if (typeof line.text === 'string') raiseWarning($, b, line.text)
       break
+    case 'restart':
+      if (typeof line.path === 'string' && line.path !== '') await onRestart($, b, line.path)
+      return
   }
   await patchView($, () => ({ link: 'live' }))
 }
 
 /**
- * The placement under the prompt that a frame's placements name; null when the frame carries
- * none (a frame of no rows, or a skin that could not be drawn), which keeps the one held.
+ * The child names the binary of the version the mod wants and ends; that binary starts next, in
+ * place of the settings' path, even after a protocol mismatch, since it speaks the mod's protocol.
+ * A child that was itself handed over and names another binary would start a loop: it is not
+ * followed, and a notice holds until the module reloads.
  */
-function underPrompt(placements: unknown): GameBarPlacement | null {
-  if (!Array.isArray(placements)) return null
-  for (const p of placements as { surface?: unknown }[]) {
-    if (p?.surface === 'under_prompt_command') return 'command'
-    if (p?.surface === 'under_prompt_mod') return 'mod'
+async function onRestart($: EngineInterface, b: Bar, path: string) {
+  if (b.isHandedOver) {
+    latched = HANDED_OVER_TWICE
+    await patchView($, () => ({ notice: HANDED_OVER_TWICE, link: 'live' }))
+    return
   }
-  return 'mod'
+  handoverPath = path
+  latched = undefined
 }
 
-async function onFrame($: EngineInterface, b: Bridge, line: Line) {
+async function onFrame($: EngineInterface, b: Bar, line: Line) {
   const { text, columns, rows } = line
   if (typeof text !== 'string' || typeof columns !== 'number' || typeof rows !== 'number') return
   restartMs = MIN_RESTART_MS
   b.seq += 1
   const frame: GameBarFrame = { load: LOAD, seq: b.seq, text: text.replace(/\r?\n$/, ''), columns, rows }
   await storeFrame($, b, frame)
-  const placement = underPrompt(line.placements)
-  await patchView($, v => ({ link: 'live', placement: placement ?? v.placement, notice: null }))
+  await patchView($, () => ({ link: 'live', notice: null }))
 }
 
 /**
  * Stores a frame. The host refuses a write while a render hook draws, so a refused frame is
- * stored again shortly after, as long as it is still its bridge's newest.
+ * stored again shortly after, as long as it is still its child's newest.
  */
-async function storeFrame($: EngineInterface, b: Bridge, frame: GameBarFrame) {
+async function storeFrame($: EngineInterface, b: Bar, frame: GameBarFrame) {
   try {
     await $.state.set(FRAME, frame)
   } catch {
     $.clock.after(FRAME_RETRY_MS, () => {
-      if (bridge === b && b.seq === frame.seq) void storeFrame($, b, frame)
+      if (bar === b && b.seq === frame.seq) void storeFrame($, b, frame)
     })
   }
 }
@@ -447,8 +500,8 @@ function warningKey(text: string): string {
   return `warning-${h.toString(16).padStart(8, '0')}`
 }
 
-/** A bridge warning, once per text for this bridge, as a keyed toast on the bar. */
-function raiseWarning($: EngineInterface, b: Bridge, text: string) {
+/** A child's warning, once per text for this child, as a keyed toast on the bar. */
+function raiseWarning($: EngineInterface, b: Bar, text: string) {
   const key = warningKey(text)
   if (b.toasts.has(key)) return
   b.toasts.add(key)
@@ -456,10 +509,18 @@ function raiseWarning($: EngineInterface, b: Bridge, text: string) {
 }
 
 async function liveness($: EngineInterface) {
-  tickNamed = undefined
-  const quiet = (await $.clock.now()) - lastLineAt
+  const now = await $.clock.now()
+  const b = bar
+  if (b && now - b.heardAt >= SILENT_MS) {
+    // Not even a keepalive: the child hangs. Its tree is closed and another starts.
+    retire($, b)
+    await attempt(() => $.process.close({ token: b.token }))
+    scheduleRestart($, now)
+  }
+  const quiet = now - lastLineAt
   const link: GameBarLink = quiet >= LOST_MS ? 'lost' : quiet >= FAINT_MS ? 'faint' : 'live'
   await patchView($, () => ({ link }))
+  await checkSession($)
 }
 
 async function slowTick($: EngineInterface) {
@@ -498,12 +559,10 @@ export const register: Register = on => {
     const { columns, maxRows } = e.props
     if (!site || site.columns !== columns || site.maxRows !== maxRows) {
       site = { columns, maxRows }
-      if (bridge) send($, bridge, { type: 'site', columns, maxRows })
+      if (bar) send($, bar, { type: 'site', columns, maxRows })
     }
     kick($)
     const view = await readView($)
-    if (view.placement === 'command') return next(e)
-    if (view.placement === null && (await settingsNameTick($))) return next(e)
     const { Box } = $.ui.resolve(e)
     // An empty Box: the status line draws nothing.
     const empty = h(Box, null) as RenderElement
@@ -523,10 +582,12 @@ export const register: Register = on => {
 
   on('session.end', async ($, e, next) => {
     const result = await next(e)
-    // A /clear goes on under a new session id with no session.start: send it once it is there.
-    if (e.reason === 'clear') {
-      $.clock.after(0, () => void sendSession($))
-      $.clock.after(1_000, () => void sendSession($))
+    if (e.reason === 'clear' || e.reason === 'resume') {
+      // The process goes on under another id, which `$.session.id()` gives once it is there.
+      $.clock.after(0, () => void checkSession($))
+      $.clock.after(1_000, () => void checkSession($))
+    } else {
+      finish($)
     }
     return result
   })
@@ -535,7 +596,7 @@ export const register: Register = on => {
     const level = e.effort?.level
     if (typeof level === 'string' && level !== effort) {
       effort = level
-      if (bridge) send($, bridge, { type: 'effort', level })
+      if (bar) send($, bar, { type: 'effort', level })
     }
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -544,7 +605,7 @@ export const register: Register = on => {
     const name = e.outputStyle?.name ?? null
     if (name !== outputStyle) {
       outputStyle = name
-      if (bridge) send($, bridge, { type: 'outputStyle', name })
+      if (bar) send($, bar, { type: 'outputStyle', name })
     }
     return next(e)
   })

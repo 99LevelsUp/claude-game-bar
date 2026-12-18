@@ -1,9 +1,9 @@
-// A bridge speaking another protocol, and the bridge's own notices.
+// A child speaking another protocol, and the child's own notices.
 import { expect, test } from 'claude-code/testing'
 
 import { answer, fakeHost, settle, statusLine } from './fake'
 
-test('a bridge of an unknown protocol draws one notice line and no frame', async ($, on) => {
+test('a child of an unknown protocol draws one notice line and no frame', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())
   await settle(host)
@@ -23,6 +23,26 @@ test('a bridge of an unknown protocol draws one notice line and no frame', async
   await ui.unmount()
 })
 
+test('a child of another protocol that names the wanted binary hands over to it', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  const wanted = '/opt/gamebar/bin/4.0.0-alpha.0-0123456789/claude-game-bar'
+  host.child().hello(2)
+  host.child().say({ type: 'restart', path: wanted })
+  host.child().exit(0)
+  await settle(host)
+  await host.clock.advance(1_000)
+  await settle(host)
+  expect(host.children).toHaveLength(2)
+  expect(host.child().argv).toEqual([wanted, 'bar'])
+  host.child().hello()
+  host.child().frame('bar', 116, 1)
+  await settle(host)
+  expect(await answer(host, ui)).toEqual({ text: 'bar' })
+  await ui.unmount()
+})
+
 test('a frame before the hello is not drawn', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())
@@ -38,7 +58,7 @@ test('a frame before the hello is not drawn', async ($, on) => {
   await ui.unmount()
 })
 
-test("the bridge's notice replaces the frame until a frame arrives", async ($, on) => {
+test("the child's notice replaces the frame until a frame arrives", async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())
   await settle(host)
@@ -70,7 +90,7 @@ test('a refused start with a message of several lines is drawn as one line', asy
   const ui = await $.ui.mount(statusLine())
   await settle(host)
   const drawn = (await answer(host, ui)) as { text: string }
-  expect(drawn.text).toContain("claude-game-bar: the bar's bridge did not start")
+  expect(drawn.text).toContain('claude-game-bar: the bar did not start')
   expect(drawn.text).toContain('ask your admin')
   expect(drawn.text.includes('\n')).toBe(false)
   await ui.unmount()

@@ -1,8 +1,8 @@
 // The state the game-bar mod keeps in `$.state`, so the status line redraws exactly
 // when it changes. Each value names the load of the hooks module that wrote it: `$.state`
-// outlives a reload, the bridge child does not, so a value from another load is never drawn.
+// outlives a reload, the bar's child does not, so a value from another load is never drawn.
 
-/** The newest frame the bridge relayed, and the size it was drawn for. */
+/** The newest frame the child sent, and the size it was drawn for. */
 export type GameBarFrame = {
   /** The load of the hooks module that stored it. */
   load: string
@@ -16,11 +16,8 @@ export type GameBarFrame = {
   rows: number
 }
 
-/** How long ago the bridge last said anything: `faint` after 5 s, `lost` after 30 s. */
+/** How long ago the child last said anything: `faint` after 5 s, `lost` after 30 s. */
 export type GameBarLink = 'live' | 'faint' | 'lost'
-
-/** Where the session's skin draws under the prompt: through this mod, or the statusLine command. */
-export type GameBarPlacement = 'mod' | 'command'
 
 /** What the status line shows besides the frame. */
 export type GameBarView = {
@@ -29,8 +26,6 @@ export type GameBarView = {
   link: GameBarLink
   /** One line drawn in place of the frame, or null. */
   notice: string | null
-  /** Null until the bridge has reported the session's placements. */
-  placement: GameBarPlacement | null
 }
 
 declare module 'claude-code' {

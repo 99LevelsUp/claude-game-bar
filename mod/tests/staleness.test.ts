@@ -1,7 +1,8 @@
-// A quiet bridge: faint after 5 s, the notice after 30 s, and back when a line arrives.
+// A quiet bar: faint after 5 s, the notice after 30 s, and back when a line arrives. A child that
+// quiet is also closed and started again, so the line that brings the bar back comes from the next.
 import { expect, test } from 'claude-code/testing'
 
-import { answer, fakeHost, settle, statusLine } from './fake'
+import { answer, fakeHost, liveChild, settle, statusLine } from './fake'
 
 const BAR = '\x1b[31mHP\x1b[0m 87%\nsecond'
 const FAINT = '\x1b[2m\x1b[31mHP\x1b[0m\x1b[2m 87%\x1b[22m\n\x1b[2msecond\x1b[22m'
@@ -22,7 +23,9 @@ test('no line for 5 s draws the frame faint, and the next line restores it', asy
   await host.clock.advance(1_000)
   expect(await answer(host, ui)).toEqual({ text: FAINT })
 
-  child.say({ type: 'keepalive' })
+  const next = await liveChild(host)
+  expect(next).not.toBe(child)
+  next.say({ type: 'keepalive' })
   await settle(host)
   expect(await answer(host, ui)).toEqual({ text: BAR })
   await ui.unmount()
@@ -57,13 +60,14 @@ test('no line for 30 s draws the notice line, until a line arrives', async ($, o
   await host.clock.advance(1_000)
   expect(await answer(host, ui)).toEqual({ text: LOST })
 
-  child.say({ type: 'keepalive' })
+  const next = await liveChild(host)
+  next.say({ type: 'keepalive' })
   await settle(host)
   expect(await answer(host, ui)).toEqual({ text: BAR })
   await ui.unmount()
 })
 
-test('bridges that die at every start keep counting from the last line any of them sent', async ($, on) => {
+test('children that die at every start keep counting from the last line any of them sent', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine(116, 5))
   await settle(host)
@@ -90,7 +94,7 @@ test('bridges that die at every start keep counting from the last line any of th
   await ui.unmount()
 })
 
-test('a bridge that never says anything draws the notice line after 30 s', async ($, on) => {
+test('children that never say anything draw the notice line after 30 s', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine(116, 5))
   await settle(host)

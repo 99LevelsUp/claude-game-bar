@@ -1,9 +1,9 @@
-// When a bridge starts, and what it is sent first.
+// When the bar's child starts, and what it is sent first.
 import { expect, test } from 'claude-code/testing'
 
 import { BRIDGE, answer, fakeHost, settle, statusLine } from './fake'
 
-test('session.start alone starts no bridge; the first status line ask starts one', async ($, on) => {
+test('session.start alone starts no child; the first status line ask starts one', async ($, on) => {
   const host = fakeHost(on)
   await $.session.start({ cwd: '/w/p', surface: 'terminal', isInteractive: true } as never)
   await host.clock.advance(5_000)
@@ -12,16 +12,16 @@ test('session.start alone starts no bridge; the first status line ask starts one
   const ui = await $.ui.mount(statusLine())
   await settle(host)
   expect(host.children).toHaveLength(1)
-  expect(host.child().argv).toEqual([BRIDGE, 'mod-bridge'])
+  expect(host.child().argv).toEqual([BRIDGE, 'bar'])
 
-  // Further asks start no second bridge while the first lives.
+  // Further asks start no second child while the first lives.
   await answer(host, ui)
   await answer(host, ui)
   expect(host.children).toHaveLength(1)
   await ui.unmount()
 })
 
-test('a new bridge is sent hello first, then the site, the session, the env and the usage', async ($, on) => {
+test('a new child is sent hello, the site, the session, the env, the usage, then the session start', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine(116, 5))
   await settle(host)
@@ -38,6 +38,7 @@ test('a new bridge is sent hello first, then the site, the session, the env and 
   })
   expect(sent[3]).toMatchObject({ type: 'env', env: { GAMEBAR_SKIN: 'doom', GAMEBAR_THEME: null } })
   expect(sent[4]).toMatchObject({ type: 'usage', usage: { context: { window: 1_000_000 } } })
+  expect(sent[5]).toEqual({ type: 'event', name: 'SessionStart', ev: {} })
 
   // A changed site is sent once; the same site again is not.
   await answer(host, ui, { columns: 90, maxRows: 3 })
@@ -46,5 +47,14 @@ test('a new bridge is sent hello first, then the site, the session, the env and 
     { type: 'site', columns: 116, maxRows: 5 },
     { type: 'site', columns: 90, maxRows: 3 },
   ])
+  await ui.unmount()
+})
+
+test('a status line drawn on no terminal starts no child', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount({ ...statusLine(), surface: 'desktop' } as never)
+  await settle(host)
+  await host.clock.advance(5_000)
+  expect(host.children).toHaveLength(0)
   await ui.unmount()
 })

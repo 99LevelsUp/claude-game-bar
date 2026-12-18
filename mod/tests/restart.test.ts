@@ -1,9 +1,10 @@
-// A bridge that dies is started again with backoff, from the path the current settings hold.
+// A child that dies or hangs is started again with backoff, from the path the current settings
+// hold, and a child naming the binary of the version the mod wants hands over to it.
 import { expect, test } from 'claude-code/testing'
 
-import { BRIDGE, answer, fakeHost, settle, statusLine } from './fake'
+import { BRIDGE, answer, fakeHost, liveChild, settle, statusLine } from './fake'
 
-test('a dead bridge is started again with backoff, never more than once a second', async ($, on) => {
+test('a dead child is started again with backoff, never more than once a second', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())
   await settle(host)
@@ -42,11 +43,11 @@ test('a dead bridge is started again with backoff, never more than once a second
   await ui.unmount()
 })
 
-test('the next bridge starts from the path the settings hold now', async ($, on) => {
+test('the next child starts from the path the settings hold now', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())
   await settle(host)
-  expect(host.child().argv).toEqual([BRIDGE, 'mod-bridge'])
+  expect(host.child().argv).toEqual([BRIDGE, 'bar'])
 
   const next = '/opt/gamebar/bin/4.0.1/claude-game-bar'
   host.setBridgePath(next)
@@ -55,17 +56,17 @@ test('the next bridge starts from the path the settings hold now', async ($, on)
   await host.clock.advance(1_000)
   await settle(host)
   expect(host.children).toHaveLength(2)
-  expect(host.child().argv).toEqual([next, 'mod-bridge'])
+  expect(host.child().argv).toEqual([next, 'bar'])
   await ui.unmount()
 })
 
-test('with no bridge path set the status line is one notice line', async ($, on) => {
+test('with no binary path set the status line is one notice line', async ($, on) => {
   const host = fakeHost(on, { bridgePath: null })
   const ui = await $.ui.mount(statusLine())
   await settle(host)
   expect(host.children).toHaveLength(0)
   expect(await answer(host, ui)).toEqual({
-    text: 'claude-game-bar: no bridge is set up; run `claude-game-bar install`',
+    text: 'claude-game-bar: no bar binary is set up; run `claude-game-bar install`',
   })
 
   // Once install writes the path, the next start uses it and the notice goes.
@@ -85,7 +86,88 @@ test('a child the host refuses draws one notice line', async ($, on) => {
   const ui = await $.ui.mount(statusLine())
   await settle(host)
   const drawn = await answer(host, ui)
-  expect(drawn).toMatchObject({ text: expect.stringContaining("claude-game-bar: the bar's bridge did not start") })
+  expect(drawn).toMatchObject({ text: expect.stringContaining('claude-game-bar: the bar did not start') })
   expect((drawn as { text: string }).text.includes('\n')).toBe(false)
+  await ui.unmount()
+})
+
+test('a child that sends nothing for 5 s is closed and started again after the backoff', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  const child = host.child()
+  child.hello()
+  await settle(host)
+  await host.clock.advance(4_000)
+  await settle(host)
+  expect(child.isClosed).toBe(false)
+  await host.clock.advance(1_000)
+  await settle(host)
+  expect(child.isClosed).toBe(true)
+  expect(host.children).toHaveLength(1)
+  await host.clock.advance(1_000)
+  await settle(host)
+  expect(host.children).toHaveLength(2)
+  await ui.unmount()
+})
+
+test('a child that sends only keepalives, as while it waits on a lock, is not closed', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  const child = host.child()
+  child.hello()
+  for (let i = 0; i < 10; i++) {
+    await host.clock.advance(1_000)
+    child.say({ type: 'keepalive' })
+    await settle(host)
+  }
+  expect(child.isClosed).toBe(false)
+  expect(host.children).toHaveLength(1)
+  await ui.unmount()
+})
+
+test('a restart line starts the binary it names, and one from that binary is not followed', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  const wanted = '/opt/gamebar/bin/4.0.0-alpha.0-0123456789/claude-game-bar'
+  host.child().hello()
+  host.child().say({ type: 'restart', path: wanted })
+  host.child().exit(0)
+  await settle(host)
+  await host.clock.advance(1_000)
+  await settle(host)
+  expect(host.children).toHaveLength(2)
+  expect(host.child().argv).toEqual([wanted, 'bar'])
+
+  // The handed-over binary names yet another: a loop, held as a notice until the mod reloads.
+  host.child().hello()
+  host.child().say({ type: 'restart', path: '/elsewhere/claude-game-bar' })
+  host.child().exit(0)
+  await settle(host)
+  await host.clock.advance(60_000)
+  await settle(host)
+  expect(host.children).toHaveLength(2)
+  expect(await answer(host, ui)).toMatchObject({
+    text: expect.stringContaining('the bar binary the mod was handed over to names another one'),
+  })
+  await ui.unmount()
+})
+
+test('a handed-over binary that does not start gives way to the settings path', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  host.child().hello()
+  host.child().say({ type: 'restart', path: '/gone/claude-game-bar' })
+  host.child().exit(0)
+  await settle(host)
+  host.refuse = 'no such file'
+  await host.clock.advance(1_000)
+  await settle(host)
+  host.refuse = undefined
+  const next = await liveChild(host)
+  expect(next.argv).toEqual([BRIDGE, 'bar'])
   await ui.unmount()
 })

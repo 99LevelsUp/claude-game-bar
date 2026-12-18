@@ -1,4 +1,4 @@
-// A fake host for the shim's tests: settings, a bridge child on `$.process`, the session's
+// A fake host for the shim's tests: settings, the bar's child on `$.process`, the session's
 // nouns, toasts, and what the status line was finally handed. Every hook here sits beneath the
 // plugin, so it answers as the engine would.
 import { mock } from 'claude-code/testing'
@@ -15,11 +15,15 @@ export const statusLine = (columns = 116, maxRows = 5) =>
     props: { text: null, isManaged: false, isWorking: false, maxRows, columns },
   }) as const
 
-/** One bridge child the shim opened. */
+/** One child the shim opened. */
 export class FakeChild {
   readonly sent: Record<string, unknown>[] = []
   readonly argv: string[]
+  /** The shim closed it: its tree is gone. */
   isClosed = false
+  /** The shim ended its input: the bar ends by itself, as the real one does. */
+  isEnded = false
+  private hasExited = false
   private queue: ({ text: string } | { exit: number })[] = []
   private wake: (() => void) | undefined
 
@@ -53,6 +57,8 @@ export class FakeChild {
   }
 
   exit(code = 1) {
+    if (this.hasExited) return
+    this.hasExited = true
     this.push({ exit: code })
   }
 
@@ -141,9 +147,20 @@ export function fakeHost(on: On, init: { bridgePath?: string | null; statusLine?
     if ('exit' in piece) return { value: { exit: { code: piece.exit, signal: null } } } as never
     return { value: { stream: 'stdout', text: piece.text } } as never
   })
+  on('process.end', ($, e) => {
+    const c = childOf(e.token)
+    if (c) {
+      c.isEnded = true
+      c.exit(0)
+    }
+    return { value: undefined } as never
+  })
   on('process.close', ($, e) => {
     const c = childOf(e.token)
-    if (c) c.isClosed = true
+    if (c) {
+      c.isClosed = true
+      c.exit(137)
+    }
     return { value: undefined } as never
   })
   on('ui.toast', ($, e) => {
@@ -186,4 +203,15 @@ export async function answer(
 /** Lets the shim take in what the fake child wrote. */
 export async function settle(host: Host) {
   for (let i = 0; i < 5; i++) await host.clock.settle()
+}
+
+/** Waits, half a second at a time, until a child runs that the shim has not closed or ended. */
+export async function liveChild(host: Host, withinMs = 60_000): Promise<FakeChild> {
+  for (let t = 0; t <= withinMs; t += 500) {
+    const c = host.children.at(-1)
+    if (c && !c.isClosed && !c.isEnded) return c
+    await host.clock.advance(500)
+    await settle(host)
+  }
+  throw new Error(`no live child within ${withinMs} ms`)
 }

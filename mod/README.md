@@ -2,21 +2,32 @@
 
 The Claude Code mod that draws the bar under the prompt. Its plugin name is `game-bar`, because
 Claude Code reserves plugin names that start with `claude-`; the repository, the binary and the npm
-package stay `claude-game-bar`. It is a thin shim: it starts the bar's own
-binary as `claude-game-bar mod-bridge`, forwards the session's data to it as JSON lines, and answers
-Claude Code's status line with the newest frame the binary renders, byte for byte. It renders
-nothing itself. The line protocol is described in `docs/architecture.md`, under "The mod bridge".
+package stay `claude-game-bar`. It is a thin shim: for each session it starts the bar's own binary
+as `claude-game-bar bar`, forwards the session's data to it as JSON lines, and answers Claude Code's
+status line with the newest frame that process renders, byte for byte. It renders nothing itself.
+The line protocol is described in `docs/architecture.md`, under "The 4.0 session process".
+
+The mod keeps one child per session:
+
+- it starts the child at the first status line ask on a terminal;
+- when the session's id changes (`/clear`, a resume), it ends the old child's input and starts a
+  new one, which is sent the new id first; the 1 s tick compares the id, so no one event is relied on;
+- a child that sends no line for 5 s (it sends a keepalive every second) is closed and started
+  again, with a backoff from 1 to 30 s;
+- a child that names the binary of the version the mod wants (`restart`) hands over to it; a
+  handed-over binary that names yet another is not followed, and a notice says so.
 
 `claude-game-bar install` wires it: it installs the plugin from this repository's marketplace and
 writes the binary's path into the plugin's `bridgePath` option (`pluginConfigs` in the settings
-file it owns, under the key `game-bar`, `game-bar@inline` or `game-bar@<marketplace>`). The mod reads that path from the current settings every time it starts a bridge.
+file it owns, under the key `game-bar`, `game-bar@inline` or `game-bar@<marketplace>`). The mod
+reads that path from the current settings every time it starts a child.
 
 ## Files
 
 - `.claude-plugin/plugin.json`: the manifest, with the `bridgePath` option.
 - `hooks/index.ts`: the shim.
 - `types/index.d.ts`: the values the shim keeps in `$.state`.
-- `tests/*.test.ts`: run by `claude plugin test mod`, with a fake bridge child (`tests/fake.ts`).
+- `tests/*.test.ts`: run by `claude plugin test mod`, with a fake child (`tests/fake.ts`).
 
 ## Checks
 
