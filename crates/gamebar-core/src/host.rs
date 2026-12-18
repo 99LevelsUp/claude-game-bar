@@ -106,15 +106,25 @@ pub trait Host {
     /// writes to, takes none. `update` runs on a fresh read, or not at all when the host gives up
     /// (the lock was held too long): an error means nothing was written.
     fn update_shared(&mut self, path: &str, update: &mut SharedUpdate<'_>) -> Result<(), FsError> {
-        let current = match self.read(path) {
-            Ok(bytes) => Some(bytes),
-            Err(FsError::NotFound) => None,
-            Err(e) => return Err(e),
-        };
-        match update(current.as_deref()) {
-            Some(bytes) => self.write(path, &bytes),
-            None => Ok(()),
-        }
+        read_update_write(self, path, update)
+    }
+}
+
+/// The read, update and write of [`Host::update_shared`], without a lock; a host that locks calls
+/// it while it holds the lock.
+pub fn read_update_write<H: Host + ?Sized>(
+    host: &mut H,
+    path: &str,
+    update: &mut SharedUpdate<'_>,
+) -> Result<(), FsError> {
+    let current = match host.read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(FsError::NotFound) => None,
+        Err(e) => return Err(e),
+    };
+    match update(current.as_deref()) {
+        Some(bytes) => host.write(path, &bytes),
+        None => Ok(()),
     }
 }
 

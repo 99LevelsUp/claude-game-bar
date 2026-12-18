@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::host::{DirEntry, FileStat, FsError, Host};
 use crate::js::{Obj, Value, json_parse, json_stringify};
+use crate::metrics::ratelimits::{SHARED_RATES_PREFIX, account_file_name};
 use crate::path::{Paths, Platform};
 
 /// A case as read from its directory.
@@ -188,9 +189,6 @@ fn replace_all_bytes(buf: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     }
     out
 }
-
-/// The start of the shared rate file's name (`metrics::ratelimits::shared_rates_file_name`).
-const SHARED_RATES_PREFIX: &str = "claude-game-bar-ratelimits-";
 
 /// 4.0 keeps 3.x's two rate files, the pool and the rate-health accumulator, as two parts of one
 /// shared file. A replay is compared with 3.x's recording by reading each 3.x file back from its
@@ -418,8 +416,7 @@ impl<'a> CaseHost<'a> {
         })
     }
 
-    /// The state files' bytes after the render, by alias, for every file the case names. 3.x's
-    /// two rate files are read back from the shared rate file that replaces them.
+    /// The state files' bytes after the render, by alias, for every file the case names.
     pub fn after(&self, case: &Case) -> BTreeMap<String, Option<Vec<u8>>> {
         let mut out = BTreeMap::new();
         let rates = self.rates_view();
@@ -458,11 +455,6 @@ impl<'a> CaseHost<'a> {
                     .and_then(|l| l.first())
                     .map(|e| e.get("value").clone())
                     .unwrap_or(Value::Null);
-                let key = if key.truthy() {
-                    key.to_js_string()
-                } else {
-                    "global".to_string()
-                };
                 (set.clone(), true, key)
             }
             _ => {
@@ -473,9 +465,8 @@ impl<'a> CaseHost<'a> {
                 let name = self.paths.basename(file);
                 let key = name
                     .strip_prefix(SHARED_RATES_PREFIX)?
-                    .strip_suffix(".json")?
-                    .to_string();
-                (file.clone(), false, key)
+                    .strip_suffix(".json")?;
+                (file.clone(), false, Value::str(key))
             }
         };
         let bytes = self.files.get(self.find_file(&file)?)?;
@@ -491,8 +482,8 @@ impl<'a> CaseHost<'a> {
             file,
             set,
             runtime,
-            pool_name: format!("gamebar_ratelimits_{key}.json"),
-            health_name: format!("gamebar_ratehealth_{key}.json"),
+            pool_name: account_file_name("ratelimits", &key),
+            health_name: account_file_name("ratehealth", &key),
             pool: part("pool"),
             health: part("health"),
         })

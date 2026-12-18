@@ -26,13 +26,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gamebar_core::host::{DirEntry, FileStat, FsError, Host, SharedUpdate};
-
-use crate::lock::FileLock;
+use gamebar_core::host::{DirEntry, FileStat, FsError, Host, SharedUpdate, read_update_write};
 use gamebar_core::js::Value;
 use gamebar_core::path::{Paths, Platform};
 use gamebar_core::script::batch::ScriptRunner;
 use gamebar_core::skin::scripts::PASS_BUDGET_MS;
+
+use crate::lock::FileLock;
 
 /// The variables a session forwards to the render, each setting under both its names, in 3.x's
 /// order (`FORWARDED_ENV` in `src/platform/env.js`). The old name of `GAMEBAR_STATE` is
@@ -362,15 +362,7 @@ impl Host for LiveHost<'_> {
     fn update_shared(&mut self, path: &str, update: &mut SharedUpdate<'_>) -> Result<(), FsError> {
         let _lock = FileLock::acquire(Path::new(&format!("{path}.lock")), SHARED_LOCK_WAIT)
             .map_err(fs_error)?;
-        let current = match self.read(path) {
-            Ok(bytes) => Some(bytes),
-            Err(FsError::NotFound) => None,
-            Err(e) => return Err(e),
-        };
-        match update(current.as_deref()) {
-            Some(bytes) => self.write(path, &bytes),
-            None => Ok(()),
-        }
+        read_update_write(self, path, update)
     }
 }
 

@@ -74,8 +74,7 @@ pub fn try_collect_values<H: Host + ?Sized>(
 ) -> Result<Collected, String> {
     // Account-wide limits: the freshest reading any session of the same Claude account has seen
     // (see `ratelimits::sync_rate_limits`; the account comes from `account`). A brand-new chat that
-    // has not called the API yet gets them too. GAMEBAR_RATELIMITS_SHARE=0 turns it off. The shared
-    // file read here is written back once, with the rate health, further down.
+    // has not called the API yet gets them too. GAMEBAR_RATELIMITS_SHARE=0 turns it off.
     let mut shared_rates = None;
     if env_get(host, "RATELIMITS_SHARE").as_deref() != Some("0") {
         let mine = data.get("rate_limits").clone();

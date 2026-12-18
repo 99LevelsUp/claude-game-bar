@@ -6,7 +6,7 @@
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 const RETRY: Duration = Duration::from_millis(10);
@@ -15,7 +15,6 @@ const RETRY: Duration = Duration::from_millis(10);
 #[derive(Debug)]
 pub struct FileLock {
     _file: File,
-    path: PathBuf,
 }
 
 impl FileLock {
@@ -30,14 +29,11 @@ impl FileLock {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        // Kept absolute, so a later change of the working directory cannot point the holder at
-        // another file.
-        let path = std::path::absolute(path)?;
-        let file = options.open(&path)?;
+        let file = options.open(path)?;
         let until = Instant::now() + wait;
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(FileLock { _file: file, path }),
+                Ok(()) => return Ok(FileLock { _file: file }),
                 Err(TryLockError::WouldBlock) => {
                     if Instant::now() >= until {
                         return Err(io::Error::new(
@@ -50,10 +46,5 @@ impl FileLock {
                 Err(TryLockError::Error(e)) => return Err(e),
             }
         }
-    }
-
-    /// The lock file this lock holds.
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 }
