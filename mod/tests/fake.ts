@@ -113,6 +113,8 @@ export function fakeHost(on: On, init: { bridgePath?: string | null; statusLine?
     sessionId: 'session-1',
     /** While set, `$.process.send` answers only once it settles: a child that reads slowly. */
     sendGate: undefined as Promise<void> | undefined,
+    /** While set, `$.process.open` answers only once it settles: a child slow to start. */
+    openGate: undefined as Promise<void> | undefined,
     /** While set, `$.process.close` answers only once it settles: a close that takes its time. */
     closeGate: undefined as Promise<void> | undefined,
     /** What the status line was last handed by the plugin; `undefined` when it drew a tree. */
@@ -141,7 +143,8 @@ export function fakeHost(on: On, init: { bridgePath?: string | null; statusLine?
   on('session.end', ($, e) => ({ sessionId: e.sessionId }) as never)
   on('session.measure', ($, e) => ({ changed: e.changed }) as never)
   on('settings.read', () => ({ value: { ...settings } }) as never)
-  on('process.open', ($, e) => {
+  on('process.open', async ($, e) => {
+    if (host.openGate) await host.openGate
     if (host.refuse !== undefined) return { deny: host.refuse } as never
     children.push(new FakeChild(e.argv))
     return { value: { token: `c${children.length - 1}` as Child, pid: 4000 + children.length } } as never

@@ -1,7 +1,7 @@
 // Session data the shim forwards, and a child per session id.
 import { expect, test } from 'claude-code/testing'
 
-import { fakeHost, liveChild, settle, statusLine } from './fake'
+import { answer, fakeHost, liveChild, settle, statusLine } from './fake'
 
 test('session.measure sends the usage again', async ($, on) => {
   const host = fakeHost(on)
@@ -59,6 +59,31 @@ test("a new session id ends the old child's input and starts a child for the new
   const next = await liveChild(host)
   expect(next).not.toBe(old)
   expect(next.sent.find(l => l.type === 'session')).toMatchObject({ id: 'session-2' })
+  await ui.unmount()
+})
+
+test("a new session never draws the old session's frame", async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  const old = host.child()
+  old.hello()
+  old.frame('session one', 116, 1)
+  await settle(host)
+  expect(await answer(host, ui)).toEqual({ text: 'session one' })
+
+  host.sessionId = 'session-2'
+  await host.clock.advance(1_000)
+  await settle(host)
+  // The new child greets and keeps alive, but has drawn nothing yet.
+  const next = await liveChild(host)
+  next.hello()
+  next.say({ type: 'keepalive' })
+  await settle(host)
+  expect(await answer(host, ui)).toEqual({ empty: true })
+  next.frame('session two', 116, 1)
+  await settle(host)
+  expect(await answer(host, ui)).toEqual({ text: 'session two' })
   await ui.unmount()
 })
 

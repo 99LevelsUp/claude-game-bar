@@ -306,9 +306,9 @@ type Ev = Record<string, unknown>
  * An event as 3.x's hook journalled it. Sent and never awaited, so a hook that forwards one goes
  * on at once; with no child to take it, it is dropped.
  */
-function forward($: EngineInterface, name: string, ev: Ev) {
+function forward($: EngineInterface, name: string, ev: Ev, to: Bar | undefined = bar) {
   // Every 3.x hook event carried the permission mode; the fold takes it from any of them.
-  if (bar) send($, bar, { type: 'event', name, ev: permissionMode ? { ...ev, permission_mode: permissionMode } : ev })
+  if (to && to === bar) send($, to, { type: 'event', name, ev: permissionMode ? { ...ev, permission_mode: permissionMode } : ev })
 }
 
 /**
@@ -333,18 +333,21 @@ function createdTaskId(result: unknown): string | undefined {
   return typeof id === 'string' || typeof id === 'number' ? String(id) : undefined
 }
 
-/** What a finished tool call tells the bar, as the hooks after it told 3.x's. */
-function afterTool($: EngineInterface, e: Ev, ev: Ev, answer: { deny?: unknown; isError?: unknown; result?: unknown }) {
+/**
+ * What a finished tool call tells the bar, as the hooks after it told 3.x's. Only the child that
+ * saw the call start hears its end: a child of another session, or one started since, never saw it.
+ */
+function afterTool($: EngineInterface, e: Ev, ev: Ev, origin: Bar | undefined, answer: { deny?: unknown; isError?: unknown; result?: unknown }) {
   // A refused permission comes back as the tool's error: both are a failed call to the bar.
   const isFailed = answer.deny !== undefined || answer.isError === true
-  forward($, isFailed ? 'PostToolUseFailure' : 'PostToolUse', ev)
+  forward($, isFailed ? 'PostToolUseFailure' : 'PostToolUse', ev, origin)
   if (isFailed) return
   if (e.tool === 'TaskCreate') {
     const id = createdTaskId(answer.result)
     // With no id the task list on disk still shows it.
-    if (id !== undefined) forward($, 'TaskCreated', { task_id: id, task_subject: e.subject, agent_id: ev.agent_id })
+    if (id !== undefined) forward($, 'TaskCreated', { task_id: id, task_subject: e.subject, agent_id: ev.agent_id }, origin)
   } else if (e.tool === 'TaskUpdate' && e.status === 'completed' && e.taskId !== undefined) {
-    forward($, 'TaskCompleted', { task_id: String(e.taskId), agent_id: ev.agent_id })
+    forward($, 'TaskCompleted', { task_id: String(e.taskId), agent_id: ev.agent_id }, origin)
   }
 }
 
@@ -435,6 +438,12 @@ async function start($: EngineInterface) {
       scheduleRestart($, now)
       return
     }
+    // The session may have ended, or a mismatch latched, while the child was opening: it ends at
+    // once instead of running on with no one to end it.
+    if (isOver || latched !== undefined || bar) {
+      void attempt(() => $.process.end({ token }))
+      return
+    }
     const b: Bar = {
       token,
       buf: '',
@@ -465,12 +474,25 @@ function retire($: EngineInterface, b: Bar) {
   b.toasts.clear()
 }
 
-/** Ends a child's input, so it ends by itself, and starts the next one at once. */
+/**
+ * Ends the child of a session that is over, so it ends by itself, and starts the next one at
+ * once. The old session's frame goes with it: the next child draws another session.
+ */
 function replace($: EngineInterface, b: Bar) {
   if (bar !== b) return
   retire($, b)
   void attempt(() => $.process.end({ token: b.token }))
+  clearFrame($)
   kick($)
+}
+
+/** Drops the stored frame, again shortly after when the host refuses, unless a child drew since. */
+function clearFrame($: EngineInterface) {
+  $.state.set(FRAME, null).catch(() => {
+    $.clock.after(FRAME_RETRY_MS, () => {
+      if (!bar || bar.seq === 0) clearFrame($)
+    })
+  })
 }
 
 /** The session ended for good: its child ends and none starts again. */
@@ -496,7 +518,10 @@ async function readLoop($: EngineInterface, b: Bar) {
     }
     if ('exit' in piece) break
     if (piece.stream !== 'stdout') continue
-    b.buf += 'text' in piece ? piece.text : decodeLines(b, Uint8Array.from(atob(piece.base64), c => c.charCodeAt(0)))
+    // Text and raw pieces go through the same bytes, so a character split over raw pieces comes
+    // out whole and in its place whatever piece ends its line.
+    const bytes = 'text' in piece ? new TextEncoder().encode(piece.text) : Uint8Array.from(atob(piece.base64), c => c.charCodeAt(0))
+    b.buf += decodeLines(b, bytes)
     for (let nl = b.buf.indexOf('\n'); nl >= 0; nl = b.buf.indexOf('\n')) {
       const line = b.buf.slice(0, nl)
       b.buf = b.buf.slice(nl + 1)
@@ -566,6 +591,8 @@ async function onLine($: EngineInterface, b: Bar, text: string) {
       }
       break
     case 'warning':
+    case 'error':
+      // A render that failed keeps the last frame drawn and says why, once per text.
       if (typeof line.text === 'string') raiseWarning($, b, line.text)
       break
     case 'restart':
@@ -729,13 +756,14 @@ export const register: Register = on => {
   // and returns what it answered untouched.
   on('tool.call', ($, e, next) => {
     let ev: Ev | undefined
+    const origin = bar
     quietly(() => {
       ev = { tool_name: e.tool, tool_input: toolInput(e as Ev), agent_id: e.agentId }
       forward($, 'PreToolUse', ev)
     })
     const answered = next(e)
     answered.then(
-      answer => quietly(() => ev && afterTool($, e as Ev, ev, answer)),
+      answer => quietly(() => ev && afterTool($, e as Ev, ev, origin, answer)),
       () => undefined,
     )
     return answered

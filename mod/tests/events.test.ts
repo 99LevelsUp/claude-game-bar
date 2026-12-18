@@ -1,7 +1,7 @@
 // The events the mod forwards, made from its own events as 3.x's hooks journalled them.
 import { expect, test } from 'claude-code/testing'
 
-import { fakeHost, settle, statusLine } from './fake'
+import { fakeHost, liveChild, settle, statusLine } from './fake'
 import type { Host } from './fake'
 
 const events = (host: Host) =>
@@ -82,6 +82,33 @@ test('a task created and a task completed send their task events', async ($, on)
   const list = events(host)
   expect(list.find(e => e.name === 'TaskCreated')).toEqual({ name: 'TaskCreated', ev: { task_id: '7', task_subject: 'Fix it' } })
   expect(list.find(e => e.name === 'TaskCompleted')).toEqual({ name: 'TaskCompleted', ev: { task_id: '7' } })
+  await ui.unmount()
+})
+
+test("a call that ends after the session changed never reaches the new session's child", async ($, on) => {
+  const host = fakeHost(on)
+  let finishCall: () => void = () => undefined
+  const held = new Promise<void>(resolve => (finishCall = resolve))
+  on('tool.call', async () => {
+    await held
+    return { result: {} } as never
+  })
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  await started(host)
+  const call = $.tool.call({ tool: 'Bash', command: 'sleep 9' } as never)
+  await settle(host)
+  host.sessionId = 'session-2'
+  await host.clock.advance(1_000)
+  await settle(host)
+  const next = await liveChild(host)
+  next.hello()
+  await settle(host)
+  finishCall()
+  await call
+  await settle(host)
+  expect(next.sent.filter(l => l.type === 'event' && l.name !== 'SessionStart')).toEqual([])
+  expect(host.child(0).sent.filter(l => l.name === 'PostToolUse')).toEqual([])
   await ui.unmount()
 })
 

@@ -39,6 +39,22 @@ test('a character whose bytes two pieces of output split is drawn whole', async 
   await ui.unmount()
 })
 
+test('a split character is drawn whole when a text piece ends its line', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine(116, 5))
+  await settle(host)
+  const child = host.child()
+  child.hello()
+  const line = new TextEncoder().encode(JSON.stringify({ type: 'frame', text: 'HP é ❤', columns: 116, rows: 1 }))
+  const cut = line.indexOf(0xc3) + 1
+  child.writeBytes(line.slice(0, cut))
+  child.writeBytes(line.slice(cut))
+  child.write('\n')
+  await settle(host)
+  expect(await answer(host, ui)).toEqual({ text: 'HP é ❤' })
+  await ui.unmount()
+})
+
 test('before the first frame of a load the status line is an empty Box', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine(116, 5))

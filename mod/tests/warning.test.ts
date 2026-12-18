@@ -3,6 +3,20 @@ import { expect, test } from 'claude-code/testing'
 
 import { answer, fakeHost, settle, statusLine } from './fake'
 
+test('a render error says why in a toast while the last frame stays drawn', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  const child = host.child()
+  child.hello()
+  child.frame('bar', 116, 1)
+  child.say({ type: 'error', text: 'gamebar: the skin failed to draw' })
+  await settle(host)
+  expect(host.toasts.map(t => t.text)).toEqual(['gamebar: the skin failed to draw'])
+  expect(await answer(host, ui)).toEqual({ text: 'bar' })
+  await ui.unmount()
+})
+
 test('each distinct warning raises one keyed toast per bridge, removed when that bridge ends', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())

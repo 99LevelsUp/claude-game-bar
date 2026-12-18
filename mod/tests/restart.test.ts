@@ -4,6 +4,26 @@ import { expect, test } from 'claude-code/testing'
 
 import { BRIDGE, answer, fakeHost, liveChild, settle, statusLine } from './fake'
 
+test('a child that opens after the session ended is ended at once', async ($, on) => {
+  const host = fakeHost(on)
+  let open: () => void = () => undefined
+  host.openGate = new Promise<void>(resolve => (open = resolve))
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  expect(host.children).toHaveLength(0)
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: 'session-1', resume: { id: 'session-1' } } as never)
+  await settle(host)
+  host.openGate = undefined
+  open()
+  await settle(host)
+  expect(host.children).toHaveLength(1)
+  expect(host.child().isEnded).toBe(true)
+  await host.clock.advance(60_000)
+  await settle(host)
+  expect(host.children).toHaveLength(1)
+  await ui.unmount()
+})
+
 test('a dead child is started again with backoff, never more than once a second', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())
