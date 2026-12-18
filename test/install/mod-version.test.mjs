@@ -38,4 +38,12 @@ const binaryNames = [...(forwarded?.[1] ?? "").matchAll(/"([A-Z_]+)"/g)].map(m =
 const modNames = [...shim.matchAll(/\$\.env\.get\('([A-Z_]+)'\)/g)].map(m => m[1]).sort();
 ok(binaryNames.length > 0 && JSON.stringify(modNames) === JSON.stringify(binaryNames), `the mod forwards the binary's settings (mod ${modNames.length}, binary ${binaryNames.length})`);
 
+// The mod and the binary each name the line protocol they speak; a bump on one side alone would
+// leave every session on its mismatch notice.
+const modProtocol = /^const PROTOCOL = (\d+)\r?$/m.exec(shim);
+const lines = readFileSync(path.join(root, "crates/gamebar/src/bar/lines.rs"), "utf8");
+const binaryProtocol = /^pub const PROTOCOL: u64 = (\d+);\r?$/m.exec(lines);
+ok(modProtocol !== null && binaryProtocol !== null, "the mod and the binary each declare PROTOCOL");
+ok(modProtocol?.[1] === binaryProtocol?.[1], `the mod speaks protocol ${modProtocol?.[1]} and the binary ${binaryProtocol?.[1]}`);
+
 if (failures > 0) process.exit(1);

@@ -140,6 +140,36 @@ mod tests {
         assert_eq!(look_up("4.1.0", "4.0.0", None), Wanted::Missing);
     }
 
+    /// The binary a restart hands over to runs as this user: a folder on its way that another user
+    /// may write could have planted it, so the version is taken as missing.
+    #[cfg(unix)]
+    #[test]
+    fn a_version_behind_a_folder_others_may_write_is_passed_by() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_tmp, placed) = install(&["4.0.0-0123456789", "4.1.0-aaaaaaaaaa"]);
+        let bin = placed.install_dir.join(BIN_DIR);
+        let exe = bin.join("4.1.0-aaaaaaaaaa").join(binary_name());
+        for dir in [
+            placed.install_dir.clone(),
+            bin.clone(),
+            bin.join("4.1.0-aaaaaaaaaa"),
+        ] {
+            let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m));
+            mode(0o777).unwrap();
+            assert_eq!(
+                look_up("4.1.0", "4.0.0", Some(&placed)),
+                Wanted::Missing,
+                "{}",
+                dir.display()
+            );
+            mode(0o700).unwrap();
+            assert_eq!(
+                look_up("4.1.0", "4.0.0", Some(&placed)),
+                Wanted::Installed(exe.clone())
+            );
+        }
+    }
+
     #[test]
     fn a_folder_name_tells_its_version() {
         assert_eq!(version_of("4.0.0-0123456789"), Some("4.0.0"));
