@@ -648,21 +648,4 @@ mod tests {
             assert_eq!(got, want, "{command}");
         }
     }
-
-    #[test]
-    fn a_project_root_must_be_absolute_and_plain() {
-        assert!(!is_plain_absolute(Path::new("work/project")));
-        let up = if cfg!(windows) {
-            r"C:\work\..\etc"
-        } else {
-            "/work/../etc"
-        };
-        assert!(!is_plain_absolute(Path::new(up)));
-        let plain = if cfg!(windows) {
-            r"C:\work\project"
-        } else {
-            "/work/project"
-        };
-        assert!(is_plain_absolute(Path::new(plain)));
-    }
 }

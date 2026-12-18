@@ -2,8 +2,8 @@
 //!
 //! An install keeps its versions in `<user dir>/installs/<install id>/bin/<version folder>/`.
 //! A binary running from such a folder takes the install id from that path, so every version of
-//! one install shares one id, one endpoint and one install directory without a lookup, whatever
-//! environment the tick, the daemon or a hook was started with. A binary running from anywhere
+//! one install shares one id and one install directory without a lookup, whatever environment
+//! the bar process was started with. A binary running from anywhere
 //! else (a checkout's build, the copy inside an npm package before it is installed) takes the id
 //! of its own folder.
 //!

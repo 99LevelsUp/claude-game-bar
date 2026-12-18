@@ -8,8 +8,8 @@ pub fn env_nonempty(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.is_empty())
 }
 
-/// `GAMEBAR_INERT=1`: no reaping, no updates, no detached starts, no settings writes and no
-/// network access. Tests and replays set it.
+/// `GAMEBAR_INERT=1`: no updates, no settings writes, no bash count and no network access.
+/// Tests and replays set it.
 pub fn inert() -> bool {
     std::env::var("GAMEBAR_INERT").as_deref() == Ok("1")
 }

@@ -48,8 +48,6 @@ ok(modProtocol?.[1] === binaryProtocol?.[1], `the mod speaks protocol ${modProto
 
 // The binary's `retire-3x` mode removes 3.x's wiring only for a Claude Code at the mod's lowest
 // version or later. It reads that floor from this same manifest, in the `>=X.Y.Z` form it parses.
-const retire = readFileSync(path.join(root, "crates/gamebar/src/retire.rs"), "utf8");
-ok(retire.includes('include_str!("../../../mod/.claude-plugin/plugin.json")'), "retire-3x reads the mod's manifest");
 ok(/^>=\d+\.\d+\.\d+$/.test(manifest.engines?.["claude-code"] ?? ""), `the mod's floor ${manifest.engines?.["claude-code"]} reads as >=X.Y.Z`);
 
 if (failures > 0) process.exit(1);

@@ -14,7 +14,7 @@
 //! directory themselves, as they make the real one. The bars are inert (no asset fetching) unless
 //! `--bash-count on`, which lets each take its Git Bash count as a real session does (Windows
 //! only; on by default there); the sandbox names no skin, so nothing is fetched either way. The
-//! owner runs it on the Pi and on Windows before the shared daemon is removed.
+//! owner runs it on the Pi and on Windows.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -271,7 +271,6 @@ fn start(cfg: &Config, sandbox: &Path, i: usize) -> Result<Session, String> {
         ("HOME", s("home")),
         ("USERPROFILE", s("home")),
         ("CLAUDE_CONFIG_DIR", s("home")),
-        ("GAMEBAR_MSYS_REAP", "0".into()),
     ])
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())

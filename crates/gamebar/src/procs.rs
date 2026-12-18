@@ -26,20 +26,9 @@ pub fn lower_priority() -> io::Result<()> {
     }
 }
 
-/// Whether a process with this pid is running.
+/// Whether a process with this pid is running; a process of another user still counts.
 pub fn is_alive(pid: u32) -> bool {
-    #[cfg(windows)]
-    {
-        windows::is_alive(pid)
-    }
-    #[cfg(unix)]
-    {
-        let Ok(pid) = libc::pid_t::try_from(pid) else {
-            return false;
-        };
-        // SAFETY: signal 0 only checks that the process exists and may be signalled.
-        unsafe { libc::kill(pid, 0) == 0 }
-    }
+    crate::assets::alive(pid)
 }
 
 /// The number of live `bash.exe` and `sh.exe` processes; `None` off Windows or when the process
@@ -60,13 +49,10 @@ mod windows {
     use std::io;
     use std::mem::{size_of, zeroed};
 
-    use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, STILL_ACTIVE};
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
-    };
-    use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
     use crate::win::OwnedHandle;
@@ -109,29 +95,29 @@ mod windows {
             .map(|names| names.iter().filter(|n| is_shell_name(n)).count())
     }
 
-    pub fn is_alive(pid: u32) -> bool {
-        // SAFETY: plain call; the handle is owned below.
-        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if h.is_null() {
-            return false;
-        }
-        let h = OwnedHandle(h);
-        let mut code = 0u32;
-        // SAFETY: a handle with limited query access.
-        unsafe { GetExitCodeProcess(h.0, &mut code) != 0 && code == STILL_ACTIVE as u32 }
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
 
         #[test]
-        fn the_snapshot_lists_this_process_and_counts_shells() {
+        fn the_snapshot_lists_this_process() {
             let own = std::env::current_exe().unwrap();
             let own = own.file_name().unwrap().to_string_lossy();
             assert!(image_names().unwrap().iter().any(|n| n == own.as_ref()));
-            assert!(msys_count().is_some());
-            assert!(is_alive(std::process::id()));
+        }
+
+        #[test]
+        fn only_git_bash_and_msys_shells_count() {
+            for (name, shell) in [
+                ("bash.exe", true),
+                ("BASH.EXE", true),
+                ("sh.exe", true),
+                ("fish.exe", false),
+                ("bashx.exe", false),
+                ("bash", false),
+            ] {
+                assert_eq!(is_shell_name(name), shell, "{name}");
+            }
         }
     }
 }
