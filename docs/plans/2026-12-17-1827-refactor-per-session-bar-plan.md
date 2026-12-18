@@ -278,13 +278,13 @@ The line protocol keeps PR #171's version 1 framing, one JSON object per line. I
 
 **Gates on merging**
 
-- PR B3 merges only after the owner has judged the U8 measurement.
+- PR B3 merges only after the owner has judged the U8 measurement. (Done 2026-12-18: results on #181; the owner approved B3.)
 
 **Deferred to implementation**
 
 - The lock bound of R15 (tens of milliseconds expected) and the watchdog's exact silence limit around 5 s.
 - Whether `claude plugin test` runs headless in GitHub Actions, so the mod's tests can join CI.
-- Whether the session process keeps `lower_priority` (U9).
+- Whether the session process keeps `lower_priority` (U9). (Decided 2026-12-18, owner: yes, the session process lowers its own priority.)
 - How the savings value behaves when its log offset starts from zero after a restart.
 - Which fields the install record gains for KTD10: a version-to-folder map, the npm package root as a promotion source, and which version folders count as in use now that settings name none.
 
@@ -571,7 +571,7 @@ Waits on: PR B2 to merge first, merge order only. The owner's judgment of the U8
 
 **Approach:**
 1. Move `install::reconcile` from the daemon's start to the start of a `bar` process, under the install lock, after the first keepalive has gone out.
-2. Keep `lower_priority` only if the owner wants the session process lowered; otherwise delete it with `spawn/`.
+2. Keep `lower_priority` and call it at the start of a `bar` process (owner decision 2026-12-18); the rest of `spawn/` goes.
 3. Point the docs at the per-session process.
 
 **Test scenarios:**
@@ -660,11 +660,13 @@ These entries are review items left for the author; they do not block implementa
 
   The statusLine forwarder now rewrites user, project and local settings files on its own. Without trusted discovery of the config home and project root and without refusing linked settings or backup paths, a crafted path could redirect the write.
   Change: derive the settings paths from the user's config home and the payload's project root only, refuse links and reparse points for settings and backups, replace atomically, and add tests for linked files and misleading payload paths.
+  Decided 2026-12-18 (owner): adopted in U10.
 
 - **3.x's ownership marks can match another package's hook** — KTD11 / U10 (P2, codex, confidence 75)
 
   The marks accept any command ending in the 3.x hook script's path, so another package with the same script name would lose its hook when the forwarder cleans up.
   Change: remove an entry only when its path resolves to a claude-game-bar package root, keep ambiguous entries and report them, and add a fixture with another package's same-named script.
+  Decided 2026-12-18 (owner): adopted in U10.
 
 - **Older writers can still drop newer fields inside nested objects** — R14 - format version / U2 (P2, codex, confidence 75)
 
