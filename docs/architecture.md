@@ -290,9 +290,14 @@ remedy: update Claude Code and run `claude-game-bar install`, or stay on claude-
   stays and is counted in the line.
 - A settings file, its folder or its backup that is a link is left alone, and so is a file that does
   not parse. A project root that is relative or holds `.` or `..` is not used.
-- Each file's content as it was goes to `<file>.bak`, and both are written whole through a
-  temporary file renamed into place, under a lock in the user directory, so two sessions at once
-  rewrite each file once. `GAMEBAR_INERT=1` writes nothing.
+- Each file's content as it was goes to `<file>.3x.bak` unless that copy exists already; 3.x's own
+  `<file>.bak` is never touched. Both are written whole through a temporary file renamed into place,
+  with the settings file's permissions, under a lock in the user directory, so two sessions at once
+  rewrite each file once. Claude Code and editors take no such lock: a file that changed since it
+  was read is read again and the work starts over, and one that keeps changing is left to the next
+  run. `GAMEBAR_INERT=1` writes nothing.
+- The plugin enabled in any of the three files is enough to remove the wiring from all of them,
+  the user's file included (owner's decision 2026-12-18).
 
 3.x's scripts (`src/gamebar-client.sh`, `src/doombar-client.sh`, `src/statusline.js`) start running
 it only at the 4.0 cutover; until then they are still 3.x's working bar.
