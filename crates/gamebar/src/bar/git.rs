@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -94,8 +94,7 @@ impl GitProbe {
             .last
             .as_ref()
             .is_some_and(|(dir, at)| dir == cwd && now.saturating_duration_since(*at) < self.ttl);
-        let moved = self.last.as_ref().is_none_or(|(dir, _)| dir != cwd);
-        if fresh && !force && !moved {
+        if fresh && !force {
             return;
         }
         if let Some(requests) = &self.requests
@@ -127,14 +126,13 @@ impl Drop for GitProbe {
     }
 }
 
-/// Probes each directory asked for, the newest when several wait, until stopped.
+/// Probes each directory asked for, the newest when several wait, until stopped. It sleeps until a
+/// request comes: dropping the probe closes the requests, which wakes it to end.
 fn serve(command: &GitCommand, inbox: &Receiver<String>, done: &Sender<Value>, stop: &AtomicBool) {
-    while !stop.load(Ordering::SeqCst) {
-        let mut cwd = match inbox.recv_timeout(Duration::from_millis(100)) {
-            Ok(cwd) => cwd,
-            Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => return,
-        };
+    while let Ok(mut cwd) = inbox.recv() {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
         while let Ok(newer) = inbox.try_recv() {
             cwd = newer;
         }

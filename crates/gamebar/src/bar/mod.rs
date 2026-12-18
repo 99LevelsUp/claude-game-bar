@@ -47,7 +47,7 @@ use std::time::{Duration, Instant};
 
 use gamebar_core::dirs::{runtime_dir, state_paths};
 use gamebar_core::host::Host;
-use gamebar_core::js::{Obj, Value, json_parse, json_stringify};
+use gamebar_core::js::{Obj, Value, json_parse};
 use gamebar_core::render::{RenderOptions, ScriptState, Scripts, WarningStore, render_session};
 
 use crate::daemon::StreamFrame;
@@ -73,7 +73,7 @@ pub const EXIT_GRACE: Duration = Duration::from_millis(800);
 /// 3.x's loop period: one script pass per period.
 pub const PASS_PERIOD: Duration = Duration::from_millis(500);
 
-/// 3.x's default for `GAMEBAR_MSYS_TTL`: how often the bash count is taken.
+/// The default of `GAMEBAR_MSYS_TTL`: how often the bash count is taken.
 pub const MSYS_TTL: Duration = Duration::from_secs(4);
 
 /// The longest the render thread sleeps between looks at its timers.
@@ -152,6 +152,8 @@ pub fn wall_clock() -> f64 {
 pub struct Out {
     sink: Arc<Mutex<Box<dyn Write + Send>>>,
     broken: Arc<AtomicBool>,
+    /// Told once, when the first write fails.
+    on_break: Arc<Mutex<Option<Sender<Signal>>>>,
 }
 
 impl Out {
@@ -159,6 +161,26 @@ impl Out {
         Out {
             sink: Arc::new(Mutex::new(sink)),
             broken: Arc::new(AtomicBool::new(false)),
+            on_break: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Tells `signal` when the shim can no longer be written to.
+    fn tell_on_break(&self, signal: Sender<Signal>) {
+        *self.on_break.lock().unwrap_or_else(|e| e.into_inner()) = Some(signal);
+        if self.is_broken() {
+            self.told_broken();
+        }
+    }
+
+    fn told_broken(&self) {
+        if let Some(signal) = self
+            .on_break
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = signal.send(Signal::Gone);
         }
     }
 
@@ -171,8 +193,10 @@ impl Out {
         text.push('\n');
         let mut sink = self.sink.lock().unwrap_or_else(|e| e.into_inner());
         let ok = sink.write_all(text.as_bytes()).is_ok() && sink.flush().is_ok();
+        drop(sink);
         if !ok {
             self.broken.store(true, Ordering::SeqCst);
+            self.told_broken();
         }
         ok
     }
@@ -193,81 +217,82 @@ pub fn run() -> ExitCode {
 /// Serves one session from `input` to `out` until `input` ends or `out` breaks, then waits for the
 /// render in progress at most [`EXIT_GRACE`].
 pub fn serve(input: Box<dyn BufRead + Send>, out: Out, config: Config) {
-    let stop = Arc::new(AtomicBool::new(false));
+    // The keepalive thread runs until this sender is dropped, when `serve` returns.
+    let (_stop, stopped) = mpsc::channel::<()>();
     let (events, inbox) = mpsc::channel();
-    let (done, finished) = mpsc::channel::<()>();
+    let (signal, signals) = mpsc::channel::<Signal>();
+    out.tell_on_break(signal.clone());
     out.say(&BarLine::Hello);
 
     let keepalive = {
-        let (out, stop) = (out.clone(), Arc::clone(&stop));
+        let out = out.clone();
         std::thread::Builder::new()
             .name("gamebar-keepalive".into())
-            .spawn(move || keep_alive(&out, &stop))
+            .spawn(move || keep_alive(&out, &stopped))
     };
     let render = {
-        let out = out.clone();
+        let (out, signal) = (out.clone(), signal.clone());
         std::thread::Builder::new()
             .name("gamebar-render".into())
             .stack_size(crate::daemon::THREAD_STACK)
             .spawn(move || {
                 Bar::new(config, out).run(&inbox);
-                let _ = done.send(());
+                let _ = signal.send(Signal::Done);
             })
     };
     if keepalive.is_err() || render.is_err() {
-        stop.store(true, Ordering::SeqCst);
         return;
     }
-    let closed = Arc::new(Mutex::new(None::<Instant>));
-    {
-        let closed = Arc::clone(&closed);
-        let started = std::thread::Builder::new()
-            .name("gamebar-reader".into())
-            .spawn(move || {
-                read_lines(input, &events);
-                *closed.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
-                let _ = events.send(Event::Closed);
-            });
-        if started.is_err() {
-            stop.store(true, Ordering::SeqCst);
-            return;
-        }
+    let started = std::thread::Builder::new()
+        .name("gamebar-reader".into())
+        .spawn(move || {
+            read_lines(input, &events);
+            let _ = events.send(Inbox::Closed);
+            let _ = signal.send(Signal::Gone);
+        });
+    if started.is_err() {
+        return;
     }
     // Wait for the render thread; once stdin has closed or stdout broken, at most EXIT_GRACE more.
-    let mut gone: Option<Instant> = None;
+    let mut deadline: Option<Instant> = None;
     loop {
-        match finished.recv_timeout(Duration::from_millis(50)) {
-            Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {}
-        }
-        if gone.is_none() {
-            let closed_at = *closed.lock().unwrap_or_else(|e| e.into_inner());
-            gone = closed_at.or_else(|| out.is_broken().then(Instant::now));
-        }
-        if gone.is_some_and(|t| t.elapsed() >= EXIT_GRACE) {
-            break;
+        let next = match deadline {
+            None => signals.recv().ok(),
+            Some(at) => signals
+                .recv_timeout(at.saturating_duration_since(Instant::now()))
+                .ok(),
+        };
+        match next {
+            Some(Signal::Gone) => {
+                deadline.get_or_insert_with(|| Instant::now() + EXIT_GRACE);
+            }
+            Some(Signal::Done) | None => break,
         }
     }
-    stop.store(true, Ordering::SeqCst);
 }
 
-/// Writes a keepalive once per [`KEEPALIVE`] until `stop` is set or the shim is gone.
-fn keep_alive(out: &Out, stop: &AtomicBool) {
-    let tick = Duration::from_millis(50);
-    let mut next = Instant::now();
-    while !stop.load(Ordering::SeqCst) {
-        if Instant::now() >= next {
-            if !out.say(&BarLine::Keepalive) {
-                return;
-            }
-            next += KEEPALIVE;
+/// What the waiting `serve` is told.
+enum Signal {
+    /// The render thread has ended.
+    Done,
+    /// stdin closed or stdout broke: the session is gone.
+    Gone,
+}
+/// Writes a keepalive once per [`KEEPALIVE`] until `stopped` ends or the shim is gone.
+fn keep_alive(out: &Out, stopped: &Receiver<()>) {
+    loop {
+        if !out.say(&BarLine::Keepalive) {
+            return;
         }
-        std::thread::sleep(tick);
+        match stopped.recv_timeout(KEEPALIVE) {
+            Err(RecvTimeoutError::Timeout) => {}
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+        }
     }
 }
 
 /// What the render thread is told.
-enum Event {
+enum Inbox {
     Line(ShimLine),
     /// A line from the shim that cannot be read, and why.
     BadLine(String),
@@ -276,7 +301,7 @@ enum Event {
 }
 
 /// Reads the shim's lines until the input ends or the render thread is gone.
-fn read_lines(mut input: Box<dyn BufRead + Send>, events: &Sender<Event>) {
+fn read_lines(mut input: Box<dyn BufRead + Send>, events: &Sender<Inbox>) {
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -291,7 +316,7 @@ fn read_lines(mut input: Box<dyn BufRead + Send>, events: &Sender<Event>) {
             if !skip_rest_of_line(&mut input) {
                 return;
             }
-            Event::BadLine(format!("a line is longer than {MAX_LINE} bytes"))
+            Inbox::BadLine(format!("a line is longer than {MAX_LINE} bytes"))
         } else {
             let text = String::from_utf8_lossy(&line);
             let text = text.trim();
@@ -299,8 +324,8 @@ fn read_lines(mut input: Box<dyn BufRead + Send>, events: &Sender<Event>) {
                 continue;
             }
             match ShimLine::decode(text) {
-                Ok(l) => Event::Line(l),
-                Err(why) => Event::BadLine(why),
+                Ok(l) => Inbox::Line(l),
+                Err(why) => Inbox::BadLine(why),
             }
         };
         if events.send(event).is_err() {
@@ -355,9 +380,11 @@ struct Bar {
     /// Journal lines not yet in the journal: events and git probes since the last render.
     pending: Vec<Vec<u8>>,
     git: GitProbe,
-    /// The bash count last put into the journal, and when the count was last taken.
+    /// The bash count last put into the journal, when the count was last taken, and how often it is
+    /// taken (`GAMEBAR_MSYS_TTL`).
     bash: Option<usize>,
     bash_at: Option<Instant>,
+    msys_ttl: Duration,
     /// The last frame and the last error sent since it.
     last: Option<StreamFrame>,
     last_error: Option<String>,
@@ -366,7 +393,16 @@ struct Bar {
 
 impl Bar {
     fn new(config: Config, out: Out) -> Bar {
+        let msys_ttl = crate::env::env_millis(
+            config
+                .base_env
+                .get("GAMEBAR_MSYS_TTL")
+                .filter(|v| !v.is_empty())
+                .map(String::as_str),
+            MSYS_TTL,
+        );
         Bar {
+            msys_ttl,
             behind: None,
             restarting: false,
             pending: Vec::new(),
@@ -396,7 +432,7 @@ impl Bar {
         }
     }
 
-    fn run(&mut self, inbox: &Receiver<Event>) {
+    fn run(&mut self, inbox: &Receiver<Inbox>) {
         // Something to draw that the shim has not seen: the first frame, or a change.
         let mut dirty = true;
         let mut next_tick = Instant::now();
@@ -445,9 +481,9 @@ impl Bar {
             let mut event = Some(first);
             while let Some(e) = event.take() {
                 match e {
-                    Event::Closed => return,
-                    Event::Line(line) => dirty |= self.take_line(line),
-                    Event::BadLine(why) => {
+                    Inbox::Closed => return,
+                    Inbox::Line(line) => dirty |= self.take_line(line),
+                    Inbox::BadLine(why) => {
                         if self.greeting != Greeting::Refused {
                             self.out.say(&BarLine::Error(&why));
                         }
@@ -688,10 +724,8 @@ impl Bar {
                 if let Some(install) = &self.config.install {
                     installs.iter().for_each(install);
                 }
-                let placements = match placed {
-                    Some(p) => Some(p),
-                    None => self.last.as_ref().and_then(|l| l.placements.clone()),
-                };
+                let placements =
+                    placed.or_else(|| self.last.as_ref().and_then(|l| l.placements.clone()));
                 Ok(StreamFrame {
                     frame,
                     columns,
@@ -701,13 +735,18 @@ impl Bar {
             }
             Ok(Err(e)) => Err(e),
             Err(_) => {
-                // The script host and the scripts' state may be half changed: both start again.
-                self.scripts = ScriptHost::new();
-                self.script_state = ScriptState::default();
-                self.pass_started = None;
+                self.restart_scripts();
                 Err("the render failed".to_owned())
             }
         }
+    }
+
+    /// Starts the script host and the scripts' state again, after a render that panicked may have
+    /// left them half changed.
+    fn restart_scripts(&mut self) {
+        self.scripts = ScriptHost::new();
+        self.script_state = ScriptState::default();
+        self.pass_started = None;
     }
 
     /// The Git Bash count, taken at most once per [`MSYS_TTL`]; None when inert or off Windows.
@@ -717,7 +756,7 @@ impl Bar {
         }
         if self
             .bash_at
-            .is_some_and(|t| now.saturating_duration_since(t) < MSYS_TTL)
+            .is_some_and(|t| now.saturating_duration_since(t) < self.msys_ttl)
         {
             return self.bash;
         }
@@ -729,14 +768,7 @@ impl Bar {
 /// The journal line 3.x's hook appends for a bash count `n`, which the render folds into
 /// `sys.zombies`.
 fn msys_line(n: usize, now_s: f64) -> Vec<u8> {
-    let line = gamebar_core::obj! {
-        "name" => "msys",
-        "ev" => gamebar_core::obj! { "msys" => gamebar_core::obj! { "n" => n as f64 } },
-        "ts" => now_s,
-    };
-    let mut text = json_stringify(&line, "").unwrap_or_default();
-    text.push('\n');
-    text.into_bytes()
+    events::journal_line("msys", &serde_json::json!({ "msys": { "n": n } }), now_s)
 }
 
 /// The instant of the clock's next whole second.
@@ -789,26 +821,46 @@ mod tests {
 
     #[test]
     fn a_shell_count_is_a_journal_line_the_fold_reads() {
-        let line = String::from_utf8(msys_line(4, 12.5)).unwrap();
-        assert!(line.ends_with('\n'));
-        let v = json_parse(line.trim_end()).unwrap();
-        assert_eq!(v.get("name").as_str(), Some("msys"));
-        assert_eq!(v.get("ev").get("msys").get("n").as_num(), Some(4.0));
+        let dir = tempfile::tempdir().unwrap();
+        let checkpoint = dir.path().join("s.json");
+        std::fs::write(dir.path().join("s.json.jsonl"), msys_line(4, 12.5)).unwrap();
+        let env: HashMap<String, String> = [(
+            "GAMEBAR_STATE".to_owned(),
+            checkpoint.to_string_lossy().into_owned(),
+        )]
+        .into();
+        let mut host = LiveHost::new("/", Arc::new(HashMap::new()), env);
+        let data = gamebar_core::obj! { "session_id" => "s" };
+        let st = gamebar_core::metrics::tasks::load_state(&mut host, &data).unwrap();
+        assert_eq!(st.get("msys").get("n").as_num(), Some(4.0));
     }
 
     #[test]
-    fn a_broken_output_says_so_and_writes_no_more() {
-        struct Broken;
-        impl Write for Broken {
-            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-                Err(io::Error::from(io::ErrorKind::BrokenPipe))
+    fn a_broken_output_says_so_once_and_writes_no_more() {
+        /// Fails its first write and counts every write after it.
+        struct BreaksOnce(Arc<Mutex<usize>>);
+        impl Write for BreaksOnce {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                let mut n = self.0.lock().unwrap();
+                *n += 1;
+                if *n == 1 {
+                    return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+                }
+                Ok(b.len())
             }
             fn flush(&mut self) -> io::Result<()> {
                 Ok(())
             }
         }
-        let out = Out::new(Box::new(Broken));
+        let writes = Arc::new(Mutex::new(0));
+        let out = Out::new(Box::new(BreaksOnce(Arc::clone(&writes))));
+        let (signal, signals) = mpsc::channel();
+        out.tell_on_break(signal);
         assert!(!out.say(&BarLine::Keepalive));
         assert!(out.is_broken());
+        assert!(!out.say(&BarLine::Keepalive));
+        assert_eq!(*writes.lock().unwrap(), 1);
+        assert!(matches!(signals.try_recv(), Ok(Signal::Gone)));
+        assert!(signals.try_recv().is_err());
     }
 }

@@ -332,20 +332,21 @@ mod tests {
 
     #[test]
     fn a_bad_shim_line_says_why() {
-        for bad in [
-            "not json",
-            "[1]",
-            r#"{"protocol":1}"#,
-            r#"{"type":"hello"}"#,
-            r#"{"type":"site","columns":-1,"maxRows":3}"#,
-            r#"{"type":"site","columns":80}"#,
-            r#"{"type":"session","id":7}"#,
-            r#"{"type":"usage","usage":[]}"#,
-            r#"{"type":"env","env":{"GAMEBAR_SKIN":1}}"#,
-            r#"{"type":"event","ev":{}}"#,
-            r#"{"type":"event","name":"Stop","ev":[]}"#,
+        for (bad, why) in [
+            ("not json", "not JSON"),
+            ("[1]", "not a JSON object"),
+            (r#"{"protocol":1}"#, "names no type"),
+            (r#"{"type":"hello"}"#, "no protocol"),
+            (r#"{"type":"site","columns":-1,"maxRows":3}"#, "columns"),
+            (r#"{"type":"site","columns":80}"#, "maxRows"),
+            (r#"{"type":"session","id":7}"#, "id"),
+            (r#"{"type":"usage","usage":[]}"#, "usage"),
+            (r#"{"type":"env","env":{"GAMEBAR_SKIN":1}}"#, "GAMEBAR_SKIN"),
+            (r#"{"type":"event","ev":{}}"#, "names no event"),
+            (r#"{"type":"event","name":"Stop","ev":[]}"#, "input"),
         ] {
-            assert!(ShimLine::decode(bad).is_err(), "{bad}");
+            let err = ShimLine::decode(bad).unwrap_err();
+            assert!(err.contains(why), "{bad}: {err}");
         }
     }
 

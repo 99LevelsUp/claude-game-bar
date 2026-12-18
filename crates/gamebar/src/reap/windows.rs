@@ -24,7 +24,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::{ProcInfo, is_shell_name, select_stale};
-use crate::ipc::UserId;
+use crate::owner::UserId;
 use crate::owner::windows::{current_user, token_user};
 use crate::win::OwnedHandle;
 

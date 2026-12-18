@@ -42,12 +42,11 @@ use super::protocol::{Answer, RenderRequest, Status, StreamFrame};
 use super::sessions::Sessions;
 use super::shared::{Config, Stopper};
 use crate::bar::installer::Installer;
-use crate::bar::render::{Placed, frame_text, placements};
+use crate::bar::render::{Surfaces, frame_text, placements};
 use crate::host::{LiveHost, ScriptHost};
 use crate::reap;
 
-/// 3.x's loop period: one script pass per period.
-pub const PASS_PERIOD: Duration = Duration::from_millis(500);
+pub use crate::bar::PASS_PERIOD;
 
 /// How often the thread looks at the stop flag while no request comes.
 const IDLE_WAKE: Duration = Duration::from_millis(250);
@@ -233,7 +232,7 @@ impl Renderer {
         request: RenderRequest,
         now_s: f64,
         placements_for: impl FnOnce(&str) -> bool,
-    ) -> (Result<String, String>, Option<Placed>) {
+    ) -> (Result<String, String>, Option<Surfaces>) {
         let data = match json_parse(&request.payload) {
             Ok(v @ Value::Obj(_)) => v,
             _ => return (Err("the payload is not a JSON object".to_owned()), None),

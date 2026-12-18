@@ -16,8 +16,7 @@ use crate::install::{Record, folders::fold};
 use crate::ipc::{self, UserId};
 use crate::{assets, reap};
 
-/// 3.x's default for `GAMEBAR_MSYS_TTL`: how often the bash count is taken.
-pub const DEFAULT_MSYS_TTL: Duration = Duration::from_secs(4);
+pub use crate::bar::{MSYS_TTL as DEFAULT_MSYS_TTL, wall_clock};
 
 /// How long a superseded verdict stands before the install record is read again.
 pub const SUPERSEDED_TTL: Duration = Duration::from_secs(1);
@@ -34,11 +33,6 @@ pub fn render_with_core(
     options: RenderOptions<'_>,
 ) -> Result<Vec<String>, String> {
     render_session(host, options)
-}
-
-/// The real clock: seconds since the epoch, to the millisecond.
-pub fn wall_clock() -> f64 {
-    assets::now_ms() as f64 / 1000.0
 }
 
 /// Everything the daemon runs with, read once at its start. Only [`Config::from_process`] reads

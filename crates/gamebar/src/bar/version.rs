@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::identity::{BIN_DIR, Placed};
+use crate::install::check_owner_only;
 use crate::install::folders::{fold, version_of};
-use crate::install::private_dir::check_owner_only;
 use crate::install::record::Record;
 
 /// How often a process that is behind looks for the wanted version again.
@@ -108,14 +108,6 @@ mod tests {
     }
 
     #[test]
-    fn the_own_version_draws_and_a_missing_one_is_missing() {
-        let (_tmp, placed) = install(&["4.0.0-0123456789"]);
-        assert_eq!(look_up("4.0.0", "4.0.0", Some(&placed)), Wanted::Own);
-        assert_eq!(look_up("4.1.0", "4.0.0", Some(&placed)), Wanted::Missing);
-        assert_eq!(look_up("4.1.0", "4.0.0", None), Wanted::Missing);
-    }
-
-    #[test]
     fn an_installed_version_names_its_binary_the_records_folder_first() {
         let (_tmp, placed) = install(&["4.0.0-0123456789", "4.1.0-aaaaaaaaaa", "4.1.0-bbbbbbbbbb"]);
         let bin = placed.install_dir.join(BIN_DIR);
@@ -144,6 +136,8 @@ mod tests {
         ensure_owner_only(&bin.join("4.1.0")).unwrap();
         std::fs::write(bin.join("4.1.0").join(binary_name()), "x").unwrap();
         assert_eq!(look_up("4.1.0", "4.0.0", Some(&placed)), Wanted::Missing);
+        // A binary that runs from no install has no folders to look in.
+        assert_eq!(look_up("4.1.0", "4.0.0", None), Wanted::Missing);
     }
 
     #[test]

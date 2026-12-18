@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use gamebar::bar::git::{GIT_TIMEOUT, GIT_TTL, GitCommand};
 use gamebar::bar::lines::PROTOCOL;
-use gamebar::bar::{Config, EXIT_GRACE, Out, events, serve, version, wall_clock};
+use gamebar::bar::{Config, EXIT_GRACE, KEEPALIVE, Out, events, serve, version, wall_clock};
 use gamebar::host::AssetInstall;
 use gamebar::identity::{BIN_DIR, Placed};
 use gamebar::install;
@@ -33,7 +33,21 @@ const BIN: &str = env!("CARGO_BIN_EXE_claude-game-bar");
 
 /// A temporary root with a runtime, a user and a home directory.
 struct Sandbox {
-    root: tempfile::TempDir,
+    root: PathBuf,
+}
+
+impl Drop for Sandbox {
+    /// Removes the sandbox, trying again for a while: on Windows a file the bar wrote can stay
+    /// open in another process (a virus scan) a moment after the bar ended.
+    fn drop(&mut self) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while std::fs::remove_dir_all(&self.root).is_err()
+            && self.root.exists()
+            && Instant::now() < end
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
 }
 
 impl Sandbox {
@@ -41,7 +55,8 @@ impl Sandbox {
         let root = tempfile::Builder::new()
             .prefix("gamebar-bar-test-")
             .tempdir()
-            .unwrap();
+            .unwrap()
+            .keep();
         let sb = Sandbox { root };
         for d in [sb.user(), sb.home()] {
             std::fs::create_dir_all(&d).unwrap();
@@ -50,7 +65,7 @@ impl Sandbox {
     }
 
     fn path(&self) -> &Path {
-        self.root.path()
+        &self.root
     }
 
     fn rt(&self) -> PathBuf {
@@ -626,6 +641,85 @@ fn a_render_still_running_when_stdin_closes_ends_within_the_grace() {
     assert!(
         took >= EXIT_GRACE && took < Duration::from_secs(1),
         "serve ended {took:?} after stdin closed"
+    );
+}
+
+static STALLED: AtomicBool = AtomicBool::new(false);
+static STALLED_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// A third render that blocks until the test releases it.
+fn stalled(_host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+    STALLED_STARTED.store(true, Ordering::SeqCst);
+    block_until(&STALLED);
+    Ok(vec!["slow".to_owned()])
+}
+
+/// An output that takes every line until `BREAK_OUTPUT` is set, then fails.
+struct BreaksWhenTold;
+
+static BREAK_OUTPUT: AtomicBool = AtomicBool::new(false);
+
+impl Write for BreaksWhenTold {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        if BREAK_OUTPUT.load(Ordering::SeqCst) {
+            return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
+        }
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_render_still_running_when_stdout_breaks_ends_within_the_grace() {
+    let root = tempfile::Builder::new()
+        .prefix("gamebar-bar-test-")
+        .tempdir()
+        .unwrap();
+    let (in_read, mut input) = std::io::pipe().unwrap();
+    let rt = root.path().join("rt").to_string_lossy().into_owned();
+    let config = Config {
+        package_root: root.path().to_string_lossy().into_owned(),
+        base_env: Arc::new([("GAMEBAR_RUNTIME_DIR".to_owned(), rt)].into()),
+        inert: true,
+        install: None,
+        render: stalled,
+        clock: wall_clock,
+        count_bash: || None,
+        git: GitCommand::default(),
+        git_ttl: GIT_TTL,
+        version: "test".into(),
+        placed: None,
+        recheck: Duration::from_secs(60),
+    };
+    let served = std::thread::spawn(move || {
+        serve(
+            Box::new(BufReader::new(in_read)),
+            Out::new(Box::new(BreaksWhenTold)),
+            config,
+        )
+    });
+    for v in [
+        json!({ "type": "hello", "protocol": PROTOCOL, "version": "test" }),
+        json!({ "type": "site", "columns": 40, "maxRows": 2 }),
+        json!({ "type": "session", "id": "s" }),
+    ] {
+        writeln!(input, "{v}").unwrap();
+    }
+    assert!(eventually(Duration::from_secs(5), || STALLED_STARTED
+        .load(Ordering::SeqCst)));
+    // stdin stays open: only the broken output ends the bar, found at the next keepalive at the
+    // latest.
+    let broke = Instant::now();
+    BREAK_OUTPUT.store(true, Ordering::SeqCst);
+    served.join().unwrap();
+    let took = broke.elapsed();
+    STALLED.store(true, Ordering::SeqCst);
+    drop(input);
+    assert!(
+        took < KEEPALIVE + EXIT_GRACE + Duration::from_millis(500),
+        "serve ended {took:?} after stdout broke"
     );
 }
 

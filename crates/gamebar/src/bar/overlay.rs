@@ -38,15 +38,6 @@ impl SessionFiles {
         SessionFiles::default()
     }
 
-    /// How many files are kept.
-    pub fn len(&self) -> usize {
-        self.files.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.files.is_empty()
-    }
-
     /// Appends `bytes` to the file at `path`, creating it.
     pub fn append(&mut self, path: &str, bytes: &[u8]) {
         let f = self.files.entry(spelling(path)).or_insert(MemFile {
@@ -376,16 +367,14 @@ mod tests {
         assert_eq!(std::fs::read(&planted).unwrap(), b"planted");
         o.write(&s(&outside), b"y").unwrap();
         assert_eq!(std::fs::read(&outside).unwrap(), b"y");
+        // A sibling whose name starts like the hidden directory is not inside it.
+        let sibling = tmp.path().join("rt2").join("x.json");
+        std::fs::create_dir(tmp.path().join("rt2")).unwrap();
+        o.write(&s(&sibling), b"z").unwrap();
+        assert_eq!(o.read(&s(&sibling)).unwrap(), b"z");
         // The session's own files still work, in memory.
         let checkpoint = s(&rt.join("gamebar_abc.json"));
         o.write(&checkpoint, b"c").unwrap();
         assert_eq!(o.read(&checkpoint).unwrap(), b"c");
-    }
-
-    #[test]
-    fn a_sibling_whose_name_starts_like_the_directory_is_not_inside_it() {
-        assert!(within("/run/rt/x", "/run/rt"));
-        assert!(within("/run/rt", "/run/rt/"));
-        assert!(!within("/run/rt2/x", "/run/rt"));
     }
 }

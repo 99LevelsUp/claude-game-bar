@@ -66,7 +66,7 @@ impl Config {
         }
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
         let repo = std::fs::canonicalize(&repo).unwrap_or(repo);
-        let exe_name = format!("claude-game-bar{}", std::env::consts::EXE_SUFFIX);
+        let exe_name = gamebar::bar::version::binary_name();
         let exe = args.str("exe").map_or_else(
             || repo.join("target").join("release").join(&exe_name),
             PathBuf::from,

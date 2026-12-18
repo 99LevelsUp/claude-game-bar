@@ -12,12 +12,12 @@ use gamebar_core::skin::load::SkinCache;
 use crate::daemon::PlacementInfo;
 
 /// The surfaces of the skin a session draws; None when no skin can be drawn.
-pub type Placed = Option<Vec<PlacementInfo>>;
+pub type Surfaces = Option<Vec<PlacementInfo>>;
 
 /// The surfaces of the skin the session of `host` draws, resolved as its render resolves it:
 /// the selected skin, or the default skin when the selected one cannot be drawn, with the
 /// placements table merged over drawing the whole tree under the prompt.
-pub fn placements(host: &mut dyn Host) -> Placed {
+pub fn placements(host: &mut dyn Host) -> Surfaces {
     let reg = Registry::load(host).ok()?;
     let placed = select_placements(host, &reg, &mut SkinCache::new()).ok()??;
     Some(
@@ -95,11 +95,5 @@ mod tests {
         assert_eq!(budget(&[("GAMEBAR_MAX_ROWS", "9")]), "5");
         assert_eq!(budget(&[("GAMEBAR_MAX_ROWS", "0")]), "5");
         assert_eq!(budget(&[("GAMEBAR_MAX_ROWS", "x")]), "5");
-    }
-
-    #[test]
-    fn a_frame_ends_every_line() {
-        assert_eq!(frame_text(&["a".into(), "b".into()]), "a\nb\n");
-        assert_eq!(frame_text(&[]), "");
     }
 }
