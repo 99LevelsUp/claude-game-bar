@@ -175,7 +175,7 @@ This plan covers area B: the per-session process and the shared rate-limit file.
 
 **Deferred to Implementation**
 
-- Resolved 18.12.2026: the mod's `classic.<Event>` hooks did not fire at all in a session with an organization's required security plugin (`cc-plugin-sec-default`), which passes them by every user mod; `tool.call` did, two of 18 calls inside a subagent with their `agentId`. KTD4 now takes every event from the mod's own events.
+- Partly resolved 18.12.2026: the mod's `classic.<Event>` hooks did not fire at all in a session with an organization's required security plugin (`cc-plugin-sec-default`), which passes them by every user mod; `tool.call` did, two of 18 calls inside a subagent with their `agentId`, and so did `session.start` and `command.run`. The same plugin was reported to pass by another plugin's `prompt.compose` and `session.append` hooks too, so whether `agent.spawn`, `turn.complete`, `session.end` and `session.load` reach a user mod is still to be measured, and what `tool.call`'s `next` returns for a refused permission. A second probe run decides; what does not reach the mod is what R9 drops, confirmed by the owner.
 
 The other planning questions are answered in the Planning Contract: what a restart rebuilds (U5), the file layout and the 3.x files (KTD6), per-session files (R30), git sampling (KTD5) and a child that dies or hangs (KTD9).
 
@@ -292,7 +292,7 @@ The line protocol keeps PR #171's version 1 framing, one JSON object per line. I
 
 | Risk | Mitigation |
 |---|---|
-| An organization's required plugin passes `classic.<Event>` hooks by every user mod (measured 18.12.2026) | KTD4 takes every event from the mod's own events (`tool.call`, `agent.spawn`, `turn.complete`, `session.start`), which reached the probe |
+| An organization's required plugin passes `classic.<Event>` hooks by every user mod (measured 18.12.2026), and possibly some of the mod's own events | KTD4 takes events from the mod's own events; `tool.call` and `session.start` reached the probe, the rest is measured by a second probe run before U7's event code; restarts never depend on one event, the 1 s tick compares the session id |
 | The per-session cost is too high on the Pi | KTD12 measures before any shared code is deleted; git and system sampling rates are the first levers |
 | Windows keeps a running exe locked | Version folders are never overwritten (KTD10); a new version gets a new folder |
 | A forwarder rewrites a settings file wrongly | The install lock, the `.bak` copy, 3.x's ownership marks, and an untouched file when it does not parse (KTD11) |
@@ -513,7 +513,7 @@ Waits on: PR B1, merge order only. A separate PR because the owner reviews and a
 3. Start by version by KTD10, and follow a `restart` line.
 4. Remove `namesTick`, the `command` placement and the matching state type.
 
-**Execution note:** the throwaway check ran on 18.12.2026 (a probe mod counting `classic.*` and `tool.call`): no classic event reached it, `tool.call` did, inside subagents too. The owner approved taking every event from the mod's own events (KTD4). Record the result on #173.
+**Execution note:** the throwaway check ran on 18.12.2026 (a probe mod counting `classic.*` and `tool.call`): no classic event reached it, `tool.call` did, inside subagents too. The owner approved taking events from the mod's own events (KTD4). A second probe run counts `agent.spawn`, `turn.complete` (by agent and reason), `session.end`, `session.load`, `session.measure`, `prompt.compose`, the StatusLine render, and what `tool.call`'s `next` returns for a refused permission; the event code waits for it, the restart, watchdog and version parts do not. Record both runs on #173.
 
 **Patterns to follow:** PR #172's `restart.test.ts`, `staleness.test.ts` and its fake child.
 
