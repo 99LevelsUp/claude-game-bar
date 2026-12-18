@@ -46,6 +46,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for and the placements of the session's skin. A streamed session is never evicted while its
   stream is open. Every corpus case streamed at its width, row budget and time draws its recorded
   bytes. Nothing uses the stream yet (docs/architecture.md, *The 4.0 daemon's protocol*).
+- **One bar process per session, for 4.0:** `claude-game-bar bar` draws one session's whole bar as
+  the child of the Claude Code mod, over lines on its stdin and stdout. It keeps the session's own
+  files in memory, so a session leaves none on disk, updates the account's shared rate file under
+  its lock, sends a keepalive every second whatever its render is doing, and exits when its stdin
+  closes. Nothing starts it yet (docs/architecture.md, *The 4.0 session process*).
 
 ## [3.1.1] - 2026-11-25
 

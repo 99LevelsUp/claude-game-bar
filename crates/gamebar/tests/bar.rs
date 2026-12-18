@@ -1,0 +1,623 @@
+//! `claude-game-bar bar`, driven as the mod's shim drives it: lines on its stdin, lines on its
+//! stdout.
+//!
+//! Every process here runs in a temporary root with its own runtime, user and home directories,
+//! inert, with the bar's own settings of the environment the tests run in dropped, so no test
+//! reaches the live rate-limit file. A few tests run the bar in-process through
+//! [`gamebar::bar::serve`] with a render of their own.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use gamebar::bar::lines::PROTOCOL;
+use gamebar::bar::{Config, EXIT_GRACE, Out, serve, wall_clock};
+use gamebar_core::dirs::{runtime_dir, session_paths};
+use gamebar_core::host::Host;
+use gamebar_core::render::RenderOptions;
+
+const BIN: &str = env!("CARGO_BIN_EXE_claude-game-bar");
+
+/// A temporary root with a runtime, a user and a home directory.
+struct Sandbox {
+    root: tempfile::TempDir,
+}
+
+impl Sandbox {
+    fn new() -> Sandbox {
+        let root = tempfile::Builder::new()
+            .prefix("gamebar-bar-test-")
+            .tempdir()
+            .unwrap();
+        let sb = Sandbox { root };
+        for d in [sb.user(), sb.home()] {
+            std::fs::create_dir_all(&d).unwrap();
+        }
+        sb
+    }
+
+    fn path(&self) -> &Path {
+        self.root.path()
+    }
+
+    fn rt(&self) -> PathBuf {
+        self.path().join("rt")
+    }
+
+    fn user(&self) -> PathBuf {
+        self.path().join("user")
+    }
+
+    fn home(&self) -> PathBuf {
+        self.path().join("home")
+    }
+
+    /// The bar with this sandbox's settings: its directories, inert. The bar's own settings of
+    /// the test's environment are dropped.
+    fn bar(&self) -> Bar {
+        self.bar_with(&[])
+    }
+
+    fn bar_with(&self, env: &[(&str, &str)]) -> Bar {
+        let mut cmd = Command::new(BIN);
+        cmd.arg("bar").current_dir(self.path());
+        for (k, _) in std::env::vars_os() {
+            let k = k.to_string_lossy();
+            if ["GAMEBAR_", "DOOMBAR_", "CLAUDE_"]
+                .iter()
+                .any(|p| k.starts_with(p))
+            {
+                cmd.env_remove(k.as_ref());
+            }
+        }
+        let s = |p: PathBuf| p.to_string_lossy().into_owned();
+        cmd.envs([
+            ("GAMEBAR_RUNTIME_DIR", s(self.rt())),
+            ("GAMEBAR_USER_DIR", s(self.user())),
+            ("HOME", s(self.home())),
+            ("USERPROFILE", s(self.home())),
+            ("CLAUDE_CONFIG_DIR", s(self.home())),
+            ("GAMEBAR_INERT", "1".into()),
+            ("GAMEBAR_MSYS_REAP", "0".into()),
+        ]);
+        cmd.envs(env.iter().copied());
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        Bar::start(cmd)
+    }
+
+    /// The names in the runtime directory.
+    fn rt_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.rt())
+            .map(|d| {
+                d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+}
+
+/// A line the bar wrote, and when it arrived.
+type Line = (Instant, Value);
+
+/// A bar process, with its stdin held and its stdout read line by line on a thread.
+struct Bar {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: Receiver<Line>,
+}
+
+impl Bar {
+    fn start(mut cmd: Command) -> Bar {
+        let mut child = cmd.spawn().unwrap();
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || read_into(BufReader::new(stdout), &tx));
+        Bar {
+            child,
+            stdin,
+            lines,
+        }
+    }
+
+    fn send(&mut self, v: &Value) {
+        let stdin = self.stdin.as_mut().unwrap();
+        writeln!(stdin, "{v}").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    /// Says hello, then the site, the session and its usage.
+    fn greet(&mut self, sid: &str, columns: u32, rows: u32) {
+        self.send(&json!({ "type": "hello", "protocol": PROTOCOL, "version": "test" }));
+        self.send(&json!({ "type": "site", "columns": columns, "maxRows": rows }));
+        self.send(&json!({
+            "type": "session", "id": sid, "cwd": "/work/project", "model": "Opus 5.5",
+        }));
+        self.send(&json!({
+            "type": "usage",
+            "usage": {
+                "context": { "window": 1000000, "percent": 40 },
+                "rateLimits": [{ "kind": "five_hour", "percentUsed": 30 }],
+            },
+        }));
+    }
+
+    fn close_stdin(&mut self) {
+        self.stdin = None;
+    }
+
+    fn frame(&self, within: Duration) -> Value {
+        line_where(&self.lines, within, |v| v["type"] == "frame")
+            .expect("no frame")
+            .1
+    }
+
+    /// Waits up to `within` for the process to exit.
+    fn exits_within(&mut self, within: Duration) -> bool {
+        let end = Instant::now() + within;
+        while Instant::now() < end {
+            if self.child.try_wait().unwrap().is_some() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+}
+
+impl Drop for Bar {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Reads JSON lines from `from` into `to` until either end goes.
+fn read_into(from: impl BufRead, to: &mpsc::Sender<Line>) {
+    for line in from.lines() {
+        let Ok(line) = line else { return };
+        let v: Value =
+            serde_json::from_str(&line).unwrap_or_else(|e| panic!("not a JSON line: {e}: {line}"));
+        if to.send((Instant::now(), v)).is_err() {
+            return;
+        }
+    }
+}
+
+/// The next line for which `pred` holds within `within`, the others dropped.
+fn line_where(
+    lines: &Receiver<Line>,
+    within: Duration,
+    pred: impl Fn(&Value) -> bool,
+) -> Option<Line> {
+    let end = Instant::now() + within;
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        match lines.recv_timeout(left) {
+            Ok(line) if pred(&line.1) => return Some(line),
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+    }
+}
+
+fn eventually(within: Duration, mut cond: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + within;
+    while Instant::now() < end {
+        if cond() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    cond()
+}
+
+/// A frame line's text has at least one visible character.
+fn drawn(frame: &Value) -> bool {
+    frame["text"].as_str().is_some_and(|t| {
+        t.lines()
+            .any(|l| l.chars().any(|c| c.is_alphanumeric() || c as u32 > 0x2500))
+    })
+}
+
+#[test]
+fn the_first_frame_comes_after_the_greeting_and_keepalives_follow() {
+    let sb = Sandbox::new();
+    let mut b = sb.bar();
+    let hello = line_where(&b.lines, Duration::from_secs(10), |v| v["type"] == "hello")
+        .expect("no hello")
+        .1;
+    assert_eq!(hello["protocol"], PROTOCOL);
+    let sent = Instant::now();
+    b.greet("s", 100, 3);
+    let (at, first) =
+        line_where(&b.lines, Duration::from_secs(10), |v| v["type"] == "frame").expect("no frame");
+    assert!(drawn(&first), "{first}");
+    assert_eq!(
+        (first["columns"].as_u64(), first["rows"].as_u64()),
+        (Some(100), Some(3))
+    );
+    assert!(at - sent < Duration::from_secs(3), "took {:?}", at - sent);
+    let keepalives = (0..2)
+        .filter(|_| {
+            line_where(&b.lines, Duration::from_secs(3), |v| {
+                v["type"] == "keepalive"
+            })
+            .is_some()
+        })
+        .count();
+    assert_eq!(keepalives, 2);
+}
+
+#[test]
+fn a_new_site_draws_at_once_at_its_size() {
+    let sb = Sandbox::new();
+    let mut b = sb.bar();
+    b.greet("s", 100, 3);
+    b.frame(Duration::from_secs(10));
+    let sent = Instant::now();
+    b.send(&json!({ "type": "site", "columns": 60, "maxRows": 2 }));
+    let (at, f) = line_where(&b.lines, Duration::from_secs(5), |v| {
+        v["type"] == "frame" && v["columns"] == 60
+    })
+    .expect("no frame at the new size");
+    assert_eq!(f["rows"], 2);
+    assert!(
+        at - sent < Duration::from_millis(700),
+        "took {:?}",
+        at - sent
+    );
+}
+
+/// The names a session may leave in the runtime directory: the account's shared rate file and
+/// its lock, and the machine's CPU sample, which every session shares.
+fn shared_by_design(name: &str) -> bool {
+    name.starts_with("claude-game-bar-ratelimits-") || name.starts_with("gamebar_cpu")
+}
+
+#[test]
+fn closed_processes_end_within_a_second_and_leave_no_session_file() {
+    let sb = Sandbox::new();
+    let mut bars: Vec<Bar> = ["a", "b", "c"]
+        .iter()
+        .map(|sid| {
+            let mut b = sb.bar();
+            b.greet(sid, 100, 3);
+            b
+        })
+        .collect();
+    for b in &bars {
+        b.frame(Duration::from_secs(10));
+    }
+    // A few seconds of renders, so every per-second state is written at least once.
+    std::thread::sleep(Duration::from_millis(2200));
+    let closed = Instant::now();
+    for b in &mut bars {
+        b.close_stdin();
+    }
+    for b in &mut bars {
+        assert!(
+            b.exits_within(
+                Duration::from_secs(1).saturating_sub(closed.elapsed()) + Duration::from_millis(50)
+            ),
+            "a process still runs a second after its stdin closed"
+        );
+    }
+    let names = sb.rt_names();
+    let stray: Vec<&String> = names.iter().filter(|n| !shared_by_design(n)).collect();
+    assert!(stray.is_empty(), "left in the runtime directory: {stray:?}");
+    assert!(
+        names.iter().all(|n| !n.ends_with(".tmp")),
+        "a write was left half done: {names:?}"
+    );
+}
+
+#[test]
+fn a_missing_runtime_directory_is_made_and_holds_the_account_file_and_its_lock() {
+    let sb = Sandbox::new();
+    assert!(!sb.rt().exists());
+    let mut b = sb.bar();
+    b.greet("s", 100, 3);
+    b.frame(Duration::from_secs(10));
+    assert!(
+        eventually(Duration::from_secs(5), || {
+            let names = sb.rt_names();
+            names
+                .iter()
+                .any(|n| n.starts_with("claude-game-bar-ratelimits-") && n.ends_with(".json"))
+                && names.iter().any(|n| n.ends_with(".json.lock"))
+        }),
+        "{:?}",
+        sb.rt_names()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(sb.rt()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_runtime_directory_open_to_others_is_left_alone_and_the_bar_still_draws() {
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new();
+    std::fs::create_dir(sb.rt()).unwrap();
+    std::fs::set_permissions(sb.rt(), std::fs::Permissions::from_mode(0o777)).unwrap();
+    let mut b = sb.bar();
+    b.greet("s", 100, 3);
+    assert!(drawn(&b.frame(Duration::from_secs(10))));
+    let warning = line_where(&b.lines, Duration::from_secs(3), |v| v["type"] == "warning");
+    assert!(warning.is_some(), "no warning");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(sb.rt_names(), Vec::<String>::new());
+}
+
+#[test]
+fn two_processes_merge_their_readings_into_the_account_file() {
+    let sb = Sandbox::new();
+    let mut a = sb.bar();
+    let mut b = sb.bar();
+    a.greet("one", 100, 3);
+    b.greet("two", 100, 3);
+    let now = wall_clock() as i64;
+    a.send(&json!({ "type": "usage", "usage": {
+        "rateLimits": [{ "kind": "five_hour", "percentUsed": 30, "resetsAt": iso(now + 7200) }],
+    }}));
+    b.send(&json!({ "type": "usage", "usage": {
+        "rateLimits": [{ "kind": "seven_day", "percentUsed": 70, "resetsAt": iso(now + 3 * 86400) }],
+    }}));
+    let shared = || -> Value {
+        sb.rt_names()
+            .into_iter()
+            .find(|n| n.starts_with("claude-game-bar-ratelimits-") && n.ends_with(".json"))
+            .and_then(|n| std::fs::read_to_string(sb.rt().join(n)).ok())
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or(Value::Null)
+    };
+    assert!(
+        eventually(Duration::from_secs(10), || {
+            let pool = &shared()["pool"];
+            pool["five_hour"]["used_percentage"] == 30 && pool["seven_day"]["used_percentage"] == 70
+        }),
+        "{}",
+        shared()
+    );
+}
+
+/// `secs` since the epoch as an ISO 8601 time in UTC.
+fn iso(secs: i64) -> String {
+    let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
+#[test]
+fn the_tall_doom_skin_draws_without_running_out_of_stack() {
+    let sb = Sandbox::new();
+    let mut b = sb.bar_with(&[("GAMEBAR_SKIN", "doom")]);
+    b.greet("s", 160, 30);
+    let f = b.frame(Duration::from_secs(15));
+    assert!(drawn(&f), "{f}");
+    assert!(f["text"].as_str().unwrap().lines().count() > 3, "{f}");
+}
+
+// In-process: a render of the test's own.
+
+static PANICS: AtomicUsize = AtomicUsize::new(0);
+
+fn panics_once(_host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+    if PANICS.fetch_add(1, Ordering::SeqCst) == 0 {
+        panic!("a render that breaks");
+    }
+    Ok(vec!["fine".to_owned()])
+}
+
+static SLOW: AtomicUsize = AtomicUsize::new(0);
+
+fn slow_once(_host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+    if SLOW.fetch_add(1, Ordering::SeqCst) == 0 {
+        std::thread::sleep(Duration::from_millis(5500));
+    }
+    Ok(vec!["slow".to_owned()])
+}
+
+static SLOW_AT_FIRST: AtomicUsize = AtomicUsize::new(0);
+
+fn slow_at_first(_host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+    if SLOW_AT_FIRST.fetch_add(1, Ordering::SeqCst) == 0 {
+        std::thread::sleep(Duration::from_millis(5500));
+    }
+    Ok(vec!["slow".to_owned()])
+}
+
+/// A bar served in-process with `render`, and what it writes.
+struct InProcess {
+    input: Option<std::io::PipeWriter>,
+    lines: Receiver<Line>,
+    served: Option<std::thread::JoinHandle<()>>,
+    _root: tempfile::TempDir,
+}
+
+impl InProcess {
+    fn start(render: gamebar::bar::RenderFn) -> InProcess {
+        let root = tempfile::Builder::new()
+            .prefix("gamebar-bar-test-")
+            .tempdir()
+            .unwrap();
+        let (in_read, input) = std::io::pipe().unwrap();
+        let (out_read, out_write) = std::io::pipe().unwrap();
+        let rt = root.path().join("rt").to_string_lossy().into_owned();
+        let env: HashMap<String, String> = [("GAMEBAR_RUNTIME_DIR".to_owned(), rt)].into();
+        let config = Config {
+            package_root: root.path().to_string_lossy().into_owned(),
+            base_env: Arc::new(env),
+            user_dir: None,
+            inert: true,
+            render,
+            clock: wall_clock,
+            count_bash: || None,
+        };
+        let served = std::thread::spawn(move || {
+            serve(
+                Box::new(BufReader::new(in_read)),
+                Out::new(Box::new(out_write)),
+                config,
+            )
+        });
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || read_into(BufReader::new(out_read), &tx));
+        let mut p = InProcess {
+            input: Some(input),
+            lines,
+            served: Some(served),
+            _root: root,
+        };
+        for v in [
+            json!({ "type": "hello", "protocol": PROTOCOL, "version": "test" }),
+            json!({ "type": "site", "columns": 40, "maxRows": 2 }),
+            json!({ "type": "session", "id": "s" }),
+        ] {
+            writeln!(p.input.as_mut().unwrap(), "{v}").unwrap();
+        }
+        p
+    }
+}
+
+impl InProcess {
+    fn rt(&self) -> PathBuf {
+        self._root.path().join("rt")
+    }
+}
+
+impl Drop for InProcess {
+    fn drop(&mut self) {
+        self.input = None;
+        if let Some(t) = self.served.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// A render that writes every file of the session, and one shared file, through its host.
+fn writes_files(host: &mut dyn Host, o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+    let p = session_paths(host, o.data.get("session_id"));
+    for f in [p.checkpoint, p.journal, p.git, p.msys, p.adv, p.savings] {
+        host.write(&f, b"kept").unwrap();
+        assert_eq!(host.read(&f).unwrap(), b"kept");
+    }
+    let rt = runtime_dir(host);
+    let shared = host.paths().join(&[&rt, "shared.json"]);
+    host.write(&shared, b"shared").unwrap();
+    Ok(vec!["wrote".to_owned()])
+}
+
+#[test]
+fn a_sessions_own_files_stay_in_memory_and_shared_ones_reach_the_disk() {
+    let p = InProcess::start(writes_files);
+    let f =
+        line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "frame").expect("no frame");
+    assert_eq!(f.1["text"], "wrote\n");
+    let names: Vec<String> = std::fs::read_dir(p.rt())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["shared.json"]);
+}
+
+#[test]
+fn a_render_still_running_when_stdin_closes_ends_within_the_grace() {
+    let mut p = InProcess::start(slow_at_first);
+    line_where(&p.lines, Duration::from_secs(3), |v| {
+        v["type"] == "keepalive"
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let closed = Instant::now();
+    p.input = None;
+    p.served.take().unwrap().join().unwrap();
+    let took = closed.elapsed();
+    assert!(
+        took < EXIT_GRACE + Duration::from_millis(500),
+        "serve ended {took:?} after stdin closed"
+    );
+}
+
+static STILL: AtomicUsize = AtomicUsize::new(0);
+
+fn still(_host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+    STILL.fetch_add(1, Ordering::SeqCst);
+    Ok(vec!["the same".to_owned()])
+}
+
+#[test]
+fn an_unchanged_frame_is_drawn_each_second_but_sent_once() {
+    let p = InProcess::start(still);
+    line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "frame").expect("no frame");
+    let renders = STILL.load(Ordering::SeqCst);
+    let again = line_where(&p.lines, Duration::from_millis(2500), |v| {
+        v["type"] == "frame"
+    });
+    assert!(again.is_none(), "sent again: {again:?}");
+    assert!(
+        STILL.load(Ordering::SeqCst) >= renders + 2,
+        "drawn {} times in 2.5 s",
+        STILL.load(Ordering::SeqCst) - renders
+    );
+}
+
+#[test]
+fn a_render_that_panics_is_followed_by_a_normal_frame() {
+    let p = InProcess::start(panics_once);
+    let error = line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "error");
+    assert_eq!(error.unwrap().1["text"], "the render failed");
+    let f = line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "frame")
+        .expect("no frame after the panic")
+        .1;
+    assert_eq!(f["text"], "fine\n");
+}
+
+#[test]
+fn keepalives_go_on_while_a_render_is_blocked() {
+    let p = InProcess::start(slow_once);
+    std::thread::sleep(Duration::from_millis(300));
+    let start = Instant::now();
+    let mut keepalives = 0;
+    while start.elapsed() < Duration::from_secs(5) {
+        let left = Duration::from_secs(5).saturating_sub(start.elapsed());
+        match line_where(&p.lines, left, |_| true) {
+            Some((_, v)) if v["type"] == "keepalive" => keepalives += 1,
+            Some((_, v)) => assert_ne!(v["type"], "frame", "the blocked render drew: {v}"),
+            None => break,
+        }
+    }
+    assert!(
+        keepalives >= 4,
+        "{keepalives} keepalives in 5 s of a blocked render"
+    );
+}
