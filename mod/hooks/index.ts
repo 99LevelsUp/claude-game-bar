@@ -49,6 +49,8 @@ const NO_PATH = 'claude-game-bar: no bar binary is set up; run `claude-game-bar 
 const LOST = 'claude-game-bar: the bar has not answered for 30 s'
 const HANDED_OVER_TWICE =
   'claude-game-bar: the bar binary the mod was handed over to names another one; run `claude-game-bar install`'
+const HANDOVER_FAILED =
+  'claude-game-bar: the installed bar binary of the version the mod wants does not start; run `claude-game-bar install`'
 
 /** This load of the module: frames and views of another load are never drawn. */
 const LOAD = crypto.randomUUID()
@@ -85,6 +87,8 @@ let latched: string | undefined
 let isOver = false
 /** The binary a child named for the version the mod wants: started in place of the settings' path. */
 let handoverPath: string | undefined
+/** A handed-over binary that ended before its hello: not handed over to again in this load. */
+let failedHandover: string | undefined
 let lastLineAt = 0
 let lastTickAt = Number.POSITIVE_INFINITY
 let site: { columns: number; maxRows: number } | undefined
@@ -550,6 +554,12 @@ function decodeLines(b: Bar, piece: Uint8Array): string {
 async function onExit($: EngineInterface, b: Bar) {
   await attempt(() => $.process.close({ token: b.token }))
   if (bar !== b) return
+  // A handed-over binary that ends before it says hello cannot run here: the settings' own binary
+  // starts next, and when it names that binary again a notice holds until the module reloads.
+  if (b.isHandedOver && b.greeting === 'waiting' && handoverPath !== undefined) {
+    failedHandover = handoverPath
+    handoverPath = undefined
+  }
   retire($, b)
   scheduleRestart($, await $.clock.now())
 }
@@ -609,6 +619,13 @@ async function onLine($: EngineInterface, b: Bar, text: string) {
  * followed, and a notice holds until the module reloads.
  */
 async function onRestart($: EngineInterface, b: Bar, path: string) {
+  // The child ends after a restart line whatever the mod does, so a binary that cannot start
+  // would be handed over to at every start: the mod stops on a notice instead.
+  if (path === failedHandover) {
+    latched = HANDOVER_FAILED
+    await patchView($, () => ({ notice: HANDOVER_FAILED, link: 'live' }))
+    return
+  }
   if (b.isHandedOver) {
     latched = HANDED_OVER_TWICE
     await patchView($, () => ({ notice: HANDED_OVER_TWICE, link: 'live' }))

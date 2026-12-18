@@ -204,6 +204,38 @@ test('a restart line starts the binary it names, and one from that binary is not
   await ui.unmount()
 })
 
+test('a handed-over binary that ends before its hello gives way to the settings path, then a notice', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  const wanted = '/opt/gamebar/bin/4.0.0-alpha.0-0123456789/claude-game-bar'
+  host.child().hello()
+  host.child().say({ type: 'restart', path: wanted })
+  host.child().exit(0)
+  await settle(host)
+  await host.clock.advance(1_000)
+  await settle(host)
+  expect(host.child().argv).toEqual([wanted, 'bar'])
+  // It starts, then dies without a word.
+  host.child().exit(1)
+  await settle(host)
+  const back = await liveChild(host)
+  expect(back.argv).toEqual([BRIDGE, 'bar'])
+  // The settings' binary names the same one again and ends, as the bar does after a restart line:
+  // no loop, one notice until the module reloads.
+  back.hello()
+  back.say({ type: 'restart', path: wanted })
+  back.exit(0)
+  await settle(host)
+  await host.clock.advance(60_000)
+  await settle(host)
+  expect(host.children).toHaveLength(3)
+  expect(await answer(host, ui)).toMatchObject({
+    text: expect.stringContaining('of the version the mod wants does not start'),
+  })
+  await ui.unmount()
+})
+
 test('a handed-over binary that does not start gives way to the settings path', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())

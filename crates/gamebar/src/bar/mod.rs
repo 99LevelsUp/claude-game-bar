@@ -236,8 +236,10 @@ pub fn serve(input: Box<dyn BufRead + Send>, out: Out, config: Config) {
             .name("gamebar-render".into())
             .stack_size(crate::daemon::THREAD_STACK)
             .spawn(move || {
+                // Sent however the thread ends, a panic outside a render's own guard included:
+                // serve then returns, the process ends and the mod starts the next one.
+                let _done = DoneOnDrop(signal);
                 Bar::new(config, out).run(&inbox);
-                let _ = signal.send(Signal::Done);
             })
     };
     if keepalive.is_err() || render.is_err() {
@@ -277,6 +279,15 @@ enum Signal {
     Done,
     /// stdin closed or stdout broke: the session is gone.
     Gone,
+}
+
+/// Tells `serve` the render thread ended when it is dropped, on a return or an unwind alike.
+struct DoneOnDrop(Sender<Signal>);
+
+impl Drop for DoneOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send(Signal::Done);
+    }
 }
 /// Writes a keepalive once per [`KEEPALIVE`] until `stopped` ends or the shim is gone.
 fn keep_alive(out: &Out, stopped: &Receiver<()>) {
@@ -834,6 +845,18 @@ mod tests {
         let data = gamebar_core::obj! { "session_id" => "s" };
         let st = gamebar_core::metrics::tasks::load_state(&mut host, &data).unwrap();
         assert_eq!(st.get("msys").get("n").as_num(), Some(4.0));
+    }
+
+    #[test]
+    fn a_render_thread_that_panics_still_says_it_is_done() {
+        let (signal, signals) = mpsc::channel();
+        let ended = std::thread::spawn(move || {
+            let _done = DoneOnDrop(signal);
+            panic!("a render thread fails outside a render");
+        })
+        .join();
+        assert!(ended.is_err());
+        assert!(matches!(signals.try_recv(), Ok(Signal::Done)));
     }
 
     #[test]
