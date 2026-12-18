@@ -1,5 +1,5 @@
-//! What every render of a session shares, whoever runs it: the frame's text, the surfaces of the
-//! skin it draws, and the environment that sets the size it draws at.
+//! What a drawn frame is made of: the frame's text, the surfaces of the skin it draws, and the
+//! environment that sets the size it draws at.
 
 use std::collections::HashMap;
 
@@ -9,7 +9,27 @@ use gamebar_core::js::parse_int;
 use gamebar_core::select::select_placements;
 use gamebar_core::skin::load::SkinCache;
 
-use crate::daemon::PlacementInfo;
+/// A surface the session's skin draws on and the node it draws there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlacementInfo {
+    /// The surface's key (`under_prompt_mod`, `under_prompt_command`, `above_prompt`, `pane`,
+    /// `underlay`).
+    pub surface: String,
+    pub node: String,
+    pub path: String,
+    pub max_fps: Option<u32>,
+}
+
+/// A drawn frame, with the size it was drawn for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DrawnFrame {
+    /// The lines, each ending in a newline.
+    pub frame: String,
+    pub columns: u32,
+    pub rows: u32,
+    /// The surfaces of the skin drawn; None when no skin can be drawn, or nothing was (`rows` 0).
+    pub placements: Option<Vec<PlacementInfo>>,
+}
 
 /// The surfaces of the skin a session draws; None when no skin can be drawn.
 pub type Surfaces = Option<Vec<PlacementInfo>>;

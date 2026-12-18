@@ -1,4 +1,4 @@
-//! `cargo xtask measure --arms bar`: what N per-session bar processes cost.
+//! `cargo xtask measure`: what N per-session bar processes cost.
 //!
 //! Starts `--sessions` processes of `claude-game-bar bar`, each fed by a fake shim over the line
 //! protocol as the Claude Code mod feeds it: hello, the site, the session and its usage, then a
@@ -27,7 +27,8 @@ use serde_json::{Value, json};
 
 use crate::args::Args;
 
-const HELP: &str = "usage: cargo xtask measure --arms bar [options]
+const HELP: &str = "usage: cargo xtask measure [options]
+  --arms bar            the only arm there is; accepted so older command lines still run
   --sessions N          bar processes at once (default 3)
   --secs S              how long they run (default 60)
   --events-per-sec R    hook events each fake shim sends a second (default 2)
@@ -72,6 +73,9 @@ impl Config {
             println!("{HELP}");
             return Ok(None);
         }
+        if let Some(arms) = args.str("arms").filter(|a| *a != "bar") {
+            return Err(format!("--arms {arms}: only the bar arm is left"));
+        }
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
         let repo = std::fs::canonicalize(&repo).unwrap_or(repo);
         let exe_name = gamebar::bar::version::binary_name();
@@ -82,7 +86,7 @@ impl Config {
         if !exe.is_file() {
             return Err(format!("no binary at {}; pass --exe", exe.display()));
         }
-        let started = gamebar::spawn::now_ms();
+        let started = gamebar::assets::now_ms();
         let out = args.str("out").map_or_else(
             || {
                 repo.join("target")
@@ -142,7 +146,7 @@ pub fn run(argv: &[String]) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     };
     let sandbox =
-        std::env::temp_dir().join(format!("gamebar-measure-bar-{}", gamebar::spawn::now_ms()));
+        std::env::temp_dir().join(format!("gamebar-measure-bar-{}", gamebar::assets::now_ms()));
     // The runtime directory is left to the bars, which make it private.
     for d in ["user", "home"] {
         std::fs::create_dir_all(sandbox.join(d)).map_err(|e| format!("sandbox: {e}"))?;
@@ -349,7 +353,7 @@ fn event(n: u64) -> Value {
 
 /// A usage line whose readings the rate pool takes: windows that reset within their length.
 fn usage(percent: u64) -> Value {
-    let now = (gamebar::spawn::now_ms() / 1000) as i64;
+    let now = (gamebar::assets::now_ms() / 1000) as i64;
     json!({ "type": "usage", "usage": {
         "context": { "window": 1_000_000, "percent": percent, "tokens": percent * 10_000 },
         "rateLimits": [

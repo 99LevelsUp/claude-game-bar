@@ -46,7 +46,7 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
-use crate::daemon::{PlacementInfo, StreamFrame};
+use super::render::{DrawnFrame, PlacementInfo};
 use crate::host::FORWARDED_ENV;
 
 /// The protocol version this process speaks.
@@ -211,7 +211,7 @@ fn decode_env(v: Option<&Value>) -> Result<HashMap<String, Option<String>>, Stri
 #[derive(Clone, Debug, PartialEq)]
 pub enum BarLine<'a> {
     Hello,
-    Frame(&'a StreamFrame),
+    Frame(&'a DrawnFrame),
     Keepalive,
     Notice(&'a str),
     Warning(&'a str),
@@ -352,7 +352,7 @@ mod tests {
 
     #[test]
     fn a_bar_line_is_one_line() {
-        let f = StreamFrame {
+        let f = DrawnFrame {
             frame: "a\nb\n".into(),
             columns: 80,
             rows: 2,

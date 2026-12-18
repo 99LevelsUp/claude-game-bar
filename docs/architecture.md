@@ -219,35 +219,11 @@ step (half, quadrant, sextant, wedge, octant) comes from the terminal's identity
 `claude-game-bar test-card` shows which steps a terminal really draws, and the step the user
 confirms there is kept in the user directory for that class of terminal and wins over the guess.
 
-## The 4.0 daemon's protocol
-
-Nothing below ships yet: it is the Rust daemon of 4.0 (`crates/gamebar/src/daemon/`), which takes
-the place of `src/daemon.js` at the cutover. It listens on an owner-only endpoint of its install
-(a named pipe on Windows, a Unix socket in the private runtime directory elsewhere,
-`crates/gamebar/src/ipc/`). Every message, either way, is one JSON object behind a 4-byte
-little-endian length, and names the protocol version, `{"v": 1, ...}`. The request's `kind` says
-what is asked (`crates/gamebar/src/daemon/protocol.rs` has every field):
-
-- `render`: one frame of a session from its statusLine payload and forwarded settings, answered
-  with `{"v": 1, "frame": "<lines>"}` or `{"v": 1, "error": "<why>"}`. The client has 2 seconds
-  for the whole exchange.
-- `status`: the daemon's pid, version, session count and whether its reaper runs.
-- `stream`: a connection held open for one session, with the size of the surface it draws on
-  (`"columns"`, `"rows"`). The client sends `update` messages (a new payload, settings, size) and
-  the daemon sends `frame` messages, each tagged with the columns and rows it was drawn for and with
-  the placements of the session's skin, or `error` messages. The daemon draws on each update and at
-  each whole second, at that whole second, at most ten times a second, and sends a frame only when
-  its bytes or its size differ from the last one sent. A stream has no deadline as a whole; each
-  message must arrive within 2 seconds of its length, and the daemon reads updates on a thread of
-  their own while it writes a frame. A session with an open stream is never evicted; its time to
-  live starts when the stream closes. At most 32 streams are open, so one-shot requests keep room
-  under the 64-connection cap, and a daemon that retires closes every stream.
-
 ## The 4.0 session process
 
-Nothing below ships yet either: `claude-game-bar bar` (`crates/gamebar/src/bar/`) is one session's
-whole bar, the child the Claude Code mod holds, and it is meant to replace the shared daemon. The
-mod and the process speak one JSON object per line on the process's stdin and stdout
+Nothing below ships yet: `claude-game-bar bar` (`crates/gamebar/src/bar/`) is one session's whole
+bar, the child the Claude Code mod holds. At the cutover it takes the place of `src/daemon.js` and of
+the statusLine command; 4.0 has no shared daemon, no endpoint and no reaper. The mod and the process speak one JSON object per line on the process's stdin and stdout
 (`crates/gamebar/src/bar/lines.rs`): the mod sends `hello` with the protocol version, the status
 line's `site` (columns and rows), the `session`, its `usage` and the settings it sees; the process
 sends `hello`, `frame` (the text, the size it was drawn for and the placements of the session's
@@ -264,7 +240,7 @@ so until the mod reloads.
 
 - A keepalive goes out once a second from a thread of its own, whatever the render is doing, so the
   mod can tell a live process from a stuck one.
-- One render thread with the daemon's 8 MiB stack owns the script host and every core call. It
+- One render thread with an 8 MiB stack owns the script host and every core call. It
   draws on each change and at each whole second, at most ten times a second, and sends a frame only
   when its bytes or its size differ from the last one sent.
 - Renders go through an overlay host (`crates/gamebar/src/bar/overlay.rs`): every file the core
@@ -288,6 +264,9 @@ so until the mod reloads.
   with its binary and ends. When it is not, the process draws anyway with a notice that it is
   behind and looks again once a minute. No version is promoted into a folder yet: that needs the
   signature check of the 4.0 plan.
+- The process lowers its own priority at its start, so the bar yields to the work the machine is
+  for. A process placed in an install directory settles the install record a crashed switch left
+  pending, on a thread of its own, since it may wait for the install lock.
 - The runtime directory is made before the first render that uses it, owner-only. On Unix one
   that is not a private directory of this user is hidden from every render, with a warning: the
   bar then draws without the shared rate limits and writes nothing there.

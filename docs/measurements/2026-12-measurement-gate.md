@@ -1,5 +1,9 @@
 # Measurement gate: native tick against a resident daemon
 
+> **A record, no longer runnable.** 4.0 has no statusLine tick and no shared daemon: each session's
+> bar is one process, the Claude Code mod's child. The probe modes and the soak described here were
+> removed with the shared daemon; `cargo xtask measure` now measures the per-session processes.
+
 Before the 4.0 tick is built, this gate decides whether a native tick that talks to a resident
 daemon over owner-only local IPC is acceptable under Git Bash on Windows and on the Pi, and checks
 the platform behaviour the 4.0 design rests on. The tick measured here is the probe tick

@@ -10,7 +10,7 @@
 //! - the reader takes the shim's lines from stdin and hands them on;
 //! - the keepalive thread writes a keepalive line once a second from the moment the process
 //!   starts, whatever the render is doing, so the shim can tell a live process from a stuck one;
-//! - the render thread, with the daemon's stack size, owns the script host and every core call.
+//! - the render thread, with a stack of [`RENDER_STACK`], owns the script host and every core call.
 //!   It draws on each change and at each whole second, at most once per [`MIN_GAP`], and sends a
 //!   frame only when its bytes or its size differ from the last one sent.
 //!
@@ -50,7 +50,6 @@ use gamebar_core::host::Host;
 use gamebar_core::js::{Obj, Value, json_parse};
 use gamebar_core::render::{RenderOptions, ScriptState, Scripts, WarningStore, render_session};
 
-use crate::daemon::StreamFrame;
 use crate::host::{AssetInstall, FORWARDED_ENV, LiveHost, ScriptHost};
 
 use git::{GIT_TTL, GitCommand, GitProbe};
@@ -58,7 +57,11 @@ use installer::Installer;
 use lines::{BarLine, MAX_LINE, PROTOCOL, ShimLine};
 use overlay::{Overlay, SessionFiles};
 use payload::ModSession;
-use render::{frame_text, placements, sized_env};
+use render::{DrawnFrame, frame_text, placements, sized_env};
+
+/// The stack of the render thread. A skin's tree is walked recursively, and the default 2 MiB of
+/// a spawned thread is not much above what a deep skin takes.
+pub const RENDER_STACK: usize = 8 << 20;
 
 /// How often the shim gets a keepalive line.
 pub const KEEPALIVE: Duration = Duration::from_secs(1);
@@ -132,7 +135,7 @@ impl Config {
             base_env: Arc::new(vars),
             render: render_session,
             clock: wall_clock,
-            count_bash: crate::reap::msys_count,
+            count_bash: crate::procs::msys_count,
             git: GitCommand::default(),
             git_ttl,
             version: crate::VERSION.to_owned(),
@@ -208,6 +211,7 @@ impl Out {
 
 /// `claude-game-bar bar`.
 pub fn run() -> ExitCode {
+    let _ = crate::procs::lower_priority();
     let out = Out::new(Box::new(io::stdout()));
     let input = Box::new(io::BufReader::new(io::stdin()));
     serve(input, out, Config::from_process());
@@ -223,6 +227,16 @@ pub fn serve(input: Box<dyn BufRead + Send>, out: Out, config: Config) {
     let (signal, signals) = mpsc::channel::<Signal>();
     out.tell_on_break(signal.clone());
     out.say(&BarLine::Hello);
+    // A switch that crashed left its install record pending; the first bar after it settles the
+    // record, off the render's way, since it may wait for the install lock.
+    if !config.inert
+        && let Some(placed) = &config.placed
+    {
+        let dir = placed.install_dir.clone();
+        let _ = std::thread::Builder::new()
+            .name("gamebar-reconcile".into())
+            .spawn(move || crate::install::reconcile(&dir));
+    }
 
     let keepalive = {
         let out = out.clone();
@@ -234,7 +248,7 @@ pub fn serve(input: Box<dyn BufRead + Send>, out: Out, config: Config) {
         let (out, signal) = (out.clone(), signal.clone());
         std::thread::Builder::new()
             .name("gamebar-render".into())
-            .stack_size(crate::daemon::THREAD_STACK)
+            .stack_size(RENDER_STACK)
             .spawn(move || {
                 // Sent however the thread ends, a panic outside a render's own guard included:
                 // serve then returns, the process ends and the mod starts the next one.
@@ -397,7 +411,7 @@ struct Bar {
     bash_at: Option<Instant>,
     msys_ttl: Duration,
     /// The last frame and the last error sent since it.
-    last: Option<StreamFrame>,
+    last: Option<DrawnFrame>,
     last_error: Option<String>,
     warned: Vec<String>,
 }
@@ -623,7 +637,7 @@ impl Bar {
             return;
         };
         let outcome = if rows == 0 {
-            Ok(StreamFrame {
+            Ok(DrawnFrame {
                 frame: String::new(),
                 columns,
                 rows,
@@ -656,7 +670,7 @@ impl Bar {
         columns: u32,
         rows: u32,
         now_s: f64,
-    ) -> Result<StreamFrame, String> {
+    ) -> Result<DrawnFrame, String> {
         let data = match json_parse(payload) {
             Ok(v @ Value::Obj(_)) => v,
             _ => return Err("the payload is not a JSON object".to_owned()),
@@ -738,7 +752,7 @@ impl Bar {
                 }
                 let placements =
                     placed.or_else(|| self.last.as_ref().and_then(|l| l.placements.clone()));
-                Ok(StreamFrame {
+                Ok(DrawnFrame {
                     frame,
                     columns,
                     rows,

@@ -15,9 +15,7 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::System::SystemServices::{
     ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, SECURITY_DESCRIPTOR_REVISION,
 };
-use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
-};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use super::UserId;
 use crate::win::OwnedHandle;
@@ -25,7 +23,7 @@ use crate::win::OwnedHandle;
 fn last_error() -> io::Error {
     io::Error::last_os_error()
 }
-/// A pipe's owner and access list, as read back from the pipe.
+/// An object's owner and access list, as read back from its security descriptor.
 #[derive(Debug)]
 pub struct Access {
     pub owner: UserId,
@@ -93,18 +91,6 @@ fn aligned_sid(user: &UserId) -> Vec<u64> {
 pub fn current_user() -> io::Result<UserId> {
     // SAFETY: the pseudo handle of the current process needs no closing.
     token_user(unsafe { GetCurrentProcess() })
-}
-
-/// The user a process runs as. Any failure (the process is gone, or its token is not readable by
-/// this user) is an error, which the callers treat as a refusal.
-pub fn process_user(pid: u32) -> io::Result<UserId> {
-    // SAFETY: plain call; the handle is owned below.
-    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if h.is_null() {
-        return Err(last_error());
-    }
-    let h = OwnedHandle(h);
-    token_user(h.0)
 }
 
 /// An owner-only security descriptor: owner and the single allowed entry are the current user,

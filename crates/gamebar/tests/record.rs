@@ -11,7 +11,6 @@ use std::time::{Duration, SystemTime};
 
 use gamebar::identity::{self, BIN_DIR};
 use gamebar::install::{self, Record, Switched, Wiring, folders};
-use gamebar::ipc;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -77,11 +76,6 @@ fn one_install_keeps_its_id_across_versions() {
         new.placed.as_ref().unwrap().install_dir
     );
     assert_eq!(new.placed.unwrap().folder, "4.0.1-bbbbbbbbbb");
-    let rt = user.path().join("rt");
-    assert_eq!(
-        ipc::endpoint_name(&old.id, &rt),
-        ipc::endpoint_name(&new.id, &rt)
-    );
 }
 
 #[test]
@@ -96,14 +90,11 @@ fn a_checkout_an_npm_and_a_standalone_install_stay_apart() {
         base.path().join("standalone"),
     ];
     let ids: Vec<String> = roots.iter().map(|r| identity::install_id(r)).collect();
-    let rt = base.path().join("rt");
-    let endpoints: HashSet<String> = ids.iter().map(|id| ipc::endpoint_name(id, &rt)).collect();
     let dirs: HashSet<PathBuf> = ids
         .iter()
         .map(|id| identity::install_dir(base.path(), id))
         .collect();
     assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 3);
-    assert_eq!(endpoints.len(), 3);
     assert_eq!(dirs.len(), 3);
     // A binary outside any install directory takes its own folder's id.
     let built = identity::of_exe(&roots[0].join("target").join("release").join("x.exe"));

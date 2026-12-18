@@ -1011,7 +1011,7 @@ fn a_slow_git_holds_no_frame_back_and_dies_with_the_process() {
     p.served.take().unwrap().join().unwrap();
     for pid in fake_git_pids(pids.path()) {
         assert!(
-            eventually(Duration::from_secs(2), || !gamebar::reap::is_alive(pid)),
+            eventually(Duration::from_secs(2), || !gamebar::procs::is_alive(pid)),
             "git {pid} still runs"
         );
     }
@@ -1119,7 +1119,7 @@ fn a_git_that_runs_out_of_time_ends_with_every_process_it_started() {
     for pid in fake_git_pids(pids.path()) {
         assert!(
             eventually(GIT_TIMEOUT + Duration::from_secs(3), || {
-                !gamebar::reap::is_alive(pid)
+                !gamebar::procs::is_alive(pid)
             }),
             "git {pid}, started by the launcher, still runs"
         );
@@ -1236,6 +1236,91 @@ fn add_version(dir: &Path, folder: &str) -> PathBuf {
     let exe = path.join(version::binary_name());
     std::fs::write(&exe, "binary").unwrap();
     exe
+}
+
+#[test]
+fn the_shared_daemon_and_probe_modes_are_unknown() {
+    for mode in ["daemon", "probe-tick", "probe-daemon", "tick"] {
+        let status = Command::new(BIN)
+            .arg(mode)
+            .env("GAMEBAR_INERT", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(2), "{mode}");
+    }
+}
+
+/// An install under `root` whose record a switch to `v2` left pending after it wrote the
+/// settings, so settling it makes `v2` current.
+fn pending_install(root: &Path) -> Placed {
+    let placed = install_at(root, &["v1", "v2"]);
+    let settings = root.join("settings.json");
+    let command = format!(
+        "{} bar",
+        placed
+            .install_dir
+            .join(BIN_DIR)
+            .join("v2")
+            .join(version::binary_name())
+            .display()
+    );
+    let json = json!({ "statusLine": { "type": "command", "command": command } });
+    std::fs::write(&settings, json.to_string()).unwrap();
+    install::Record {
+        current: Some("v1".into()),
+        pending: Some("v2".into()),
+        planned: vec![install::Wiring {
+            file: settings,
+            commands: vec![command],
+        }],
+        ..install::Record::default()
+    }
+    .write(&placed.install_dir)
+    .unwrap();
+    placed
+}
+
+#[test]
+fn a_bar_settles_a_pending_install_record_at_its_start() {
+    let dir = Arc::new(Mutex::new(PathBuf::new()));
+    let seen = Arc::clone(&dir);
+    let p = InProcess::start_with(still, move |root, c| {
+        let placed = pending_install(root);
+        *seen.lock().unwrap() = placed.install_dir.clone();
+        c.inert = false;
+        c.placed = Some(placed);
+    });
+    let dir = dir.lock().unwrap().clone();
+    let settled = eventually(Duration::from_secs(5), || {
+        install::Record::read(&dir).pending.is_none()
+    });
+    assert!(settled, "the record is still pending");
+    assert_eq!(install::Record::read(&dir).current.as_deref(), Some("v2"));
+    drop(p);
+}
+
+#[test]
+fn an_inert_bar_leaves_a_pending_install_record_alone() {
+    let dir = Arc::new(Mutex::new(PathBuf::new()));
+    let seen = Arc::clone(&dir);
+    let p = InProcess::start_with(still, move |root, c| {
+        let placed = pending_install(root);
+        *seen.lock().unwrap() = placed.install_dir.clone();
+        c.placed = Some(placed);
+    });
+    line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "frame").expect("no frame");
+    // A settling bar does so on a thread of its own: give it the time it would take.
+    std::thread::sleep(Duration::from_millis(500));
+    let record = install::Record::read(&dir.lock().unwrap());
+    assert_eq!(
+        record.pending.as_deref(),
+        Some("v2"),
+        "it settled the record"
+    );
+    assert_eq!(record.current.as_deref(), Some("v1"));
 }
 
 #[test]

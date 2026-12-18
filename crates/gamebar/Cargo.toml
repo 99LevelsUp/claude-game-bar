@@ -1,6 +1,6 @@
 [package]
 name = "gamebar"
-description = "The claude-game-bar binary: tick, hook, daemon, HUD and command-line modes."
+description = "The claude-game-bar binary: the per-session bar and the command-line modes."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -36,15 +36,12 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Wdk_System_SystemInformation",
-    "Wdk_System_Threading",
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_ToolHelp",
-    "Win32_System_IO",
     "Win32_System_JobObjects",
-    "Win32_System_Pipes",
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
