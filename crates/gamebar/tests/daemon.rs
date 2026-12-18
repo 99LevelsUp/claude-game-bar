@@ -686,7 +686,7 @@ fn the_daemon_exits_when_its_runtime_directory_is_made_again() {
     assert!(eventually(Duration::from_secs(5), || {
         std::fs::remove_dir_all(sb.rt()).is_ok()
     }));
-    ipc::ensure_runtime_dir(&sb.rt()).unwrap();
+    gamebar::runtime_dir::ensure_runtime_dir(&sb.rt()).unwrap();
     // On Unix a new daemon can bind in the new directory at once; on Windows the old daemon
     // still holds the pipe, whose name does not live in the directory.
     #[cfg(unix)]

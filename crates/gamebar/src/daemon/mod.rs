@@ -121,7 +121,7 @@ fn is_taken(e: &io::Error) -> bool {
 
 /// Runs the daemon of `config` until it stops; returns why.
 pub fn serve(config: Config) -> Exit {
-    if let Err(e) = ipc::ensure_runtime_dir(&config.runtime_dir) {
+    if let Err(e) = crate::runtime_dir::ensure_runtime_dir(&config.runtime_dir) {
         return Exit::Failed(e.to_string());
     }
     let mut server = match bind(&config) {

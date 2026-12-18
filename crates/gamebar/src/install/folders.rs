@@ -34,6 +34,16 @@ pub fn folder_name(version: &str, binary: &[u8]) -> String {
     format!("{version}-{hash}")
 }
 
+/// The version of a folder named by [`folder_name`]; None for any other name.
+pub fn version_of(folder: &str) -> Option<&str> {
+    let (version, hash) = folder.rsplit_once('-')?;
+    let hex = hash.len() == 10
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b.to_ascii_lowercase()));
+    (hex && !version.is_empty()).then_some(version)
+}
+
 /// Refreshes the folder's last-used stamp when it is missing or older than [`STAMP_REFRESH`];
 /// true when it wrote.
 pub fn touch_stamp(folder: &Path, now: SystemTime) -> io::Result<bool> {

@@ -1,7 +1,6 @@
-//! What the daemon's threads share: its settings, how it stops, the files next to its endpoint and
-//! the asset installs it runs in the background.
+//! What the daemon's threads share: its settings, how it stops and the files next to its endpoint.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -11,14 +10,13 @@ use gamebar_core::render::{RenderOptions, render_session};
 
 use super::sessions::unrendered_ttl;
 use crate::env::env_millis;
-use crate::host::{AssetInstall, LiveHost};
+use crate::host::LiveHost;
 use crate::identity::{self, Placed};
 use crate::install::{Record, folders::fold};
 use crate::ipc::{self, UserId};
 use crate::{assets, reap};
 
-/// 3.x's default for `GAMEBAR_MSYS_TTL`: how often the bash count is taken.
-pub const DEFAULT_MSYS_TTL: Duration = Duration::from_secs(4);
+pub use crate::bar::{MSYS_TTL as DEFAULT_MSYS_TTL, wall_clock};
 
 /// How long a superseded verdict stands before the install record is read again.
 pub const SUPERSEDED_TTL: Duration = Duration::from_secs(1);
@@ -35,11 +33,6 @@ pub fn render_with_core(
     options: RenderOptions<'_>,
 ) -> Result<Vec<String>, String> {
     render_session(host, options)
-}
-
-/// The real clock: seconds since the epoch, to the millisecond.
-pub fn wall_clock() -> f64 {
-    assets::now_ms() as f64 / 1000.0
 }
 
 /// Everything the daemon runs with, read once at its start. Only [`Config::from_process`] reads
@@ -240,49 +233,6 @@ pub(super) fn write_held(file: &Path) -> std::io::Result<()> {
         "time": assets::now_ms(),
     });
     assets::write_atomic(file, &note.to_string())
-}
-
-/// Hands the asset installs renders ask for to the store, each on a thread of its own, one per
-/// package at a time.
-pub(super) struct Installer {
-    store: Arc<assets::Store>,
-    running: Arc<Mutex<HashSet<String>>>,
-}
-
-impl Installer {
-    pub(super) fn new(user_dir: &Path) -> Installer {
-        Installer {
-            store: Arc::new(assets::Store::new(user_dir, false)),
-            running: Arc::new(Mutex::new(HashSet::new())),
-        }
-    }
-
-    /// Starts the install a render asked for, unless it is not this binary's pin of the game or
-    /// the same package is being installed already.
-    pub(super) fn request(&self, install: &AssetInstall) {
-        let Some(pin) = assets::pin(&install.game).filter(|p| p.key == install.key) else {
-            return;
-        };
-        {
-            let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-            if !running.insert(pin.key.clone()) {
-                return;
-            }
-        }
-        let store = Arc::clone(&self.store);
-        let running = Arc::clone(&self.running);
-        let started = std::thread::Builder::new()
-            .name("gamebar-assets".into())
-            .spawn(move || {
-                let _ = store.install(pin, assets::now_ms(), false);
-                let mut running = running.lock().unwrap_or_else(|e| e.into_inner());
-                running.remove(&pin.key);
-            });
-        if started.is_err() {
-            let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-            running.remove(&pin.key);
-        }
-    }
 }
 
 #[cfg(test)]

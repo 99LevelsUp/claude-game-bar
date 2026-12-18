@@ -7,7 +7,7 @@
 
 pub mod folders;
 pub mod lock;
-mod private_dir;
+pub(crate) mod private_dir;
 pub mod record;
 
 pub use folders::{collect_garbage, folder_name, touch_stamp};

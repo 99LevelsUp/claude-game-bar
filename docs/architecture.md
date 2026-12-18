@@ -243,6 +243,58 @@ what is asked (`crates/gamebar/src/daemon/protocol.rs` has every field):
   live starts when the stream closes. At most 32 streams are open, so one-shot requests keep room
   under the 64-connection cap, and a daemon that retires closes every stream.
 
+## The 4.0 session process
+
+Nothing below ships yet either: `claude-game-bar bar` (`crates/gamebar/src/bar/`) is one session's
+whole bar, the child the Claude Code mod holds, and it is meant to replace the shared daemon. The
+mod and the process speak one JSON object per line on the process's stdin and stdout
+(`crates/gamebar/src/bar/lines.rs`): the mod sends `hello` with the protocol version, the status
+line's `site` (columns and rows), the `session`, its `usage` and the settings it sees; the process
+sends `hello`, `frame` (the text, the size it was drawn for and the placements of the session's
+skin), `keepalive`, `notice`, `warning`, `error` and `restart`.
+
+The mod (`mod/hooks/index.ts`) holds one such child per session. It starts it at the first status
+line ask on a terminal, as `<binary> bar`, with the binary's path from its `bridgePath` option, and
+draws the newest frame as the status line's text. When the session's id changes (`/clear`, a
+resume), it ends the old child's input and starts a new child that is sent the new id first; the
+id is compared on the mod's 1 s tick, so no single event is relied on. A child that sends no line
+for 5 s is closed and started again with a 1 to 30 s backoff. A `restart` line hands over to the
+binary it names; a binary handed over to that names yet another is not followed, and a notice says
+so until the mod reloads.
+
+- A keepalive goes out once a second from a thread of its own, whatever the render is doing, so the
+  mod can tell a live process from a stuck one.
+- One render thread with the daemon's 8 MiB stack owns the script host and every core call. It
+  draws on each change and at each whole second, at most ten times a second, and sends a frame only
+  when its bytes or its size differ from the last one sent.
+- Renders go through an overlay host (`crates/gamebar/src/bar/overlay.rs`): every file the core
+  names for the session (checkpoint, journal, advisor cache, savings, git and bash-count markers)
+  lives in memory for the life of the process, so a session leaves none on disk and starts empty
+  after a restart. The account's shared rate file is updated under its file lock.
+- The mod forwards Claude Code's events as `event` lines, made from its own events, not from
+  classic hooks, which an organization's required plugin can keep from a user's mod (measured:
+  none reached one). `tool.call` gives PreToolUse, then PostToolUse or PostToolUseFailure (a
+  refused permission is a failed call too: it cannot be told apart), TaskCreated and
+  TaskCompleted; `agent.spawn` gives SubagentStart, a subagent's `turn.complete` SubagentStop, the
+  main loop's Stop or, on an error, StopFailure; each child gets SessionStart at its start. The
+  effort comes from the main loop's `turn.step`, the output style from the settings. Each becomes the line 3.x's hook
+  appends to the session's journal, cut down to what the fold reads, so activity, the squad, tasks
+  and errors fold as they did with hooks. Git is probed on a thread of its own with 3.x's three
+  commands, at the session's start, at each turn's end, after a write tool and on a new directory,
+  and its result becomes a `git` line; a probe that runs out of time gives none, so the branch
+  stays. After a restart only the task list on disk carries over.
+- The mod's `hello` names the plugin's version. A process of another version looks for that
+  version among its install's owner-only version folders and, when it is there, answers `restart`
+  with its binary and ends. When it is not, the process draws anyway with a notice that it is
+  behind and looks again once a minute. No version is promoted into a folder yet: that needs the
+  signature check of the 4.0 plan.
+- The runtime directory is made before the first render that uses it, owner-only. On Unix one
+  that is not a private directory of this user is hidden from every render, with a warning: the
+  bar then draws without the shared rate limits and writes nothing there.
+- When stdin closes or stdout breaks, the render in progress finishes, so no write is left half
+  done, and the process exits; a render still running 0.8 seconds later is left to the process's
+  end.
+
 ## Where the design came from
 
 - `docs/plans/`: the plans of the larger changes, newest last; each starts with its status.

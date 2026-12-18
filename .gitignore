@@ -13,3 +13,6 @@ node_modules/
 
 # Rust
 /target/
+
+# Claude Code lays its mod declarations here when it loads the mod from a folder
+/mod/.claude-plugin/types/

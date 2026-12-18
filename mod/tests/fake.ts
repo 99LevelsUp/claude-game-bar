@@ -1,0 +1,233 @@
+// A fake host for the shim's tests: settings, the bar's child on `$.process`, the session's
+// nouns, toasts, and what the status line was finally handed. Every hook here sits beneath the
+// plugin, so it answers as the engine would.
+import { mock } from 'claude-code/testing'
+import type { Child, On } from 'claude-code'
+
+export const PLUGIN = 'game-bar'
+export const BRIDGE = '/opt/gamebar/bin/4.0.0/claude-game-bar'
+
+export const statusLine = (columns = 116, maxRows = 5) =>
+  ({
+    plugin: PLUGIN,
+    surface: 'terminal',
+    component: 'StatusLine',
+    props: { text: null, isManaged: false, isWorking: false, maxRows, columns },
+  }) as const
+
+type Piece = { text: string } | { base64: string } | { exit: number }
+
+/** One child the shim opened. */
+export class FakeChild {
+  readonly sent: Record<string, unknown>[] = []
+  readonly argv: string[]
+  /** The shim closed it: its tree is gone. */
+  isClosed = false
+  /** The shim ended its input: the bar ends by itself, as the real one does. */
+  isEnded = false
+  private hasExited = false
+  private queue: Piece[] = []
+  private wake: (() => void) | undefined
+
+  constructor(argv: readonly string[]) {
+    this.argv = [...argv]
+  }
+
+  /** Writes one line to the shim. */
+  say(line: Record<string, unknown>) {
+    this.push({ text: `${JSON.stringify(line)}\n` })
+  }
+
+  /** Writes raw text to the shim. */
+  write(text: string) {
+    this.push({ text })
+  }
+
+  /** Writes raw bytes to the shim, as the engine hands over output that is no whole UTF-8. */
+  writeBytes(bytes: Uint8Array) {
+    this.push({ base64: btoa(String.fromCharCode(...bytes)) })
+  }
+
+  hello(protocol = 1) {
+    this.say({ type: 'hello', protocol, version: '4.0.0' })
+  }
+
+  /** A frame line as the bar sends it. */
+  frame(text: string, columns: number, rows: number) {
+    this.say({
+      type: 'frame',
+      text,
+      columns,
+      rows,
+      placements: [{ surface: 'under_prompt_mod', node: 'hud', path: 'hud', maxFps: null }],
+    })
+  }
+
+  exit(code = 1) {
+    if (this.hasExited) return
+    this.hasExited = true
+    this.push({ exit: code })
+  }
+
+  sentTypes(): unknown[] {
+    return this.sent.map(l => l.type)
+  }
+
+  async next(): Promise<Piece> {
+    while (this.queue.length === 0) await new Promise<void>(resolve => (this.wake = resolve))
+    return this.queue.shift()!
+  }
+
+  private push(piece: Piece) {
+    this.queue.push(piece)
+    const wake = this.wake
+    this.wake = undefined
+    wake?.()
+  }
+}
+
+export type Host = ReturnType<typeof fakeHost>
+
+/**
+ * Installs the fake host on the test's `on`. `settings` is what `$.settings.read()` answers and
+ * may be changed between reads; `refuse` makes `$.process.open` refuse.
+ */
+export function fakeHost(on: On, init: { bridgePath?: string | null; statusLine?: unknown; refuse?: string } = {}) {
+  const clock = mock.clock(on, { now: 1_000_000 })
+  mock.env(on, { GAMEBAR_SKIN: 'doom' })
+  const settings: Record<string, unknown> = {}
+  const setBridgePath = (path: string | null) => {
+    settings.pluginConfigs = path === null ? {} : { [PLUGIN]: { options: { bridgePath: path } } }
+  }
+  setBridgePath(init.bridgePath === undefined ? BRIDGE : init.bridgePath)
+  if (init.statusLine !== undefined) settings.statusLine = init.statusLine
+  const children: FakeChild[] = []
+  const toasts: { text: string | undefined; key: string | undefined }[] = []
+  const host = {
+    clock,
+    settings,
+    setBridgePath,
+    children,
+    toasts,
+    refuse: init.refuse,
+    sessionId: 'session-1',
+    /** While set, `$.process.send` answers only once it settles: a child that reads slowly. */
+    sendGate: undefined as Promise<void> | undefined,
+    /** While set, `$.process.open` answers only once it settles: a child slow to start. */
+    openGate: undefined as Promise<void> | undefined,
+    /** While set, `$.process.close` answers only once it settles: a close that takes its time. */
+    closeGate: undefined as Promise<void> | undefined,
+    /** What the status line was last handed by the plugin; `undefined` when it drew a tree. */
+    handed: undefined as string | null | undefined,
+    child(i = children.length - 1): FakeChild {
+      const c = children[i]
+      if (!c) throw new Error(`no child ${i}; ${children.length} opened`)
+      return c
+    },
+  }
+  // The engine hands the plugin a token of its own for the one a hook answered: map each new
+  // token to the oldest child not yet seen (the shim holds one bridge at a time).
+  const byToken = new Map<string, FakeChild>()
+  const childOf = (token: unknown) => {
+    const key = String(token)
+    let c = byToken.get(key)
+    if (!c) {
+      const seen = new Set(byToken.values())
+      c = children.find(x => !seen.has(x))
+      if (c) byToken.set(key, c)
+    }
+    return c
+  }
+
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  on('session.end', ($, e) => ({ sessionId: e.sessionId }) as never)
+  on('session.measure', ($, e) => ({ changed: e.changed }) as never)
+  on('settings.read', () => ({ value: { ...settings } }) as never)
+  on('process.open', async ($, e) => {
+    if (host.openGate) await host.openGate
+    if (host.refuse !== undefined) return { deny: host.refuse } as never
+    children.push(new FakeChild(e.argv))
+    return { value: { token: `c${children.length - 1}` as Child, pid: 4000 + children.length } } as never
+  })
+  on('process.send', async ($, e) => {
+    if (host.sendGate) await host.sendGate
+    const c = childOf(e.token)
+    for (const line of e.text.split('\n').filter(Boolean)) c?.sent.push(JSON.parse(line) as Record<string, unknown>)
+    return { value: undefined } as never
+  })
+  on('process.read', async ($, e) => {
+    const c = childOf(e.token)
+    if (!c) return { value: { exit: { code: 1, signal: null } } } as never
+    const piece = await c.next()
+    if ('exit' in piece) return { value: { exit: { code: piece.exit, signal: null } } } as never
+    return { value: { stream: 'stdout', ...piece } } as never
+  })
+  on('process.end', ($, e) => {
+    const c = childOf(e.token)
+    if (c) {
+      c.isEnded = true
+      c.exit(0)
+    }
+    return { value: undefined } as never
+  })
+  on('process.close', async ($, e) => {
+    const c = childOf(e.token)
+    if (c) {
+      c.isClosed = true
+      c.exit(137)
+    }
+    if (host.closeGate) await host.closeGate
+    return { value: undefined } as never
+  })
+  on('ui.toast', ($, e) => {
+    toasts.push({ text: e.text, key: e.key })
+    return { value: undefined } as never
+  })
+  on('session.id', () => ({ value: host.sessionId }) as never)
+  on('session.cwd', () => ({ value: '/w/p' }) as never)
+  on('session.model', () => ({ value: 'Opus 5.5' }) as never)
+  on('session.repo', () => ({ value: null }) as never)
+  on('session.info', () => ({ value: { transcriptPath: '/t.jsonl' } }) as never)
+  on('session.usage', () => ({ value: { context: { window: 1_000_000 }, rateLimits: [] } }) as never)
+  on('ui.render', { component: 'StatusLine' }, ($, e, next) => {
+    host.handed = e.props.text
+    return next(e)
+  })
+  return host
+}
+
+const NOT_HANDED = Symbol('not handed')
+
+/** What the status line answers now: the text handed to the engine, or `{ empty: true }`. */
+export async function answer(
+  host: Host,
+  ui: { redraw: (props?: never) => Promise<void>; drawn: () => Promise<unknown> },
+  props?: { columns: number; maxRows: number },
+): Promise<{ text: string | null } | { empty: true }> {
+  await host.clock.settle()
+  ;(host as { handed: unknown }).handed = NOT_HANDED
+  await ui.redraw(
+    (props ? { text: null, isManaged: false, isWorking: false, ...props } : undefined) as never,
+  )
+  await host.clock.settle()
+  if ((host as { handed: unknown }).handed !== NOT_HANDED) return { text: host.handed ?? null }
+  const drawn = (await ui.drawn()) as { type?: string; children?: unknown[] }
+  if (drawn.type === 'Box' && (drawn.children ?? []).length === 0) return { empty: true }
+  throw new Error(`the status line drew neither text nor an empty Box: ${JSON.stringify(drawn)}`)
+}
+
+/** Lets the shim take in what the fake child wrote. */
+export async function settle(host: Host) {
+  for (let i = 0; i < 5; i++) await host.clock.settle()
+}
+
+/** Waits, half a second at a time, until a child runs that the shim has not closed or ended. */
+export async function liveChild(host: Host, withinMs = 60_000): Promise<FakeChild> {
+  for (let t = 0; t <= withinMs; t += 500) {
+    const c = host.children.at(-1)
+    if (c && !c.isClosed && !c.isEnded) return c
+    await host.clock.advance(500)
+    await settle(host)
+  }
+  throw new Error(`no live child within ${withinMs} ms`)
+}

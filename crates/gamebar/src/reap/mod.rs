@@ -152,7 +152,7 @@ pub fn reap_stale(settings: Settings) -> usize {
 /// token runs as `user`. Tests use it to show that another user's shells are never candidates;
 /// it terminates nothing. Empty off Windows.
 #[doc(hidden)]
-pub fn shells_of(user: &crate::ipc::UserId) -> Vec<ProcInfo> {
+pub fn shells_of(user: &crate::owner::UserId) -> Vec<ProcInfo> {
     #[cfg(windows)]
     {
         windows::shells_of(user)

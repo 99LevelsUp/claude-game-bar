@@ -26,8 +26,6 @@ use sha2::{Digest, Sha256};
 mod unix;
 #[cfg(unix)]
 use unix as imp;
-#[cfg(unix)]
-pub use unix::ensure_private_dir;
 #[cfg(windows)]
 pub mod windows;
 #[cfg(windows)]
@@ -80,19 +78,6 @@ pub fn write_pid(runtime_dir: &Path, install_id: &str) -> io::Result<()> {
     )
 }
 
-/// Makes the runtime directory when it is missing: owner-only on Unix (`ensure_private_dir`), a
-/// plain directory on Windows.
-pub fn ensure_runtime_dir(dir: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        ensure_private_dir(dir)
-    }
-    #[cfg(windows)]
-    {
-        std::fs::create_dir_all(dir)
-    }
-}
-
 /// One spelling per directory: separators unified, case folded on Windows (paths there are case
 /// insensitive), trailing separators removed.
 fn normalize_dir(dir: &Path) -> String {
@@ -108,15 +93,7 @@ fn normalize_dir(dir: &Path) -> String {
     s
 }
 
-/// The operating-system user a process runs as: the user SID's bytes on Windows, the uid's bytes
-/// elsewhere.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UserId(pub Vec<u8>);
-
-/// The user this process runs as.
-pub fn current_user() -> io::Result<UserId> {
-    imp::current_user()
-}
+pub use crate::owner::{UserId, current_user};
 
 /// Accepts the peer only when it runs as `own`. An unknown identity (empty) never matches.
 pub fn check_peer(own: &UserId, peer: &UserId) -> io::Result<()> {

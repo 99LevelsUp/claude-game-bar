@@ -35,21 +35,18 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use gamebar_core::dirs::{sid_key, state_paths};
-use gamebar_core::games::Registry;
-use gamebar_core::host::Host;
 use gamebar_core::js::{Obj, Value, json_parse, json_stringify};
 use gamebar_core::render::{RenderOptions, Scripts, WarningStore};
-use gamebar_core::select::select_placements;
-use gamebar_core::skin::load::SkinCache;
 
-use super::protocol::{Answer, PlacementInfo, RenderRequest, Status, StreamFrame};
+use super::protocol::{Answer, RenderRequest, Status, StreamFrame};
 use super::sessions::Sessions;
-use super::shared::{Config, Installer, Stopper};
+use super::shared::{Config, Stopper};
+use crate::bar::installer::Installer;
+use crate::bar::render::{Surfaces, frame_text, placements};
 use crate::host::{LiveHost, ScriptHost};
 use crate::reap;
 
-/// 3.x's loop period: one script pass per period.
-pub const PASS_PERIOD: Duration = Duration::from_millis(500);
+pub use crate::bar::PASS_PERIOD;
 
 /// How often the thread looks at the stop flag while no request comes.
 const IDLE_WAKE: Duration = Duration::from_millis(250);
@@ -235,7 +232,7 @@ impl Renderer {
         request: RenderRequest,
         now_s: f64,
         placements_for: impl FnOnce(&str) -> bool,
-    ) -> (Result<String, String>, Option<Placed>) {
+    ) -> (Result<String, String>, Option<Surfaces>) {
         let data = match json_parse(&request.payload) {
             Ok(v @ Value::Obj(_)) => v,
             _ => return (Err("the payload is not a JSON object".to_owned()), None),
@@ -311,40 +308,6 @@ impl Renderer {
     fn sessions(&self) -> &Sessions {
         &self.sessions
     }
-}
-
-/// The surfaces of the skin a session draws; None when no skin can be drawn.
-type Placed = Option<Vec<PlacementInfo>>;
-
-/// The surfaces of the skin the session of `host` draws, resolved as its render resolves it:
-/// the selected skin, or the default skin when the selected one cannot be drawn, with the
-/// placements table merged over drawing the whole tree under the prompt.
-fn placements(host: &mut dyn Host) -> Placed {
-    let reg = Registry::load(host).ok()?;
-    let placed = select_placements(host, &reg, &mut SkinCache::new()).ok()??;
-    Some(
-        placed
-            .placements
-            .all()
-            .iter()
-            .map(|p| PlacementInfo {
-                surface: p.surface.key().to_owned(),
-                node: p.node.clone(),
-                path: p.path.clone(),
-                max_fps: p.max_fps,
-            })
-            .collect(),
-    )
-}
-
-/// The frame's text: every line followed by a newline.
-fn frame_text(lines: &[String]) -> String {
-    let mut text = String::with_capacity(lines.iter().map(|l| l.len() + 1).sum());
-    for line in lines {
-        text.push_str(line);
-        text.push('\n');
-    }
-    text
 }
 
 /// Appends `n`, the number of live Git Bash shells, to the session's `journal` as 3.x's hook does,

@@ -1,0 +1,829 @@
+// The game-bar mod, claude-game-bar's Claude Code plugin: a thin shim between Claude Code's
+// status line and the session's own bar process. It starts `<binary> bar` as a held child, one
+// per session, forwards the session's data to it as JSON lines, and answers the status line with
+// the newest frame the child sends. It renders nothing: every frame is the binary's bytes, passed
+// on as the status line's text. It starts another child when the session's id changes, when the
+// child dies or goes silent, and when the child names the binary of the version the mod wants.
+import type { Child, EngineInterface, Register, RenderElement, Settings, Timer } from 'claude-code'
+
+import type { GameBarFrame, GameBarLink, GameBarView } from '../types'
+
+const PLUGIN = 'game-bar'
+/** The plugin's version, as `.claude-plugin/plugin.json` names it. */
+const VERSION = '4.0.0-alpha.0'
+/** The line protocol this shim speaks. */
+const PROTOCOL = 1
+
+// The engine takes a `$.state` reference only with literal plugin and key strings, so it can list
+// what a module reads and writes: not the PLUGIN constant.
+const FRAME = { plugin: 'game-bar', key: 'frame' } as const
+const VIEW = { plugin: 'game-bar', key: 'view' } as const
+
+/** No line from the child for this long draws the last frame faint. */
+const FAINT_MS = 5_000
+/** No line from the child for this long draws the notice line instead of the frame. */
+const LOST_MS = 30_000
+/**
+ * No line from one child for this long closes it and starts another: a child sends a keepalive
+ * every second from its own thread, whatever its rendering or a lock wait is doing.
+ */
+const SILENT_MS = 5_000
+/** A liveness tick this long after the last one, instead of a second, came late. */
+const LATE_TICK_MS = 2_500
+/** The ends of a session after which the process goes on under no other session id. */
+const FINAL_ENDS = new Set(['prompt_input_exit', 'logout', 'other', 'unload'])
+/** The fastest a child is ever started again. */
+const MIN_RESTART_MS = 1_000
+/** The slowest a dead child is started again. */
+const MAX_RESTART_MS = 30_000
+/** How often the session's usage goes to the child besides each `session.measure`. */
+const USAGE_MS = 15_000
+/** How long a warning's toast stays on the bar: the longest a toast may. */
+const WARNING_MS = 60_000
+/** How soon a frame the host refused to store is stored again. */
+const FRAME_RETRY_MS = 50
+/** A line longer than this from the child is dropped. */
+const MAX_LINE = 1 << 22
+
+const NO_PATH = 'claude-game-bar: no bar binary is set up; run `claude-game-bar install`'
+const LOST = 'claude-game-bar: the bar has not answered for 30 s'
+const HANDED_OVER_TWICE =
+  'claude-game-bar: the bar binary the mod was handed over to names another one; run `claude-game-bar install`'
+const HANDOVER_FAILED =
+  'claude-game-bar: the installed bar binary of the version the mod wants does not start; run `claude-game-bar install`'
+
+/** This load of the module: frames and views of another load are never drawn. */
+const LOAD = crypto.randomUUID()
+
+type Bar = {
+  token: Child
+  buf: string
+  /** Raw output after the last line break, not yet decoded. */
+  bytes: Uint8Array
+  /** Where the child's hello stands: frames count only after a hello of this protocol. */
+  greeting: 'waiting' | 'spoken' | 'refused'
+  /** Sends in the order they were made. */
+  chain: Promise<void>
+  /** The keys of the warnings this child raised as toasts. */
+  toasts: Set<string>
+  seq: number
+  /** When this child last sent a line, or started. */
+  heardAt: number
+  /** The session id its session lines named: a child draws one session. */
+  sessionId: string | undefined
+  /** Started from a binary another child named: a `restart` from it is not followed. */
+  isHandedOver: boolean
+}
+
+let bar: Bar | undefined
+let isStarting = false
+let lastStartAt = Number.NEGATIVE_INFINITY
+let restartMs = MIN_RESTART_MS
+let retry: Timer | undefined
+let timers: Timer[] = []
+/** A protocol mismatch or a handover loop: drawn until the module reloads, and no child starts. */
+let latched: string | undefined
+/** The session ended for good: no child starts again. */
+let isOver = false
+/** The binary a child named for the version the mod wants: started in place of the settings' path. */
+let handoverPath: string | undefined
+/** A handed-over binary that ended before its hello: not handed over to again in this load. */
+let failedHandover: string | undefined
+let lastLineAt = 0
+let lastTickAt = Number.POSITIVE_INFINITY
+let site: { columns: number; maxRows: number } | undefined
+let sentSession = ''
+let sentEnv = ''
+/** The main loop's effort, as its last request carried it. */
+let effort: string | undefined
+/**
+ * The permission mode as last seen: the settings' default, then the mode each subagent's spawn
+ * names. No event carries the live mode, so a switch shows at the next spawn.
+ */
+let permissionMode: string | undefined
+/** The settings' default permission mode as last read: a change to it is taken. */
+let settingsMode: string | undefined
+let outputStyle: string | null | undefined
+let viewChain: Promise<void> = Promise.resolve()
+
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
+
+// ---- state -----------------------------------------------------------------------------------
+
+const freshView = (): GameBarView => ({ load: LOAD, link: 'live', notice: null })
+
+async function readView($: EngineInterface): Promise<GameBarView> {
+  const { value } = await $.state.get(VIEW)
+  return value && value.load === LOAD ? value : freshView()
+}
+
+/** Changes the view, one change at a time, and writes it only when it differs. */
+function patchView($: EngineInterface, patch: (v: GameBarView) => Partial<GameBarView>) {
+  viewChain = viewChain.then(async () => {
+    const before = await readView($)
+    const after = { ...before, ...patch(before) }
+    if (JSON.stringify(after) !== JSON.stringify(before)) await $.state.set(VIEW, after)
+  }).catch(() => undefined)
+  return viewChain
+}
+
+// ---- settings --------------------------------------------------------------------------------
+
+type PluginConfigs = Record<string, { options?: Record<string, unknown> } | undefined>
+
+/** The bar binary's path the plugin's `pluginConfigs` entry holds, read from the current settings. */
+function bridgePathOf(settings: Settings): string | undefined {
+  const configs = settings.pluginConfigs as PluginConfigs | undefined
+  if (!configs || typeof configs !== 'object') return undefined
+  const names = Object.keys(configs).filter(k => k.startsWith(`${PLUGIN}@`) && k !== `${PLUGIN}@inline`).sort()
+  for (const name of [PLUGIN, `${PLUGIN}@inline`, ...names]) {
+    const path = configs[name]?.options?.bridgePath
+    if (typeof path === 'string' && path.trim() !== '') return path.trim()
+  }
+  return undefined
+}
+
+// ---- lines to the child ----------------------------------------------------------------------
+
+function send($: EngineInterface, b: Bar, line: Record<string, unknown>) {
+  const text = `${JSON.stringify(line)}\n`
+  b.chain = b.chain.then(() => $.process.send({ token: b.token, text })).catch(() => undefined)
+}
+
+async function attempt<T>(call: () => Promise<T>): Promise<T | undefined> {
+  try {
+    return await call()
+  } catch {
+    return undefined
+  }
+}
+
+/** What the mod knows of the session; a field it cannot read is left out. */
+async function sessionLine($: EngineInterface): Promise<Record<string, unknown>> {
+  const [id, cwd, model, info, repo] = await Promise.all([
+    attempt(() => $.session.id()),
+    attempt(() => $.session.cwd()),
+    attempt(() => $.session.model()),
+    attempt(() => $.session.info()),
+    attempt(() => $.session.repo()),
+  ])
+  const line: Record<string, unknown> = { type: 'session' }
+  if (id !== undefined) line.id = id
+  if (cwd !== undefined) line.cwd = cwd
+  if (info?.transcriptPath !== undefined) line.transcriptPath = info.transcriptPath
+  if (model !== undefined) line.model = model
+  if (repo !== undefined) line.repo = repo
+  return line
+}
+
+/** The forwarded settings the mod sees, null for one that is unset. */
+async function envLine($: EngineInterface): Promise<Record<string, unknown>> {
+  // `$.env.get` takes literal names only.
+  const reads: Record<string, Promise<string | undefined>> = {
+    // COLUMNS and LINES are left out: the site's own size is what the child draws for.
+    GAMEBAR_PRESET: $.env.get('GAMEBAR_PRESET'),
+    DOOMBAR_PRESET: $.env.get('DOOMBAR_PRESET'),
+    GAMEBAR_THEME: $.env.get('GAMEBAR_THEME'),
+    DOOMBAR_THEME: $.env.get('DOOMBAR_THEME'),
+    GAMEBAR_SKIN: $.env.get('GAMEBAR_SKIN'),
+    DOOMBAR_SKIN: $.env.get('DOOMBAR_SKIN'),
+    GAMEBAR_TEXT_OVERFLOW: $.env.get('GAMEBAR_TEXT_OVERFLOW'),
+    DOOMBAR_TEXT_OVERFLOW: $.env.get('DOOMBAR_TEXT_OVERFLOW'),
+    GAMEBAR_INDENT: $.env.get('GAMEBAR_INDENT'),
+    DOOMBAR_INDENT: $.env.get('DOOMBAR_INDENT'),
+    GAMEBAR_FRAME_WINDOW: $.env.get('GAMEBAR_FRAME_WINDOW'),
+    DOOMBAR_FRAME_WINDOW: $.env.get('DOOMBAR_FRAME_WINDOW'),
+    GAMEBAR_STATE: $.env.get('GAMEBAR_STATE'),
+    MUGSHOT_STATE: $.env.get('MUGSHOT_STATE'),
+    GAMEBAR_EVENTS: $.env.get('GAMEBAR_EVENTS'),
+    DOOMBAR_EVENTS: $.env.get('DOOMBAR_EVENTS'),
+    GAMEBAR_LLMLINGUA: $.env.get('GAMEBAR_LLMLINGUA'),
+    DOOMBAR_LLMLINGUA: $.env.get('DOOMBAR_LLMLINGUA'),
+    GAMEBAR_SAVINGS_STATE: $.env.get('GAMEBAR_SAVINGS_STATE'),
+    DOOMBAR_SAVINGS_STATE: $.env.get('DOOMBAR_SAVINGS_STATE'),
+    GAMEBAR_MAX_ROWS: $.env.get('GAMEBAR_MAX_ROWS'),
+    DOOMBAR_MAX_ROWS: $.env.get('DOOMBAR_MAX_ROWS'),
+    GAMEBAR_CAPTURE: $.env.get('GAMEBAR_CAPTURE'),
+    DOOMBAR_CAPTURE: $.env.get('DOOMBAR_CAPTURE'),
+    GAMEBAR_GLYPHS: $.env.get('GAMEBAR_GLYPHS'),
+    DOOMBAR_GLYPHS: $.env.get('DOOMBAR_GLYPHS'),
+    CLAUDE_CODE_TASK_LIST_ID: $.env.get('CLAUDE_CODE_TASK_LIST_ID'),
+    CLAUDE_CONFIG_DIR: $.env.get('CLAUDE_CONFIG_DIR'),
+    WT_SESSION: $.env.get('WT_SESSION'),
+    TERM_PROGRAM: $.env.get('TERM_PROGRAM'),
+    TMUX: $.env.get('TMUX'),
+    TERM: $.env.get('TERM'),
+    VTE_VERSION: $.env.get('VTE_VERSION'),
+  }
+  const env: Record<string, string | null> = {}
+  const values = await Promise.all(Object.values(reads).map(read => read.catch(() => undefined)))
+  Object.keys(reads).forEach((name, i) => (env[name] = values[i] ?? null))
+  return { type: 'env', env }
+}
+
+/**
+ * Sends what the mod knows of the session when it changed. A child draws one session, so a new
+ * session id is never sent to it: it is replaced by a child that gets the new id first.
+ */
+async function sendSession($: EngineInterface, isForced = false) {
+  const b = bar
+  if (!b) return
+  const line = await sessionLine($)
+  if (bar !== b) return
+  if (typeof line.id === 'string' && b.sessionId !== undefined && line.id !== b.sessionId) {
+    replace($, b)
+    return
+  }
+  const text = JSON.stringify(line)
+  if (!isForced && text === sentSession) return
+  sentSession = text
+  if (typeof line.id === 'string') b.sessionId = line.id
+  send($, b, line)
+}
+
+/** Replaces the child once the session's id is another than the one it draws. */
+async function checkSession($: EngineInterface) {
+  const b = bar
+  if (!b || b.sessionId === undefined) return
+  const id = await attempt(() => $.session.id())
+  if (bar === b && id !== undefined && id !== b.sessionId) replace($, b)
+}
+
+async function sendEnv($: EngineInterface, isForced = false) {
+  const b = bar
+  if (!b) return
+  const line = await envLine($)
+  const text = JSON.stringify(line)
+  if (!isForced && text === sentEnv) return
+  sentEnv = text
+  send($, b, line)
+}
+
+async function sendUsage($: EngineInterface) {
+  const b = bar
+  if (!b) return
+  const usage = await attempt(() => $.session.usage())
+  if (usage !== undefined) send($, b, { type: 'usage', usage })
+}
+
+/** Everything a child needs to draw, sent again to each new child. */
+async function greet($: EngineInterface, b: Bar) {
+  send($, b, { type: 'hello', protocol: PROTOCOL, version: VERSION })
+  if (site) send($, b, { type: 'site', columns: site.columns, maxRows: site.maxRows })
+  await sendSession($, true)
+  await sendEnv($, true)
+  await sendUsage($)
+  if (effort !== undefined) send($, b, { type: 'effort', level: effort })
+  outputStyle = undefined
+  await readSettings($)
+  // Each child starts its session's bar afresh, as 3.x's bar did at the session's start.
+  forward($, 'SessionStart', {})
+}
+
+/**
+ * What the bar takes from the settings: the output style, sent when it changed (null when they
+ * name none), and the default permission mode, taken when it changed.
+ */
+async function readSettings($: EngineInterface) {
+  const b = bar
+  if (!b) return
+  const settings = await attempt(() => $.settings.read())
+  if (!settings) return
+  const mode =(settings as { permissions?: { defaultMode?: unknown } }).permissions?.defaultMode
+  const defaultMode = typeof mode === 'string' && mode !== '' ? mode : undefined
+  if (defaultMode !== settingsMode) {
+    settingsMode = defaultMode
+    if (defaultMode !== undefined) permissionMode = defaultMode
+  }
+  const style = (settings as { outputStyle?: unknown }).outputStyle
+  const name = typeof style === 'string' && style !== '' ? style : null
+  if (bar !== b || name === outputStyle) return
+  outputStyle = name
+  send($, b, { type: 'outputStyle', name })
+}
+
+// ---- events ----------------------------------------------------------------------------------
+
+type Ev = Record<string, unknown>
+
+/**
+ * An event as 3.x's hook journalled it. Sent and never awaited, so a hook that forwards one goes
+ * on at once; with no child to take it, it is dropped.
+ */
+function forward($: EngineInterface, name: string, ev: Ev) {
+  forwardTo($, bar, name, ev)
+}
+
+/** An event for the child `to` alone: dropped when there is none, or another child draws now. */
+function forwardTo($: EngineInterface, to: Bar | undefined, name: string, ev: Ev) {
+  // Every 3.x hook event carried the permission mode; the fold takes it from any of them.
+  if (to && to === bar) send($, to, { type: 'event', name, ev: permissionMode ? { ...ev, permission_mode: permissionMode } : ev })
+}
+
+/**
+ * A tool call's input cut down as 3.x's hook cut it (`src/hook.js`, `slim`): a write tool's input
+ * carries the whole file body, which never goes to the child.
+ */
+function toolInput(e: Ev): Ev | undefined {
+  switch (e.tool) {
+    case 'TaskUpdate':
+      return { taskId: e.taskId, status: e.status }
+    case 'Agent':
+      return { subagent_type: e.subagent_type, description: e.description }
+    default:
+      return typeof e.subject === 'string' && e.subject !== '' ? { subject: e.subject } : undefined
+  }
+}
+
+/** The id a TaskCreate's result names, whichever spelling it has; undefined when it names none. */
+function createdTaskId(result: unknown): string | undefined {
+  const r = result as { task?: { id?: unknown }; taskId?: unknown; id?: unknown } | null | undefined
+  const id = r?.task?.id ?? r?.taskId ?? r?.id
+  return typeof id === 'string' || typeof id === 'number' ? String(id) : undefined
+}
+
+/**
+ * What a finished tool call tells the bar, as the hooks after it told 3.x's. Only the child that
+ * saw the call start hears its end: a child of another session, or one started since, never saw it.
+ */
+function afterTool($: EngineInterface, e: Ev, ev: Ev, origin: Bar | undefined, answer: { deny?: unknown; isError?: unknown; result?: unknown }) {
+  // A refused permission comes back as the tool's error: both are a failed call to the bar.
+  const isFailed = answer.deny !== undefined || answer.isError === true
+  forwardTo($, origin, isFailed ? 'PostToolUseFailure' : 'PostToolUse', ev)
+  if (isFailed) return
+  if (e.tool === 'TaskCreate') {
+    const id = createdTaskId(answer.result)
+    // With no id the task list on disk still shows it.
+    if (id !== undefined) forwardTo($, origin, 'TaskCreated', { task_id: id, task_subject: e.subject, agent_id: ev.agent_id })
+  } else if (e.tool === 'TaskUpdate' && e.status === 'completed' && e.taskId !== undefined) {
+    forwardTo($, origin, 'TaskCompleted', { task_id: String(e.taskId), agent_id: ev.agent_id })
+  }
+}
+
+// ---- the child's life ------------------------------------------------------------------------
+
+/** Starts a child unless one runs, one is starting, a restart waits, or nothing may start. */
+function kick($: EngineInterface) {
+  if (isOver) return
+  if (timers.length === 0) {
+    timers = [
+      $.clock.every(1_000, () => background(liveness($))),
+      $.clock.every(USAGE_MS, () => background(slowTick($))),
+    ]
+  }
+  if (bar || isStarting || retry || latched !== undefined) return
+  isStarting = true
+  $.clock.after(0, () => background(start($)))
+}
+
+/**
+ * Runs work no one waits on. Its failure is dropped: once the module unloads, the engine refuses
+ * every call it makes, and a rejection nothing handles would be reported against the session.
+ */
+function background(work: Promise<unknown>) {
+  work.catch(() => undefined)
+}
+
+/** Runs a mod hook's own side work so that nothing it throws reaches the call the hook watches. */
+function quietly(work: () => void) {
+  try {
+    work()
+  } catch {
+    // The call goes on whatever the bar's side of it did.
+  }
+}
+
+/** Starts again after a death or a failed start: never sooner than a second after the last start. */
+function scheduleRestart($: EngineInterface, now: number) {
+  if (retry || latched !== undefined || isOver) return
+  const wait = Math.max(restartMs, lastStartAt + MIN_RESTART_MS - now)
+  restartMs = Math.min(restartMs * 2, MAX_RESTART_MS)
+  retry = $.clock.after(wait, () => {
+    retry = undefined
+    // A status line ask may have started a child meanwhile.
+    if (bar || isStarting) return
+    isStarting = true
+    background(start($))
+  })
+}
+
+async function start($: EngineInterface) {
+  const now = await $.clock.now()
+  // One child at a time: a second would be left running with its input open.
+  if (isOver || latched !== undefined || bar) {
+    isStarting = false
+    return
+  }
+  if (now - lastStartAt < MIN_RESTART_MS) {
+    isStarting = false
+    scheduleRestart($, now)
+    return
+  }
+  lastStartAt = now
+  // Staleness counts from the last line any child of this load sent, so a child that dies at
+  // every start never makes the last frame look live again.
+  if (lastLineAt === 0) lastLineAt = now
+  try {
+    const handover = handoverPath
+    // The path comes from the current settings at every start, never from the load's options,
+    // so a version switch reaches a running session when its child ends.
+    let path = handover
+    if (path === undefined) {
+      const settings = await attempt(() => $.settings.read())
+      path = settings && bridgePathOf(settings)
+    }
+    if (path === undefined) {
+      await patchView($, () => ({ notice: NO_PATH }))
+      scheduleRestart($, now)
+      return
+    }
+    let token: Child
+    try {
+      ;({ token } = await $.process.open({ argv: [path, 'bar'] }))
+    } catch (err) {
+      // A handed-over binary that cannot start gives way to the settings' own.
+      if (handover !== undefined) handoverPath = undefined
+      await patchView($, () => ({ notice: `claude-game-bar: the bar did not start (${message(err)})` }))
+      scheduleRestart($, now)
+      return
+    }
+    // The session may have ended, or a mismatch latched, while the child was opening: it ends at
+    // once instead of running on with no one to end it.
+    if (isOver || latched !== undefined || bar) {
+      void attempt(() => $.process.end({ token }))
+      return
+    }
+    const b: Bar = {
+      token,
+      buf: '',
+      bytes: new Uint8Array(0),
+      greeting: 'waiting',
+      chain: Promise.resolve(),
+      toasts: new Set(),
+      seq: 0,
+      heardAt: now,
+      sessionId: undefined,
+      isHandedOver: handover !== undefined,
+    }
+    bar = b
+    void patchView($, () => ({ notice: null }))
+    sentSession = ''
+    sentEnv = ''
+    background(readLoop($, b))
+    await greet($, b)
+  } finally {
+    isStarting = false
+  }
+}
+
+/** Lets go of a child: it is no longer the one drawn, and its toasts go. */
+function retire($: EngineInterface, b: Bar) {
+  if (bar === b) bar = undefined
+  for (const key of b.toasts) $.ui.toast(undefined, { place: 'bar', key })
+  b.toasts.clear()
+}
+
+/**
+ * Ends the child of a session that is over, so it ends by itself, and starts the next one at
+ * once. The old session's frame goes with it: the next child draws another session.
+ */
+function replace($: EngineInterface, b: Bar) {
+  if (bar !== b) return
+  retire($, b)
+  void attempt(() => $.process.end({ token: b.token }))
+  clearFrame($)
+  kick($)
+}
+
+/** Drops the stored frame, again shortly after when the host refuses, unless a child drew since. */
+function clearFrame($: EngineInterface) {
+  $.state.set(FRAME, null).catch(() => {
+    $.clock.after(FRAME_RETRY_MS, () => {
+      if (!bar || bar.seq === 0) clearFrame($)
+    })
+  })
+}
+
+/** The session ended for good: its child ends and none starts again. */
+function finish($: EngineInterface) {
+  isOver = true
+  retry?.cancel()
+  retry = undefined
+  for (const timer of timers) timer.cancel()
+  timers = []
+  const b = bar
+  if (!b) return
+  retire($, b)
+  void attempt(() => $.process.end({ token: b.token }))
+}
+
+async function readLoop($: EngineInterface, b: Bar) {
+  for (;;) {
+    let piece: Awaited<ReturnType<EngineInterface['process']['read']>>
+    try {
+      piece = await $.process.read({ token: b.token })
+    } catch {
+      break
+    }
+    if ('exit' in piece) break
+    if (piece.stream !== 'stdout') continue
+    // Text and raw pieces go through the same bytes, so a character split over raw pieces comes
+    // out whole and in its place whatever piece ends its line.
+    const bytes = 'text' in piece ? new TextEncoder().encode(piece.text) : Uint8Array.from(atob(piece.base64), c => c.charCodeAt(0))
+    b.buf += decodeLines(b, bytes)
+    for (let nl = b.buf.indexOf('\n'); nl >= 0; nl = b.buf.indexOf('\n')) {
+      const line = b.buf.slice(0, nl)
+      b.buf = b.buf.slice(nl + 1)
+      // A line the host refuses to take in is dropped; the loop must go on reading.
+      await onLine($, b, line).catch(() => undefined)
+    }
+    if (b.buf.length > MAX_LINE) b.buf = ''
+  }
+  await onExit($, b)
+}
+
+/**
+ * The text of a piece of raw output, up to its last line break. The bytes after it wait for the
+ * next piece: a character two pieces split is decoded whole, since a line break is never inside one.
+ */
+function decodeLines(b: Bar, piece: Uint8Array): string {
+  const bytes = new Uint8Array(b.bytes.length + piece.length)
+  bytes.set(b.bytes)
+  bytes.set(piece, b.bytes.length)
+  const end = bytes.lastIndexOf(0x0a) + 1
+  b.bytes = bytes.slice(end)
+  if (b.bytes.length > MAX_LINE) b.bytes = new Uint8Array(0)
+  return new TextDecoder().decode(bytes.subarray(0, end))
+}
+
+async function onExit($: EngineInterface, b: Bar) {
+  await attempt(() => $.process.close({ token: b.token }))
+  if (bar !== b) return
+  // A handed-over binary that ends before it says hello cannot run here: the settings' own binary
+  // starts next, and when it names that binary again a notice holds until the module reloads.
+  if (b.isHandedOver && b.greeting === 'waiting' && handoverPath !== undefined) {
+    failedHandover = handoverPath
+    handoverPath = undefined
+  }
+  retire($, b)
+  scheduleRestart($, await $.clock.now())
+}
+
+type Line = { type?: unknown; [k: string]: unknown }
+
+async function onLine($: EngineInterface, b: Bar, text: string) {
+  if (bar !== b) return
+  let line: Line
+  try {
+    line = JSON.parse(text) as Line
+  } catch {
+    return
+  }
+  if (typeof line !== 'object' || line === null) return
+  const now = await $.clock.now()
+  lastLineAt = now
+  b.heardAt = now
+  switch (line.type) {
+    case 'hello':
+      if (line.protocol === PROTOCOL) {
+        b.greeting = 'spoken'
+      } else {
+        b.greeting = 'refused'
+        const notice = `claude-game-bar: the bar's mod speaks protocol ${PROTOCOL} and its binary ${String(line.protocol)}; update both`
+        latched = notice
+        await patchView($, () => ({ notice, link: 'live' }))
+        return
+      }
+      break
+    case 'frame':
+      if (b.greeting === 'spoken') await onFrame($, b, line)
+      return
+    case 'notice':
+      if (b.greeting !== 'refused' && typeof line.text === 'string') {
+        const notice = line.text
+        await patchView($, () => ({ notice, link: 'live' }))
+        return
+      }
+      break
+    case 'warning':
+    case 'error':
+      // A render that failed keeps the last frame drawn and says why, once per text.
+      if (typeof line.text === 'string') raiseWarning($, b, line.text)
+      break
+    case 'restart':
+      if (typeof line.path === 'string' && line.path !== '') await onRestart($, b, line.path)
+      return
+  }
+  await patchView($, () => ({ link: 'live' }))
+}
+
+/**
+ * The child names the binary of the version the mod wants and ends; that binary starts next, in
+ * place of the settings' path, even after a protocol mismatch, since it speaks the mod's protocol.
+ * A child that was itself handed over and names another binary would start a loop: it is not
+ * followed, and a notice holds until the module reloads.
+ */
+async function onRestart($: EngineInterface, b: Bar, path: string) {
+  // The child ends after a restart line whatever the mod does, so a binary that cannot start
+  // would be handed over to at every start: the mod stops on a notice instead.
+  if (path === failedHandover) {
+    latched = HANDOVER_FAILED
+    await patchView($, () => ({ notice: HANDOVER_FAILED, link: 'live' }))
+    return
+  }
+  if (b.isHandedOver) {
+    latched = HANDED_OVER_TWICE
+    await patchView($, () => ({ notice: HANDED_OVER_TWICE, link: 'live' }))
+    return
+  }
+  handoverPath = path
+  latched = undefined
+}
+
+async function onFrame($: EngineInterface, b: Bar, line: Line) {
+  const { text, columns, rows } = line
+  if (typeof text !== 'string' || typeof columns !== 'number' || typeof rows !== 'number') return
+  restartMs = MIN_RESTART_MS
+  b.seq += 1
+  const frame: GameBarFrame = { load: LOAD, seq: b.seq, text: text.replace(/\r?\n$/, ''), columns, rows }
+  await storeFrame($, b, frame)
+  await patchView($, () => ({ link: 'live', notice: null }))
+}
+
+/**
+ * Stores a frame. The host refuses a write while a render hook draws, so a refused frame is
+ * stored again shortly after, as long as it is still its child's newest.
+ */
+async function storeFrame($: EngineInterface, b: Bar, frame: GameBarFrame) {
+  try {
+    await $.state.set(FRAME, frame)
+  } catch {
+    $.clock.after(FRAME_RETRY_MS, () => {
+      if (bar === b && b.seq === frame.seq) void storeFrame($, b, frame)
+    })
+  }
+}
+
+/** FNV-1a of the warning's text: a toast key of letters and digits. */
+function warningKey(text: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i)
+    h = Math.imul(h, 0x01000193) >>> 0
+  }
+  return `warning-${h.toString(16).padStart(8, '0')}`
+}
+
+/** A child's warning, once per text for this child, as a keyed toast on the bar. */
+function raiseWarning($: EngineInterface, b: Bar, text: string) {
+  const key = warningKey(text)
+  if (b.toasts.has(key)) return
+  b.toasts.add(key)
+  $.ui.toast(text, { place: 'bar', key, timeoutMs: WARNING_MS })
+}
+
+async function liveness($: EngineInterface) {
+  const now = await $.clock.now()
+  // A tick that comes late means the mod itself was held (a suspend, a busy host): the silence
+  // it sees is its own, so each child's count starts over instead of a healthy one being closed.
+  const isLate = now - lastTickAt > LATE_TICK_MS
+  lastTickAt = now
+  const b = bar
+  if (b && isLate) b.heardAt = now
+  if (b && now - b.heardAt >= SILENT_MS) {
+    // Not even a keepalive: the child hangs. Its tree is closed and another starts.
+    retire($, b)
+    await attempt(() => $.process.close({ token: b.token }))
+    scheduleRestart($, now)
+  }
+  const quiet = now - lastLineAt
+  const link: GameBarLink = quiet >= LOST_MS ? 'lost' : quiet >= FAINT_MS ? 'faint' : 'live'
+  await patchView($, () => ({ link }))
+  await checkSession($)
+}
+
+async function slowTick($: EngineInterface) {
+  await sendUsage($)
+  await sendSession($)
+  await sendEnv($)
+  await readSettings($)
+}
+
+// ---- drawing ---------------------------------------------------------------------------------
+
+/** Whether an SGR sequence's parameters end faint text: a reset, or normal intensity. */
+function endsFaint(params: string): boolean {
+  const list = params.split(/[;:]/)
+  for (let i = 0; i < list.length; i++) {
+    const p = list[i]
+    if (p === '38' || p === '48' || p === '58') {
+      i += list[i + 1] === '5' ? 2 : list[i + 1] === '2' ? 4 : 1
+      continue
+    }
+    if (p === '' || p === '0' || p === '22') return true
+  }
+  return false
+}
+
+/** The frame drawn faint (SGR 2): faint again after every reset, normal intensity at each line's end. */
+function faint(text: string): string {
+  return text
+    .split('\n')
+    .map(row => `\x1b[2m${row.replace(/\x1b\[([0-9;:]*)m/g, (seq, params: string) => (endsFaint(params) ? `${seq}\x1b[2m` : seq))}\x1b[22m`)
+    .join('\n')
+}
+
+export const register: Register = on => {
+  on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
+    if (e.surface !== 'terminal') return next(e)
+    const { columns, maxRows } = e.props
+    if (!site || site.columns !== columns || site.maxRows !== maxRows) {
+      site = { columns, maxRows }
+      if (bar) send($, bar, { type: 'site', columns, maxRows })
+    }
+    kick($)
+    const view = await readView($)
+    const { Box } = $.ui.resolve(e)
+    // An empty Box: the status line draws nothing.
+    const empty = h(Box, null) as RenderElement
+    if (maxRows <= 0) return empty
+    const notice = view.notice ?? (view.link === 'lost' ? LOST : null)
+    // A notice is one line whatever its text holds; the host cuts it at the row's edge.
+    if (notice !== null) return next({ ...e, props: { ...e.props, text: notice.replace(/\s*[\r\n]+\s*/g, ' ').trim() } })
+    const { value: frame } = await $.state.get(FRAME)
+    if (!frame || frame.load !== LOAD || frame.columns > columns || frame.rows > maxRows) return empty
+    return next({ ...e, props: { ...e.props, text: view.link === 'faint' ? faint(frame.text) : frame.text } })
+  })
+
+  on('session.measure', ($, e, next) => {
+    background(sendUsage($))
+    return next(e)
+  })
+
+  on('session.end', async ($, e, next) => {
+    const result = await next(e)
+    if (FINAL_ENDS.has(e.reason)) {
+      finish($)
+    } else {
+      // A /clear or a resume, or an end this mod does not know: the process may go on under
+      // another id, which `$.session.id()` gives once it is there.
+      $.clock.after(0, () => background(checkSession($)))
+      $.clock.after(1_000, () => background(checkSession($)))
+    }
+    return result
+  })
+
+  // The bar's events come from the mod's own events, never from classic hooks: an organization's
+  // required plugin can keep every classic hook from a user's mod. Each hook calls `next` once
+  // and returns what it answered untouched.
+  on('tool.call', ($, e, next) => {
+    let ev: Ev | undefined
+    const origin = bar
+    quietly(() => {
+      ev = { tool_name: e.tool, tool_input: toolInput(e as Ev), agent_id: e.agentId }
+      forward($, 'PreToolUse', ev)
+    })
+    const answered = next(e)
+    answered.then(
+      answer => quietly(() => ev && afterTool($, e as Ev, ev, origin, answer)),
+      () => undefined,
+    )
+    return answered
+  })
+
+  on('agent.spawn', ($, e, next) => {
+    quietly(() => {
+      if (typeof e.permissionMode === 'string' && e.permissionMode !== '') permissionMode = e.permissionMode
+    })
+    const answered = next(e)
+    answered.then(
+      answer =>
+        quietly(() => {
+          const id = (answer as { agentId?: unknown }).agentId
+          if (typeof id === 'string' && id !== '') forward($, 'SubagentStart', { agent_id: id, agent_type: e.subagentType })
+        }),
+      () => undefined,
+    )
+    return answered
+  })
+
+  on('turn.complete', ($, e, next) => {
+    quietly(() => {
+      if (e.agentId) forward($, 'SubagentStop', { agent_id: e.agentId })
+      else if (e.reason === 'error') forward($, 'StopFailure', {})
+      // An interrupted turn ran no Stop hook in 3.x either.
+      else if (e.reason !== 'aborted') forward($, 'Stop', {})
+    })
+    return next(e)
+  })
+
+  on('turn.step', async function* ($, e, next) {
+    quietly(() => {
+      if (!e.agentId && typeof e.effort === 'string' && e.effort !== effort) {
+        effort = e.effort
+        if (bar) send($, bar, { type: 'effort', level: e.effort })
+      }
+    })
+    return yield* next(e)
+  })
+}

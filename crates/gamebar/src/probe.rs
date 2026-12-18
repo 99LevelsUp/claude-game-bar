@@ -125,7 +125,7 @@ pub fn tick(
 
 /// Starts the probe daemon detached when the start claim allows it.
 fn start_daemon(dir: &Path, id: &str) -> io::Result<bool> {
-    ipc::ensure_runtime_dir(dir)?;
+    crate::runtime_dir::ensure_runtime_dir(dir)?;
     if !spawn::claim_start(&claim_file(dir, id), spawn::now_ms(), START_THROTTLE)? {
         return Ok(false);
     }
@@ -151,7 +151,7 @@ pub fn run_tick() -> ExitCode {
 pub fn run_daemon() -> ExitCode {
     let dir = runtime_dir();
     let id = install_id();
-    if ipc::ensure_runtime_dir(&dir).is_err() {
+    if crate::runtime_dir::ensure_runtime_dir(&dir).is_err() {
         return ExitCode::FAILURE;
     }
     let mut server = match ipc::Server::bind(&id, &dir) {
