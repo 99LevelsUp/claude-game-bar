@@ -195,8 +195,8 @@ fn run(command: &GitCommand, cwd: &str, args: &[&str], stop: &AtomicBool) -> Ran
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
             let read = out.take(MAX_OUTPUT + 1).read_to_end(&mut bytes);
-            // Past the limit the reader stops: the command then blocks on a full pipe until the
-            // timeout ends it.
+            // Past the limit the reader stops and closes the pipe: the command's next write fails
+            // and it ends, or the timeout ends it.
             let text = (read.is_ok() && bytes.len() as u64 <= MAX_OUTPUT)
                 .then(|| String::from_utf8_lossy(&bytes).into_owned());
             let _ = sent.send(text);
