@@ -17,6 +17,8 @@ pub struct MemHost {
     pub clock_ms: f64,
     /// Bumped on every write, so each write gives the file a new modification time.
     tick: f64,
+    /// How many writes were made, the test's own included.
+    pub writes: usize,
 }
 
 impl MemHost {
@@ -31,6 +33,7 @@ impl MemHost {
             live: HashMap::new(),
             clock_ms: 1_793_500_000_000.0,
             tick: 1_000_000.0,
+            writes: 0,
         }
     }
 
@@ -124,6 +127,7 @@ impl Host for MemHost {
     }
     fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), FsError> {
         self.tick += 1.0;
+        self.writes += 1;
         self.files
             .insert(path.to_string(), (bytes.to_vec(), self.tick));
         Ok(())

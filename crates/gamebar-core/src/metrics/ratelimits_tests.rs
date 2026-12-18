@@ -68,58 +68,63 @@ fn health_is_the_distance_to_the_nearer_wall() {
     assert!((sa.0 - sb.0).abs() <= 0.5);
 }
 
-/// The health render of a payload with these percentages (no resets).
-fn health(h: &mut MemHost, p5: f64, p7: f64) -> Option<f64> {
-    let rl = obj! {
-        "five_hour" => obj! { "used_percentage" => p5 },
-        "seven_day" => obj! { "used_percentage" => p7 },
-    };
-    rate_health_value(h, &obj! { "rate_limits" => rl }).unwrap()
-}
+/// The account's shared rate file when the account is not known.
+const SHARED: &str = "/rt/claude-game-bar-ratelimits-global.json";
+/// 3.x's rate-health file from before accounts were told apart.
+const GLOBAL_HEALTH: &str = "/rt/gamebar_ratehealth_global.json";
 
 fn read(h: &MemHost, f: &str) -> Value {
     json_parse(&h.text(f).unwrap()).unwrap()
 }
 
-const GLOBAL_HEALTH: &str = "/rt/gamebar_ratehealth_global.json";
+fn pool_of(h: &MemHost, f: &str) -> Value {
+    read(h, f).get("pool").clone()
+}
+
+fn health_of(h: &MemHost, f: &str) -> Value {
+    read(h, f).get("health").clone()
+}
+
+/// The health render of a payload with these percentages (no resets), the pool not shared.
+fn health(h: &mut MemHost, p5: f64, p7: f64) -> Option<f64> {
+    let rl = obj! {
+        "five_hour" => obj! { "used_percentage" => p5 },
+        "seven_day" => obj! { "used_percentage" => p7 },
+    };
+    rate_health_value(h, &obj! { "rate_limits" => rl }, None).unwrap()
+}
 
 #[test]
 fn the_accumulator_is_shared_by_every_session() {
     let mut h = MemHost::new();
-    assert_eq!(rate_health_value(&mut h, &obj! {}).unwrap(), None);
+    assert_eq!(rate_health_value(&mut h, &obj! {}, None).unwrap(), None);
+    assert!(h.files.is_empty(), "nothing is written without rate limits");
     health(&mut h, 20.0, 30.0).unwrap();
-    assert!(
-        h.text(GLOBAL_HEALTH).is_some(),
-        "written on the first render"
-    );
+    assert!(h.text(SHARED).is_some(), "written on the first render");
     health(&mut h, 45.0, 30.0).unwrap();
-    let st = read(&h, GLOBAL_HEALTH);
+    let st = health_of(&h, SHARED);
     assert_eq!(st.get("p5").as_num(), Some(45.0));
     assert!(st.get("sum5").to_number() > 0.0, "the climb is recorded");
     // Another session goes on from the same file.
     health(&mut h, 50.0, 30.0).unwrap();
-    assert!(read(&h, GLOBAL_HEALTH).get("sum5").to_number() > st.get("sum5").to_number());
-    let names: Vec<&String> = h
-        .files
-        .keys()
-        .filter(|f| f.contains("ratehealth"))
-        .collect();
-    assert_eq!(names, [GLOBAL_HEALTH]);
+    assert!(health_of(&h, SHARED).get("sum5").to_number() > st.get("sum5").to_number());
+    let names: Vec<&String> = h.files.keys().collect();
+    assert_eq!(names, [SHARED], "3.x's files are not written");
 }
 
 #[test]
 fn a_file_that_does_not_parse_is_left_alone_for_a_minute() {
     let mut h = MemHost::new();
-    let torn = r#"{"p5":40,"p7":20,"sum5":5"#;
-    h.put(GLOBAL_HEALTH, torn);
-    h.touch(GLOBAL_HEALTH, h.clock_ms); // written just now
+    let torn = r#"{"v":1,"health":{"p5":40,"p7":20,"sum5":5"#;
+    h.put(SHARED, torn);
+    h.touch(SHARED, h.clock_ms); // written just now
     health(&mut h, 42.0, 20.0);
-    assert_eq!(h.text(GLOBAL_HEALTH).unwrap(), torn);
-    h.touch(GLOBAL_HEALTH, h.clock_ms - 120_000.0);
+    assert_eq!(h.text(SHARED).unwrap(), torn);
+    h.touch(SHARED, h.clock_ms - 120_000.0);
     health(&mut h, 43.0, 20.0);
-    assert_eq!(read(&h, GLOBAL_HEALTH).get("p5").as_num(), Some(43.0));
+    assert_eq!(health_of(&h, SHARED).get("p5").as_num(), Some(43.0));
     health(&mut h, 45.0, 20.0);
-    let st = read(&h, GLOBAL_HEALTH);
+    let st = health_of(&h, SHARED);
     assert_eq!(
         (st.get("p5").as_num(), st.get("sum5").as_num()),
         (Some(45.0), Some(2.0))
@@ -242,10 +247,23 @@ fn rl(five: Value, seven: Value) -> Value {
     obj! { "five_hour" => five, "seven_day" => seven }
 }
 
+/// One render's rate limits as `collect_values` makes them: the pool merged with the session's
+/// readings, then the rate health and the shared file's one write. The merged rate limits and the
+/// headroom.
+fn frame(h: &mut MemHost, sid: &str, mine: &Value) -> (Value, Option<f64>) {
+    let (merged, rates) = sync_rate_limits(h, mine, &Value::str(sid)).unwrap();
+    let data = obj! { "rate_limits" => merged.clone() };
+    let headroom = rate_health_value(h, &data, Some(rates)).unwrap();
+    (merged, headroom)
+}
+
+fn pct(v: &Value, k: &str) -> Option<f64> {
+    v.get(k).get("used_percentage").as_num()
+}
+
 /// What a session's bar shows for the week after pooling its own readings.
 fn week(h: &mut MemHost, sid: &str, mine: &Value) -> f64 {
-    let merged = sync_rate_limits(h, mine, &Value::str(sid)).unwrap();
-    merged.get("seven_day").get("used_percentage").to_number()
+    pct(&frame(h, sid, mine).0, "seven_day").unwrap_or(f64::NAN)
 }
 
 #[test]
@@ -283,6 +301,157 @@ fn sessions_of_one_account_see_the_freshest_reading() {
 }
 
 #[test]
+fn an_idle_session_draws_the_newer_reading_of_another_and_writes_nothing() {
+    let mut h = pool_host();
+    let wn = soon(&h);
+    let r5 = wn - 3600.0;
+    let a = rl(w(30.0, r5), w(10.0, wn));
+    frame(&mut h, "A", &a);
+    h.clock_ms += 5000.0;
+    frame(&mut h, "B", &rl(w(50.0, r5), w(12.0, wn)));
+    let (writes, text) = (h.writes, h.text(POOL));
+    h.clock_ms += 5000.0;
+    let (merged, _) = frame(&mut h, "A", &a);
+    assert_eq!(pct(&merged, "five_hour"), Some(50.0));
+    assert_eq!(pct(&merged, "seven_day"), Some(12.0));
+    assert_eq!(h.writes, writes, "nothing is written");
+    assert_eq!(h.text(POOL), text);
+}
+
+#[test]
+fn a_session_the_pool_knows_lowers_a_window_after_a_reset() {
+    let mut h = pool_host();
+    let wn = soon(&h);
+    let r5 = wn - 3600.0;
+    frame(&mut h, "A", &rl(w(80.0, r5), w(30.0, wn)));
+    h.clock_ms += 5000.0;
+    frame(&mut h, "A", &rl(w(10.0, r5), w(30.0, wn)));
+    assert_eq!(pct(&pool_of(&h, POOL), "five_hour"), Some(10.0));
+}
+
+#[test]
+fn a_session_the_pool_does_not_know_cannot_lower_a_window() {
+    let mut h = pool_host();
+    let wn = soon(&h);
+    let r5 = wn - 3600.0;
+    frame(&mut h, "A", &rl(w(80.0, r5), w(30.0, wn)));
+    h.clock_ms += 5000.0;
+    let (merged, _) = frame(&mut h, "N", &rl(w(10.0, r5), w(30.0, wn)));
+    assert_eq!(pct(&pool_of(&h, POOL), "five_hour"), Some(80.0));
+    assert_eq!(pct(&merged, "five_hour"), Some(80.0));
+}
+
+#[test]
+fn fields_this_version_does_not_know_are_kept() {
+    let mut h = pool_host();
+    let wn = soon(&h);
+    let r5 = wn - 3600.0;
+    let file = obj! {
+        "v" => 1.0,
+        "pool" => obj! {
+            "five_hour" => w(20.0, r5),
+            "seven_day" => w(10.0, wn),
+            "sessions" => obj! {},
+            "burst" => obj! { "x" => 1.0 },
+        },
+        "health" => acc(20.0, 10.0, 0.0, 0.0),
+        "zones" => Value::Arr(vec![Value::str("eu")]),
+    };
+    h.put(POOL, &json_stringify(&file, "").unwrap());
+    frame(&mut h, "A", &rl(w(25.0, r5), w(11.0, wn)));
+    let doc = read(&h, POOL);
+    assert_eq!(doc.get("v").as_num(), Some(1.0));
+    assert_eq!(doc.get("zones").idx(0).as_str(), Some("eu"));
+    assert_eq!(doc.get("pool").get("burst").get("x").as_num(), Some(1.0));
+    assert_eq!(pct(doc.get("pool"), "five_hour"), Some(25.0));
+    assert_eq!(doc.get("health").get("p5").as_num(), Some(25.0));
+}
+
+#[test]
+fn a_file_of_a_newer_version_is_read_and_never_written() {
+    let mut h = pool_host();
+    let wn = soon(&h);
+    let file = obj! { "v" => 2.0, "pool" => obj! { "seven_day" => w(40.0, wn) } };
+    let text = json_stringify(&file, "").unwrap();
+    h.put(POOL, &text);
+    let writes = h.writes;
+    let (merged, _) = frame(&mut h, "A", &rl(w(25.0, wn - 3600.0), Value::Null));
+    assert_eq!(pct(&merged, "seven_day"), Some(40.0), "drawn from the file");
+    assert_eq!(h.writes, writes);
+    assert_eq!(h.text(POOL).as_deref(), Some(text.as_str()));
+}
+
+#[test]
+fn the_accumulator_follows_the_merged_readings_as_3x_folds_them() {
+    let mut h = pool_host();
+    let wn = soon(&h);
+    let r5 = wn - 3600.0;
+    let renders = [
+        ("A", rl(w(10.0, r5), w(2.0, wn))),
+        ("B", rl(w(14.0, r5), w(3.0, wn))),
+        ("A", rl(w(10.0, r5), w(2.0, wn))),
+        ("A", rl(w(22.0, r5), w(4.0, wn))),
+        ("C", Value::Undefined),
+        ("B", rl(w(30.0, r5), w(6.0, wn))),
+    ];
+    let mut want = Value::Null;
+    for (sid, mine) in &renders {
+        h.clock_ms += 5000.0;
+        let (merged, headroom) = frame(&mut h, sid, mine);
+        let (room, state) = rate_headroom(
+            &want,
+            merged.get("five_hour").get("used_percentage"),
+            merged.get("seven_day").get("used_percentage"),
+        );
+        want = Value::Obj(state);
+        assert_eq!(headroom, Some(room), "after {sid}");
+        assert_eq!(
+            json_stringify(&health_of(&h, POOL), "").unwrap(),
+            json_stringify(&want, "").unwrap(),
+            "after {sid}"
+        );
+    }
+}
+
+#[test]
+fn a_missing_file_starts_from_3x_files_once() {
+    let mut h = MemHost::new();
+    let wn = soon(&h);
+    let r5 = wn - 3600.0;
+    let pool = obj! {
+        "five_hour" => w(40.0, r5),
+        "seven_day" => w(16.0, wn),
+        "sessions" => obj! {},
+    };
+    h.put(
+        "/rt/gamebar_ratelimits_global.json",
+        &json_stringify(&pool, "").unwrap(),
+    );
+    h.put(
+        GLOBAL_HEALTH,
+        &json_stringify(&acc(40.0, 16.0, 20.0, 8.0), "").unwrap(),
+    );
+    let (merged, _) = frame(&mut h, "A", &Value::Undefined);
+    assert_eq!(pct(&merged, "seven_day"), Some(16.0));
+    assert_eq!(pct(&pool_of(&h, SHARED), "seven_day"), Some(16.0));
+    assert_eq!(health_of(&h, SHARED).get("sum5").as_num(), Some(20.0));
+    // 3.x's files change after the seed: the shared file no longer reads them.
+    let other = obj! { "seven_day" => w(99.0, wn), "sessions" => obj! {} };
+    h.put(
+        "/rt/gamebar_ratelimits_global.json",
+        &json_stringify(&other, "").unwrap(),
+    );
+    h.put(
+        GLOBAL_HEALTH,
+        &json_stringify(&acc(40.0, 16.0, 999.0, 8.0), "").unwrap(),
+    );
+    h.clock_ms += 5000.0;
+    let (merged, _) = frame(&mut h, "B", &Value::Undefined);
+    assert_eq!(pct(&merged, "seven_day"), Some(16.0));
+    assert_eq!(health_of(&h, SHARED).get("sum5").as_num(), Some(20.0));
+}
+
+#[test]
 fn a_pool_from_before_readings_carried_at() {
     let mut h = pool_host();
     let wn = soon(&h);
@@ -299,11 +468,8 @@ fn a_pool_from_before_readings_carried_at() {
             assert_eq!(week(&mut h, sid, &rl(f.clone(), s.clone())), 1.0, "{sid}");
         }
     }
-    let pool = read(&h, POOL);
-    assert_eq!(
-        pool.get("seven_day").get("used_percentage").as_num(),
-        Some(1.0)
-    );
+    let pool = pool_of(&h, POOL);
+    assert_eq!(pct(&pool, "seven_day"), Some(1.0));
     assert_eq!(pool.get("sessions").as_obj().unwrap().len(), 4);
     assert!(
         !h.text(POOL).unwrap().contains("s1"),
@@ -319,26 +485,27 @@ fn a_made_up_reading_never_wins_the_pool() {
     let scratch = rl(w(30.0, 9e9), w(16.0, wn));
     week(&mut h, "real", &real);
     week(&mut h, "scratch", &scratch);
-    let five = read(&h, POOL).get("five_hour").clone();
+    let five = pool_of(&h, POOL).get("five_hour").clone();
     assert_eq!(five.get("resets_at").as_num(), Some(wn - 3600.0));
     assert_eq!(five.get("used_percentage").as_num(), Some(21.0));
     // One already in the pool, with the newest `at`, is dropped and the file healed.
-    let mut pool = read(&h, POOL).as_obj().unwrap().clone();
+    let mut doc = read(&h, POOL).as_obj().unwrap().clone();
+    let mut pool = doc.at("pool").as_obj().unwrap().clone();
     pool.set(
         "five_hour",
         obj! { "used_percentage" => 30.0, "resets_at" => 9e9, "at" => 9e9 },
     );
-    h.put(POOL, &json_stringify(&Value::Obj(pool), "").unwrap());
+    doc.set("pool", Value::Obj(pool));
+    h.put(POOL, &json_stringify(&Value::Obj(doc), "").unwrap());
     week(&mut h, "real", &real);
     assert_eq!(
-        read(&h, POOL).get("five_hour").get("resets_at").as_num(),
+        pool_of(&h, POOL).get("five_hour").get("resets_at").as_num(),
         Some(wn - 3600.0)
     );
-    // Nor does it enter the health accumulator.
-    rate_health_value(&mut h, &obj! { "rate_limits" => real.clone() }).unwrap();
-    let before = read(&h, GLOBAL_HEALTH);
-    rate_health_value(&mut h, &obj! { "rate_limits" => scratch }).unwrap();
-    let after = read(&h, GLOBAL_HEALTH);
+    // Nor does it enter the health accumulator, also with sharing off.
+    let before = health_of(&h, POOL);
+    rate_health_value(&mut h, &obj! { "rate_limits" => scratch }, None).unwrap();
+    let after = health_of(&h, POOL);
     assert_eq!(after.get("sum5").as_num(), before.get("sum5").as_num());
     assert_eq!(after.get("p5").as_num(), before.get("p5").as_num());
 }
@@ -383,7 +550,7 @@ fn two_accounts_keep_their_own_pools() {
             &json_stringify(&o, "").unwrap(),
         );
     }
-    // The rate-health accumulator learned before accounts were told apart.
+    // The rate-health accumulator 3.x learned before accounts were told apart.
     h.put(
         GLOBAL_HEALTH,
         &json_stringify(&acc(10.0, 2.0, 40.0, 4.0), "").unwrap(),
@@ -391,9 +558,7 @@ fn two_accounts_keep_their_own_pools() {
     let wn = soon(&h);
     let as_account = |h: &mut MemHost, cfg: &str, sid: &str, mine: &Value| {
         h.set_env("CLAUDE_CONFIG_DIR", cfg);
-        let v = week(h, sid, mine);
-        rate_health_value(h, &obj! { "rate_limits" => mine.clone() }).unwrap();
-        v
+        week(h, sid, mine)
     };
     let a = rl(w(40.0, wn - 3600.0), w(16.0, wn));
     let b = rl(w(10.0, wn - 3600.0), w(70.0, wn + 3.0 * 86400.0));
@@ -408,17 +573,11 @@ fn two_accounts_keep_their_own_pools() {
         70.0
     );
     let key = |id: &str| key_of_account(&Value::str(id));
-    let pool_a = format!("/rt/{}", account_file_name("ratelimits", &key("acc-a")));
-    let pool_b = format!("/rt/{}", account_file_name("ratelimits", &key("acc-b")));
-    assert!(h.text(&pool_a).is_some() && h.text(&pool_b).is_some());
-    assert!(
-        h.text("/rt/gamebar_ratelimits_global.json").is_none(),
-        "no shared pool"
-    );
-    let health_a = read(
-        &h,
-        &format!("/rt/{}", account_file_name("ratehealth", &key("acc-a"))),
-    );
+    let file_a = format!("/rt/{}", shared_rates_file_name(&key("acc-a")));
+    let file_b = format!("/rt/{}", shared_rates_file_name(&key("acc-b")));
+    assert!(h.text(&file_a).is_some() && h.text(&file_b).is_some());
+    assert!(h.text(SHARED).is_none(), "no shared pool");
+    let health_a = health_of(&h, &file_a);
     assert!(health_a.get("sum5").to_number() >= 40.0 && health_a.get("sum7").to_number() >= 4.0);
     for (f, (bytes, _)) in &h.files {
         if f.starts_with("/rt/") {
@@ -428,5 +587,10 @@ fn two_accounts_keep_their_own_pools() {
                 "{f} holds no account id"
             );
         }
+        assert!(
+            !f.starts_with("/rt/gamebar_ratelimits")
+                && (f == GLOBAL_HEALTH || !f.contains("ratehealth")),
+            "{f}: 3.x's files are not written"
+        );
     }
 }

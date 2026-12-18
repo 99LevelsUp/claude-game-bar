@@ -23,6 +23,17 @@ edited to make a case pass.
 
 None: every case matches.
 
+## Changed state files
+
+4.0 keeps 3.x's two account-wide rate files, the pool (`gamebar_ratelimits_<key>.json`, or the
+file `GAMEBAR_RATELIMITS` names) and the rate-health accumulator (`gamebar_ratehealth_<key>.json`),
+as the `pool` and `health` parts of one file, `claude-game-bar-ratelimits-<key>.json` (or the
+file `GAMEBAR_RATELIMITS` names), shaped `{ "v": 1, "pool": ..., "health": ... }`, so that one
+cross-process lock covers both. A missing file starts from 3.x's two, read as seeds. The replay
+reads each 3.x file back from its part of that file (`CaseHost::after` in
+`crates/gamebar-core/src/replay.rs`), so every case still compares both byte for byte, with the
+outside reads in 3.x's order; no case is excused for it.
+
 ## Intentional limits
 
 Input that 3.x accepted, or failed on in its own way, which the Rust core refuses or reads

@@ -189,6 +189,44 @@ fn replace_all_bytes(buf: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The start of the shared rate file's name (`metrics::ratelimits::shared_rates_file_name`).
+const SHARED_RATES_PREFIX: &str = "claude-game-bar-ratelimits-";
+
+/// 4.0 keeps 3.x's two rate files, the pool and the rate-health accumulator, as two parts of one
+/// shared file. A replay is compared with 3.x's recording by reading each 3.x file back from its
+/// part; a file whose part the shared file lacks is read as it is.
+struct RatesView {
+    file: String,
+    /// The shared file is the one `GAMEBAR_RATELIMITS` names, where 3.x kept its pool.
+    set: bool,
+    runtime: String,
+    pool_name: String,
+    health_name: String,
+    pool: Option<Vec<u8>>,
+    health: Option<Vec<u8>>,
+}
+
+impl RatesView {
+    /// The bytes of the 3.x file `file` as the shared file holds it; None when `file` is not one
+    /// of the two or its part is missing.
+    fn part_for(&self, host: &CaseHost, file: &str) -> Option<Option<Vec<u8>>> {
+        if self.set && host.key(file) == host.key(&self.file) {
+            return Some(self.pool.clone());
+        }
+        if host.key(&host.paths.dirname(file)) != host.key(&self.runtime) {
+            return None;
+        }
+        let name = host.paths.basename(file);
+        if !self.set && name == self.pool_name {
+            return self.pool.clone().map(Some);
+        }
+        if name == self.health_name {
+            return self.health.clone().map(Some);
+        }
+        None
+    }
+}
+
 /// A host that plays a case back.
 pub struct CaseHost<'a> {
     paths: Paths,
@@ -380,12 +418,18 @@ impl<'a> CaseHost<'a> {
         })
     }
 
-    /// The state files' bytes after the render, by alias, for every file the case names.
+    /// The state files' bytes after the render, by alias, for every file the case names. 3.x's
+    /// two rate files are read back from the shared rate file that replaces them.
     pub fn after(&self, case: &Case) -> BTreeMap<String, Option<Vec<u8>>> {
         let mut out = BTreeMap::new();
+        let rates = self.rates_view();
         if let Some(files) = case.record.get("files").as_obj() {
             for alias in files.keys() {
                 let file = self.file_of(alias);
+                if let Some(part) = rates.as_ref().and_then(|r| r.part_for(self, &file)) {
+                    out.insert(alias.clone(), part);
+                    continue;
+                }
                 let bytes = self
                     .find_file(&file)
                     .and_then(|f| self.files.get(f))
@@ -400,6 +444,58 @@ impl<'a> CaseHost<'a> {
             }
         }
         out
+    }
+
+    /// The shared rate file the replay wrote, as 3.x's two files, or None when it wrote none.
+    fn rates_view(&self) -> Option<RatesView> {
+        let runtime = self.root("runtime");
+        let (file, set, key) = match self.env.get("GAMEBAR_RATELIMITS") {
+            Some(set) if !set.is_empty() => {
+                // The account the render read, which names 3.x's rate-health file.
+                let key = self
+                    .observed
+                    .get("account")
+                    .and_then(|l| l.first())
+                    .map(|e| e.get("value").clone())
+                    .unwrap_or(Value::Null);
+                let key = if key.truthy() {
+                    key.to_js_string()
+                } else {
+                    "global".to_string()
+                };
+                (set.clone(), true, key)
+            }
+            _ => {
+                let file = self.files.keys().find(|f| {
+                    self.key(&self.paths.dirname(f)) == self.key(&runtime)
+                        && self.paths.basename(f).starts_with(SHARED_RATES_PREFIX)
+                })?;
+                let name = self.paths.basename(file);
+                let key = name
+                    .strip_prefix(SHARED_RATES_PREFIX)?
+                    .strip_suffix(".json")?
+                    .to_string();
+                (file.clone(), false, key)
+            }
+        };
+        let bytes = self.files.get(self.find_file(&file)?)?;
+        let doc = json_parse(&String::from_utf8_lossy(bytes)).ok()?;
+        if !doc.as_obj()?.has("v") {
+            return None; // still the pool 3.x wrote there
+        }
+        let part = |k: &str| match doc.get(k) {
+            v @ Value::Obj(_) => json_stringify(v, "").map(String::into_bytes),
+            _ => None,
+        };
+        Some(RatesView {
+            file,
+            set,
+            runtime,
+            pool_name: format!("gamebar_ratelimits_{key}.json"),
+            health_name: format!("gamebar_ratehealth_{key}.json"),
+            pool: part("pool"),
+            health: part("health"),
+        })
     }
 
     /// The recorded reads the render did not make.

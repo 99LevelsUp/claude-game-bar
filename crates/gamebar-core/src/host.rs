@@ -41,6 +41,10 @@ pub struct DirEntry {
     pub is_dir: bool,
 }
 
+/// How a shared file changes: its bytes as read (None when it does not exist) to the bytes to write
+/// (None: nothing to write). See [`Host::update_shared`].
+pub type SharedUpdate<'a> = dyn FnMut(Option<&[u8]>) -> Option<Vec<u8>> + 'a;
+
 /// The outside world of one render.
 pub trait Host {
     /// Node's `path` for the platform the render runs for.
@@ -93,6 +97,24 @@ pub trait Host {
 
     fn exists(&mut self, path: &str) -> bool {
         self.stat(path).is_ok()
+    }
+
+    /// Updates a file that other processes update too: reads it, calls `update` with its bytes
+    /// (None when it does not exist) and writes what `update` returns (None: nothing to write).
+    /// A host whose files other processes share holds one cross-process lock across the three,
+    /// so no other process's update is lost in between; this default, for a host no other process
+    /// writes to, takes none. `update` runs on a fresh read, or not at all when the host gives up
+    /// (the lock was held too long): an error means nothing was written.
+    fn update_shared(&mut self, path: &str, update: &mut SharedUpdate<'_>) -> Result<(), FsError> {
+        let current = match self.read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(FsError::NotFound) => None,
+            Err(e) => return Err(e),
+        };
+        match update(current.as_deref()) {
+            Some(bytes) => self.write(path, &bytes),
+            None => Ok(()),
+        }
     }
 }
 

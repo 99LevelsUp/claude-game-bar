@@ -3,7 +3,7 @@
 
 use std::cmp::Ordering;
 
-use crate::dirs::{FILE_PREFIX, read_learned, runtime_dir, write_atomic};
+use crate::dirs::{FILE_PREFIX, read_learned, runtime_dir};
 use crate::host::{FsError, Host, env_get, observe};
 use crate::js::{Obj, Value, json_parse, json_stringify};
 
@@ -110,9 +110,9 @@ pub fn rate_headroom(prev: &Value, cur_p5: &Value, cur_p7: &Value) -> (f64, Obj)
     (headroom, state)
 }
 
-/// How long a health file that is there but cannot be read or parsed is left alone before it is
-/// replaced: long enough to outlast another process's write in flight, short enough that a file
-/// left broken heals within a minute.
+/// How long a file that is there but cannot be read or parsed is left alone before it is replaced:
+/// long enough to outlast another process's write in flight, short enough that a file left broken
+/// heals within a minute.
 const UNREAD_KEEP_MS: f64 = 60.0 * 1000.0;
 
 fn keep_unread<H: Host + ?Sized>(host: &mut H, file: &str) -> Result<bool, String> {
@@ -128,77 +128,117 @@ fn keep_unread<H: Host + ?Sized>(host: &mut H, file: &str) -> Result<bool, Strin
     Ok(kept.truthy())
 }
 
+/// A window's percentage when its reading can be real, else null.
+fn reading_pct(k: &str, rl: &Value, now: f64) -> Value {
+    match plausible_reading(k, rl.get(k), now) {
+        Some(w) => w.get("used_percentage").clone(),
+        None => Value::Null,
+    }
+}
+
 /// `rateHealthValue`: the rate-limit percentages from the payload folded through the account's
-/// accumulator (kept in a file), and the headroom; None when there are no rate limits (the health
-/// row then falls back to the context).
+/// accumulator, and the headroom; None when there are no rate limits (the health row then falls
+/// back to the context). It also makes the render's one write of the account's shared rate file,
+/// when anything in it changed: `rates` is the file as `sync_rate_limits` read it, or None when the
+/// pool is not shared.
 pub fn rate_health_value<H: Host + ?Sized>(
     host: &mut H,
     data: &Value,
+    rates: Option<SharedRates>,
 ) -> Result<Option<f64>, String> {
     let rl = or_empty(data.get("rate_limits"));
     // Numbers only, and the accumulator is the account's, shared like the pool: a reading that
     // cannot be real stays out of it too, also when sharing is off.
-    let pct = |host: &mut H, k: &str| -> Result<Value, String> {
-        let now = wall_clock(host)? / 1000.0;
-        Ok(match plausible_reading(k, rl.get(k), now) {
-            Some(w) => w.get("used_percentage").clone(),
-            None => Value::Null,
-        })
-    };
-    let p5 = pct(host, "five_hour")?;
-    let p7 = pct(host, "seven_day")?;
-    if p5.is_nullish() && p7.is_nullish() {
+    let now5 = wall_clock(host)? / 1000.0;
+    let p5 = reading_pct("five_hour", &rl, now5);
+    let now7 = wall_clock(host)? / 1000.0;
+    let p7 = reading_pct("seven_day", &rl, now7);
+    let health = !(p5.is_nullish() && p7.is_nullish());
+    if !health && rates.is_none() {
         return Ok(None); // no rate limits: the context fallback
     }
     // Rate limits, and so the cap ratio k, are account-wide: every session samples the same
-    // used_percentage. One file per account means one shared k, so identical accounts show
+    // used_percentage. One accumulator per account means one shared k, so identical accounts show
     // identical health, and movement made while a session was not sampling still counts.
-    // An account's first file starts from the shared one (the k learned before accounts were told
-    // apart), read until the account's own exists.
-    let key = account_key(host)?;
-    let rt = runtime_dir(host);
-    let file = host
-        .paths()
-        .join(&[&rt, &account_file_name("ratehealth", &key)]);
-    let global = host
-        .paths()
-        .join(&[&rt, &account_file_name("ratehealth", &Value::Null)]);
-    let (raw, old) = match host.read_text(&file) {
-        Ok(t) => (Some(t), false),
-        Err(FsError::NotFound) if key.truthy() && host.exists(&global) => {
-            match host.read_text(&global) {
-                Ok(t) => (Some(t), true),
+    let key = if health {
+        Some(account_key(host)?)
+    } else {
+        None
+    };
+    let mut rates = match rates {
+        Some(r) => r,
+        None => SharedRates::open(host, key.as_ref()),
+    };
+    let mut step = Step {
+        pool: rates.pool.take(),
+        seed_pool: std::mem::take(&mut rates.seed_pool),
+        health: None,
+        keep: false,
+    };
+    let mut seed_file = String::new();
+    if let Some(key) = &key {
+        // A file without an accumulator starts from 3.x's: the account's, else the one learned
+        // before accounts were told apart.
+        let rt = runtime_dir(host);
+        seed_file = host
+            .paths()
+            .join(&[&rt, &account_file_name("ratehealth", key)]);
+        let (seed, old) = if parse_shared(rates.text.as_deref()).has_health() {
+            (None, false)
+        } else {
+            let global = host
+                .paths()
+                .join(&[&rt, &account_file_name("ratehealth", &Value::Null)]);
+            match host.read_text(&seed_file) {
+                Ok(t) => (Some(t), false),
+                Err(FsError::NotFound) if key.truthy() && host.exists(&global) => {
+                    match host.read_text(&global) {
+                        Ok(t) => (Some(t), true),
+                        Err(_) => (None, false),
+                    }
+                }
                 Err(_) => (None, false),
             }
+        };
+        step.health = Some(HealthInput {
+            now5,
+            now7,
+            own: rl,
+            seed,
+            old,
+        });
+    }
+    let mut out = step.run(rates.text.as_deref());
+    if let Some(of) = out.unread {
+        let file = match of {
+            Unread::Shared => &rates.file,
+            Unread::Seed => &seed_file,
+        };
+        if keep_unread(host, file)? {
+            step.keep = true;
+            out = step.run(rates.text.as_deref());
         }
-        Err(_) => (None, false),
-    };
-    let prev = match raw.as_deref().map(json_parse) {
-        Some(Ok(v @ Value::Obj(_))) => v,
-        _ => Value::Null,
-    };
-    let (headroom, mut state) = rate_headroom(&prev, &p5, &p7);
-    // A window whose reading was dropped keeps the last real one, so the next real reading's climb
-    // is still counted.
-    for (p, k, cur) in [("p5", "five_hour", &p5), ("p7", "seven_day", &p7)] {
-        if cur.is_nullish()
-            && is_reading(rl.get(k))
-            && prev.truthy()
-            && prev.get(p).as_num().is_some()
+    }
+    let mut headroom = out.headroom;
+    if out.write.is_some() {
+        // The one write: under the lock the file is read again and the same step runs on it, so
+        // a reading another process wrote since is merged, not lost. Without the lock in time the
+        // write is skipped and the next render tries again.
+        let mut locked = None;
+        let written = host.update_shared(&rates.file, &mut |current| {
+            let current = current.map(|b| String::from_utf8_lossy(b).into_owned());
+            let o = step.run(current.as_deref());
+            let bytes = o.write.clone().map(String::into_bytes);
+            locked = Some(o);
+            bytes
+        });
+        if written.is_ok()
+            && let Some(o) = locked
         {
-            state.set(p, prev.get(p).clone());
+            headroom = o.headroom;
         }
     }
-    // Every session of the account reads and writes this file. A write is atomic, and a file that
-    // is there but cannot be read or parsed right now is left alone, since writing over it would
-    // restart the learned sums; only one that stayed unreadable for a while is replaced.
-    let text = json_stringify(&Value::Obj(state), "").unwrap_or_default();
-    if (old || raw.as_deref() != Some(text.as_str()))
-        && (!matches!(prev, Value::Null) || !keep_unread(host, &file)?)
-    {
-        let _ = write_atomic(host, &file, &text); // the next render retries
-    }
-    Ok(Some(headroom))
+    Ok(headroom)
 }
 
 // --- Account-wide rate limits, shared across sessions --------------------------------------
@@ -441,6 +481,147 @@ pub fn merge_rate_limits(mine: &Value, shared: &Value, now: f64) -> Obj {
     out
 }
 
+// --- The account's shared rate file ----------------------------------------------------------
+// The pool and the rate-health accumulator live in one file per account, `{ v, pool, health }`
+// plus any field a newer version added. Every render reads it without a lock and draws the merge
+// of the pool with its own readings; only a render that changes something writes, through
+// `Host::update_shared`, which a host shared by several processes runs under one cross-process
+// lock, so a reading or a climb another process wrote in between is merged, never lost. The pool
+// merge and the accumulator's update are one step, run on the file as read and again on the file
+// under the lock.
+//
+// A missing file starts from 3.x's two files, read once as seeds. A file with a higher version is
+// read but never written, and fields this version does not know are kept.
+
+/// The shared file's format version this build writes.
+const SHARED_V: f64 = 1.0;
+
+/// The account's shared rate file: `claude-game-bar-ratelimits-<key>.json`, or `-global.json` when
+/// the account is not known. 3.x neither writes nor sweeps names of this form.
+pub fn shared_rates_file_name(key: &Value) -> String {
+    let key = if key.truthy() {
+        key.to_js_string()
+    } else {
+        "global".to_string()
+    };
+    format!("claude-game-bar-ratelimits-{key}.json")
+}
+
+/// `GAMEBAR_RATELIMITS`: one shared file for every account.
+fn rates_file_set<H: Host + ?Sized>(host: &H) -> Option<String> {
+    env_get(host, "RATELIMITS").filter(|s| !s.is_empty())
+}
+
+/// What one render read of the account's shared rate file, without the lock.
+pub struct SharedRates {
+    file: String,
+    /// The file's text as read; None when it is missing or cannot be read.
+    text: Option<String>,
+    /// 3.x's pool, read when the file holds no pool.
+    seed_pool: Value,
+    /// This session's readings for the pool; None when the pool is not shared.
+    pool: Option<PoolInput>,
+}
+
+impl SharedRates {
+    /// Reads the file of the account `key` (unused when `GAMEBAR_RATELIMITS` names the file).
+    fn open<H: Host + ?Sized>(host: &mut H, key: Option<&Value>) -> SharedRates {
+        let file = match rates_file_set(host) {
+            Some(set) => set,
+            None => {
+                let rt = runtime_dir(host);
+                let name = shared_rates_file_name(key.unwrap_or(&Value::Null));
+                host.paths().join(&[&rt, &name])
+            }
+        };
+        let text = read_learned(host, &file);
+        SharedRates {
+            file,
+            text,
+            seed_pool: Value::Null,
+            pool: None,
+        }
+    }
+}
+
+/// This session's readings, as the pool merges them.
+struct PoolInput {
+    mine: Value,
+    sid: Value,
+    now: f64,
+}
+
+/// What the accumulator's update needs: the times its two readings were taken at, the session's
+/// own rate limits (used when the pool is not shared), and 3.x's accumulator as a seed (its text,
+/// and whether it is the one from before accounts were told apart).
+struct HealthInput {
+    now5: f64,
+    now7: f64,
+    own: Value,
+    seed: Option<String>,
+    old: bool,
+}
+
+/// Which file a keep-or-replace question is about.
+#[derive(Clone, Copy)]
+enum Unread {
+    /// The shared file is there but does not parse.
+    Shared,
+    /// 3.x's accumulator seeds the file but does not parse.
+    Seed,
+}
+
+/// The shared file as parsed.
+struct Parsed {
+    /// False for a file of a newer version: read, never written.
+    writable: bool,
+    /// The file is there but does not parse.
+    unreadable: bool,
+    pool: Value,
+    health: Value,
+    /// Top-level fields this version does not know, kept as they are.
+    rest: Vec<(String, Value)>,
+}
+
+impl Parsed {
+    fn has_health(&self) -> bool {
+        matches!(self.health, Value::Obj(_))
+    }
+}
+
+fn parse_shared(text: Option<&str>) -> Parsed {
+    let mut p = Parsed {
+        writable: true,
+        unreadable: false,
+        pool: Value::Null,
+        health: Value::Null,
+        rest: Vec::new(),
+    };
+    let Some(text) = text else {
+        return p;
+    };
+    match json_parse(text) {
+        Ok(Value::Obj(o)) if o.has("v") => {
+            p.writable = !o.at("v").as_num().is_some_and(|v| v > SHARED_V);
+            p.pool = o.at("pool").clone();
+            p.health = o.at("health").clone();
+            for (k, v) in o.entries() {
+                if !matches!(k.as_str(), "v" | "pool" | "health") {
+                    p.rest.push((k.clone(), v.clone()));
+                }
+            }
+        }
+        // A pool 3.x wrote at the path GAMEBAR_RATELIMITS names.
+        Ok(pool @ Value::Obj(_)) => p.pool = pool,
+        _ => p.unreadable = true,
+    }
+    p
+}
+
+fn json(v: &Value) -> String {
+    json_stringify(v, "").unwrap_or_default()
+}
+
 /// `{ five_hour: o && o.five_hour, seven_day: o && o.seven_day }`
 fn pick(o: &Value) -> Value {
     let mut p = Obj::new();
@@ -457,40 +638,18 @@ fn pick(o: &Value) -> Value {
     Value::Obj(p)
 }
 
-/// `syncRateLimits`: reads the account's pool, merges this session's readings into it, writes it
-/// back when anything in it changed, and returns the merged rate limits.
-pub fn sync_rate_limits<H: Host + ?Sized>(
-    host: &mut H,
-    mine: &Value,
-    sid: &Value,
-) -> Result<Value, String> {
-    let now = wall_clock(host)? / 1000.0;
-    // The pool: one file per Claude account, or the shared one without a known account.
-    // GAMEBAR_RATELIMITS names one file for every account.
-    let file = match env_get(host, "RATELIMITS").filter(|s| !s.is_empty()) {
-        Some(set) => set,
-        None => {
-            let key = account_key(host)?;
-            let rt = runtime_dir(host);
-            host.paths()
-                .join(&[&rt, &account_file_name("ratelimits", &key)])
-        }
-    };
-    let text = read_learned(host, &file);
-    let shared = match text.as_deref().map(json_parse) {
-        Some(Ok(v @ Value::Obj(_))) => v,
-        _ => Value::Null,
-    };
+/// The pool `as_read` merged with this session's readings: the merged rate limits, and the pool to
+/// write when anything in it changed.
+fn merge_pool(as_read: &Value, input: &PoolInput) -> (Value, Option<Obj>) {
+    let now = input.now;
     // Readings that cannot be real: this session's are not pooled, the pool's are dropped and the
     // file is written without them.
-    let as_read = shared.clone();
-    let shared = plausible_rate_limits(&shared, now);
-    let mine = plausible_rate_limits(mine, now);
-    let (stamped, sessions) = stamp_readings(&mine, &shared, sid, now);
+    let shared = plausible_rate_limits(as_read, now);
+    let mine = plausible_rate_limits(&input.mine, now);
+    let (stamped, sessions) = stamp_readings(&mine, &shared, &input.sid, now);
     let merged = Value::Obj(merge_rate_limits(&stamped, &shared, now));
     // The pool keeps the freshest reading of each window and each session's last readings; it is
     // written only when something in it changed.
-    let json = |v: &Value| json_stringify(v, "").unwrap_or_default();
     let read_sessions = if as_read.truthy() {
         or_empty(as_read.get("sessions"))
     } else {
@@ -498,16 +657,180 @@ pub fn sync_rate_limits<H: Host + ?Sized>(
     };
     let sessions = Value::Obj(sessions);
     let changed =
-        json(&pick(&merged)) != json(&pick(&as_read)) || json(&sessions) != json(&read_sessions);
-    if changed {
-        let mut out = match pick(&merged) {
-            Value::Obj(o) => o,
-            _ => Obj::new(),
-        };
-        out.set("sessions", sessions);
-        // Atomic: concurrent sessions never read a half-written file. A failure is retried by the
-        // next render.
-        let _ = write_atomic(host, &file, &json(&Value::Obj(out)));
+        json(&pick(&merged)) != json(&pick(as_read)) || json(&sessions) != json(&read_sessions);
+    if !changed {
+        return (merged, None);
     }
-    Ok(merged)
+    let mut out = match pick(&merged) {
+        Value::Obj(o) => o,
+        _ => Obj::new(),
+    };
+    out.set("sessions", sessions);
+    if let Value::Obj(read) = as_read {
+        for (k, v) in read.entries() {
+            if !out.has(k) {
+                out.set(k.clone(), v.clone());
+            }
+        }
+    }
+    (merged, Some(out))
+}
+
+/// One render's update of the shared file, pure so it runs again on the file read under the lock.
+struct Step {
+    pool: Option<PoolInput>,
+    seed_pool: Value,
+    health: Option<HealthInput>,
+    /// The answer to the keep-or-replace question `Outcome::unread` asked: keep the file that does
+    /// not parse.
+    keep: bool,
+}
+
+struct Outcome {
+    headroom: Option<f64>,
+    /// The file's new text; None when nothing changed or it must not be written.
+    write: Option<String>,
+    /// A file that does not parse would be replaced: ask whether to keep it for now.
+    unread: Option<Unread>,
+}
+
+impl Step {
+    fn run(&self, text: Option<&str>) -> Outcome {
+        let doc = parse_shared(text);
+        let pool_read = if matches!(doc.pool, Value::Obj(_)) {
+            doc.pool.clone()
+        } else {
+            self.seed_pool.clone()
+        };
+        let (merged, new_pool) = match &self.pool {
+            Some(input) => {
+                let (m, p) = merge_pool(&pool_read, input);
+                (Some(m), p)
+            }
+            None => (None, None),
+        };
+        let mut out = Outcome {
+            headroom: None,
+            write: None,
+            unread: None,
+        };
+        let mut health_kept = if doc.has_health() {
+            doc.health.clone()
+        } else {
+            Value::Null
+        };
+        let mut new_health = None;
+        if let Some(input) = &self.health {
+            // The accumulator follows the merged readings, the ones every session draws.
+            let rl = match &merged {
+                Some(m) => or_empty(m),
+                None => input.own.clone(),
+            };
+            let p5 = reading_pct("five_hour", &rl, input.now5);
+            let p7 = reading_pct("seven_day", &rl, input.now7);
+            if !(p5.is_nullish() && p7.is_nullish()) {
+                let (raw, old) = if doc.has_health() {
+                    (Some(json(&doc.health)), false)
+                } else {
+                    (input.seed.clone(), input.old)
+                };
+                let prev = match raw.as_deref().map(json_parse) {
+                    Some(Ok(v @ Value::Obj(_))) => v,
+                    _ => Value::Null,
+                };
+                if !doc.has_health() {
+                    health_kept = prev.clone(); // a seed moves into the file with it
+                }
+                let (headroom, mut state) = rate_headroom(&prev, &p5, &p7);
+                // A window whose reading was dropped keeps the last real one, so the next real
+                // reading's climb is still counted.
+                for (p, k, cur) in [("p5", "five_hour", &p5), ("p7", "seven_day", &p7)] {
+                    if cur.is_nullish()
+                        && is_reading(rl.get(k))
+                        && prev.truthy()
+                        && prev.get(p).as_num().is_some()
+                    {
+                        state.set(p, prev.get(p).clone());
+                    }
+                }
+                // An accumulator that is there but cannot be parsed right now is left alone for a
+                // while, since writing over it would restart the learned sums.
+                let changed =
+                    old || raw.as_deref() != Some(json(&Value::Obj(state.clone())).as_str());
+                let unparsed = matches!(prev, Value::Null);
+                if changed && unparsed {
+                    out.unread = Some(Unread::Seed);
+                }
+                if changed && (!unparsed || !self.keep) {
+                    new_health = Some(state);
+                }
+                out.headroom = Some(headroom);
+            }
+        }
+        if doc.unreadable {
+            out.unread = Some(Unread::Shared);
+        }
+        let blocked = !doc.writable || (doc.unreadable && self.keep);
+        if blocked || (new_pool.is_none() && new_health.is_none()) {
+            return out;
+        }
+        let mut file = Obj::new();
+        file.set("v", Value::Num(SHARED_V));
+        let pool = new_pool.map(Value::Obj).unwrap_or(pool_read);
+        if matches!(pool, Value::Obj(_)) {
+            file.set("pool", pool);
+        }
+        let health = new_health.map(Value::Obj).unwrap_or(health_kept);
+        if matches!(health, Value::Obj(_)) {
+            file.set("health", health);
+        }
+        for (k, v) in doc.rest {
+            file.set(k, v);
+        }
+        out.write = Some(json(&Value::Obj(file)));
+        out
+    }
+}
+
+/// `syncRateLimits`: reads the account's shared rate file without the lock and merges this
+/// session's readings with its pool. Returns the merged rate limits, and the file as read, which
+/// `rate_health_value` writes back once when anything in it changed.
+pub fn sync_rate_limits<H: Host + ?Sized>(
+    host: &mut H,
+    mine: &Value,
+    sid: &Value,
+) -> Result<(Value, SharedRates), String> {
+    let now = wall_clock(host)? / 1000.0;
+    // One file per Claude account, or the shared one without a known account. GAMEBAR_RATELIMITS
+    // names one file for every account.
+    let key = match rates_file_set(host) {
+        Some(_) => None,
+        None => Some(account_key(host)?),
+    };
+    let mut rates = SharedRates::open(host, key.as_ref());
+    let doc = parse_shared(rates.text.as_deref());
+    if !matches!(doc.pool, Value::Obj(_))
+        && let Some(key) = &key
+    {
+        let rt = runtime_dir(host);
+        let seed = host
+            .paths()
+            .join(&[&rt, &account_file_name("ratelimits", key)]);
+        if let Some(Ok(v @ Value::Obj(_))) = read_learned(host, &seed).as_deref().map(json_parse) {
+            rates.seed_pool = v;
+        }
+    }
+    let input = PoolInput {
+        mine: mine.clone(),
+        sid: sid.clone(),
+        now,
+    };
+    let pool_read = if matches!(doc.pool, Value::Obj(_)) {
+        doc.pool
+    } else {
+        rates.seed_pool.clone()
+    };
+    let (merged, _) = merge_pool(&pool_read, &input);
+    rates.pool = Some(input);
+    Ok((merged, rates))
 }
