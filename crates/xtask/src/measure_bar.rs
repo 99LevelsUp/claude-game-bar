@@ -2,15 +2,19 @@
 //!
 //! Starts `--sessions` processes of `claude-game-bar bar`, each fed by a fake shim over the line
 //! protocol as the Claude Code mod feeds it: hello, the site, the session and its usage, then a
-//! steady trickle of hook events and a usage update every second. Each process's CPU time and
-//! resident memory are sampled every `--sample-ms` for `--secs`. The report gives, per process and
-//! in total, the CPU share of one core over the run, the first, last, mean and peak resident
-//! memory, and the frames, keepalives, warnings, notices and errors it sent, and whether the
-//! account's shared rate file held the readings at the end, so a run in which the bars drew
-//! without it shows. Everything runs in a sandbox under the temp directory, inert, so the live
-//! bar's files are never touched; the bars make the sandbox's runtime directory themselves, as
-//! they make the real one. The owner runs it on the Pi and on Windows before the shared daemon is
-//! removed.
+//! steady trickle of hook events and a usage update every second. Each process's CPU time,
+//! resident memory and private memory are sampled every `--sample-ms` for `--secs`. The report
+//! gives, per process, the CPU share of one core between its first and last sample, the first,
+//! last, mean and peak resident memory and the mean and peak private memory (resident memory
+//! counts the pages the processes share once each), and the frames, keepalives, warnings, notices
+//! and errors it sent. In total it gives the CPU summed and the peak over sample times of the
+//! summed memory, and whether the account's shared rate file held the readings at the end, so a
+//! run in which the bars drew without it shows. Everything runs in a sandbox under the temp
+//! directory, so the live bar's files are never touched; the bars make the sandbox's runtime
+//! directory themselves, as they make the real one. The bars are inert (no asset fetching) unless
+//! `--bash-count on`, which lets each take its Git Bash count as a real session does (Windows
+//! only; on by default there); the sandbox names no skin, so nothing is fetched either way. The
+//! owner runs it on the Pi and on Windows before the shared daemon is removed.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -28,6 +32,8 @@ const HELP: &str = "usage: cargo xtask measure --arms bar [options]
   --secs S              how long they run (default 60)
   --events-per-sec R    hook events each fake shim sends a second (default 2)
   --sample-ms MS        time between two samples of CPU and memory (default 1000)
+  --bash-count on|off   each bar takes its Git Bash count, as on a real session (default on
+                        on Windows, off elsewhere, where there is none)
   --columns N --rows N  the site each process draws (default 120 and 5)
   --exe PATH            the binary (default <repo>/target/release/claude-game-bar)
   --out DIR             where results go (default <repo>/target/measure/bar-<start time>)";
@@ -39,6 +45,7 @@ struct Config {
     sample: Duration,
     columns: u32,
     rows: u32,
+    bash_count: bool,
     exe: PathBuf,
     repo: PathBuf,
     out: PathBuf,
@@ -56,6 +63,7 @@ impl Config {
                 "sample-ms",
                 "columns",
                 "rows",
+                "bash-count",
                 "exe",
                 "out",
             ],
@@ -83,6 +91,12 @@ impl Config {
             },
             PathBuf::from,
         );
+        let bash_count = match args.str("bash-count") {
+            None => cfg!(windows),
+            Some("on") => true,
+            Some("off") => false,
+            Some(other) => return Err(format!("--bash-count takes on or off, not {other}")),
+        };
         Ok(Some(Config {
             sessions: args.num("sessions", 3usize)?.max(1),
             run: Duration::from_secs(args.num("secs", 60u64)?.max(1)),
@@ -90,6 +104,7 @@ impl Config {
             sample: Duration::from_millis(args.num("sample-ms", 1000u64)?.max(50)),
             columns: args.num("columns", 120u32)?,
             rows: args.num("rows", 5u32)?,
+            bash_count,
             exe,
             repo,
             out,
@@ -105,8 +120,20 @@ struct Session {
     keepalives: Arc<AtomicU64>,
     /// Warning, notice and error lines.
     complaints: Arc<AtomicU64>,
-    /// Every sample: the process's CPU time in seconds and resident memory in bytes.
-    samples: Vec<(f64, u64)>,
+    samples: Vec<Sample>,
+}
+
+/// One sample of a process.
+struct Sample {
+    /// The sampling round it was taken in, the same for every process.
+    round: u64,
+    at: Instant,
+    /// CPU time in seconds.
+    cpu: f64,
+    /// Resident memory in bytes.
+    rss: u64,
+    /// Memory of the process's own in bytes: what it would free by ending.
+    private: u64,
 }
 
 /// Runs the bar arm.
@@ -148,6 +175,7 @@ fn measure(cfg: &Config, sandbox: &Path) -> Result<Value, String> {
     let mut next_usage = started;
     let mut next_sample = started;
     let mut n = 0u64;
+    let mut round = 0u64;
     let event_gap = if cfg.events_per_sec > 0.0 {
         Some(Duration::from_secs_f64(1.0 / cfg.events_per_sec))
     } else {
@@ -172,9 +200,17 @@ fn measure(cfg: &Config, sandbox: &Path) -> Result<Value, String> {
             next_usage += Duration::from_secs(1);
         }
         if now >= next_sample {
+            round += 1;
             for s in &mut sessions {
-                if let Some(sample) = sample_process(&s.child) {
-                    s.samples.push(sample);
+                if let Some((cpu, rss, private)) = sample_process(&s.child) {
+                    let at = Instant::now();
+                    s.samples.push(Sample {
+                        round,
+                        at,
+                        cpu,
+                        rss,
+                        private,
+                    });
                 }
             }
             next_sample += cfg.sample;
@@ -186,11 +222,12 @@ fn measure(cfg: &Config, sandbox: &Path) -> Result<Value, String> {
     for (i, s) in sessions.iter_mut().enumerate() {
         s.stdin = None;
         let ended = wait_exit(&mut s.child, Duration::from_secs(3));
-        rows.push(summary(i, s, wall, ended));
+        rows.push(summary(i, s, ended));
     }
     let total_cpu: f64 = rows.iter().filter_map(|r| r["cpu_percent"].as_f64()).sum();
     let total_mean: f64 = rows.iter().filter_map(|r| r["rss_mean_mib"].as_f64()).sum();
-    let total_peak: f64 = rows.iter().filter_map(|r| r["rss_peak_mib"].as_f64()).sum();
+    let total_peak = peak_of_sums(&sessions, |s| s.rss);
+    let private_peak = peak_of_sums(&sessions, |s| s.private);
     Ok(json!({
         "arm": "bar",
         "os": std::env::consts::OS,
@@ -198,12 +235,14 @@ fn measure(cfg: &Config, sandbox: &Path) -> Result<Value, String> {
         "sessions": cfg.sessions,
         "secs": round1(wall),
         "events_per_sec": cfg.events_per_sec,
+        "bash_count": cfg.bash_count,
         "site": { "columns": cfg.columns, "rows": cfg.rows },
         "processes": rows,
         "total": {
             "cpu_percent": round1(total_cpu),
             "rss_mean_mib": round1(total_mean),
-            "rss_peak_mib": round1(total_peak),
+            "rss_peak_mib": total_peak.map(round1),
+            "private_peak_mib": private_peak.map(round1),
         },
     }))
 }
@@ -228,12 +267,14 @@ fn start(cfg: &Config, sandbox: &Path, i: usize) -> Result<Session, String> {
         ("HOME", s("home")),
         ("USERPROFILE", s("home")),
         ("CLAUDE_CONFIG_DIR", s("home")),
-        ("GAMEBAR_INERT", "1".into()),
         ("GAMEBAR_MSYS_REAP", "0".into()),
     ])
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .stderr(Stdio::null());
+    if !cfg.bash_count {
+        cmd.env("GAMEBAR_INERT", "1");
+    }
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("{}: {e}", cfg.exe.display()))?;
@@ -368,29 +409,54 @@ fn wait_exit(child: &mut Child, within: Duration) -> bool {
     false
 }
 
-fn summary(i: usize, s: &Session, wall: f64, ended: bool) -> Value {
-    let cpu = match (s.samples.first(), s.samples.last()) {
-        (Some(a), Some(b)) if wall > 0.0 => Some((b.0 - a.0) / wall * 100.0),
-        _ => None,
-    };
-    let rss: Vec<f64> = s
-        .samples
-        .iter()
-        .map(|(_, r)| *r as f64 / (1024.0 * 1024.0))
-        .collect();
-    let mean = (!rss.is_empty()).then(|| rss.iter().sum::<f64>() / rss.len() as f64);
-    let peak = rss
-        .iter()
-        .copied()
-        .fold(None, |m: Option<f64>, r| Some(m.map_or(r, |m| m.max(r))));
+/// MiB in `bytes`.
+fn mib(bytes: u64) -> f64 {
+    bytes as f64 / (1024.0 * 1024.0)
+}
+
+/// The largest of `xs`, or None when there are none.
+fn max(xs: impl Iterator<Item = f64>) -> Option<f64> {
+    xs.fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.max(x))))
+}
+
+/// The mean of `xs`, or None when there are none.
+fn mean(xs: &[f64]) -> Option<f64> {
+    (!xs.is_empty()).then(|| xs.iter().sum::<f64>() / xs.len() as f64)
+}
+
+/// The CPU share of one core between the first and the last sample, in percent; None with fewer
+/// than two samples, since one sample spans no time.
+fn cpu_percent(samples: &[Sample]) -> Option<f64> {
+    let (a, b) = (samples.first()?, samples.last()?);
+    let span = b.at.duration_since(a.at).as_secs_f64();
+    (span > 0.0).then(|| (b.cpu - a.cpu) / span * 100.0)
+}
+
+/// The largest sum over the processes of one sampling round's `value`, in MiB: the memory they
+/// held together at one time, not the sum of peaks each reached at another.
+fn peak_of_sums(sessions: &[Session], value: impl Fn(&Sample) -> u64) -> Option<f64> {
+    let mut sums = std::collections::BTreeMap::<u64, u64>::new();
+    for s in sessions {
+        for sample in &s.samples {
+            *sums.entry(sample.round).or_default() += value(sample);
+        }
+    }
+    max(sums.into_values().map(mib))
+}
+
+fn summary(i: usize, s: &Session, ended: bool) -> Value {
+    let rss: Vec<f64> = s.samples.iter().map(|x| mib(x.rss)).collect();
+    let private: Vec<f64> = s.samples.iter().map(|x| mib(x.private)).collect();
     json!({
         "session": i,
         "pid": s.child.id(),
-        "cpu_percent": cpu.map(round1),
+        "cpu_percent": cpu_percent(&s.samples).map(round1),
         "rss_first_mib": rss.first().copied().map(round1),
         "rss_last_mib": rss.last().copied().map(round1),
-        "rss_mean_mib": mean.map(round1),
-        "rss_peak_mib": peak.map(round1),
+        "rss_mean_mib": mean(&rss).map(round1),
+        "rss_peak_mib": max(rss.iter().copied()).map(round1),
+        "private_mean_mib": mean(&private).map(round1),
+        "private_peak_mib": max(private.iter().copied()).map(round1),
         "frames": s.frames.load(Ordering::Relaxed),
         "keepalives": s.keepalives.load(Ordering::Relaxed),
         "warnings_notices_errors": s.complaints.load(Ordering::Relaxed),
@@ -405,21 +471,24 @@ fn round1(x: f64) -> f64 {
 
 fn markdown(r: &Value) -> String {
     let mut s = format!(
-        "## Bar arm: {} sessions, {} s, {} on {}\n\n| session | CPU % of one core | RSS first MiB | RSS last MiB | RSS mean MiB | RSS peak MiB | frames | keepalives | warnings | exited |\n|---|---|---|---|---|---|---|---|---|---|\n",
+        "## Bar arm: {} sessions, {} s, {} on {}, Git Bash count {}\n\n| session | CPU % of one core | RSS first MiB | RSS last MiB | RSS mean MiB | RSS peak MiB | private mean MiB | private peak MiB | frames | keepalives | warnings | exited |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n",
         r["sessions"],
         r["secs"],
         r["os"].as_str().unwrap_or_default(),
-        r["arch"].as_str().unwrap_or_default()
+        r["arch"].as_str().unwrap_or_default(),
+        if r["bash_count"] == true { "on" } else { "off" }
     );
     for p in r["processes"].as_array().into_iter().flatten() {
         s += &format!(
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             p["session"],
             p["cpu_percent"],
             p["rss_first_mib"],
             p["rss_last_mib"],
             p["rss_mean_mib"],
             p["rss_peak_mib"],
+            p["private_mean_mib"],
+            p["private_peak_mib"],
             p["frames"],
             p["keepalives"],
             p["warnings_notices_errors"],
@@ -428,19 +497,23 @@ fn markdown(r: &Value) -> String {
     }
     let t = &r["total"];
     s += &format!(
-        "| total | {} | | | {} | {} | | | | |\n\nThe shared rate file held the readings: {}\n",
-        t["cpu_percent"], t["rss_mean_mib"], t["rss_peak_mib"], r["shared_file_holds_readings"]
+        "| total | {} | | | {} | {} | | {} | | | | |\n\nTotal peaks are the largest sum over one sampling round. The shared rate file held the readings: {}\n",
+        t["cpu_percent"],
+        t["rss_mean_mib"],
+        t["rss_peak_mib"],
+        t["private_peak_mib"],
+        r["shared_file_holds_readings"]
     );
     s
 }
 
-/// The process's CPU time in seconds and its resident memory in bytes.
+/// The process's CPU time in seconds, its resident memory and its private memory in bytes.
 #[cfg(windows)]
-fn sample_process(child: &Child) -> Option<(f64, u64)> {
+fn sample_process(child: &Child) -> Option<(f64, u64, u64)> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::ProcessStatus::{
-        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
     };
     use windows_sys::Win32::System::Threading::GetProcessTimes;
 
@@ -458,19 +531,28 @@ fn sample_process(child: &Child) -> Option<(f64, u64)> {
     let t = |f: FILETIME| {
         ((u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)) as f64 / 1e7
     };
-    // SAFETY: zeroed is a valid PROCESS_MEMORY_COUNTERS; the call fills it.
-    let mut mem: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
-    let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-    // SAFETY: `mem` is a buffer of `size` bytes.
-    if unsafe { K32GetProcessMemoryInfo(h, &mut mem, size) } == 0 {
+    // SAFETY: zeroed is a valid PROCESS_MEMORY_COUNTERS_EX; the call fills it.
+    let mut mem: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    // SAFETY: `mem` is a buffer of `size` bytes; the call takes the extended counters by the
+    // basic type's pointer and the size it is told.
+    let filled = unsafe {
+        K32GetProcessMemoryInfo(h, (&raw mut mem).cast::<PROCESS_MEMORY_COUNTERS>(), size)
+    };
+    if filled == 0 {
         return None;
     }
-    Some((t(kernel) + t(user), mem.WorkingSetSize as u64))
+    Some((
+        t(kernel) + t(user),
+        mem.WorkingSetSize as u64,
+        mem.PrivateUsage as u64,
+    ))
 }
 
-/// The process's CPU time in seconds and its resident memory in bytes, from `/proc`.
+/// The process's CPU time in seconds, its resident memory and its private memory (resident less
+/// the pages it shares) in bytes, from `/proc`.
 #[cfg(unix)]
-fn sample_process(child: &Child) -> Option<(f64, u64)> {
+fn sample_process(child: &Child) -> Option<(f64, u64, u64)> {
     let pid = child.id();
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
@@ -483,6 +565,13 @@ fn sample_process(child: &Child) -> Option<(f64, u64)> {
         )
     };
     let statm = std::fs::read_to_string(format!("/proc/{pid}/statm")).ok()?;
-    let resident: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
-    Some((ticks / hz.max(1) as f64, resident * page.max(1) as u64))
+    let mut pages = statm.split_whitespace().skip(1);
+    let resident: u64 = pages.next()?.parse().ok()?;
+    let shared: u64 = pages.next()?.parse().ok()?;
+    let page = page.max(1) as u64;
+    Some((
+        ticks / hz.max(1) as f64,
+        resident * page,
+        resident.saturating_sub(shared) * page,
+    ))
 }
