@@ -87,7 +87,7 @@ The saving on the other side is small. The Rust binary is lean, and what the ses
 
 **StatusLine and install**
 
-- R18. 4.0 has no statusLine command on any platform: no `tick` mode, no Git Bash wrapper reaper and no MSYS count.
+- R18. 4.0 has no statusLine command on any platform: no `tick` mode and no Git Bash wrapper reaper. The Git Bash count stays as a metric the bar measures (owner decision 2026-12-18); which metrics a session measures at all is for its game to say, a follow-up issue.
 - R19. The bar needs mods: in print mode, on a host without mods, or where an organization's hook refuses the child, there is no bar and nothing fails.
 - R20. Install writes no statusLine, removes the statusLine and the 11 command hooks that 3.x wrote while leaving other packages' hooks, and installs the bar only as a plugin.
 - R24. The 3.x statusLine forwarder removes the 3.x wiring itself, by R20's and R28's rules, when Claude Code supports mods and the plugin is enabled; otherwise it draws one line naming the remedy: update Claude Code and run `claude-game-bar install`, or stay on claude-game-bar 3.
@@ -599,6 +599,8 @@ Waits on: PR B2 to merge first, merge order only. The owner's judgment of the U8
 2. Implement KTD11 over the user, project and local settings files.
 3. Turn `src/hook.js` into a no-op that exits 0.
 4. Make the three statusLine forwarders exec `retire-3x` with the payload on stdin, and print R24's line when the binary is missing.
+
+Owner decision 2026-12-18: PR B3 builds the `retire-3x` mode with its tests (steps 1 and 2 and the hardening below). Steps 3 and 4, which turn the 3.x scripts into forwarders, move to the 4.0 cutover (the 4.0 plan's U25), which removes the rest of `src/` anyway: switching them now would stop every 3.x bar wired to a checkout of master, the end-to-end and render tests that drive those scripts, and 3.x patch releases from master.
 
 **Test scenarios:**
 - Covers AE6. User settings hold the bar's 3.x statusLine and 11 hooks plus another package's hook, the payload version meets the floor and the plugin is enabled. The bar's entries are removed, the other hook stays, and a `.bak` exists.
