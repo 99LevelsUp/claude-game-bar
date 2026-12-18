@@ -19,9 +19,9 @@
 //! runtime directory is made and checked before the first render that uses it; one that is not
 //! private is hidden from every render, with a warning.
 //!
-//! When stdin closes, the render thread finishes the render it is in, so no write is left half
-//! done, and the process exits; a render that does not finish within [`EXIT_GRACE`] is left to the
-//! process's end.
+//! When stdin closes or stdout breaks, the render thread finishes the render it is in, so no write
+//! is left half done, and the process exits; a render that does not finish within [`EXIT_GRACE`]
+//! is left to the process's end.
 
 pub mod installer;
 pub mod lines;
@@ -32,7 +32,7 @@ pub mod render;
 use std::collections::HashMap;
 use std::io::{self, BufRead, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -45,7 +45,7 @@ use gamebar_core::js::{Obj, Value, json_parse, json_stringify};
 use gamebar_core::render::{RenderOptions, ScriptState, Scripts, WarningStore, render_session};
 
 use crate::daemon::StreamFrame;
-use crate::host::{FORWARDED_ENV, LiveHost, ScriptHost};
+use crate::host::{AssetInstall, FORWARDED_ENV, LiveHost, ScriptHost};
 
 use installer::Installer;
 use lines::{BarLine, MAX_LINE, PROTOCOL, ShimLine};
@@ -59,8 +59,9 @@ pub const KEEPALIVE: Duration = Duration::from_secs(1);
 /// The least time between two renders: at most 10 a second.
 pub const MIN_GAP: Duration = Duration::from_millis(100);
 
-/// How long a render may go on after stdin closed before the process ends anyway.
-pub const EXIT_GRACE: Duration = Duration::from_secs(2);
+/// How long a render may go on after stdin closed or stdout broke before the process ends anyway:
+/// under a second, so no process outlives its session by more.
+pub const EXIT_GRACE: Duration = Duration::from_millis(800);
 
 /// 3.x's loop period: one script pass per period.
 pub const PASS_PERIOD: Duration = Duration::from_millis(500);
@@ -74,6 +75,9 @@ const WAKE: Duration = Duration::from_millis(250);
 /// The render: a session's lines through the host, as `render_session` draws them.
 pub type RenderFn = fn(&mut dyn Host, RenderOptions<'_>) -> Result<Vec<String>, String>;
 
+/// Starts an asset install a render asked for.
+pub type InstallFn = Box<dyn Fn(&AssetInstall) + Send>;
+
 /// Everything the process runs with, read once at its start. Only [`Config::from_process`] reads
 /// the process's environment, so tests can run a bar in-process with settings of their own.
 pub struct Config {
@@ -81,10 +85,10 @@ pub struct Config {
     pub package_root: String,
     /// The process's environment, which every render's variables go over.
     pub base_env: Arc<HashMap<String, String>>,
-    /// Where the asset store lives; None when no home directory is known.
-    pub user_dir: Option<PathBuf>,
     /// `GAMEBAR_INERT=1`: no asset fetching and no bash count.
     pub inert: bool,
+    /// Where the asset installs renders ask for go; None fetches nothing.
+    pub install: Option<InstallFn>,
     pub render: RenderFn,
     /// The time renders draw at, in seconds since the epoch.
     pub clock: fn() -> f64,
@@ -97,10 +101,18 @@ impl Config {
     pub fn from_process() -> Config {
         let vars = crate::host::process_env();
         let get = |k: &str| vars.get(k).filter(|v| !v.is_empty()).cloned();
+        let inert = vars.get("GAMEBAR_INERT").map(String::as_str) == Some("1");
+        let install = match (crate::env::user_dir_from(get), inert) {
+            (Some(dir), false) => {
+                let installer = Installer::new(&dir);
+                Some(Box::new(move |i: &AssetInstall| installer.request(i)) as InstallFn)
+            }
+            _ => None,
+        };
         Config {
             package_root: crate::env::package_root().to_string_lossy().into_owned(),
-            user_dir: crate::env::user_dir_from(get),
-            inert: vars.get("GAMEBAR_INERT").map(String::as_str) == Some("1"),
+            inert,
+            install,
             base_env: Arc::new(vars),
             render: render_session,
             clock: wall_clock,
@@ -200,14 +212,18 @@ pub fn serve(input: Box<dyn BufRead + Send>, out: Out, config: Config) {
             return;
         }
     }
-    // Wait for the render thread; once stdin has closed, at most EXIT_GRACE more.
+    // Wait for the render thread; once stdin has closed or stdout broken, at most EXIT_GRACE more.
+    let mut gone: Option<Instant> = None;
     loop {
-        match finished.recv_timeout(WAKE) {
+        match finished.recv_timeout(Duration::from_millis(50)) {
             Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
         }
-        let since = *closed.lock().unwrap_or_else(|e| e.into_inner());
-        if out.is_broken() || since.is_some_and(|t| t.elapsed() >= EXIT_GRACE) {
+        if gone.is_none() {
+            let closed_at = *closed.lock().unwrap_or_else(|e| e.into_inner());
+            gone = closed_at.or_else(|| out.is_broken().then(Instant::now));
+        }
+        if gone.is_some_and(|t| t.elapsed() >= EXIT_GRACE) {
             break;
         }
     }
@@ -309,7 +325,6 @@ struct Bar {
     files: SessionFiles,
     /// When each warning under the bar first appeared.
     warnings: Obj,
-    installer: Option<Installer>,
     /// Each runtime directory checked, and whether it is private.
     runtime_dirs: HashMap<String, bool>,
     /// The bash count last put into the journal, and when the count was last taken.
@@ -323,10 +338,6 @@ struct Bar {
 
 impl Bar {
     fn new(config: Config, out: Out) -> Bar {
-        let installer = match (&config.user_dir, config.inert) {
-            (Some(dir), false) => Some(Installer::new(dir)),
-            _ => None,
-        };
         Bar {
             own_env: config
                 .base_env
@@ -344,7 +355,6 @@ impl Bar {
             pass_started: None,
             files: SessionFiles::new(),
             warnings: Obj::new(),
-            installer,
             runtime_dirs: HashMap::new(),
             bash: None,
             bash_at: None,
@@ -574,8 +584,8 @@ impl Bar {
         }
         match drawn {
             Ok(Ok((frame, placed, installs))) => {
-                if let Some(installer) = &self.installer {
-                    installs.iter().for_each(|i| installer.request(i));
+                if let Some(install) = &self.config.install {
+                    installs.iter().for_each(install);
                 }
                 let placements = match placed {
                     Some(p) => Some(p),
@@ -638,12 +648,12 @@ fn next_whole_second(clock: fn() -> f64) -> Instant {
 mod tests {
     use super::*;
 
-    fn config(inert: bool, user_dir: Option<PathBuf>) -> Config {
+    fn config(inert: bool) -> Config {
         Config {
             package_root: ".".into(),
             base_env: Arc::new(HashMap::new()),
-            user_dir,
             inert,
+            install: None,
             render: render_session,
             clock: wall_clock,
             count_bash: || Some(3),
@@ -655,19 +665,14 @@ mod tests {
     }
 
     #[test]
-    fn only_a_bar_that_is_not_inert_fetches_assets_and_counts_shells() {
-        let dir = Some(PathBuf::from("user"));
-        assert!(bar(config(true, dir.clone())).installer.is_none());
-        assert!(bar(config(false, None)).installer.is_none());
-        let mut live = bar(config(false, dir));
-        assert!(live.installer.is_some());
-        assert_eq!(live.bash_count(Instant::now()), Some(3));
-        assert_eq!(bar(config(true, None)).bash_count(Instant::now()), None);
+    fn only_a_bar_that_is_not_inert_counts_shells() {
+        assert_eq!(bar(config(false)).bash_count(Instant::now()), Some(3));
+        assert_eq!(bar(config(true)).bash_count(Instant::now()), None);
     }
 
     #[test]
     fn the_shell_count_is_taken_at_most_once_per_its_time_to_live() {
-        let mut b = bar(config(false, None));
+        let mut b = bar(config(false));
         let t0 = Instant::now();
         assert_eq!(b.bash_count(t0), Some(3));
         b.bash = Some(3);

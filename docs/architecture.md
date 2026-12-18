@@ -265,8 +265,9 @@ skin), `keepalive`, `notice`, `warning` and `error`.
 - The runtime directory is made before the first render that uses it, owner-only. On Unix one
   that is not a private directory of this user is hidden from every render, with a warning: the
   bar then draws without the shared rate limits and writes nothing there.
-- When stdin closes, the render in progress finishes, so no write is left half done, and the
-  process exits; a render still running two seconds later is left to the process's end.
+- When stdin closes or stdout breaks, the render in progress finishes, so no write is left half
+  done, and the process exits; a render still running 0.8 seconds later is left to the process's
+  end.
 
 ## Where the design came from
 

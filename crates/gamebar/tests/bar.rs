@@ -10,15 +10,16 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use gamebar::bar::lines::PROTOCOL;
 use gamebar::bar::{Config, EXIT_GRACE, Out, serve, wall_clock};
+use gamebar::host::AssetInstall;
 use gamebar_core::dirs::{runtime_dir, session_paths};
 use gamebar_core::host::Host;
 use gamebar_core::render::RenderOptions;
@@ -283,7 +284,7 @@ fn a_new_site_draws_at_once_at_its_size() {
 /// The names a session may leave in the runtime directory: the account's shared rate file and
 /// its lock, and the machine's CPU sample, which every session shares.
 fn shared_by_design(name: &str) -> bool {
-    name.starts_with("claude-game-bar-ratelimits-") || name.starts_with("gamebar_cpu")
+    name.starts_with("claude-game-bar-ratelimits-") || name == "gamebar_cpu.json"
 }
 
 #[test]
@@ -358,9 +359,19 @@ fn a_runtime_directory_open_to_others_is_left_alone_and_the_bar_still_draws() {
     std::fs::set_permissions(sb.rt(), std::fs::Permissions::from_mode(0o777)).unwrap();
     let mut b = sb.bar();
     b.greet("s", 100, 3);
-    assert!(drawn(&b.frame(Duration::from_secs(10))));
-    let warning = line_where(&b.lines, Duration::from_secs(3), |v| v["type"] == "warning");
-    assert!(warning.is_some(), "no warning");
+    // The warning and the frame come in either order.
+    let (mut frame, mut warned) = (false, false);
+    let end = Instant::now() + Duration::from_secs(10);
+    while !(frame && warned) {
+        let left = end.saturating_duration_since(Instant::now());
+        let Some((_, v)) = line_where(&b.lines, left, |_| true) else {
+            break;
+        };
+        frame |= v["type"] == "frame" && drawn(&v);
+        warned |= v["type"] == "warning";
+    }
+    assert!(frame, "no frame");
+    assert!(warned, "no warning");
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(sb.rt_names(), Vec::<String>::new());
 }
@@ -419,7 +430,9 @@ fn iso(secs: i64) -> String {
 }
 
 #[test]
-fn the_tall_doom_skin_draws_without_running_out_of_stack() {
+/// A smoke check of a real tall skin. It does not prove the render thread's stack: the tall DOOM
+/// tree draws even on 256 KiB, and the 8 MiB is the daemon's margin for deeper skins.
+fn the_tall_doom_skin_draws() {
     let sb = Sandbox::new();
     let mut b = sb.bar_with(&[("GAMEBAR_SKIN", "doom")]);
     b.greet("s", 160, 30);
@@ -439,21 +452,31 @@ fn panics_once(_host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String
     Ok(vec!["fine".to_owned()])
 }
 
-static SLOW: AtomicUsize = AtomicUsize::new(0);
-
-fn slow_once(_host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, String> {
-    if SLOW.fetch_add(1, Ordering::SeqCst) == 0 {
-        std::thread::sleep(Duration::from_millis(5500));
+/// Blocks until `release` is set, at most a minute.
+fn block_until(release: &AtomicBool) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while !release.load(Ordering::SeqCst) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+static BLOCKED: AtomicBool = AtomicBool::new(false);
+static BLOCKED_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// A render that blocks until the test releases it.
+fn blocked(_host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+    BLOCKED_STARTED.store(true, Ordering::SeqCst);
+    block_until(&BLOCKED);
     Ok(vec!["slow".to_owned()])
 }
 
-static SLOW_AT_FIRST: AtomicUsize = AtomicUsize::new(0);
+static HELD: AtomicBool = AtomicBool::new(false);
+static HELD_STARTED: AtomicBool = AtomicBool::new(false);
 
-fn slow_at_first(_host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, String> {
-    if SLOW_AT_FIRST.fetch_add(1, Ordering::SeqCst) == 0 {
-        std::thread::sleep(Duration::from_millis(5500));
-    }
+/// Another render that blocks until the test releases it, for a test of its own.
+fn held(_host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+    HELD_STARTED.store(true, Ordering::SeqCst);
+    block_until(&HELD);
     Ok(vec!["slow".to_owned()])
 }
 
@@ -478,8 +501,10 @@ impl InProcess {
         let config = Config {
             package_root: root.path().to_string_lossy().into_owned(),
             base_env: Arc::new(env),
-            user_dir: None,
             inert: true,
+            install: Some(Box::new(|i: &AssetInstall| {
+                INSTALLS.lock().unwrap().push(i.key.clone());
+            })),
             render,
             clock: wall_clock,
             count_bash: || None,
@@ -553,19 +578,40 @@ fn a_sessions_own_files_stay_in_memory_and_shared_ones_reach_the_disk() {
 
 #[test]
 fn a_render_still_running_when_stdin_closes_ends_within_the_grace() {
-    let mut p = InProcess::start(slow_at_first);
-    line_where(&p.lines, Duration::from_secs(3), |v| {
-        v["type"] == "keepalive"
-    });
-    std::thread::sleep(Duration::from_millis(300));
+    let mut p = InProcess::start(held);
+    assert!(eventually(Duration::from_secs(5), || HELD_STARTED
+        .load(Ordering::SeqCst)));
     let closed = Instant::now();
     p.input = None;
     p.served.take().unwrap().join().unwrap();
     let took = closed.elapsed();
+    HELD.store(true, Ordering::SeqCst);
     assert!(
-        took < EXIT_GRACE + Duration::from_millis(500),
+        took >= EXIT_GRACE && took < Duration::from_secs(1),
         "serve ended {took:?} after stdin closed"
     );
+}
+
+/// The installs every in-process bar was asked for, by store key.
+static INSTALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// A render that asks for an asset install, as a skin's missing pinned package does.
+fn asks_for_assets(host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+    let args =
+        gamebar_core::obj! { "game" => "doom", "dir" => "doom", "key" => "doom@test-install" };
+    host.live("assets.install", &args)?;
+    Ok(vec!["assets".to_owned()])
+}
+
+#[test]
+fn an_install_a_render_asks_for_is_started() {
+    let p = InProcess::start(asks_for_assets);
+    line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "frame").expect("no frame");
+    assert!(eventually(Duration::from_secs(2), || INSTALLS
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|k| k == "doom@test-install")));
 }
 
 static STILL: AtomicUsize = AtomicUsize::new(0);
@@ -604,8 +650,9 @@ fn a_render_that_panics_is_followed_by_a_normal_frame() {
 
 #[test]
 fn keepalives_go_on_while_a_render_is_blocked() {
-    let p = InProcess::start(slow_once);
-    std::thread::sleep(Duration::from_millis(300));
+    let p = InProcess::start(blocked);
+    assert!(eventually(Duration::from_secs(5), || BLOCKED_STARTED
+        .load(Ordering::SeqCst)));
     let start = Instant::now();
     let mut keepalives = 0;
     while start.elapsed() < Duration::from_secs(5) {
@@ -616,6 +663,7 @@ fn keepalives_go_on_while_a_render_is_blocked() {
             None => break,
         }
     }
+    BLOCKED.store(true, Ordering::SeqCst);
     assert!(
         keepalives >= 4,
         "{keepalives} keepalives in 5 s of a blocked render"
