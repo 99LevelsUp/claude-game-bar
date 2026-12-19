@@ -1,7 +1,9 @@
-//! The conformance corpus: every case the 3.x recorder harvested is drawn again by the core and
-//! must match 3.x byte for byte: the lines drawn, every state file after the render and the
-//! script state. A case that cannot match carries its reason in `corpus/divergences.md`; no
-//! recorded file is ever edited to make a case pass.
+//! The conformance corpus: every recorded case (harvested from the 3.x bar, which no longer exists)
+//! is drawn again by the core and must match its recording byte for byte: the lines drawn, every
+//! state file after the render and the script state. A case that cannot match carries its reason
+//! in `corpus/divergences.md`; no recorded file is ever edited to make a case pass. The one
+//! exception: when the bundled games moved from `src/games/` to `games/` (19.12.2026), the games
+//! path recorded in the script state keys was rewritten to the new folder, and nothing else.
 
 use std::collections::BTreeMap;
 use std::fs;

@@ -7,7 +7,7 @@
 //!   leaves unset is unset for the render, whatever the base says, as 3.x's daemon builds each
 //!   session's environment (`sessionEnv` in `src/daemon.js`);
 //! - Node's `path` for the platform it runs on, with the package root (the folder holding
-//!   `src/games/`) as the directory paths resolve from;
+//!   `games/`) as the directory paths resolve from;
 //! - the asset installs the render asked for, queued for the caller to drain
 //!   ([`LiveHost::take_installs`]): a render never fetches anything itself;
 //! - the script host its scripts run in ([`ScriptHost`]), lent by the caller, which keeps it for

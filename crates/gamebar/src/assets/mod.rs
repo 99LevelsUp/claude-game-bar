@@ -35,17 +35,17 @@ pub const SHA512_PREFIX: &str = "sha512-";
 /// The npm scope every game's asset package lives in.
 pub const ASSET_SCOPE: &str = "@claude-game-bar/";
 
-/// The manifests of the games this binary knows, compiled in, by game name. A game the registry
-/// (`src/games/index.js`) lists must be here too; a test compares the two.
+/// The manifests of the games this binary knows, compiled in, by game name. Every game folder under
+/// `games/` must be here too; a test compares the two.
 const MANIFESTS: &[(&str, &str)] = &[
     (
         "default",
-        include_str!("../../../../src/games/default/game.toml"),
+        include_str!("../../../../games/default/game.toml"),
     ),
-    ("doom", include_str!("../../../../src/games/doom/game.toml")),
+    ("doom", include_str!("../../../../games/doom/game.toml")),
     (
         "minecraft",
-        include_str!("../../../../src/games/minecraft/game.toml"),
+        include_str!("../../../../games/minecraft/game.toml"),
     ),
 ];
 
@@ -222,7 +222,7 @@ mod tests {
     const SHA: &str = "sha512-m/Mpt9S2N9KqLVxUG8Gnob7ULj3lzpEuWQwS0SMCPFLbRMnCWs8Ie3VtViY0ljOI08sdOy2AY3kuFt9NMwQqAA==";
 
     fn games_dir() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/games")
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games")
     }
 
     #[test]

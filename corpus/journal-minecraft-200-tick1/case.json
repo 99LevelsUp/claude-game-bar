@@ -577,7 +577,7 @@
       [
         "bar/hud/hotbar",
         {
-          "stamp": "{package}\\src\\games\\minecraft\\minecraft.toml@0:1793500000000|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@0:1793500000000",
+          "stamp": "{package}\\games\\minecraft\\minecraft.toml@0:1793500000000|{package}\\packages\\minecraft\\scripts\\hotbar-highlight.js@0:1793500000000",
           "state": {
             "cell": 2,
             "id": "slot-changes",

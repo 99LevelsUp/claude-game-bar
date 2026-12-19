@@ -229,7 +229,7 @@
       [
         "doom-compact.root/compact/compact.2",
         {
-          "stamp": "{package}\\src\\games\\doom\\doom.toml@0:1793500000000|{package}\\packages\\doom\\scripts\\mugshot.js@0:1793500000000",
+          "stamp": "{package}\\games\\doom\\doom.toml@0:1793500000000|{package}\\packages\\doom\\scripts\\mugshot.js@0:1793500000000",
           "state": {},
           "last": {
             "frame": "STFOUCH3"
@@ -242,7 +242,7 @@
       [
         "doom-compact.root/compact/compact.2",
         {
-          "stamp": "{package}\\src\\games\\doom\\doom.toml@0:1793500000000|{package}\\packages\\doom\\scripts\\mugshot.js@0:1793500000000",
+          "stamp": "{package}\\games\\doom\\doom.toml@0:1793500000000|{package}\\packages\\doom\\scripts\\mugshot.js@0:1793500000000",
           "state": {},
           "last": {
             "frame": "STFKILL3"

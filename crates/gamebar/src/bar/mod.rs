@@ -91,7 +91,7 @@ pub type InstallFn = Box<dyn Fn(&AssetInstall) + Send>;
 /// Everything the process runs with, read once at its start. Only [`Config::from_process`] reads
 /// the process's environment, so tests can run a bar in-process with settings of their own.
 pub struct Config {
-    /// The folder holding `src/games/`.
+    /// The folder holding `games/`.
     pub package_root: String,
     /// The process's environment, which every render's variables go over.
     pub base_env: Arc<HashMap<String, String>>,
