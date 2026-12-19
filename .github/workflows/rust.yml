@@ -1,6 +1,6 @@
 name: Rust
 
-# The Rust 4.0 workspace, growing next to the Node 3.x code until the cutover release.
+# The Rust workspace: the render core, the claude-game-bar binary and the developer tooling.
 # Format and lint once; build, test and run the binary on every 4.0 target. The release
 # binaries are uploaded as workflow artifacts so they can be measured on real machines.
 # Publishing never happens here.
