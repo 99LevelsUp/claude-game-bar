@@ -1,5 +1,5 @@
-//! Recorded cases: what a render of the 3.x bar read from outside and what it drew, and a
-//! [`Host`] that plays such a case back.
+//! Recorded cases: what a render of the former bar read from outside and what it drew (the
+//! corpus was recorded from it), and a [`Host`] that plays such a case back.
 //!
 //! A case is a directory written by the recorder: `case.json` (the clock, environment,
 //! payload and every outside read in the order made), `state/before/<root>/<path>` and

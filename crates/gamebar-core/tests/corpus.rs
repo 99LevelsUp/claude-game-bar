@@ -191,7 +191,7 @@ fn every_corpus_case_matches_3x() {
     );
     assert!(
         failed.is_empty(),
-        "cases that differ from 3.x:\n{}",
+        "cases that differ from their recorded output:\n{}",
         failed.join("\n")
     );
 }

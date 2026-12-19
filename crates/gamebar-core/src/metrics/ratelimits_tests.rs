@@ -108,7 +108,7 @@ fn the_accumulator_is_shared_by_every_session() {
     health(&mut h, 50.0, 30.0).unwrap();
     assert!(health_of(&h, SHARED).get("sum5").to_number() > st.get("sum5").to_number());
     let names: Vec<&String> = h.files.keys().collect();
-    assert_eq!(names, [SHARED], "3.x's files are not written");
+    assert_eq!(names, [SHARED], "only the shared health file is written");
 }
 
 #[test]
@@ -628,7 +628,7 @@ fn two_accounts_keep_their_own_pools() {
         assert!(
             !f.starts_with("/rt/gamebar_ratelimits")
                 && (f == GLOBAL_HEALTH || !f.contains("ratehealth")),
-            "{f}: 3.x's files are not written"
+            "{f}: no gamebar_ratelimits file and no other ratehealth file is written"
         );
     }
 }

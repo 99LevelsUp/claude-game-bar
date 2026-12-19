@@ -393,9 +393,9 @@ pub fn glyphs_for(step: &str) -> Option<&'static [&'static Glyph]> {
 const CARD_FG: [f64; 3] = [255.0, 176.0, 0.0];
 const CARD_BG: [f64; 3] = [24.0, 32.0, 72.0];
 
-/// The test card: for each step, a label and the glyphs it adds, `per_row` to a row (26 in 3.x).
-/// The steps a terminal draws correctly, read from the top, are the steps it can be given. A
-/// `per_row` of 0, which never ends in 3.x, counts as 1.
+/// The test card: for each step, a label and the glyphs it adds, `per_row` to a row (the pinned
+/// digest uses 26). The steps a terminal draws correctly, read from the top, are the steps it can
+/// be given. A `per_row` of 0 counts as 1.
 pub fn test_card_lines(per_row: usize) -> Vec<String> {
     let per_row = per_row.max(1);
     let paint = sgr_fg(CARD_FG) + &sgr_bg(CARD_BG);
@@ -528,8 +528,9 @@ mod tests {
         crate::js::hex_lower(&Sha1::digest(text.as_bytes()))
     }
 
-    /// Digests 3.x's own tables give (`glyphsFor(step)` as `ch + mask.join("")` lines, and
-    /// `testCardLines()` joined by newlines), computed with Node from src/kit/raster/glyphs.js.
+    /// Pinned digests of the tables (each step's glyphs as `ch` followed by its mask, one per
+    /// line, and the test card at 26 per row, joined by newlines), recorded from the former
+    /// implementation, which is no longer in the repository.
     #[test]
     fn the_tables_and_the_test_card_are_3xs() {
         let want = [

@@ -998,7 +998,7 @@ fn a_broken_skin_warns_and_has_no_entry() {
     assert_eq!(
         w.key,
         format!("{file}||parse-error|"),
-        "the 3.x key: file, element, cause, subject"
+        "the warning key: file, element, cause, subject"
     );
     assert!(
         w.message
@@ -1068,7 +1068,7 @@ fn the_warning_line_in_a_file() {
     assert_eq!(
         host.get(&seen).as_deref(),
         Some(format!("{{{key}:{{\"first\":1793500000,\"last\":1793500000}}}}").as_str()),
-        "and keeps when it first appeared in the file, as 3.x wrote it"
+        "and keeps when it first appeared in the file, as compact JSON"
     );
     assert!(
         shows(&warning_line(&mut host, &w, &mut store, now + 1.0, 120.0).unwrap()),

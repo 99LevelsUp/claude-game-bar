@@ -263,7 +263,7 @@ fn every_script_case_matches_3x_with_the_data_engine() {
     assert!(cases >= 60, "only {cases} cases run scripts");
     assert!(
         failed.is_empty(),
-        "cases that differ from 3.x with the data engine:\n{}",
+        "cases that differ from their recorded output with the data engine:\n{}",
         failed.join("\n")
     );
 }
