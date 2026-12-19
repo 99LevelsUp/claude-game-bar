@@ -16,7 +16,7 @@ execution: code
 
 - **Objective:** The repository holds only the 4.0 bar, so every change, test run and document is about the bar users will run from now on. A user who still has 3.x wired into Claude Code's settings loses that wiring the first time a 4.0 bar starts, and never ends up with hooks that point at files that are gone.
 - **Means:** Delete every 3.x file and workflow, move what 4.0 still reads out of the 3.x folders, and let the 4.0 bar run the existing 3.x retirement rule at its start (KTD4).
-- **Product authority:** The owner. Decisions dated 18.12.2026 ("verze 3 ať zmizí beze stop. král je mrtev, ať žije král").
+- **Product authority:** The owner. Decisions dated 18.12.2026: version 3 goes away without a trace ("the king is dead, long live the king").
 - **Open blockers:** None.
 - **Execution profile:** one pull request.
 - **Stop conditions:** stop and report to the owner when a test that guards 4.0 behaviour can only pass by deleting it; when the corpus replay shows a difference other than the rewritten path (KTD2); or when evidence shows a session-settled decision cannot work.
