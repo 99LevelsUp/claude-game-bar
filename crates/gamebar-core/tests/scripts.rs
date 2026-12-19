@@ -207,7 +207,7 @@ fn a_data_script_past_its_budget_is_skipped_with_the_warning_3x_gives() {
     assert_eq!(run.warnings.len(), 1, "only the refused path warns");
     assert_eq!(j(run.scripts.at("row/face")), r#"{"frame":"I0"}"#);
 
-    // Late again in a row once the cooldown is over: skipped, with 3.x's warning.
+    // Late again in a row once the cooldown is over: skipped, with the timeout warning.
     time.set(time.get() + 2_000.0);
     let run = b.run(103.0, "null");
     assert_eq!(
@@ -373,7 +373,8 @@ fn a_script_that_throws_names_its_error() {
     assert_eq!(w.key, format!("{}|row/face|script-failed|face.js", b.file));
 }
 
-/// One pass of the 3.x sequence: its time, the host's results, the scripts drawn and the warnings.
+/// One pass of the recorded sequence: its time, the host's results, the scripts drawn and the
+/// warnings.
 type Pass3x<'a> = (f64, String, &'a str, Vec<(&'a str, &'a str)>);
 
 const CHAT: &str = r#"
@@ -399,8 +400,8 @@ kind = "chat"
 libraries = ["lib.js", "lib2.js"]
 "#;
 
-/// The sequence of results drawn by 3.x's `runScripts` with the same nodes: what each pass gives
-/// the draw and its warnings (each `<path>|<cause>|<subject>` after the skin file, and the
+/// The recorded sequence of script pass results for these nodes: what each pass gives the draw
+/// and its warnings (each `<path>|<cause>|<subject>` after the skin file, and the
 /// message).
 #[test]
 fn a_sequence_of_passes_matches_3x() {

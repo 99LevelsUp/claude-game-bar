@@ -364,7 +364,7 @@ mod tests {
         assert_eq!(st.get("expr").as_str(), Some("evl"));
         // done 1 (task 1), open 1 (task 3), the deleted one in neither
         assert_eq!(counts(&st, 200.0), "1,2");
-        // The checkpoint as 3.x writes it: keys in the fold's order.
+        // The checkpoint as written: keys in the fold's order.
         let want = format!(
             concat!(
                 r#"{{"offset":{},"spans":[],"squad":{{}},"pending":[],"tasks":{{"#,

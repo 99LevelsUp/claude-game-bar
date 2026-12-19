@@ -15,13 +15,13 @@ pub(super) use crate::procs::is_alive as alive;
 pub const LOCK_STALE_MS: i64 = 10 * 60 * 1000;
 pub(super) const LOCK_FILE: &str = "install.lock";
 
-/// Writes `text` to `file` through a temporary file beside it, as 3.x's `writeAtomic`.
+/// Writes `text` to `file` through a temporary file beside it.
 pub(crate) fn write_atomic(file: &Path, text: &str) -> io::Result<()> {
     write_atomic_bytes(file, text.as_bytes())
 }
 
-/// [`write_atomic`] for bytes. The temporary file is named for this process (`<file>.<pid>.tmp`,
-/// the name 3.x's sweep recognises), so writers on several threads take turns: two at once would
+/// [`write_atomic`] for bytes. The temporary file is named for this process (`<file>.<pid>.tmp`),
+/// so writers on several threads take turns: two at once would
 /// share it and one could publish the other's half-written bytes.
 pub(crate) fn write_atomic_bytes(file: &Path, bytes: &[u8]) -> io::Result<()> {
     static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());

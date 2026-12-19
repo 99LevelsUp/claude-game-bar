@@ -177,7 +177,7 @@ fn every_bundled_skin_resolves_to_its_whole_tree_under_the_prompt_through_the_mo
 
 #[test]
 fn no_bundled_skin_file_has_placement_keys_before_cutover() {
-    // The 3.x loader reads these files until cutover and warns in its bar on an unknown key.
+    // The bundled skin files hold no placement keys until cutover.
     let mut host = TestHost::new();
     let reg = Registry::load(&mut host).unwrap();
     let mut files: Vec<String> = reg

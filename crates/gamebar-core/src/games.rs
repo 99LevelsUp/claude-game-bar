@@ -65,10 +65,10 @@ pub struct Game {
     pub skins: Vec<SkinRef>,
 }
 
-/// `typeof v === "object" ? { ...v } : {}` of a manifest table, as 3.x read [vars] and [lines]:
+/// `typeof v === "object" ? { ...v } : {}` of a manifest table, how [vars] and [lines] are read:
 /// its own properties as an object (a list's indexes for a list), {} for anything else. Unlike
-/// [`crate::metrics::ops::spread`], a string gives {}, not its characters, because 3.x spread only
-/// objects here.
+/// [`crate::metrics::ops::spread`], a string gives {}, not its characters, because only objects
+/// are spread here.
 fn spread(v: &Value) -> Obj {
     match v {
         Value::Obj(o) => o.clone(),
@@ -98,7 +98,7 @@ pub fn skin_entries(host: &mut dyn Host, file: &str) -> Option<Vec<String>> {
 }
 
 /// Reads the game in `dir`. Err when its manifest cannot be read or parsed (the registry then
-/// cannot be built, as 3.x's failed to load).
+/// cannot be built).
 pub fn read_game(host: &mut dyn Host, dir: &str) -> Result<Game, String> {
     let manifest = host.paths().join(&[dir, "game.toml"]);
     let text = host.read_text(&manifest).map_err(|e| e.to_string())?;

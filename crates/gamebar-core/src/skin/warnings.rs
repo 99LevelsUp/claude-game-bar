@@ -121,8 +121,7 @@ fn file_first_seen(
 
 /// The warning line for this render's `warnings`, or None when no cause is younger than 60
 /// seconds. `now` is in seconds; `width` the terminal's columns, the line clipped with an ellipsis
-/// to fit. Err when a replayed read of the in-memory store failed (the render fails, as 3.x's
-/// threw).
+/// to fit. Err when a replayed read of the in-memory store failed (the render fails).
 pub fn warning_line(
     host: &mut dyn Host,
     warnings: &[Warning],

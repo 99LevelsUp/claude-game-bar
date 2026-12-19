@@ -1,5 +1,5 @@
 //! The expression language of skin parameters: parsed by its own parser, evaluated against a
-//! scope, never run as code. Ported from test/layout/expr.test.mjs.
+//! scope, never run as code.
 
 mod common;
 
@@ -254,8 +254,8 @@ fn errors_and_unknown_names() {
     );
 }
 
-/// Whether `src` is refused as 3.x refused an expression that ran it out of stack: a fatal error
-/// with the RangeError's message, never a crash.
+/// Whether `src` is refused as an expression that runs the stack out: a fatal error with the
+/// stack overflow's message, never a crash.
 fn too_deep(src: &str) -> bool {
     matches!(
         compile(src, false),

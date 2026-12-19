@@ -97,8 +97,8 @@ fn pretty_model(mid: &str) -> Result<String, String> {
 
 /// `[model, timestamp]` of the advisor's last consult in the transcript at `p`, `[null, null]`
 /// when there is none. A recorded render keeps only these two values, never the transcript.
-/// (3.x kept the result in memory until the transcript's size or time changed; the result is the
-/// same, so the port reads the tail each time.)
+/// The tail is read each time; keeping the result in memory until the transcript's size or time
+/// changed would give the same result.
 pub fn advisor_info<H: Host + ?Sized>(host: &mut H, p: &Value) -> Result<Value, String> {
     observe(host, "advisor", |h| read_advisor(h, p))
 }
@@ -156,7 +156,7 @@ fn read_advisor<H: Host + ?Sized>(host: &mut H, p: &Value) -> Result<Value, Stri
 /// flash of `GOD_FLASH` seconds. Kept in the session's advisor file.
 pub fn god_flash<H: Host + ?Sized>(host: &mut H, data: &Value, adv_ts: &Value, now: f64) -> Value {
     let cache = session_paths(host, data.get("session_id")).adv;
-    // (A file holding JSON that is not an object made 3.x throw here; it counts as empty.)
+    // (A file holding JSON that is not an object counts as empty.)
     let mut c = match read_json(host, &cache) {
         Some(Value::Obj(o)) => o,
         _ => Obj::new(),
@@ -558,7 +558,7 @@ mod tests {
         let info = |h: &mut MemHost, p: &str| {
             json_stringify(&advisor_info(h, &Value::str(p)).unwrap(), "").unwrap()
         };
-        // What 3.x's advisorInfo gives for the same files.
+        // The expected results for these files.
         assert_eq!(
             info(&mut h, "/t/a.jsonl"),
             r#"["Sonnet 5.5","2026-11-01T10:06:00.000Z"]"#

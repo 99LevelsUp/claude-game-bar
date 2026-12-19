@@ -131,9 +131,9 @@ const KEYWORDS: [&str; 12] = [
 ];
 const ROOM: [&str; 2] = ["width", "rows"];
 
-// The stack an expression may take. 3.x threw a RangeError when an expression ran it out of stack,
-// which failed the skin file. Here an expression is refused at a fixed size instead, with the same
-// message, so that no expression can overflow the stack of the process that draws every session:
+// The stack an expression may take. An expression is refused at a fixed size, with JavaScript's
+// "Maximum call stack size exceeded" message, which fails the skin file, so that no expression
+// can overflow the stack of the process that draws every session:
 // an overflow aborts the process, and nothing can catch it. Two things take stack, each with its
 // own limit:
 //
@@ -154,8 +154,8 @@ const ROOM: [&str; 2] = ["width", "rows"];
 // 0.1 MiB (the corpus replay's smallest passing stack), so at least a third of the stack stays
 // free. At the deepest node of a tree nested MAX_DEPTH levels (skin/load.rs), whose levels take
 // stack of their own, the costliest whole render measured 1.3 MiB and 0.57 MiB, which still
-// leaves a third of each stack free. 3.x went further (about 700 levels of parentheses, 2000
-// unary operators) and refused at its own stack's end; what lies between the two is refused here
+// leaves a third of each stack free. Deeper expressions that a JavaScript engine's own stack would
+// still hold (up to about 700 levels of parentheses, 2000 unary operators) are refused here
 // (corpus/divergences.md).
 const MAX_NESTING: usize = 64;
 const MAX_HEIGHT: usize = 1000;
@@ -225,9 +225,9 @@ pub(crate) const STACK_MESSAGE: &str = "Maximum call stack size exceeded";
 // every copy of a list, table or text read from a variable or a metric, each node counted with an
 // overhead so that a list of numbers costs as well. Variables that double a value at every link
 // stay within the stack budget while the value grows to any size; past MAX_BUILT_VALUE_BYTES what
-// would be built is null instead, and the render fails as 3.x's did when a string outgrew V8's
+// would be built is null instead, and the render fails as one fails whose string outgrows V8's
 // longest (corpus/divergences.md). A script's expressions are metered each on its own: the script
-// host bounds their work, and 3.x ran them in a process of their own.
+// host bounds their work.
 /// The most bytes the expressions of one render may build.
 pub const MAX_BUILT_VALUE_BYTES: usize = 16 << 20;
 

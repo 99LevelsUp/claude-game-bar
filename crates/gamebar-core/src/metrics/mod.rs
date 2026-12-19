@@ -55,9 +55,8 @@ fn text_of(v: &Value) -> Value {
 /// of the payload: the rate-limit share rewrites its `rate_limits`. Returns the values, the folded
 /// session state and the time the advisor's god face ends.
 ///
-/// Where 3.x would throw (an outside read that failed, which only a replay that diverged from its
-/// case can make happen), this gives no values and a fresh state; `try_collect_values` gives the
-/// error instead.
+/// When an outside read fails (which only a replay that diverged from its case can make happen),
+/// this gives no values and a fresh state; `try_collect_values` gives the error instead.
 pub fn collect_values<H: Host + ?Sized>(host: &mut H, data: &mut Value, now: f64) -> Collected {
     try_collect_values(host, data, now).unwrap_or_else(|_| Collected {
         values: Obj::new(),
@@ -66,7 +65,7 @@ pub fn collect_values<H: Host + ?Sized>(host: &mut H, data: &mut Value, now: f64
     })
 }
 
-/// `collectValues`, with the error where 3.x would throw.
+/// The metric values, or the error when an outside read failed.
 pub fn try_collect_values<H: Host + ?Sized>(
     host: &mut H,
     data: &mut Value,

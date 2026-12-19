@@ -16,7 +16,7 @@ pub fn inert() -> bool {
 
 /// The runtime directory: `GAMEBAR_RUNTIME_DIR` when set; on Windows the temp directory; else
 /// `$XDG_RUNTIME_DIR/gamebar` when that is an absolute path that is missing or owned by this
-/// user, else `/tmp/gamebar-<euid>` (the rule 3.x uses).
+/// user, else `/tmp/gamebar-<euid>`.
 pub fn runtime_dir() -> PathBuf {
     if let Some(dir) = env_nonempty("GAMEBAR_RUNTIME_DIR") {
         return PathBuf::from(dir);
@@ -105,8 +105,9 @@ pub fn user_dir_from(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
         .map(|home| PathBuf::from(home).join(".claude").join("claude-game-bar"))
 }
 
-/// A setting in milliseconds, as 3.x's `envNum` reads it: unset, empty or not a finite number
-/// means `default`; a negative value is none, one too large to hold is the longest there is.
+/// A setting in milliseconds, read by [`gamebar_core::dirs::env_num`]: unset, empty or not a
+/// finite number means `default`; a negative value is none, one too large to hold is the longest
+/// there is.
 pub fn env_millis(setting: Option<&str>, default: Duration) -> Duration {
     millis(gamebar_core::dirs::env_num(
         setting,

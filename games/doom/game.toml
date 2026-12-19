@@ -1,4 +1,4 @@
-# The DOOM game: the manifest the game registry (src/games/index.js) reads. Its skins are the entries
+# The DOOM game: the manifest the game registry reads. Its skins are the entries
 # of doom.toml.
 name = "doom"
 description = "DOOM (1993) HUD with the Doomguy mugshot"

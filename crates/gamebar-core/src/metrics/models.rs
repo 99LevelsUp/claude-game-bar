@@ -111,8 +111,8 @@ fn names(v: &[String]) -> Value {
 
 /// The family after learning the `seen` names (the running model, the advisor), written back when
 /// it changed. Never fails: a file that cannot be read or written leaves the family the seed plus
-/// what this render saw. (3.x kept the file's contents in memory until it changed; the result is
-/// the same, so the port reads it each time.)
+/// what this render saw. The file is read each time; keeping its contents in memory until it
+/// changed would give the same result.
 pub fn model_family<H: Host + ?Sized>(host: &mut H, seen: &[Value]) -> Vec<String> {
     let file = family_file(host);
     let known = read_family(host, &file);

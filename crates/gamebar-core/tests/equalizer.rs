@@ -1,7 +1,6 @@
 //! The columns visual (once the equalizer): a one-row VU-meter, one column per channel, each column
 //! as high and as coloured as its own value on an absolute 0..1 scale. It draws exactly the columns
 //! it is given: more channels than columns are averaged into them, fewer are spread across them.
-//! Ported from test/kit/render-equalizer.test.mjs.
 
 mod common;
 

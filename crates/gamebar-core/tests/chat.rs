@@ -1,9 +1,7 @@
 //! The chat: a platform visual that plays conversations. The platform's metrics library (questions
 //! and answers about the session's metrics) always plays; a skin drops, changes or adds
-//! conversations by key. Ported from test/kit/chat.test.mjs. Left out: the parts that run
-//! conversation libraries through the script host and the daemon's render (scripts and
-//! render-core are not part of this port); a library's output is passed to the chat directly
-//! instead, as the script pass hands it over.
+//! conversations by key. Conversation libraries are not run through the script host here: a
+//! library's output is passed to the chat directly, as the script pass hands it over.
 
 mod common;
 

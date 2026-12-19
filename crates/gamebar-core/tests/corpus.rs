@@ -199,7 +199,7 @@ fn every_corpus_case_matches_3x() {
 /// A case harvested in one time zone draws the same on a runner in another: the core takes the
 /// time of day only from the recorded "sys.clock" read, never from the host's UTC offset. Every
 /// case that read the clock is drawn again with its recorded offset (UTC on every harvest) moved
-/// to CET's, and must still match 3.x byte for byte.
+/// to CET's, and must still match its recording byte for byte.
 #[test]
 fn the_clock_does_not_follow_the_hosts_utc_offset() {
     let root = repo_root();

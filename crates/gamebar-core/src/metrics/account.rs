@@ -11,8 +11,8 @@
 //! then uses its one shared pool, as before accounts were told apart. A session left open across an
 //! account switch pools under the new account until it restarts.
 //!
-//! 3.x kept the key in memory and read the file again only when its size or modification time
-//! changed; within one render the result is the same, so the port reads it each time.
+//! The file is read on every render; keeping the key in memory until the file's size or
+//! modification time changes would give the same result within one render.
 
 use crate::dirs::read_json;
 use crate::host::{Host, observe};

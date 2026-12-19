@@ -4,15 +4,13 @@
 //! A [`LiveHost`] is made for one render (or one session's renders) and holds:
 //! - the session's environment: a base (normally this process's environment, [`process_env`])
 //!   with the session's forwarded variables over it. A name in [`FORWARDED_ENV`] the session
-//!   leaves unset is unset for the render, whatever the base says, as 3.x's daemon builds each
-//!   session's environment (`sessionEnv` in `src/daemon.js`);
+//!   leaves unset is unset for the render, whatever the base says;
 //! - Node's `path` for the platform it runs on, with the package root (the folder holding
 //!   `games/`) as the directory paths resolve from;
 //! - the asset installs the render asked for, queued for the caller to drain
 //!   ([`LiveHost::take_installs`]): a render never fetches anything itself;
 //! - the script host its scripts run in ([`ScriptHost`]), lent by the caller, which keeps it for
-//!   the life of the process as 3.x keeps its script host, and the pass the scripts' time comes
-//!   from.
+//!   the life of the process, and the pass the scripts' time comes from.
 //!
 //! Files are read and written with `std::fs`; a write goes through a temporary file, so a reader
 //! never sees it half written. The live reads are answered from the operating system
@@ -34,9 +32,8 @@ use gamebar_core::skin::scripts::PASS_BUDGET_MS;
 
 use crate::lock::FileLock;
 
-/// The variables a session forwards to the render, each setting under both its names, in 3.x's
-/// order (`FORWARDED_ENV` in `src/platform/env.js`). The old name of `GAMEBAR_STATE` is
-/// `MUGSHOT_STATE`; every other setting's is `DOOMBAR_<key>`.
+/// The variables a session forwards to the render, each setting under both its names. The old
+/// name of `GAMEBAR_STATE` is `MUGSHOT_STATE`; every other setting's is `DOOMBAR_<key>`.
 pub const FORWARDED_ENV: &[&str] = &[
     "COLUMNS",
     "LINES",
@@ -92,7 +89,7 @@ pub struct AssetInstall {
     pub key: String,
 }
 
-/// 3.x's script host and the pass its time comes from. The runner keeps which scripts are off for
+/// The script host and the pass its time comes from. The runner keeps which scripts are off for
 /// as long as it lives, so the caller keeps one for the life of the process. The pass is shared
 /// by every session rendered in it: [`ScriptHost::start_pass`] starts the next one, and the time
 /// each batch takes on the real clock comes off it, whether the batch succeeds or not.

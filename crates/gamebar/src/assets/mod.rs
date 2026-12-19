@@ -1,6 +1,5 @@
 //! The asset store: where a game's assets (images, scripts, conversation libraries) are found, how a
-//! missing one gets installed, and when an installed one goes. It keeps 3.x's store
-//! (`src/platform/assets.js`) file for file, so a 3.x bar and this binary share one store.
+//! missing one gets installed, and when an installed one goes.
 //!
 //! A game's assets are found:
 //!   1. in a checkout of the repository, in its `packages/<game>/` folder;
@@ -65,8 +64,8 @@ pub struct Pin {
 }
 
 impl Pin {
-    /// The pin of `package` at `version` for `game`, or `None` when it pins nothing usable, as
-    /// 3.x's `pinOf` decides: a package outside the project's scope or not named after its game,
+    /// The pin of `package` at `version` for `game`, or `None` when it pins nothing usable: a
+    /// package outside the project's scope or not named after its game,
     /// a version that is not semver-shaped or is the placeholder 0.0.0, or an integrity that is not
     /// a sha512 one.
     pub fn new(game: &str, package: &str, version: &str, integrity: &str) -> Option<Pin> {
@@ -131,7 +130,7 @@ pub fn checkout_root(game: &str, packages_root: &Path) -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
-/// The time now in milliseconds since the Unix epoch, as 3.x's `Date.now()`.
+/// The time now in milliseconds since the Unix epoch.
 pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

@@ -522,7 +522,7 @@ fn versions_unused_for_30_days_are_removed_and_used_ones_stay() {
         hash,
         NOW - 31 * DAY
     ));
-    // The record keeps 3.x's shape.
+    // The record keeps its exact shape.
     assert_eq!(
         fs::read_to_string(store.usage_file(hash)).unwrap(),
         format!(

@@ -1,6 +1,6 @@
 //! The width corpus: every character the corpus draws, the bundled games' files hold and the image
-//! raster uses, with the display width 3.x's `vlen` gave it (`corpus/widths.json`, frozen by
-//! `scripts/export-widths.mjs`). The core must measure each one the same, or fit decisions differ.
+//! raster uses, with its recorded display width (`corpus/widths.json`, frozen). The core must
+//! measure each one the same, or fit decisions differ.
 
 use std::fs;
 use std::path::Path;

@@ -1,5 +1,5 @@
-//! TOML as 3.x reads it: skin files and game manifests parsed into JavaScript-shaped values, the
-//! way smol-toml hands them to the JavaScript (tables in document order, every integer and float a
+//! TOML as the bar reads it: skin files and game manifests parsed into JavaScript-shaped values,
+//! the way smol-toml hands them to JavaScript (tables in document order, every integer and float a
 //! number).
 
 use crate::js::{Obj, Value};
@@ -10,7 +10,7 @@ const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
 /// `parse(text)` of smol-toml: the document as a table, or the parser's message.
 ///
-/// The message after 3.x's `does not parse: ` prefix comes from the `toml` crate and may read
+/// The message after the `does not parse: ` prefix comes from the `toml` crate and may read
 /// differently from smol-toml's; only its first line is ever shown.
 pub fn parse_toml(text: &str) -> Result<Value, String> {
     let table: ::toml::Table = text

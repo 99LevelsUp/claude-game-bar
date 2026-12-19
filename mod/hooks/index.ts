@@ -276,7 +276,7 @@ async function greet($: EngineInterface, b: Bar) {
   if (effort !== undefined) send($, b, { type: 'effort', level: effort })
   outputStyle = undefined
   await readSettings($)
-  // Each child starts its session's bar afresh, as 3.x's bar did at the session's start.
+  // Each child starts its session's bar afresh, as at the session's start.
   forward($, 'SessionStart', {})
 }
 
@@ -307,8 +307,8 @@ async function readSettings($: EngineInterface) {
 type Ev = Record<string, unknown>
 
 /**
- * An event as 3.x's hook journalled it. Sent and never awaited, so a hook that forwards one goes
- * on at once; with no child to take it, it is dropped.
+ * An event in the shape of a Claude Code hook event. Sent and never awaited, so a hook that
+ * forwards one goes on at once; with no child to take it, it is dropped.
  */
 function forward($: EngineInterface, name: string, ev: Ev) {
   forwardTo($, bar, name, ev)
@@ -316,12 +316,12 @@ function forward($: EngineInterface, name: string, ev: Ev) {
 
 /** An event for the child `to` alone: dropped when there is none, or another child draws now. */
 function forwardTo($: EngineInterface, to: Bar | undefined, name: string, ev: Ev) {
-  // Every 3.x hook event carried the permission mode; the fold takes it from any of them.
+  // Every event carries the permission mode; the fold takes it from any of them.
   if (to && to === bar) send($, to, { type: 'event', name, ev: permissionMode ? { ...ev, permission_mode: permissionMode } : ev })
 }
 
 /**
- * A tool call's input cut down as 3.x's hook cut it (`src/hook.js`, `slim`): a write tool's input
+ * A tool call's input cut down to the fields the fold reads: a write tool's input
  * carries the whole file body, which never goes to the child.
  */
 function toolInput(e: Ev): Ev | undefined {
@@ -343,7 +343,7 @@ function createdTaskId(result: unknown): string | undefined {
 }
 
 /**
- * What a finished tool call tells the bar, as the hooks after it told 3.x's. Only the child that
+ * What a finished tool call tells the bar. Only the child that
  * saw the call start hears its end: a child of another session, or one started since, never saw it.
  */
 function afterTool($: EngineInterface, e: Ev, ev: Ev, origin: Bar | undefined, answer: { deny?: unknown; isError?: unknown; result?: unknown }) {
@@ -811,7 +811,7 @@ export const register: Register = on => {
     quietly(() => {
       if (e.agentId) forward($, 'SubagentStop', { agent_id: e.agentId })
       else if (e.reason === 'error') forward($, 'StopFailure', {})
-      // An interrupted turn ran no Stop hook in 3.x either.
+      // An interrupted turn sends no Stop, as Claude Code runs no Stop hook for one.
       else if (e.reason !== 'aborted') forward($, 'Stop', {})
     })
     return next(e)

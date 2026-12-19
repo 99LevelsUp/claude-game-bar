@@ -1,10 +1,10 @@
-//! JavaScript value semantics, ported so the core draws and writes the same bytes as 3.x.
+//! JavaScript value semantics, which fix the bytes the core draws and writes.
 //!
-//! 3.x is JavaScript: its metric values, skin trees and state files are dynamic JS values, its
-//! numbers print through `Number.prototype.toString`, round through `Math.round` and
-//! `toFixed`, and its state files are written by `JSON.stringify`. Byte parity comes from
-//! porting those primitives exactly rather than using the Rust equivalents, which differ on
-//! ties, negative halves, exponent notation and object key order.
+//! Metric values, skin trees and state files are dynamic JS values: numbers print through
+//! `Number.prototype.toString`, round through `Math.round` and `toFixed`, and state files are
+//! written by `JSON.stringify`. Byte parity with the recorded corpus comes from implementing
+//! those primitives exactly rather than using the Rust equivalents, which differ on ties,
+//! negative halves, exponent notation and object key order.
 
 use indexmap::IndexMap;
 use std::fmt::Write as _;

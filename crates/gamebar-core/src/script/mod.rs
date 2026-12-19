@@ -1,19 +1,17 @@
 //! Skin scripts in 4.0: the programs a skin names (`script = "doom:scripts/mugshot.js"`, a chat's
 //! `libraries`) run behind one narrow interface, [`SkinScript`].
 //!
-//! 3.x runs those programs as JavaScript in a worker. 4.0 runs no script VM: each program has a
-//! data form next to its JavaScript file, by name (`mugshot.js` has `mugshot.toml`), which the data
-//! engine ([`data`]) runs. Skins keep naming the `.js` file; 3.x keeps running it, and the two must
-//! give the same output for the inputs the platform passes (its facts, reactions and children as
-//! 3.x builds them; an input outside that contract, such as a number given as text where 3.x
-//! passes a number, may differ).
+//! 4.0 runs no script VM: each program has a data form next to its JavaScript file, by name
+//! (`mugshot.js` has `mugshot.toml`), which the data engine ([`data`]) runs. Skins keep naming the
+//! `.js` file, and the data form must give the same output as the JavaScript for the inputs the
+//! platform passes (its facts, reactions and children; an input outside that contract, such as a
+//! number given as text where the platform passes a number, may differ).
 //!
-//! The interface is the one 3.x's script pass uses (`src/kit/skin/scripts.js`): a call names its
-//! entry (`render(input)` for a node's script, `conversations(facts)` for a chat's library), gets
-//! the same JSON-shaped input and returns the output as the JavaScript returns it after its JSON
-//! round trip, `state` included. [`batch::ScriptRunner`] answers the script pass's `scripts.run`
-//! read with these engines: it times each call, turns a script that fails or runs late off as 3.x's
-//! script host does, and gives the results 3.x gives; the script pass reports them.
+//! A call names its entry (`render(input)` for a node's script, `conversations(facts)` for a
+//! chat's library), gets a JSON-shaped input and returns the output as the JavaScript returns it
+//! after a JSON round trip, `state` included. [`batch::ScriptRunner`] answers the script pass's
+//! `scripts.run` read with these engines: it times each call, turns a script that fails or runs
+//! late off, and gives one result per call; the script pass reports them.
 
 pub mod batch;
 pub mod data;
@@ -30,7 +28,7 @@ pub enum Entry {
 }
 
 impl Entry {
-    /// The function's name, as 3.x calls it.
+    /// The function's name, as the JavaScript defines it.
     pub fn name(self) -> &'static str {
         match self {
             Entry::Render => "render",
@@ -51,8 +49,8 @@ impl Entry {
 /// What a call returns.
 #[derive(Clone, Debug)]
 pub struct Outcome {
-    /// The whole output, as 3.x's script returns it after the JSON round trip (`state` included,
-    /// as 3.x keeps it in the node's output).
+    /// The whole output, as the script returns it after the JSON round trip (`state` included, as
+    /// it stays in the node's output).
     pub output: Value,
     /// The state to keep for the node's next call: `Some` when the output carries a `state` (one
     /// that is not a plain object is kept as `{}`), `None` when it carries none and the state kept
@@ -61,7 +59,7 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    /// The outcome of an output, its state taken as 3.x's script pass takes it.
+    /// The outcome of an output, its state taken as the script pass takes it.
     pub fn of(output: Value) -> Outcome {
         let state = match output.as_obj().and_then(|o| o.get("state")) {
             Some(s) if s.is_plain_object() => Some(s.clone()),
@@ -74,8 +72,8 @@ impl Outcome {
 
 /// A skin program: a node's script or a chat's conversation library.
 pub trait SkinScript {
-    /// Does the program define `entry`? 3.x checks this before a call and fails one to a function
-    /// the script does not define.
+    /// Does the program define `entry`? The host checks this before a call and fails one to a
+    /// function the script does not define.
     fn defines(&self, entry: Entry) -> bool;
 
     /// Runs `entry` on `input` (a node's script input, or the session's facts for
@@ -83,7 +81,7 @@ pub trait SkinScript {
     /// clock of the script host that times it (the engine reads no clock of its own): an engine
     /// whose work can grow asks it as it goes and, once it says so, stops and returns an error
     /// naming the overrun. The script host, reading the same clock, reports such a call as a
-    /// timeout. Any other error is what 3.x reports for a script that throws.
+    /// timeout. Any other error is reported as the script failing.
     fn call(
         &self,
         entry: Entry,

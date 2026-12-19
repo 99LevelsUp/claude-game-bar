@@ -1,8 +1,6 @@
-//! The game registry, the skin selection, themes and the warning line. Ported from
-//! test/games/{registry,registry-v2,skin-select,theme,skin-warnings}.test.mjs, without what 4.0
-//! no longer reads (settings from before 1.0.0, [legacy] aliases, old skin names and presets) and
-//! without the parts that run the command line or the whole render (render-core): those check
-//! here what this layer hands the render instead (the selection, the entry, the warnings).
+//! The game registry, the skin selection, themes and the warning line, as this layer hands them
+//! to the render (the selection, the entry, the warnings). The command line and the whole render
+//! are not run here.
 
 mod common;
 
@@ -316,7 +314,7 @@ lines = [\"x\", \"y\"]
 ",
     );
     let game = read_game(&mut host, &dir).unwrap();
-    // 3.x spread them only when they were objects: a string gives nothing, not its characters,
+    // They are spread only when they are objects: a string gives nothing, not its characters,
     // and a list gives its indexes.
     assert_eq!(game.vars.len(), 0, "{:?}", game.vars);
     assert_eq!(game.lines.keys(), ["0", "1"]);
@@ -702,7 +700,7 @@ fn the_selection_observes_only_the_theme() {
         select(host, &reg, env);
         host.observed.clone()
     };
-    // 3.x observes "theme" once, and only when neither the session nor a saved choice names a
+    // "theme" is observed once, and only when neither the session nor a saved choice names a
     // skin.
     assert!(
         observed(&mut host, &[("GAMEBAR_SKIN", "doom")]).is_empty(),
@@ -1064,7 +1062,7 @@ fn the_warning_line_in_a_file() {
         shows(&warning_line(&mut host, &w, &mut store, now, 120.0).unwrap()),
         "the first render shows it"
     );
-    // 3.x's bytes: JSON.stringify of { key: { first, last } }, compact, with no newline.
+    // The file's bytes: JSON.stringify of { key: { first, last } }, compact, with no newline.
     let mut key = String::new();
     gamebar_core::js::json_quote(&mut key, &w[0].key);
     assert_eq!(
