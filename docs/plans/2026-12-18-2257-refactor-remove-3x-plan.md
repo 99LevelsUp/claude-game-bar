@@ -10,6 +10,8 @@ execution: code
 
 # Remove claude-game-bar 3.x - Plan
 
+> **Revised 19.12.2026 (owner):** the work moves to spec-driven development: the 4.0 requirements are written first and 4.0 is built from them, and the 3.x transition is not handled. This plan is cut to a plain removal: U1, U2, U3, U5, U6 and U7 stay; U4 and the cleanup at the user (R4, R5, R10 and their Key Decisions and KTDs) are dropped, and `crates/gamebar/src/retire.rs` stays as it is until the spec decides about it. Statements below about the bar cleaning 3.x wiring no longer apply.
+
 ## Goal Capsule
 
 - **Objective:** The repository holds only the 4.0 bar, so every change, test run and document is about the bar users will run from now on. A user who still has 3.x wired into Claude Code's settings loses that wiring the first time a 4.0 bar starts, and never ends up with hooks that point at files that are gone.
@@ -216,7 +218,7 @@ sequenceDiagram
 
 **Verification:** the test passes; each mutation fails it.
 
-### U4. Retire the 3.x wiring from the bar
+### U4. Retire the 3.x wiring from the bar (dropped 19.12.2026)
 
 **Goal:** a 4.0 bar removes a user's 3.x wiring on its own, without touching its frames.
 
