@@ -41,7 +41,10 @@ fn repo(host: &TestHost, parts: &[&str]) -> String {
 }
 
 fn fixture_game(host: &mut TestHost, name: &str) -> Rc<Game> {
-    let dir = repo(host, &["crates", "gamebar-core", "tests", "fixtures", "games", name]);
+    let dir = repo(
+        host,
+        &["crates", "gamebar-core", "tests", "fixtures", "games", name],
+    );
     Rc::new(read_game(host, &dir).expect("the fixture game reads"))
 }
 
@@ -226,7 +229,17 @@ fn the_fixture_game_is_data_only_and_draws() {
     let mut host = TestHost::new();
     let mut reg = Registry::load(&mut host).unwrap();
     let fixture = fixture_game(&mut host, "fixture-game");
-    let dir = repo(&host, &["crates", "gamebar-core", "tests", "fixtures", "games", "fixture-game"]);
+    let dir = repo(
+        &host,
+        &[
+            "crates",
+            "gamebar-core",
+            "tests",
+            "fixtures",
+            "games",
+            "fixture-game",
+        ],
+    );
     assert_eq!(fixture.skins.len(), 1);
     let file = fixture.skins[0].file.clone().unwrap();
     assert!(
@@ -759,7 +772,17 @@ fn the_sessions_skin_and_the_saved_skin() {
 fn user_skins_never_take_a_bundled_name() {
     let mut host = TestHost::new();
     let (reg, fixture) = with_fixtures(&mut host);
-    let basic = repo(&host, &["crates", "gamebar-core", "tests", "fixtures", "skins-v2", "basic.toml"]);
+    let basic = repo(
+        &host,
+        &[
+            "crates",
+            "gamebar-core",
+            "tests",
+            "fixtures",
+            "skins-v2",
+            "basic.toml",
+        ],
+    );
     user_skin_from(&mut host, "zz-mine", &basic);
     user_skin_from(&mut host, "fixture", &basic);
     let s = select(&mut host, &reg, &[("GAMEBAR_SKIN", "zz-mine")]);
@@ -1008,7 +1031,14 @@ fn a_broken_skin_warns_and_has_no_entry() {
 fn warned(host: &mut TestHost) -> Vec<gamebar_core::warning::Warning> {
     let from = repo(
         host,
-        &["crates", "gamebar-core", "tests", "fixtures", "skins-v2", "unknown-root-param.toml"],
+        &[
+            "crates",
+            "gamebar-core",
+            "tests",
+            "fixtures",
+            "skins-v2",
+            "unknown-root-param.toml",
+        ],
     );
     user_skin_from(host, "warned", &from);
     let user = user_dir(host);

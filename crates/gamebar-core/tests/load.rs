@@ -46,8 +46,15 @@ fn place<'a>(n: &'a Node, name: &str) -> &'a Node {
 
 fn fixture(host: &TestHost) -> String {
     let root = host.paths.cwd.clone();
-    host.paths
-        .join(&[&root, "crates", "gamebar-core", "tests", "fixtures", "skins-v2", "basic.toml"])
+    host.paths.join(&[
+        &root,
+        "crates",
+        "gamebar-core",
+        "tests",
+        "fixtures",
+        "skins-v2",
+        "basic.toml",
+    ])
 }
 
 fn entry_names(f: &SkinFile) -> String {
@@ -562,9 +569,7 @@ fn what_a_render_can_draw() {
         "{m}"
     );
     let root = host.paths.cwd.clone();
-    let doom_file = host
-        .paths
-        .join(&[&root, "games", "doom", "doom.toml"]);
+    let doom_file = host.paths.join(&[&root, "games", "doom", "doom.toml"]);
     let doom = SkinCache::new().load(&mut host, &doom_file);
     let d = doom.entry("doom").expect("the doom entry");
     assert_eq!(d.built, 145, "DOOM's tall bar builds 145 nodes");

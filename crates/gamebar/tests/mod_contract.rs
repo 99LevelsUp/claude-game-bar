@@ -37,9 +37,19 @@ fn hooks_const(name: &str) -> String {
 #[test]
 fn the_mod_the_manifest_and_the_binary_share_one_version() {
     let manifest = manifest();
-    let declared = manifest["version"].as_str().expect("the manifest names a version");
-    assert_eq!(hooks_const("VERSION"), declared, "the hello's version is the manifest's");
-    assert_eq!(env!("CARGO_PKG_VERSION"), declared, "the binary's version is the manifest's");
+    let declared = manifest["version"]
+        .as_str()
+        .expect("the manifest names a version");
+    assert_eq!(
+        hooks_const("VERSION"),
+        declared,
+        "the hello's version is the manifest's"
+    );
+    assert_eq!(
+        env!("CARGO_PKG_VERSION"),
+        declared,
+        "the binary's version is the manifest's"
+    );
 }
 
 #[test]
@@ -55,7 +65,10 @@ fn the_mod_forwards_the_settings_the_binary_reads() {
         module.insert(name);
     }
     assert!(!binary.is_empty(), "FORWARDED_ENV names settings");
-    assert_eq!(module, binary, "the mod's $.env.get names are the binary's FORWARDED_ENV");
+    assert_eq!(
+        module, binary,
+        "the mod's $.env.get names are the binary's FORWARDED_ENV"
+    );
 }
 
 #[test]
@@ -72,10 +85,15 @@ fn the_manifest_floor_reads_as_a_lowest_version() {
     let floor = manifest["engines"]["claude-code"]
         .as_str()
         .expect("the manifest names a Claude Code floor");
-    let version = floor.strip_prefix(">=").unwrap_or_else(|| panic!("{floor} starts with >="));
+    let version = floor
+        .strip_prefix(">=")
+        .unwrap_or_else(|| panic!("{floor} starts with >="));
     let parts: Vec<&str> = version.split('.').collect();
     assert!(
-        parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())),
+        parts.len() == 3
+            && parts
+                .iter()
+                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())),
         "{floor} reads as >=X.Y.Z"
     );
 }
