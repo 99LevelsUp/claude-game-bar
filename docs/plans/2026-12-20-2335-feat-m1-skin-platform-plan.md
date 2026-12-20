@@ -19,8 +19,8 @@ execution: code
 - **Objective:** The owner installs 4.0.0 on Windows and on the Pi from the plugin marketplace; every terminal session draws a Luau skin under the prompt; skins come from added sources and update on their own; a new skin can be written against the binding contract with live redraw and readable errors (spec §6, M1).
 - **Means:** Build the Luau runtime, the element catalogue and a cell composer beside the current TOML renderer, switch the bar to an embedded Luau minimal skin, then delete the TOML engine; skins, the skin command and the install chain follow (KTD2).
 - **Authority:** The spec (`docs/spec/4.0-spec.md`, Appendix A) wins on product behaviour; this plan's KTDs win on mechanism within it; a unit overrides neither. A conflict found during work goes to the owner, never resolved silently.
-- **Stop conditions:** Stop and ask the owner when a gate (U5, U6, U7) gives a result that its fallback does not cover, when a settled decision proves unworkable, or when an Open Question below is reached unanswered.
-- **Execution profile:** Six pull requests, in order (Implementation Units). Each merges only on the owner's "mergni". No version bump inside these PRs; the 4.0.0 release is the owner's tag after PR6.
+- **Stop conditions:** Stop and ask the owner when a gate (U5, U6, U7) gives a result that its fallback does not cover, when a settled decision proves unworkable, or when the default of an Open Question below proves unworkable.
+- **Execution profile:** Six pull requests, in order (Implementation Units). Each merges only on the owner's "mergni". No version bump inside these PRs. After PR6 the owner's release PR raises Cargo, the lockfile, the plugin manifest, the mod constant and the marketplace pin from 4.0.0-alpha.0 to 4.0.0; the owner then tags `v4.0.0`.
 - **Who finishes:** The implementing agent builds, tests and opens each PR; the owner runs the visual measurements (U5), approves each merge and creates the release tag.
 
 ---
@@ -53,13 +53,13 @@ The product decisions are the owner's, recorded in the spec's Appendix A (decisi
 
 ### Scope Boundaries
 
-- M2 and later: SURF-12, EL-41, EL-50 to EL-53, EL-54 (full), EL-60 test card, EL-61, RAS-1 to RAS-8, PERF-7, DEV-11, MET-7, SKIN-15 to SKIN-17. Existing raster code (`crates/gamebar-core/src/raster/`) stays untouched for M2, except the glyph step ladder (U21).
+- M2 and later: SURF-12, EL-41, EL-50 to EL-53, EL-54 (full), EL-60 test card, EL-61, RAS-1 to RAS-8, PERF-7, DEV-11, MET-7, SKIN-15 to SKIN-17. Existing raster code (`crates/gamebar-core/src/raster/`) keeps its behaviour for M2; M1 changes only the glyph step ladder (U3 removes its persistence, U21 replaces its selection), the imports U8 and U25 replace, and the location of its test images (U3).
 - O-4 and O-5 are not M1. O-6 (a CLI for skin development) is not built: the skin command is the only skin interface (SKIN-10).
 - No game skin in M1. The TOML DOOM and Minecraft skins stop drawing on `master` at PR4; they return as Luau skins in M2.1 and M2.2. 3.x users are not affected: 3.x does not run from `master`.
 
 #### Deferred to Follow-Up Work
 
-- SURF-13 (clicks) moves to M2 when U5 shows that Claude Code does not deliver clicks on the status line; U31 is then dropped from PR5.
+- When U5 shows that Claude Code does not deliver clicks on the status line, SURF-13 moves to M2 together with the click handling of EL-1 (`on_click` is accepted by the catalogue but never invoked) and EL-40 (scrolling by click); U31 is then dropped from PR5.
 
 #### Considered and not built
 
@@ -81,18 +81,18 @@ The product decisions are the owner's, recorded in the spec's Appendix A (decisi
 - KTD1. **Base and order.** Work starts on the tree of PR #184; PR #184 merges before PR1. Each PR leaves `master` building, tested and drawing a skin.
 - KTD2. **Build beside, then switch, then delete.** The Luau runtime, elements and composer land as library code next to the TOML renderer (PR2, PR3); PR4 switches the bar to the Luau minimal skin and deletes the TOML engine, `games/`, `js.rs` and the layout corpus in the same PR. A metric adapter feeds the old renderer from the new registry until the switch. Rationale: `master` keeps drawing after every merge, and nothing is ported only to be removed.
 - KTD3. **One drawing target: a cell buffer.** Every element draws into a per-surface buffer of cells (glyph, foreground RGBA, optional background RGBA, link); ANSI is produced only by one emitter at the end. The simple composer (EL-54 M1 rules) and blank-cell output (SURF-14) live in the buffer. Rationale: RGBA (EL-2), overlap (EL-13) and the bar's colour swap (EL-26) all need per-cell state the string renderer lacks (`crates/gamebar-core/src/nodes/paint.rs:4-13`).
-- KTD4. **An element is a proxy table.** Constructors return an empty table with the shared element metatable: `__index` serves properties and `measured`, `__newindex` records tracked writes, `__iter` gives iteration. Properties live in a hidden table reached through a weak-keyed registry, so a collected element frees its properties without `__gc`. Rationale: SCR-4 requires plain tables (`type(el) == "table"`), while SCR-7 and SCR-11 require every write to be seen; SCR-9 counts this tracking as part of `measured`.
+- KTD4. **An element is a proxy table.** Constructors return an empty table with its own small metatable: it holds the element's properties and children in a hidden field, the shared `__index` (properties and `measured`), `__newindex` (tracked writes), `__iter` and `__len` functions, and a locked `__metatable`, so scripts cannot reach it. A property cycle back to the element is then reachable only from the element and is freed by the ordinary collector; no weak registry is used (Luau has no ephemerons). Because Luau's `pairs`, `ipairs`, `next`, `table.insert`, `table.remove`, `table.unpack`, `table.sort`, `table.concat` and `table.clone` work on the raw table, the bar replaces them before `sandbox(true)` with versions that treat an element through its hidden field and pass any other table to the original; `rawget`, `rawset` and `rawlen` refuse an element. U7 measures the cost of the wrapped builtins. Rationale: SCR-4 requires plain tables (`type(el) == "table"`), while SCR-7 and SCR-11 require every write to be seen; SCR-9 counts this tracking as part of `measured`.
 - KTD5. **Sandbox by removal, then lock.** The bar creates the Luau state, removes `loadstring`, `getfenv`, `setfenv`, `newproxy` and the filesystem `require` that mlua installs (`mlua-0.12.3/src/luau/mod.rs`, `configure_luau`), limits `collectgarbage` to `"count"`, installs its own package-confined `require`, then calls `sandbox(true)`. The hostile-skin test asserts each removed global is `nil`.
-- KTD6. **Script budgets (O-2).** CPU deadline per call, enforced by Luau's interrupt against a monotonic clock: 200 ms for loading the skin's chunks, 20 ms for a surface function or function child, 5 ms for one coroutine resume, 20 ms for an `on_click`, 50 ms for sampling a scale at build. Memory cap 32 MiB per skin state, garbage collected after a memory error. A call stuck inside a native builtin past the deadline is left to SURF-8: the render thread is marked stuck and the mod restarts the process. U7 confirms these values on the Pi; a value off by more than a factor of two goes back to the owner.
+- KTD6. **Script budgets (O-2).** CPU deadline per call, enforced by Luau's interrupt against a monotonic clock: 200 ms for loading the skin's chunks, 20 ms for a surface function or function child, 5 ms for one coroutine resume, 20 ms for an `on_click`, 50 ms for sampling a scale at build. Memory cap 32 MiB per skin state, garbage collected after a memory error. Totals per frame: at most 256 live coroutines per skin state and 30 ms of script time across all resumes and function-child calls of one frame; past either, the surface that started the work fails (SCR-14). A call stuck inside a native builtin past the deadline is left to SURF-8: the render thread is marked stuck and the mod restarts the process. The mod counts such stuck restarts per session and passes the count in its `hello`; a bar started after a stuck restart draws the minimal skin with the host cell's `!` and an error line naming the skin, until the user selects a skin again or the skin's files change. U7 confirms these values on the Pi; a value off by more than a factor of two goes back to the owner.
 - KTD7. **Portable scales.** `linear` and `log` in the standard library are recognisable descriptors that Rust evaluates with the `libm` crate (SCR-1); their readable Luau body is kept as documentation and as the fallback for a copied scale. A user scale is sampled through Luau under KTD6.
 - KTD8. **Typed metric values.** A new `MetricValue` (number, text, enum, duration, time, money, percent, ratio, items with keys, series, counts) with the semantic type from the catalogue replaces `js::Value` in the metrics layer and the `Host` trait. Until PR4 a one-way adapter converts it for the TOML renderer.
 - KTD9. **Demand-driven registry.** A metric registry knows each metric's source, default frequency, hard bounds and type. Reading `metrics.x.value` or binding `metrics.x` registers demand; a producer runs only while there is demand and a source. Each value carries its measurement time and failure count; it becomes absent after three times its frequency or two failures in a row (MET-1).
 - KTD10. **Leases are files plus a non-blocking lock.** One file per source and key in the runtime directory holds the value and its measurement time; readers never lock; a stale value is re-measured by whoever takes `FileLock` with wait 0, off the render thread, written atomically. Reuses `crates/gamebar/src/lock.rs` and the atomic write in `crates/gamebar/src/assets/lock.rs`.
 - KTD11. **Shared rate writes on a writer thread.** The render publishes its readings; a writer thread merges them into the rate file under the lock and keeps a pending write with its change time until it lands (DATA-4, DATA-6). The frame never waits.
-- KTD12. **Skin package format.** A release asset `<name>-<version>.tar.gz` with one root folder `package/`, so the hardened unpacker (`crates/gamebar/src/assets/unpack.rs`) keeps its entry rules unchanged. `skins.json` schema version 1: per skin `name`, `version`, `contract`, `sha256`, `asset`. The marker is `skin-marker.json` (source, package, version, sha256) written by the bar after verification.
-- KTD13. **Slash command round trip.** The mod registers `/game-bar` and answers `command.run` itself: it sends `{type:"command", id, args}` to the bar and awaits `{type:"reply", id, text}` for at most 3 s, then answers with the reply or a "bar did not answer" line. Session events stay fire-and-forget (SAFE-6). Unsolicited `notice` lines (SKIN-7) reuse the existing toast path. See Open Question Q2.
+- KTD12. **Skin package format.** A release asset `<name>-<version>.tar.gz` with one root folder `package/`, so the hardened unpacker (`crates/gamebar/src/assets/unpack.rs`) keeps its entry rules unchanged. `skins.json` schema version 1: per skin `name`, `version`, `contract`, `sha256`, `asset`. The marker is `skin-marker.json` (source, package, version, sha256) written by the bar after verification. The hashes remembered at first install live in one record at the skins folder's root (`skins/.hashes.json`, beside the store lock), keyed by source, name and version; cleaning, `use` from another source and repair never remove an entry.
+- KTD13. **Slash command round trip.** The mod registers `/game-bar` and answers `command.run` itself: it sends `{type:"command", id, args}` to the bar and awaits `{type:"reply", id, text}` for at most 3 s, then answers with the reply or a "bar did not answer" line. The bar's reader thread answers at once; downloads, unpacking and size counts run on a worker thread, so `add`, `update` and `use` of a missing skin reply "downloading …" and report the result, or the SKIN-12 confirmation, later as a toast. Toasts use the mod's warning path (once per text), never the `notice` line, which replaces the frame. Every skin-supplied string in a reply or toast passes the cell sanitiser (U11) and is cut to one line. Session events stay fire-and-forget (SAFE-6). See Open Question Q2.
 - KTD14. **Confirmation by repeating the command.** A package over the SKIN-12 threshold answers with its name, size and file count and the exact command to confirm (`/game-bar skin update <skin> confirm`, or `use … confirm`); only that command installs it, with the confirmed amounts as the unpack limit.
-- KTD15. **Verified bytes run (INST-7).** The release signs, with Ed25519, a manifest of version, target and SHA-256. Placement copies into a staging folder, verifies, renames into the owner-only version folder and marks the binary read-only. At every `bar` start the binary hashes its own executable and compares it with the signed manifest in its folder before `hello`; a mismatch sends one notice and no frames. The owner's public key is compiled in.
+- KTD15. **Verified bytes run (INST-7).** The release signs, with Ed25519, a manifest of version, target and SHA-256. Placement copies into a staging folder, verifies, renames into the owner-only version folder and marks the binary read-only. At every `bar` start a binary inside a version folder of the install directory hashes its own executable and compares it with the signed manifest in its folder before `hello`; a missing or mismatched manifest sends one notice and no frames. A binary outside any version folder (a `cargo` build, the test suite) runs as a development build, says so in `hello`, and the mod marks it in the host cell. The owner's public key is compiled in.
 - KTD16. **Pins for collection (INST-10).** Each running bar holds an exclusive OS lock on `pins/<pid>.lock` in its version folder; the daily collector skips a folder whose pin locks cannot all be taken. Last use is the newest pin file's time, written once at start, never on the frame path.
 - KTD17. **`vars` change times in a sidecar.** `skin-data/<skin>/vars.luau` stays a clean, hand-editable literal; per-key change times live in `vars.times.luau` beside it, parsed by the same literal-only parser. A key missing from the sidecar counts as changed at the file's modification time.
 - KTD18. **Golden frames are two files per size.** `<skin>/<w>x<h>.rects` (every element's column, row, `ch_width`, `ch_height`, as DEV-10 prints them) is compared exactly in CI; `<skin>/<w>x<h>.cells` (glyph, colours) is compared outside CI and accepted by the owner through `cargo xtask golden accept` (D2).
@@ -183,7 +183,7 @@ Owner decisions. Each has a recommended default; work proceeds on the default un
 | U32 | Test skin, publishing, golden frames, sweep | `skins/test/`, `.github/workflows/skins.yml`, `crates/xtask/` | U29 |
 | U33 | Verified version folders and collection | `install/verify.rs`, `install/folders.rs` | PR5 |
 | U34 | Release workflow and marketplace | `.github/workflows/release.yml`, `.claude-plugin/marketplace.json` | U33 |
-| U35 | `install` and `uninstall` | `crates/gamebar/src/cli/`, `installers/` | U34 |
+| U35 | `install` and `uninstall` | `crates/gamebar/src/cli/`, `installers/` | U34, U6, Q1 |
 | U36 | Following the plugin's version | `bar/version.rs`, `install/fetch_bin.rs` | U35 |
 | U37 | Release readiness | CI, docs, measurements | U36 |
 
@@ -201,13 +201,13 @@ These M1 requirements are built today and are kept; the named unit must not regr
 | DATA-1, DATA-2 | U4, U24 |
 | DEV-1, DEV-7 | every unit (new black-box tests use the sandbox of `crates/gamebar/tests/bar.rs`) |
 | INST-6 | U33 (the lookup moves to verified folders) |
-| MET-3, MET-4, MET-5, MET-6 | U9 (the fold and rate pool move under the registry) |
+| MET-3, MET-4, MET-6 | U9 (the fold and rate pool move under the registry; MET-5's reset-time rule is aligned to the spec in U9, KTD19) |
 
 ### PR1: Clean base
 
 Waits on: PR #184 (merge order only).
 
-U1–U4 remove what the spec drops but the 3.x removal kept, and fix the frame-path defects the gap analysis found. Nothing here touches the TOML render path.
+U1–U4 remove what the spec drops but the 3.x removal kept, and fix the frame-path defects the gap analysis found. Nothing here changes the TOML renderer's drawing logic; U3 removes the theme and the npm-pinned images, so TOML skins draw without images from PR1.
 
 ### U1. Shared link check; delete `retire-3x`
 
@@ -263,7 +263,8 @@ U1–U4 remove what the spec drops but the 3.x removal kept, and fix the frame-p
 
 **Files:**
 - Modify: `crates/gamebar/src/host/mod.rs` (`FORWARDED_ENV` to the CFG-2 table, adding `SSH_CONNECTION`, `SSH_TTY`), `mod/hooks/index.ts` (`envLine`), `crates/gamebar/tests/mod_contract.rs` (list equality)
-- Delete: `crates/gamebar-core/src/theme.rs`, `crates/gamebar-core/src/metrics/savings.rs`, `packages/`, `.github/workflows/publish-assets.yml`, `crates/xtask/src/spawn_loop.rs`, the `[legacy]` tables in `games/*/game.toml`
+- Delete: `crates/gamebar-core/src/theme.rs`, `crates/gamebar-core/src/metrics/savings.rs`, `.github/workflows/publish-assets.yml`, `crates/xtask/src/spawn_loop.rs`, the `[legacy]` tables in `games/*/game.toml`
+- Move: `packages/doom/images/mugshot/` to `crates/gamebar-core/tests/fixtures/mugshot/`, with the raster test helpers in `raster/asset_raster.rs`, `raster/glyph_render.rs` and `raster/png.rs` pointed at it; the rest of `packages/` stays until U25, because the TOML script tests read it
 - Modify: `crates/gamebar-core/src/metrics/ratelimits.rs` (drop the 3.x seed reads), `crates/gamebar-core/src/metrics/system.rs` (CPU sample in process memory), `crates/gamebar-core/src/raster/glyph_level.rs` (drop `confirmed_steps`, `save_confirmed_step`, `clear_confirmed_steps`), `crates/gamebar-core/src/dirs.rs` (`GAMEBAR_STATE` override), `crates/gamebar-core/src/select.rs` (theme step), `crates/gamebar/src/assets/` and `crates/gamebar/src/bar/installer.rs` (npm registry fetch and pins)
 - Modify: `crates/gamebar/tests/bar.rs` (drop the `gamebar_cpu.json` tolerance)
 
@@ -275,7 +276,7 @@ U1–U4 remove what the spec drops but the 3.x removal kept, and fix the frame-p
 - A rate file seeded only by an older 3.x file is ignored; a 4.0 rate file still merges.
 - Two renders a second apart give a CPU percentage from the in-memory sample.
 
-**Verification:** No `.js` file remains outside `mod/`; no request goes to the npm registry.
+**Verification:** No request goes to the npm registry; the workspace tests pass.
 
 ### U4. Frame-path fixes: stuck flag, rate writer
 
@@ -374,7 +375,7 @@ A separate PR because the owner reviews each PR and one PR for all of M1 is too 
 
 **Files:**
 - Create: `crates/gamebar-core/src/metrics/value.rs` (KTD8)
-- Modify: `crates/gamebar-core/src/metrics/*.rs`, `crates/gamebar-core/src/host.rs`, `crates/gamebar/src/host/mod.rs`
+- Modify: `crates/gamebar-core/src/metrics/*.rs`, `crates/gamebar-core/src/host.rs`, `crates/gamebar/src/host/mod.rs`, `crates/gamebar-core/src/raster/test_host.rs` (the `Host` trait change)
 - Create: `crates/gamebar-core/src/metrics/legacy_adapter.rs` (to `js::Value`, deleted in U25)
 - Test: `crates/gamebar-core/tests/metrics_corpus.rs` (unchanged expectations through the adapter)
 
@@ -444,7 +445,7 @@ A separate PR because the owner reviews each PR and one PR for all of M1 is too 
 **Dependencies:** U5 (blank-cell form; the fallback applies if it has not reported).
 
 **Files:**
-- Create: `crates/gamebar-core/src/cells/mod.rs` (buffer, `Rgba`, colour parser for `#rrggbb`, `#rrggbbaa`, names, `transparent`), `cells/compose.rs` (EL-54 M1 rules), `cells/emit.rs` (ANSI, OSC 8, blank cells)
+- Create: `crates/gamebar-core/src/cells/mod.rs` (buffer, `Rgba`, colour parser for `#rrggbb`, `#rrggbbaa`, names, `transparent`; the glyph setter replaces C0 and C1 control characters, ESC included, in every glyph it accepts, and the link setter refuses anything but `https:`/`http:` without control characters or spaces: SAFE-8 skin output and links, for every element), `cells/compose.rs` (EL-54 M1 rules), `cells/emit.rs` (ANSI, OSC 8, blank cells)
 - Reuse: `crates/gamebar-core/src/ansi.rs` (SGR), `crates/gamebar-core/src/text.rs` (`vlen`, OSC 8 helpers)
 - Test: `crates/gamebar-core/tests/cells.rs`
 
@@ -454,8 +455,9 @@ A separate PR because the owner reviews each PR and one PR for all of M1 is too 
 - A cell with no glyph and no opaque background over an unknown bottom is emitted in the blank form.
 - A wide glyph occupies two cells and is never split by the emitter.
 - A link survives as one OSC 8 span across consecutive cells.
+- A glyph containing `\x1b]52;c;…\x07` is written with every control character replaced; a `link = "file:///x"` on any element is refused.
 
-**Verification:** The emitter's output for a fixed buffer is byte-stable across the three CI targets.
+**Verification:** The emitter's output for a fixed buffer is byte-stable across the three CI targets; no control character from any skin or metric string reaches the emitter.
 
 ### PR3: Luau runtime and elements
 
@@ -486,7 +488,7 @@ A separate PR for review size, as PR2. Everything here is library code; the bar 
 - `read("img/face.png")` returns the bytes; a junction on the path is refused.
 - `while true do end` in a surface function stops at the deadline and the call reports a budget failure.
 - A table bomb stops at the memory cap; the state collects garbage and the next call runs.
-- Writing a global after `sandbox(true)` fails; another skin's state is not visible.
+- After `sandbox(true)`, `string.rep = nil` and `math.pi = 1` fail; a new global a skin writes lands in its own environment and is not visible in another skin's state.
 
 **Verification:** The same fixture skin gives the same result table on all three CI targets.
 
@@ -509,7 +511,9 @@ A separate PR for review size, as PR2. Everything here is library code; the bar 
 - `el.measured` is computed once, cached, and recomputed after a child's `value` changes; `el.measured = 1` raises.
 - A coroutine writing `el.color` redraws without layout; writing `el.ch_width` lays out again; replacing `children` rebuilds that subtree.
 - A rebuild of the simulated second surface leaves the first surface's tree and coroutines alone.
-- `pairs(el)` lists the element's properties (through `__iter`); `type(el)` is `"table"`.
+- `pairs(el)`, `ipairs(el)`, `#el` and `for k, v in el do` list the element's properties or children; `table.insert(el, child)` is tracked as a children change; `rawset(el, "color", x)` is refused; `type(el)` is `"table"`.
+- 1 000 rebuilds of a tree whose elements capture themselves in `on_click` closures keep the state's memory flat after a full collection.
+- A skin starting 300 coroutines, or whose resumes together pass 30 ms in one frame, fails its surface and the frame still draws (KTD6).
 - A tree deeper than the limit fails the surface, not the process.
 
 **Verification:** The surface function argument holds only `ch_width`, `ch_height` and the glyph sets.
@@ -568,7 +572,7 @@ A separate PR for review size, as PR2. Everything here is library code; the bar 
 **Dependencies:** U14.
 
 **Files:**
-- Create: `crates/gamebar-core/src/elements/text.rs`, `elements/sanitize.rs` (C0 and C1 replaced; links `https:`/`http:` only)
+- Create: `crates/gamebar-core/src/elements/text.rs` (skin strings and links go through the cell sanitiser of U11)
 - Reuse: `crates/gamebar-core/src/metrics/format.rs`, `text.rs` (`head_cols`, `slice_cols`, marquee), the wrap of `nodes/visuals/chat.rs` (without indent, by cells)
 - Test: `crates/gamebar-core/tests/text.rs`
 
@@ -661,7 +665,7 @@ A separate PR for review size, as PR2. Everything here is library code; the bar 
 
 **Files:**
 - Create: `crates/gamebar-core/src/lua/vars.rs` (proxy, size and depth accounting), `lua/literal.rs` (literal-only parser and writer, KTD17), `crates/gamebar/src/vars_store.rs` (per-skin lock, re-read, per-key merge by change time, atomic replace)
-- Test: `crates/gamebar-core/tests/vars.rs`, `crates/gamebar/tests/vars_store.rs`
+- Test: `crates/gamebar-core/tests/lua_vars.rs`, `crates/gamebar/tests/vars_store.rs`
 
 **Test scenarios:**
 - Read order: stored, then manifest default, then `nil`.
@@ -714,6 +718,7 @@ A separate PR for review size, as PR2. Everything here is library code; the bar 
 - A coroutine error stops that coroutine and shows on the surface that started it.
 - A memory error rebuilds every surface from the start with `vars` kept.
 - Every used surface failing sends the session to the minimal skin with `!`; the minimal skin failing gives the Rust one-line error.
+- A `hello` reporting a stuck restart starts the session on the minimal skin with `!` and an error line naming the stuck skin; selecting the skin again or changing its files lifts it (KTD6).
 
 **Verification:** No Luau error string reaches the frame without sanitising (U16's rule).
 
@@ -774,7 +779,8 @@ A separate PR for review size; it is also the PR that deletes the TOML engine, w
 **Dependencies:** U24.
 
 **Files:**
-- Delete: `crates/gamebar-core/src/{js.rs,path.rs,games.rs,skin_assets.rs,assets.rs,chat.rs,warning.rs,render.rs,select.rs}`, `skin/`, `script/`, `layout/`, `nodes/`, `metrics/legacy_adapter.rs`; `games/`; `corpus/*/output.txt`, `corpus/divergences.md`; tests `corpus.rs`, `corpus_data.rs`, `ledger.rs`, `load.rs`, `expr.rs`, `vars.rs` (TOML), `fit.rs`, `draw.rs`, `containers.rs`, `visuals.rs`, `placements.rs`, `scripts.rs`, `script_data.rs`, `games.rs`, `chat.rs`, `common/`; the `ryu-js` dependency; `docs/4.0-drop-ledger.md`; `mod/tests/placement.test.ts`
+- Delete: `crates/gamebar-core/src/{js.rs,path.rs,games.rs,skin_assets.rs,assets.rs,chat.rs,warning.rs,render.rs,select.rs}`, `skin/`, `script/`, `layout/`, `nodes/`, `metrics/legacy_adapter.rs`; `games/`; `corpus/*/output.txt`, `corpus/divergences.md`; tests `corpus.rs`, `corpus_data.rs`, `ledger.rs`, `load.rs`, `expr.rs`, `vars.rs` (TOML), `fit.rs`, `draw.rs`, `containers.rs`, `visuals.rs`, `placements.rs`, `scripts.rs`, `script_data.rs`, `games.rs`, `chat.rs`, `common/`; the `ryu-js` dependency; `docs/4.0-drop-ledger.md`; `mod/tests/placement.test.ts`; the rest of `packages/`
+- Modify: `crates/gamebar-core/src/raster/*.rs`, `replay.rs`, `text.rs`, `dirs.rs` (their uses of the JavaScript helpers move to `serde_json` and plain Rust; `Paths` and `Platform` move from `path.rs` to a kept module)
 - Modify: `corpus/*/case.json` (metric names per D1, skin-independent demand), `crates/gamebar-core/tests/metrics_corpus.rs`
 - Keep: `crates/gamebar-core/src/replay.rs`, `text.rs` (width), `corpus/widths.json`, `raster/` (M2)
 
@@ -809,7 +815,7 @@ A separate PR for review size.
 - One unreadable manifest gives one warning; the other skins list and load.
 - `GAMEBAR_SKIN=../x` and `Doom` are refused before any path is built.
 
-**Verification:** Rectangle-exact checks of SKIN-3 run against the minimal skin's golden rectangles (KTD18).
+**Verification:** The scenarios above pass; SKIN-3's rectangle-exact check joins in U32, when the golden rectangles exist.
 
 ### U27. Sources, downloads, size threshold
 
@@ -826,7 +832,7 @@ A separate PR for review size.
 
 **Test scenarios:**
 - A package matching the index sha256 installs with a marker; a mismatch is refused and nothing is written.
-- A refetch of a recorded version checks the remembered hash; an index changed to a new hash for the same version is refused with a warning naming source and version.
+- A refetch of a recorded version checks the remembered hash; an index changed to a new hash for the same version is refused with a warning naming source and version, also after the version's folder was cleaned and is downloaded again.
 - A redirect to `http:` is refused; a sixth redirect is refused.
 - A `skins.json` of 1 001 entries changes nothing.
 - An archive with a marker file inside is refused; an archive whose name or version differs from its index entry is refused.
@@ -852,7 +858,7 @@ A separate PR for review size.
 - Three processes started the same day check once.
 - A pinned skin is not updated; after `unpin` it is.
 - Another source offering a higher version of the same name does not take the skin over.
-- An update over the threshold is not installed; the mod shows one notice for that version and never again for it.
+- An update over the threshold is not installed; the mod shows one toast for that version and never again for it, and the frame stays visible.
 
 **Verification:** With `update auto off`, no source is contacted on a schedule.
 
@@ -876,6 +882,7 @@ A separate PR for review size.
 - `debug` prints each element's position and size, what the safety net dropped, the time of each surface call and its budget share, the last errors, and only names and sizes of undeclared `vars` keys.
 - An unknown skin name is refused with the known names.
 - A bar that does not answer within 3 s gives "the bar did not answer".
+- `add` against a fake source that takes 10 s replies within 3 s, reports the result later as a toast, and frames keep their pace meanwhile; the current frame stays visible.
 
 **Verification:** The CLI has no skin subcommand (`main.rs` modes: `--version`, `bar`, `install`, `uninstall`, `measure` entry through xtask).
 
@@ -939,7 +946,7 @@ A separate PR for review size.
 - The sweep renders 58–200 × 1–5, reports drops and cuts, writes nothing and exits 0.
 - The publish workflow on a version bump produces an archive whose sha256 matches its `skins.json` entry.
 
-**Verification:** The owner accepts the cell goldens with `cargo xtask golden accept`.
+**Verification:** SKIN-3's rectangles of the minimal skin match `golden/` exactly in CI; the owner accepts the cell goldens with `cargo xtask golden accept`.
 
 ### PR6: Install and release
 
@@ -963,6 +970,7 @@ A separate PR because its release workflow and signing key need the owner's prot
 **Test scenarios:**
 - A modified binary, an unknown key, another target's signature and a version mismatch are each refused and nothing switches.
 - A binary changed after placement refuses to start with one notice.
+- A binary copied into a version folder without its manifest refuses to start; the same binary run from `target/` draws, marked as a development build.
 - A lower version than the highest recorded is accepted only when it is the exact version the mod asks for.
 - A folder unused for 31 days with no pin is removed; one with a live pin is kept; collection runs once a day.
 
@@ -1037,14 +1045,14 @@ A separate PR because its release workflow and signing key need the owner's prot
 **Dependencies:** U36.
 
 **Files:**
-- Modify: `.github/workflows/rust.yml` (mod tests job if U6 allows), `crates/xtask/src/measure_bar.rs` (`--skin`), `README.md`, `CONTRIBUTING.md` (skin authoring, `/game-bar skin`), `docs/architecture.md`, `CLAUDE.md`
+- Modify: `.github/workflows/rust.yml` (mod tests job if U6 allows), `crates/xtask/src/measure_bar.rs` (`--skin`), `README.md`, `CONTRIBUTING.md` (skin authoring, `/game-bar skin`), `docs/architecture.md`, `CLAUDE.md`, `docs/spec/4.0-spec.md` (M1 status lines; open items O-1, O-2, O-3, O-7, O-8 closed with their results)
 - Create: `crates/gamebar/tests/no_secrets.rs`
 
 **Test scenarios:**
 - After a scripted session whose prompt and tool inputs carry marker strings, no file the bar wrote contains them.
 - The mod tests run in CI with the fake child.
 
-**Verification:** `cargo xtask measure --skin test` results on Windows and the Pi are recorded and the PERF-5 limits proposed to the owner; the owner confirms INST-8's floor in a live session.
+**Verification:** `cargo xtask measure --skin test` results on Windows and the Pi are recorded and the PERF-5 limits proposed to the owner; the owner confirms INST-8's floor in a live session; the spec's status lines and open items are updated; the version-equality check passes on the owner's release PR.
 
 ---
 
@@ -1066,7 +1074,7 @@ A separate PR because its release workflow and signing key need the owner's prot
 
 ## Definition of Done
 
-- Every M1 requirement of the spec is met or, for SURF-13, moved to M2 by U5's result, with the owner told.
+- Every M1 requirement of the spec is met or, for the click handling of SURF-13, EL-1 and EL-40, moved to M2 by U5's result, with the owner told.
 - Each unit's test scenarios exist and pass; each PR's CI is green on the three targets.
 - The spec's status lines for the M1 requirements read "Built" or name what remains, and the spec's open items O-1, O-2, O-3, O-7 and O-8 are closed with their results.
 - No dead or experimental code from abandoned attempts remains in the diff.
