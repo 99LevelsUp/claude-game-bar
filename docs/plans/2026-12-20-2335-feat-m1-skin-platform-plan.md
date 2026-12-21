@@ -17,7 +17,7 @@ execution: code
 ## Goal Capsule
 
 - **Objective:** The owner installs 4.0.0 on Windows and on the Pi from the plugin marketplace; every terminal session draws a Luau skin under the prompt; skins come from added sources and update on their own; a new skin can be written against the binding contract with live redraw and readable errors (spec §6, M1).
-- **Means:** Build the Luau runtime, the element catalogue and a cell composer beside the current TOML renderer, switch the bar to an embedded Luau minimal skin, then delete the TOML engine; skins, the skin command and the install chain follow (KTD2).
+- **Means:** Delete the TOML engine early (the bar draws a plain line meanwhile), build the Luau runtime, the element catalogue and a cell composer, then switch the bar to an embedded Luau minimal skin; skins, the skin command and the install chain follow (KTD2).
 - **Authority:** The spec (`docs/spec/4.0-spec.md`, Appendix A) wins on product behaviour; this plan's KTDs win on mechanism within it; a unit overrides neither. A conflict found during work goes to the owner, never resolved silently.
 - **Stop conditions:** Stop and ask the owner when a gate (U5, U6, U7) gives a result that its fallback does not cover, when a settled decision proves unworkable, or when the default of an Open Question below proves unworkable.
 - **Execution profile:** Six pull requests, in order (Implementation Units). Each merges only on the owner's "mergni". No version bump inside these PRs. After PR6 the owner's release PR raises Cargo, the lockfile, the plugin manifest, the mod constant and the marketplace pin from 4.0.0-alpha.0 to 4.0.0; the owner then tags `v4.0.0`.
@@ -53,9 +53,9 @@ The product decisions are the owner's, recorded in the spec's Appendix A (decisi
 
 ### Scope Boundaries
 
-- M2 and later: SURF-12, EL-41, EL-50 to EL-53, EL-54 (full), EL-60 test card, EL-61, RAS-1 to RAS-8, PERF-7, DEV-11, MET-7, SKIN-15 to SKIN-17. Existing raster code (`crates/gamebar-core/src/raster/`) keeps its behaviour for M2; M1 changes only the glyph step ladder (U3 removes its persistence, U21 replaces its selection), the imports U8 and U25 replace, and the location of its test images (U3).
+- M2 and later: SURF-12, EL-41, EL-50 to EL-53, EL-54 (full), EL-60 test card, EL-61, RAS-1 to RAS-8, PERF-7, DEV-11, MET-7, SKIN-15 to SKIN-17. Existing raster code (`crates/gamebar-core/src/raster/`) keeps its behaviour for M2; M1 changes only the glyph step ladder (U3 removes its persistence, U21 replaces its selection), the imports U8 and U9 replace, and the location of its test images (U3).
 - O-4 and O-5 are not M1. O-6 (a CLI for skin development) is not built: the skin command is the only skin interface (SKIN-10).
-- No game skin in M1. The TOML DOOM and Minecraft skins stop drawing on `master` at PR4; they return as Luau skins in M2.1 and M2.2. 3.x users are not affected: 3.x does not run from `master`.
+- No game skin in M1. The TOML DOOM and Minecraft skins stop drawing on `master` at PR2 (U25); they return as Luau skins in M2.1 and M2.2. 3.x users are not affected: 3.x does not run from `master`.
 
 #### Deferred to Follow-Up Work
 
@@ -78,8 +78,8 @@ The product decisions are the owner's, recorded in the spec's Appendix A (decisi
 
 ### Key Technical Decisions
 
-- KTD1. **Base and order.** Work starts on the tree of PR #184; PR #184 merges before PR1. Each PR leaves `master` building, tested and drawing a skin.
-- KTD2. **Build beside, then switch, then delete.** The Luau runtime, elements and composer land as library code next to the TOML renderer (PR2, PR3); PR4 switches the bar to the Luau minimal skin and deletes the TOML engine, `games/`, `js.rs` and the layout corpus in the same PR. A metric adapter feeds the old renderer from the new registry until the switch. Rationale: `master` keeps drawing after every merge, and nothing is ported only to be removed.
+- KTD1. **Base and order.** Work starts on the tree of PR #184; PR #184 merges before PR1. Each PR leaves `master` building, tested and drawing: a TOML skin after PR1, U25's plain line after PR2 and PR3, a Luau skin from PR4.
+- KTD2. **Delete first, then build, then switch (owner decision Q3, 21.12.2026).** U25 opens PR2 by deleting the TOML engine, `games/` and the layout corpus; until PR4 the bar draws a plain one-line Rust output of the collected values. Metrics then move to typed values directly (U8) and `js.rs` goes when its last user has left (U9). The Luau runtime, elements and composer land in PR2 and PR3; PR4 switches the bar to the Luau minimal skin. Rationale: PR1's removals already break most of the layout corpus (62 of 100 cases draw DOOM), `master` is not released before PR6, and an adapter would be written only to be deleted; metric correctness is guarded by the value corpus, not by a picture.
 - KTD3. **One drawing target: a cell buffer.** Every element draws into a per-surface buffer of cells (glyph, foreground RGBA, optional background RGBA, link); ANSI is produced only by one emitter at the end. The simple composer (EL-54 M1 rules) and blank-cell output (SURF-14) live in the buffer. Rationale: RGBA (EL-2), overlap (EL-13) and the bar's colour swap (EL-26) all need per-cell state the string renderer lacks (`crates/gamebar-core/src/nodes/paint.rs:4-13`).
 - KTD4. **An element is a plain table; the bar compares after Luau runs (owner decision Q4, 21.12.2026).** Constructors return an ordinary table holding the element's properties and children. Its shared, locked metatable carries only `__index` for `measured` (a key never stored, so the lookup always reaches it) and a `__newindex` that refuses writing `measured`; everything else is the table itself, so every builtin, `rawset`, `pairs` and the compiler's fast paths work unchanged and skins compile at full optimisation. After every Luau entry of a frame (a rebuild, a resume, `on_click`, an `item` builder) the bar walks the live trees of the surfaces that entry could touch and compares them with its typed snapshot (by table identity and property values); the differences are the writes SCR-7 and SCR-11 react to, and a changed subtree drops its cached `measured` (SCR-9). A frame in which no Luau ran costs no walk. A raw `measured` key found by the walk fails the surface. An element a coroutine holds outside the tree is not walked, and is not drawn either; it is compared when it is attached again. The bar holds only each surface's root, so element cycles are freed by the ordinary collector. The `vars` table (SCR-10) is a plain table compared the same way, per top-level key. U7 measures the walk on the Pi: if comparing a 500-element tree after a resume takes more than 1 ms, the element model falls back to userdata (Q4 option B) before PR3 starts.
 - KTD5. **Sandbox by removal, then lock.** The bar creates the Luau state, removes `loadstring`, `getfenv`, `setfenv`, `newproxy` and the filesystem `require` that mlua installs (`mlua-0.12.3/src/luau/mod.rs`, `configure_luau`), limits `collectgarbage` to `"count"`, removes `print` and the `os` library (Luau's `print` writes to the process's stdout, which is the protocol channel to the mod; time comes from `metrics.system.clock`), seeds `math.random` with a fixed seed per state so equal inputs give equal frames (SCR-1), installs its own package-confined `require`, then calls `sandbox(true)`. Every chunk the bar loads (the entry script, `require`, a live reload) is loaded in text mode, so precompiled bytecode is refused. The hostile-skin test asserts each removed global is `nil` and that nothing a script does reaches stdout.
@@ -140,7 +140,7 @@ Owner decisions. Each has a recommended default; work proceeds on the default un
 
 - Q1. **SAFE-9 and `install`.** INST-2 has `install` run `claude plugin …`; on Windows an npm-installed `claude` is a `.cmd` shim that only `cmd.exe` runs, which SAFE-9 forbids for "processes the bar starts". Default: SAFE-9 binds the `bar` process; `install` and `uninstall`, which the user runs in the foreground, may start `claude` including its `.cmd` shim, never with user-supplied arguments.
 - Q2. **SAFE-6 and the skin command.** A `/game-bar` command must wait for the bar's answer, while SAFE-6 says the mod never waits on the bar. Default: SAFE-6 binds session events only; a command the user typed waits at most 3 s (KTD13).
-- Q3. **Does `master` draw TOML skins between PR1 and PR4?** KTD2 keeps the TOML renderer alive through an adapter until the switch, but PR1's removals (savings, theme, `[legacy]`) already change the output of the DOOM layout cases (62 of 100), so the byte-parity corpus goes in PR1 anyway and the adapter would protect only a picture on an unreleased branch. Default: keep KTD2 until the owner answers; recommended: drop the adapter, delete the TOML engine and the layout corpus with U8 in PR2, and let `master` draw the Rust one-line output until PR4.
+- Q3. **Does `master` draw TOML skins between PR1 and PR4 — decided 21.12.2026.** No: the owner chose to drop the metric adapter; U25 deletes the TOML engine at the start of PR2 and `master` draws a plain line until PR4 (KTD2).
 - Q4. **How an element is represented — decided 21.12.2026.** The owner chose plain tables compared after each Luau run (KTD4), over proxy tables with replaced builtins (two review rounds found ways around them) and over userdata, which stays the fallback if U7's Pi measurement fails.
 - Q5. **What INST-7 defends against (KTD15).** A binary checking itself cannot stop a replaced binary, which simply skips the check. Default: INST-7 defends against tampered downloads and other users; the launching side (handover, `install`) verifies right before it starts a binary, and an attacker who can already write the user's own files, including the plugin, is outside the threat model.
 - Spec amendments that follow from this plan, for the owner's confirmation with Q1–Q5: DATA-7's skins-folder row gains the remembered first-install hashes (KTD12); SCR-15 gains the stuck-restart fallback to the minimal skin (KTD6).
@@ -160,7 +160,8 @@ Owner decisions. Each has a recommended default; work proceeds on the default un
 | U5 | Gate: O-1 surface measurements | prototype, `docs/measurements/m1-gates.md` | — |
 | U6 | Gate: O-8, O-7 and the slash command | prototype, `docs/measurements/m1-gates.md` | — |
 | U7 | Gate: Luau spike and budgets | spike crate, `docs/measurements/m1-gates.md` | — |
-| U8 | Typed metric values | `crates/gamebar-core/src/metrics/value.rs`, `host.rs` | U4 |
+| U25 | Delete the TOML engine (opens PR2) | `crates/gamebar-core/src/` (many), `games/`, `bar/plain.rs` | U4 |
+| U8 | Typed metric values | `crates/gamebar-core/src/metrics/value.rs`, `host.rs` | U25 |
 | U9 | Metric registry and catalogue | `metrics/registry.rs`, `metrics/catalogue.rs` | U8 |
 | U10 | Leases and on-demand sources | `crates/gamebar/src/lease.rs`, `bar/git.rs`, `bar/gh.rs` | U9 |
 | U11 | Cell buffer, RGBA and simple composer | `crates/gamebar-core/src/cells/` | U5 |
@@ -177,7 +178,6 @@ Owner decisions. Each has a recommended default; work proceeds on the default un
 | U22 | Errors, fallback and host cell | `lua/errors.rs`, `cells/host_cell.rs` | U13 |
 | U23 | `settings.toml` | `crates/gamebar/src/settings.rs` | PR3 |
 | U24 | Minimal skin and the Luau render | `skins/minimal/`, `bar/render.rs` | U21, U22, U23 |
-| U25 | Delete the TOML engine; re-record fixtures | `crates/gamebar-core/src/` (many), `corpus/` | U24 |
 | U26 | Skins folder, manifest, contract | `crates/gamebar/src/skins/folder.rs` | PR4 |
 | U27 | Sources, downloads, size threshold | `skins/source.rs`, `skins/download.rs` | U26 |
 | U28 | Updates and pins | `skins/update.rs` | U27 |
@@ -371,28 +371,49 @@ A separate PR because the owner reviews each PR and one PR for all of M1 is too 
 
 **Verification:** The results file gives the timings per target and either confirms KTD6 or names the changed values for the owner.
 
+### U25. Delete the TOML engine
+
+**Goal:** The TOML skin engine, its games and its layout corpus are gone; until U24, `master` draws a plain one-line Rust output of the collected values (owner decision Q3).
+
+**Requirements:** DEV-4, DEV-8.
+
+**Dependencies:** U4.
+
+**Files:**
+- Delete: `crates/gamebar-core/src/{games.rs,skin_assets.rs,assets.rs,chat.rs,warning.rs,render.rs,select.rs}`, `skin/`, `script/`, `layout/`, `nodes/`; `games/`; `corpus/*/output.txt`, `corpus/divergences.md`; tests `corpus.rs`, `corpus_data.rs`, `ledger.rs`, `load.rs`, `expr.rs`, `vars.rs` (TOML), `fit.rs`, `draw.rs`, `containers.rs`, `visuals.rs`, `placements.rs`, `scripts.rs`, `script_data.rs`, `games.rs`, `chat.rs`, `common/`; `docs/4.0-drop-ledger.md`; `mod/tests/placement.test.ts`; the rest of `packages/`
+- Create: `crates/gamebar/src/bar/plain.rs` (the temporary one-line output: model, context, 5-hour and 7-day limits as text, cut to the width; deleted in U24)
+- Modify: `crates/gamebar/src/bar/render.rs` (draws through `plain.rs`; placements removed), `crates/gamebar/src/bar/overlay.rs` (replaced by plain session state), `crates/gamebar/tests/bar.rs` (frames asserted by shape, not by skin)
+- Keep: `crates/gamebar-core/src/replay.rs`, `text.rs` (width), `corpus/*/case.json`, `corpus/widths.json`, `raster/` (M2)
+
+**Test scenarios:**
+- A session payload gives one line with the model and the context share at 80 columns, and a shorter line at 40.
+- The lifecycle, handover and staleness tests in `crates/gamebar/tests/bar.rs` pass with the plain output.
+- The metric corpus test still passes (it reads values, not frames).
+
+**Verification:** `cargo tree` and `rg` find no TOML skin loader; the workspace tests pass on the three targets.
+
 ### U8. Typed metric values
 
 **Goal:** Metrics and the host use a typed value instead of `js::Value`.
 
 **Requirements:** DEV-4 (first step), MET-2.
 
-**Dependencies:** U4.
+**Dependencies:** U25.
 
 **Files:**
 - Create: `crates/gamebar-core/src/metrics/value.rs` (KTD8)
 - Modify: `crates/gamebar-core/src/metrics/*.rs`, `crates/gamebar-core/src/host.rs`, `crates/gamebar/src/host/mod.rs`, `crates/gamebar-core/src/raster/test_host.rs` (the `Host` trait change)
-- Create: `crates/gamebar-core/src/metrics/legacy_adapter.rs` (to `js::Value`, deleted in U25)
-- Test: `crates/gamebar-core/tests/metrics_corpus.rs` (unchanged expectations through the adapter)
+- Modify: `crates/gamebar/src/bar/plain.rs` (reads the typed values)
+- Test: `crates/gamebar-core/tests/metrics_corpus.rs` (values recorded before U8, compared after)
 
-**Approach:** Convert producers file by file behind the adapter; the TOML renderer reads through it unchanged. Align the money ladder to MET-2 (KTD19).
+**Approach:** Convert producers file by file to `MetricValue` directly; no adapter, as nothing draws the old values any more (U25). Align the money ladder to MET-2 (KTD19).
 
 **Test scenarios:**
 - Every metric corpus case gives the same values as before the migration: the values `collect_values` returns are recorded once before U8 and compared, not only the host reads and state files the current test compares.
 - Money formats `$12.34`, `$123`, `$12k`, `$99k` per MET-2.
 - A metric of type items keeps item keys through a round trip.
 
-**Verification:** No file under `metrics/` imports `crate::js` except the adapter.
+**Verification:** No file under `metrics/` imports `crate::js`.
 
 ### U9. Metric registry and catalogue
 
@@ -405,7 +426,9 @@ A separate PR because the owner reviews each PR and one PR for all of M1 is too 
 **Files:**
 - Create: `crates/gamebar-core/src/metrics/registry.rs` (KTD9; demand from bindings, `.value` reads and handle reads while their tree lives; the `metrics.x.every` setter within the metric's hard bounds)
 - Modify: `crates/gamebar-core/src/metrics/catalogue.rs` (D1 names and types), `session.rs` (`session.id` raw, `project.folder` without link, drop `model.mode`, `session.title`), `activity.rs` (`activity.tools` rate source, `agents.list` and `tasks.list` with `key`, `activity.errors` 0), `reaction.rs` (three metrics), `ratelimits.rs` (MET-5 drops only a too-far reset time)
-- Modify: `crates/gamebar-core/src/metrics/legacy_adapter.rs` (old names for the TOML renderer)
+- Modify: `corpus/*/case.json` (metric names per D1, skin-independent demand), `crates/gamebar-core/tests/metrics_corpus.rs`
+- Delete, once the last producer has left them: `crates/gamebar-core/src/{js.rs,path.rs}` and the `ryu-js` dependency
+- Modify: `crates/gamebar-core/src/raster/*.rs`, `replay.rs`, `text.rs`, `dirs.rs`, `ansi.rs`, `crates/gamebar/src/identity.rs`, `crates/gamebar/src/install/folders.rs`, and the tests `crates/gamebar/tests/bar.rs`, `host.rs`, `shared_rates.rs` (their uses of the JavaScript helpers move to `serde_json` and plain Rust; `Paths` and `Platform` move from `path.rs` to a kept module); before deleting, `cargo check --workspace --all-targets` passes with `js.rs` and `path.rs` unreferenced
 - Test: `crates/gamebar-core/tests/registry.rs`, `metrics_corpus.rs`
 
 **Test scenarios:**
@@ -417,8 +440,9 @@ A separate PR because the owner reviews each PR and one PR for all of M1 is too 
 - One rate window known gives the headroom the current estimator gives: exact values recorded before U8 for the 5-hour window missing, the 7-day window missing, a trusted and an untrusted ratio, and exhaustion (MET-6).
 - `metrics.system.cpu.every = 0.5` below the hard bound is clamped to it; two sessions asking 2 s and 10 s get a shared measurement every 2 s; when the 2 s session ends, the next measurement waits 10 s (MET-9).
 - The event history and task list stay within their count and age bounds under 10 000 events.
+- Every metric corpus case gives its recorded values under the D1 names; the width table test still passes after the JS-parity framing is gone.
 
-**Verification:** The registry lists exactly the catalogue's names; the TOML skins still draw through the adapter.
+**Verification:** The registry lists exactly the catalogue's names; no file imports `js`; `cargo tree` shows no `ryu-js`.
 
 ### U10. Leases and on-demand sources
 
@@ -744,7 +768,7 @@ A separate PR for review size, as PR2. Everything here is library code; the bar 
 
 Waits on: PR3 (needed before this group can start: the switch renders through PR3's runtime).
 
-A separate PR for review size; it is also the PR that deletes the TOML engine, which reviews best on its own.
+A separate PR for review size: the bar starts drawing through the Luau runtime here, replacing U25's temporary plain output.
 
 ### U23. `settings.toml`
 
@@ -776,6 +800,7 @@ A separate PR for review size; it is also the PR that deletes the TOML engine, w
 
 **Files:**
 - Create: `skins/minimal/skin.luau`, `skins/minimal/manifest.toml` (embedded with `include_str!`)
+- Delete: `crates/gamebar/src/bar/plain.rs` (U25's temporary output)
 - Modify: `crates/gamebar/src/bar/render.rs` (load the skin once, rebuild per U13, render through U14 and U11; placements removed; `sized_env` replaced by typed surface-size preparation that keeps the clamp to a smaller valid `GAMEBAR_MAX_ROWS` and its tests), `crates/gamebar/src/bar/mod.rs`, `crates/gamebar/src/bar/lines.rs` (frame without `placements`), `crates/gamebar/src/bar/payload.rs` (metrics fed from mod data directly)
 - Test: `crates/gamebar/tests/bar.rs`, `crates/gamebar/tests/minimal_skin.rs`
 
@@ -787,27 +812,6 @@ A separate PR for review size; it is also the PR that deletes the TOML engine, w
 - A text scroll marks the frame dirty at its pace; the pacing floor of 100 ms holds.
 
 **Verification:** The existing lifecycle, handover and staleness tests in `crates/gamebar/tests/bar.rs` pass unchanged.
-
-### U25. Delete the TOML engine; re-record fixtures
-
-**Goal:** The JavaScript-parity and TOML code is gone; the metric cases live on as 4.0 fixtures.
-
-**Requirements:** DEV-4, DEV-8.
-
-**Dependencies:** U24.
-
-**Files:**
-- Delete: `crates/gamebar-core/src/{js.rs,path.rs,games.rs,skin_assets.rs,assets.rs,chat.rs,warning.rs,render.rs,select.rs}`, `skin/`, `script/`, `layout/`, `nodes/`, `metrics/legacy_adapter.rs`; `games/`; `corpus/*/output.txt`, `corpus/divergences.md`; tests `corpus.rs`, `corpus_data.rs`, `ledger.rs`, `load.rs`, `expr.rs`, `vars.rs` (TOML), `fit.rs`, `draw.rs`, `containers.rs`, `visuals.rs`, `placements.rs`, `scripts.rs`, `script_data.rs`, `games.rs`, `chat.rs`, `common/`; the `ryu-js` dependency; `docs/4.0-drop-ledger.md`; `mod/tests/placement.test.ts`; the rest of `packages/`
-- Modify: `crates/gamebar-core/src/raster/*.rs`, `replay.rs`, `text.rs`, `dirs.rs`, `ansi.rs`, `crates/gamebar/src/identity.rs`, `crates/gamebar/src/install/folders.rs`, and the tests `crates/gamebar/tests/bar.rs`, `host.rs`, `shared_rates.rs` (their uses of the JavaScript helpers move to `serde_json` and plain Rust; `Paths` and `Platform` move from `path.rs` to a kept module); `crates/gamebar/src/bar/overlay.rs` is replaced by plain session state
-- Verification before deleting: `cargo check --workspace --all-targets` passes with `js.rs` and `path.rs` unreferenced
-- Modify: `corpus/*/case.json` (metric names per D1, skin-independent demand), `crates/gamebar-core/tests/metrics_corpus.rs`
-- Keep: `crates/gamebar-core/src/replay.rs`, `text.rs` (width), `corpus/widths.json`, `raster/` (M2)
-
-**Test scenarios:**
-- Every metric corpus case gives its recorded values under the D1 names.
-- The width table test still passes after the JS-parity framing is gone.
-
-**Verification:** No file imports `js`; `cargo tree` shows no `ryu-js`; the workspace tests pass on the three targets.
 
 ### PR5: Skins and the skin command
 
