@@ -139,7 +139,7 @@ flowchart TB
 Owner decisions. Each has a recommended default; work proceeds on the default until the owner answers.
 
 - Q1. **SAFE-9 and `install` — decided 21.12.2026.** SAFE-9 holds without exception: `install` and `uninstall` start `claude` only as a real executable, directly, with fixed arguments; where only `claude.cmd` exists they print the commands to paste. The spec's INST-2 is amended (U35).
-- Q2. **SAFE-6 and the skin command.** A `/game-bar` command must wait for the bar's answer, while SAFE-6 says the mod never waits on the bar. Default: SAFE-6 binds session events only; a command the user typed waits at most 3 s (KTD13).
+- Q2. **SAFE-6 and the skin command — decided 21.12.2026.** SAFE-6 binds session events; a `/game-bar` command the user typed waits at most 3 s for the bar's reply, longer work reports as a toast (KTD13). The spec's SAFE-6 is amended.
 - Q3. **Does `master` draw TOML skins between PR1 and PR4 — decided 21.12.2026.** No: the owner chose to drop the metric adapter; U25 deletes the TOML engine at the start of PR2 and `master` draws a plain line until PR4 (KTD2).
 - Q4. **How an element is represented — decided 21.12.2026.** The owner chose plain tables compared after each Luau run (KTD4), over proxy tables with replaced builtins (two review rounds found ways around them) and over userdata, which stays the fallback if U7's Pi measurement fails.
 - Q5. **What INST-7 defends against — decided 21.12.2026.** Tampered downloads and other users; the launching side (`install`, the mod) verifies right before start; the binary's self-check guards only against damage; malicious code under the user's own account is out of scope. The spec's INST-7 is amended to say so (KTD15).
