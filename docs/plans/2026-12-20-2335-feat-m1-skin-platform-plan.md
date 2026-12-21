@@ -191,8 +191,8 @@ Owner decisions. Each has a recommended default; work proceeds on the default un
 | U31 | Clicks (conditional on U5) | `mod/hooks/index.ts`, `bar/click.rs` | U29 |
 | U32 | Test skin, publishing, golden frames, sweep | `skins/test/`, `.github/workflows/skins.yml`, `crates/xtask/` | U29 |
 | U33 | Verified version folders and collection | `install/verify.rs`, `install/folders.rs` | PR5 |
-| U34 | Release workflow and marketplace | `.github/workflows/release.yml`, `.claude-plugin/marketplace.json` | U33 |
-| U35 | `install` and `uninstall` | `crates/gamebar/src/cli/`, `installers/` | U34, U6, Q1 |
+| U34 | Release workflow and marketplace | `.github/workflows/release.yml`, `installers/`, `.claude-plugin/marketplace.json` | U33 |
+| U35 | `install` and `uninstall` | `crates/gamebar/src/cli/` | U34, U6, Q1 |
 | U36 | Following the plugin's version | `bar/version.rs`, `install/fetch_bin.rs` | U35 |
 | U37 | Release readiness | CI, docs, measurements | U36 |
 
@@ -449,7 +449,7 @@ A separate PR because the owner reviews each PR and one PR for all of M1 is too 
 - `agents.list` items keep their `key` across a label change; `tasks.list` empties 10 s after nothing is open.
 - `project.folder` is a plain name; `session.id` is the raw id.
 - One rate window known gives the headroom the current estimator gives: exact values recorded before U8 for the 5-hour window missing, the 7-day window missing, a trusted and an untrusted ratio, and exhaustion (MET-6).
-- `metrics.system.cpu.every = 0.5` below the hard bound is clamped to it; two sessions asking 2 s and 10 s get a shared measurement every 2 s; when the 2 s session ends, the next measurement waits 10 s (MET-9).
+- `metrics.system.cpu.every = 0.5` below the hard bound is clamped to it; within one process, two demands of `system.cpu` asking 2 s and 10 s get one measurement every 2 s, and when the 2 s demand ends the next measurement waits 10 s (MET-9; CPU stays per process, MET-11). The cross-session case belongs to U10.
 - The event history and task list stay within their count and age bounds under 10 000 events.
 - Every metric corpus case gives its recorded values under the D1 names; the width table test still passes after the JS-parity framing is gone.
 
@@ -475,6 +475,7 @@ A separate PR because the owner reviews each PR and one PR for all of M1 is too 
 - `git.pr` runs `gh` only while demanded; without `gh` on the path the metric is absent and nothing fails.
 - A `gh` that hangs is killed at 1 s with its process tree.
 - `system.gitbash` is measured once per 4 s per machine across three processes.
+- Two sessions demanding `git.branch` for one worktree, one with `every = 4` and one with `every = 10`, share a measurement every 4 s; after the 4 s session ends, the lease file's frequency becomes 10 s (MET-9, MET-11).
 - A measurement file for a branch nobody has read for a day is removed; one read an hour ago stays.
 
 **Verification:** No git, gh or process snapshot runs when no skin binds or reads those metrics.
@@ -1024,7 +1025,7 @@ A separate PR because its release workflow and signing key need the owner's prot
 **Dependencies:** U33.
 
 **Files:**
-- Create: `.github/workflows/release.yml` (owner-created protected `v*` tags, protected environment with approval before signing, three targets; after hashing the signed binaries it generates `install.ps1` and `install.sh` from the reviewed templates in `installers/` with each target's SHA-256 and publishes them with the release), `.claude-plugin/marketplace.json` (pinned to the tag)
+- Create: `.github/workflows/release.yml` (owner-created protected `v*` tags, protected environment with approval before signing, three targets; after hashing the signed binaries it generates `install.ps1` and `install.sh` from the reviewed templates in `installers/` with each target's SHA-256 and publishes them with the release), `installers/install.ps1.tmpl`, `installers/install.sh.tmpl` (per-target SHA-256 placeholders filled by the release job, refusal of unsupported platforms; created here so the dry run can generate them, their end-to-end tests are U35's), `.claude-plugin/marketplace.json` (pinned to the tag)
 - Modify: `.github/workflows/rust.yml` (a check that the marketplace pins a tag; tag, Cargo, plugin and mod versions equal)
 - Test: `crates/gamebar/tests/mod_contract.rs` (marketplace pin)
 
@@ -1043,7 +1044,7 @@ A separate PR because its release workflow and signing key need the owner's prot
 **Dependencies:** U34, U6 (O-8 result or its fallback).
 
 **Files:**
-- Create: `crates/gamebar/src/cli/claude.rs` (finds a real `claude` executable on `PATH`, never a `.cmd`, `.bat` or shell script; runs it directly with fixed arguments; otherwise returns the commands to print, Q1), `crates/gamebar/src/cli/install.rs`, `cli/uninstall.rs` (order: disable the plugin so no mod starts a bar, wait for running bars to end within Claude Code's child grace, then remove files; a file still held on Windows is reported, not forced), `installers/install.ps1.tmpl`, `installers/install.sh.tmpl` (per-target SHA-256 placeholders filled by the release job, refusal of unsupported platforms)
+- Create: `crates/gamebar/src/cli/claude.rs` (finds a real `claude` executable on `PATH`, never a `.cmd`, `.bat` or shell script; runs it directly with fixed arguments; otherwise returns the commands to print, Q1), `crates/gamebar/src/cli/install.rs`, `cli/uninstall.rs` (order: disable the plugin so no mod starts a bar, wait for running bars to end within Claude Code's child grace, then remove files; a file still held on Windows is reported, not forced)
 - Modify: `crates/gamebar/src/main.rs`, `mod/hooks/index.ts` (notice texts, default location if O-8 failed), `mod/.claude-plugin/plugin.json` (description)
 - Test: `crates/gamebar/tests/install.rs` (sandboxed `CLAUDE_CONFIG_DIR` with a fake `claude`)
 
