@@ -151,6 +151,8 @@ Owner decisions. Each has a recommended default; work proceeds on the default un
 
 ## Implementation Units
 
+**Units that delete or change a shared interface (U1, U2, U3, U25, U8, U9).** Their file lists name what is deleted, what replaces it and the known test migrations with a semantic choice; they are a known minimum, not a complete inventory of callers. Such a unit closes only when, after the physical deletion, `cargo check --workspace --all-targets`, `cargo test --workspace` and the mod's tests pass, and a `git grep` for every deleted module, item, environment name and file name finds no use outside the exceptions the unit names; every caller those checks report is migrated or deleted in the same unit, never left to a later one. Removed environment names and file names fail only at test run time, and signature changes break callers the importer search does not show, so the compiler alone is not the inventory.
+
 ### Unit Index
 
 | U-ID | Title | Key files | Depends on |
@@ -238,7 +240,7 @@ U1–U4 remove what the spec drops but the 3.x removal kept, and fix the frame-p
 - `a/../../x`, an absolute path and a drive-letter path are refused; `a/b.luau` inside the root resolves.
 - `claude-game-bar retire-3x` exits with the unknown-mode code (`tests/version.rs`).
 
-**Verification:** No reference to `retire` remains under `crates/`; the workspace tests pass.
+**Verification:** No reference to `retire` remains under `crates/` except the unknown-mode regression test in `tests/version.rs`; the workspace tests pass.
 
 ### U2. Drop the settings-file wiring
 
@@ -257,7 +259,7 @@ U1–U4 remove what the spec drops but the 3.x removal kept, and fix the frame-p
 **Test scenarios:**
 - A `bar` start in a sandbox whose `CLAUDE_CONFIG_DIR` holds a settings file with a `statusLine` naming the install never opens that file (a test host that fails on any read under `CLAUDE_CONFIG_DIR`).
 
-**Verification:** A search for `statusLine` and `settings.json` under `crates/gamebar/src` finds nothing.
+**Verification:** A search under `crates/gamebar/src` finds no `settings.json`, no deleted wiring item and no read of a `statusLine` or `hooks` key; the comments of `bar/payload.rs` and `bar/mod.rs` that describe the statusLine-shaped payload stay, as they describe the payload's shape, not a settings file.
 
 ### U3. Remove dropped settings, files and npm assets
 
@@ -274,6 +276,9 @@ U1–U4 remove what the spec drops but the 3.x removal kept, and fix the frame-p
 - Move: `packages/doom/images/mugshot/` to `crates/gamebar-core/tests/fixtures/mugshot/`, with the raster test helpers in `raster/asset_raster.rs`, `raster/glyph_render.rs` and `raster/png.rs` pointed at it; the rest of `packages/` stays until U25, because the TOML script tests read it
 - Modify: `crates/gamebar-core/src/metrics/ratelimits.rs` (drop the 3.x seed reads), `crates/gamebar-core/src/metrics/system.rs` (CPU sample in process memory), `crates/gamebar-core/src/raster/glyph_level.rs` (drop `confirmed_steps`, `save_confirmed_step`, `clear_confirmed_steps`; `terminal_step` loses its saved-step branch and keeps the rest), `crates/gamebar-core/src/dirs.rs` (`GAMEBAR_STATE` override), `crates/gamebar-core/src/select.rs` (theme step), `crates/gamebar/src/assets/` and `crates/gamebar/src/bar/installer.rs` (npm registry fetch and pins)
 - Modify: `crates/gamebar/tests/bar.rs` (drop the `gamebar_cpu.json` tolerance), `crates/gamebar-core/tests/games.rs` (drop the theme tests and its `theme` import)
+- Modify tests that set `GAMEBAR_STATE` (the test host in `metrics/tasks.rs`, `a_shell_count_is_a_journal_line_the_fold_reads` in `bar/mod.rs`, `fold_journal` in `tests/bar.rs`): each uses an isolated runtime directory and derives its checkpoint and journal through `state_paths`
+- Modify tests that forward `GAMEBAR_THEME` (the env-line decode test in `bar/lines.rs`, `mod/tests/start.test.ts`): each uses a kept nullable CFG-2 setting and asserts that `GAMEBAR_THEME` is not forwarded
+- Modify: `crates/gamebar/tests/assets.rs` (drop the npm pin, integrity and registry cases with their `Pin`, `pin_of_manifest` and `integrity_of` imports; keep the lock, unpack, retry and HTTP fixture cases for U27)
 
 **Approach:** The TOML skins lose their npm-pinned images on `master` (accepted, Scope Boundaries); they still draw text. The asset store's lock, unpack and retry code stays for U27.
 
@@ -408,6 +413,7 @@ A separate PR because the owner reviews each PR and one PR for all of M1 is too 
 - Create: `crates/gamebar-core/src/metrics/value.rs` (KTD8)
 - Modify: `crates/gamebar-core/src/metrics/*.rs`, `crates/gamebar-core/src/host.rs`, `crates/gamebar/src/host/mod.rs`, `crates/gamebar-core/src/raster/test_host.rs`, `crates/gamebar-core/src/replay.rs` (`CaseHost`), `crates/gamebar-core/src/dirs.rs` and the payload parsing in `crates/gamebar/src/bar/mod.rs` (every implementation and caller of the `Host` trait); `cargo check --workspace --all-targets` passes at the end of the unit
 - Modify: `crates/gamebar/src/bar/plain.rs` (reads the typed values)
+- Modify tests that call the changed `Host` and metric signatures: `crates/gamebar/tests/host.rs` (`live` arguments and results), `crates/gamebar/tests/shared_rates.rs` (`sync_rate_limits`), `crates/gamebar/tests/bar.rs` (`tasks::load_state` and the `json_stringify` of its result), and the metric modules' own tests; U9 keeps only the uses of JavaScript helpers that do not touch a changed signature
 - Test: `crates/gamebar-core/tests/metrics_corpus.rs` (values recorded before U8, compared after)
 
 **Approach:** Convert producers file by file to `MetricValue` directly; no adapter, as nothing draws the old values any more (U25). Align the money ladder to MET-2 (KTD19).
@@ -432,7 +438,7 @@ A separate PR because the owner reviews each PR and one PR for all of M1 is too 
 - Modify: `crates/gamebar-core/src/metrics/catalogue.rs` (D1 names and types), `session.rs` (`session.id` raw, `project.folder` without link, drop `model.mode`, `session.title`), `activity.rs` (`activity.tools` rate source, `agents.list` and `tasks.list` with `key`, `activity.errors` 0), `reaction.rs` (three metrics), `ratelimits.rs` (MET-5 drops only a too-far reset time)
 - Modify: `corpus/*/case.json` (metric names per D1, skin-independent demand), `crates/gamebar-core/tests/metrics_corpus.rs`
 - Delete, once the last producer has left them: `crates/gamebar-core/src/{js.rs,path.rs}` and the `ryu-js` dependency
-- Modify: `crates/gamebar-core/src/raster/*.rs`, `replay.rs`, `text.rs`, `dirs.rs`, `ansi.rs`, `crates/gamebar/src/identity.rs`, `crates/gamebar/src/install/folders.rs`, the rest of `crates/gamebar/src/bar/mod.rs`, and the tests `crates/gamebar/tests/bar.rs`, `host.rs`, `shared_rates.rs`, `crates/gamebar-core/tests/width.rs` (their uses of the JavaScript helpers move to `serde_json` and plain Rust; `Paths` and `Platform` move from `path.rs` to a kept module); before deleting, `cargo check --workspace --all-targets` passes with `js.rs` and `path.rs` unreferenced
+- Modify: `crates/gamebar-core/src/raster/*.rs`, `replay.rs`, `text.rs`, `dirs.rs`, `ansi.rs`, `crates/gamebar/src/identity.rs`, `crates/gamebar/src/install/folders.rs`, the rest of `crates/gamebar/src/bar/mod.rs`, and the tests `crates/gamebar/tests/bar.rs`, `host.rs`, `shared_rates.rs`, `crates/gamebar-core/tests/width.rs` (their uses of the JavaScript helpers move to `serde_json` and plain Rust); `Paths` and `Platform` move from `path.rs` to a kept module, with their imports in `host.rs`, `metrics/testhost.rs`, `raster/test_host.rs`, `replay.rs` and `crates/gamebar/src/host/mod.rs` updated; `crates/gamebar-core/src/lib.rs` drops `pub mod js` and `pub mod path`; after the files are physically deleted, the unit's checks pass (see the note above the Unit Index)
 - Test: `crates/gamebar-core/tests/registry.rs`, `metrics_corpus.rs`
 
 **Test scenarios:**
