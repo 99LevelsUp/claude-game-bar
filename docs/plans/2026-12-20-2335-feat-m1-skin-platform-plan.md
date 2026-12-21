@@ -143,7 +143,7 @@ Owner decisions. Each has a recommended default; work proceeds on the default un
 - Q3. **Does `master` draw TOML skins between PR1 and PR4 — decided 21.12.2026.** No: the owner chose to drop the metric adapter; U25 deletes the TOML engine at the start of PR2 and `master` draws a plain line until PR4 (KTD2).
 - Q4. **How an element is represented — decided 21.12.2026.** The owner chose plain tables compared after each Luau run (KTD4), over proxy tables with replaced builtins (two review rounds found ways around them) and over userdata, which stays the fallback if U7's Pi measurement fails.
 - Q5. **What INST-7 defends against — decided 21.12.2026.** Tampered downloads and other users; the launching side (`install`, the mod) verifies right before start; the binary's self-check guards only against damage; malicious code under the user's own account is out of scope. The spec's INST-7 is amended to say so (KTD15).
-- Spec amendments that follow from this plan, for the owner's confirmation with Q1–Q5: DATA-7's skins-folder row gains the remembered first-install hashes (KTD12); SCR-15 gains the stuck-restart fallback to the minimal skin (KTD6).
+- Spec amendments from this plan, confirmed by the owner 21.12.2026 and applied: DATA-7's skins-folder row gains the first-install hashes (KTD12); SCR-15 gains the stuck-restart fallback to the minimal skin (KTD6); INST-2 (Q1), SAFE-6 (Q2), INST-7 (Q5).
 
 ---
 
