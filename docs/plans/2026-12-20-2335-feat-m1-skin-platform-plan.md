@@ -138,7 +138,7 @@ flowchart TB
 
 Owner decisions. Each has a recommended default; work proceeds on the default until the owner answers.
 
-- Q1. **SAFE-9 and `install`.** INST-2 has `install` run `claude plugin …`; on Windows an npm-installed `claude` is a `.cmd` shim that only `cmd.exe` runs, which SAFE-9 forbids for "processes the bar starts". Default: SAFE-9 binds the `bar` process; `install` and `uninstall`, which the user runs in the foreground, may start `claude` including its `.cmd` shim, never with user-supplied arguments.
+- Q1. **SAFE-9 and `install` — decided 21.12.2026.** SAFE-9 holds without exception: `install` and `uninstall` start `claude` only as a real executable, directly, with fixed arguments; where only `claude.cmd` exists they print the commands to paste. The spec's INST-2 is amended (U35).
 - Q2. **SAFE-6 and the skin command.** A `/game-bar` command must wait for the bar's answer, while SAFE-6 says the mod never waits on the bar. Default: SAFE-6 binds session events only; a command the user typed waits at most 3 s (KTD13).
 - Q3. **Does `master` draw TOML skins between PR1 and PR4 — decided 21.12.2026.** No: the owner chose to drop the metric adapter; U25 deletes the TOML engine at the start of PR2 and `master` draws a plain line until PR4 (KTD2).
 - Q4. **How an element is represented — decided 21.12.2026.** The owner chose plain tables compared after each Luau run (KTD4), over proxy tables with replaced builtins (two review rounds found ways around them) and over userdata, which stays the fallback if U7's Pi measurement fails.
@@ -1027,15 +1027,16 @@ A separate PR because its release workflow and signing key need the owner's prot
 
 **Requirements:** INST-1, INST-2, INST-9, CFG-1, SURF-10 (remedy texts), SKIN-5 (bar repository added as a source).
 
-**Dependencies:** U34, U6 (O-8 result or its fallback); Q1.
+**Dependencies:** U34, U6 (O-8 result or its fallback).
 
 **Files:**
-- Create: `crates/gamebar/src/cli/install.rs`, `cli/uninstall.rs` (order: disable the plugin so no mod starts a bar, wait for running bars to end within Claude Code's child grace, then remove files; a file still held on Windows is reported, not forced), `installers/install.ps1.tmpl`, `installers/install.sh.tmpl` (per-target SHA-256 placeholders filled by the release job, refusal of unsupported platforms)
+- Create: `crates/gamebar/src/cli/claude.rs` (finds a real `claude` executable on `PATH`, never a `.cmd`, `.bat` or shell script; runs it directly with fixed arguments; otherwise returns the commands to print, Q1), `crates/gamebar/src/cli/install.rs`, `cli/uninstall.rs` (order: disable the plugin so no mod starts a bar, wait for running bars to end within Claude Code's child grace, then remove files; a file still held on Windows is reported, not forced), `installers/install.ps1.tmpl`, `installers/install.sh.tmpl` (per-target SHA-256 placeholders filled by the release job, refusal of unsupported platforms)
 - Modify: `crates/gamebar/src/main.rs`, `mod/hooks/index.ts` (notice texts, default location if O-8 failed), `mod/.claude-plugin/plugin.json` (description)
 - Test: `crates/gamebar/tests/install.rs` (sandboxed `CLAUDE_CONFIG_DIR` with a fake `claude`)
 
 **Test scenarios:**
 - `install` adds the marketplace, installs the plugin, sets the option and adds the bar's source, printing one line for the source.
+- With only a fake `claude.cmd` on `PATH`, `install` and `uninstall` start no process (a process-spawn counter stays at 0) and print the exact `/plugin` commands; with a fake `claude.exe` they run it with the fixed arguments.
 - An unsupported architecture stops with one line; a hash mismatch in the script never runs the binary.
 - `uninstall` removes binaries, `@` skins, caches and usage records, keeps own skins, `skin-data/` and `settings.toml`, and prints what stayed.
 - `uninstall` with two running sessions and a mod restart timer pending leaves no bar process running and none started afterwards.
