@@ -81,7 +81,7 @@ The product decisions are the owner's, recorded in the spec's Appendix A (decisi
 - KTD1. **Base and order.** Work starts on the tree of PR #184; PR #184 merges before PR1. Each PR leaves `master` building, tested and drawing a skin.
 - KTD2. **Build beside, then switch, then delete.** The Luau runtime, elements and composer land as library code next to the TOML renderer (PR2, PR3); PR4 switches the bar to the Luau minimal skin and deletes the TOML engine, `games/`, `js.rs` and the layout corpus in the same PR. A metric adapter feeds the old renderer from the new registry until the switch. Rationale: `master` keeps drawing after every merge, and nothing is ported only to be removed.
 - KTD3. **One drawing target: a cell buffer.** Every element draws into a per-surface buffer of cells (glyph, foreground RGBA, optional background RGBA, link); ANSI is produced only by one emitter at the end. The simple composer (EL-54 M1 rules) and blank-cell output (SURF-14) live in the buffer. Rationale: RGBA (EL-2), overlap (EL-13) and the bar's colour swap (EL-26) all need per-cell state the string renderer lacks (`crates/gamebar-core/src/nodes/paint.rs:4-13`).
-- KTD4. **An element is a proxy table.** Constructors return an empty table with its own small metatable: it holds the element's properties and children in a hidden field, the shared `__index` (properties and `measured`), `__newindex` (tracked writes), `__iter` and `__len` functions, and a locked `__metatable`, so scripts cannot reach it. A property cycle back to the element is then reachable only from the element and is freed by the ordinary collector; no weak registry is used (Luau has no ephemerons). The `vars` table (SCR-10) is a proxy of the same kind. Because Luau's `pairs`, `ipairs`, `next`, `table.insert`, `table.remove`, `table.unpack`, `table.sort`, `table.concat`, `table.clone` and `table.move` work on the raw table, the bar replaces them before `sandbox(true)` with versions that treat an element or `vars` through its hidden field and pass any other table to the original; `rawget`, `rawset` and `rawlen` refuse an element or `vars`. Luau's compiler turns calls of builtins into fast paths and specialises `pairs`/`ipairs` loops when the environment is marked safe, which would bypass the replacements; skin chunks are therefore compiled at optimisation level 0. U7 verifies that the replacements are really invoked for direct calls, aliases and generic loops, and measures what level 0 costs. See Q4. Rationale: SCR-4 requires plain tables (`type(el) == "table"`), while SCR-7 and SCR-11 require every write to be seen; SCR-9 counts this tracking as part of `measured`.
+- KTD4. **An element is a plain table; the bar compares after Luau runs (owner decision Q4, 21.12.2026).** Constructors return an ordinary table holding the element's properties and children. Its shared, locked metatable carries only `__index` for `measured` (a key never stored, so the lookup always reaches it) and a `__newindex` that refuses writing `measured`; everything else is the table itself, so every builtin, `rawset`, `pairs` and the compiler's fast paths work unchanged and skins compile at full optimisation. After every Luau entry of a frame (a rebuild, a resume, `on_click`, an `item` builder) the bar walks the live trees of the surfaces that entry could touch and compares them with its typed snapshot (by table identity and property values); the differences are the writes SCR-7 and SCR-11 react to, and a changed subtree drops its cached `measured` (SCR-9). A frame in which no Luau ran costs no walk. A raw `measured` key found by the walk fails the surface. An element a coroutine holds outside the tree is not walked, and is not drawn either; it is compared when it is attached again. The bar holds only each surface's root, so element cycles are freed by the ordinary collector. The `vars` table (SCR-10) is a plain table compared the same way, per top-level key. U7 measures the walk on the Pi: if comparing a 500-element tree after a resume takes more than 1 ms, the element model falls back to userdata (Q4 option B) before PR3 starts.
 - KTD5. **Sandbox by removal, then lock.** The bar creates the Luau state, removes `loadstring`, `getfenv`, `setfenv`, `newproxy` and the filesystem `require` that mlua installs (`mlua-0.12.3/src/luau/mod.rs`, `configure_luau`), limits `collectgarbage` to `"count"`, removes `print` and the `os` library (Luau's `print` writes to the process's stdout, which is the protocol channel to the mod; time comes from `metrics.system.clock`), seeds `math.random` with a fixed seed per state so equal inputs give equal frames (SCR-1), installs its own package-confined `require`, then calls `sandbox(true)`. Every chunk the bar loads (the entry script, `require`, a live reload) is loaded in text mode, so precompiled bytecode is refused. The hostile-skin test asserts each removed global is `nil` and that nothing a script does reaches stdout.
 - KTD6. **Script budgets (O-2).** CPU deadline per call, enforced by Luau's interrupt against a monotonic clock: 200 ms for loading the skin's chunks, 20 ms for a surface function or function child, 5 ms for one coroutine resume, 20 ms for an `on_click`, 50 ms for sampling a scale at build. Memory cap 32 MiB per skin state, garbage collected after a memory error. Because the interrupt fires only on Luau calls and loop back-edges, every call's elapsed time is also checked when it returns, and an overrun counts as a budget failure even when it ended on its own (a long native builtin or a slow host function). Totals per frame: at most 256 live coroutines per skin state and 30 ms of script time across every script entry of one frame (surface functions, function children, `item` builders, scale sampling, resumes, `on_click`); each call gets the smaller of its own deadline and what remains of the frame's 30 ms, and past either total the surface that started the work fails (SCR-14). A call stuck inside a native builtin past the deadline is left to SURF-8: the render thread is marked stuck and the mod restarts the process. The mod counts such stuck restarts per session and passes the count in its `hello`; a bar started after a stuck restart draws the minimal skin with the host cell's `!` and an error line naming the skin, until the user selects a skin again or the skin's files change. U7 confirms these values on the Pi; a value off by more than a factor of two goes back to the owner.
 - KTD7. **Portable scales.** `linear` and `log` in the standard library are recognisable descriptors that Rust evaluates with the `libm` crate (SCR-1); their readable Luau body is kept as documentation and as the fallback for a copied scale. A user scale is sampled through Luau under KTD6.
@@ -108,7 +108,7 @@ flowchart TB
   BAR --> REG[metric registry: demand, age, leases]
   REG -->|presence or enum change| SCHED[rebuild scheduler]
   SCHED -->|surfaces.under| LUA[Luau state: sandbox, budgets, vars, coroutines]
-  LUA -->|proxy-table tree| TREE[element tree with bindings]
+  LUA -->|plain-table tree| TREE[element tree with bindings]
   REG -->|values each frame| TREE
   TREE --> LAYOUT[grid solver: widths then heights, safety net]
   LAYOUT --> CELLS[cell buffer + simple composer]
@@ -141,7 +141,7 @@ Owner decisions. Each has a recommended default; work proceeds on the default un
 - Q1. **SAFE-9 and `install`.** INST-2 has `install` run `claude plugin …`; on Windows an npm-installed `claude` is a `.cmd` shim that only `cmd.exe` runs, which SAFE-9 forbids for "processes the bar starts". Default: SAFE-9 binds the `bar` process; `install` and `uninstall`, which the user runs in the foreground, may start `claude` including its `.cmd` shim, never with user-supplied arguments.
 - Q2. **SAFE-6 and the skin command.** A `/game-bar` command must wait for the bar's answer, while SAFE-6 says the mod never waits on the bar. Default: SAFE-6 binds session events only; a command the user typed waits at most 3 s (KTD13).
 - Q3. **Does `master` draw TOML skins between PR1 and PR4?** KTD2 keeps the TOML renderer alive through an adapter until the switch, but PR1's removals (savings, theme, `[legacy]`) already change the output of the DOOM layout cases (62 of 100), so the byte-parity corpus goes in PR1 anyway and the adapter would protect only a picture on an unreleased branch. Default: keep KTD2 until the owner answers; recommended: drop the adapter, delete the TOML engine and the layout corpus with U8 in PR2, and let `master` draw the Rust one-line output until PR4.
-- Q4. **How an element is represented (KTD4).** SCR-4 asks for plain tables and SCR-7/SCR-11 for every write to be seen; two review rounds showed that Luau fights this: its builtins and compiled fast paths read the raw table. KTD4 makes it work with replaced `pairs`, `ipairs`, `next` and `table.*`, refused raw access, and skin chunks compiled without optimisation. The alternative is userdata elements (`type(el) == "userdata"`, no `pairs` over properties, every access seen by construction, full optimisation), which changes SCR-4's wording. This becomes frozen contract at 4.0.0. Default: KTD4 until the owner answers; U7 measures both.
+- Q4. **How an element is represented — decided 21.12.2026.** The owner chose plain tables compared after each Luau run (KTD4), over proxy tables with replaced builtins (two review rounds found ways around them) and over userdata, which stays the fallback if U7's Pi measurement fails.
 - Q5. **What INST-7 defends against (KTD15).** A binary checking itself cannot stop a replaced binary, which simply skips the check. Default: INST-7 defends against tampered downloads and other users; the launching side (handover, `install`) verifies right before it starts a binary, and an attacker who can already write the user's own files, including the plugin, is outside the threat model.
 - Spec amendments that follow from this plan, for the owner's confirmation with Q1–Q5: DATA-7's skins-folder row gains the remembered first-install hashes (KTD12); SCR-15 gains the stuck-restart fallback to the minimal skin (KTD6).
 
@@ -365,7 +365,7 @@ A separate PR because the owner reviews each PR and one PR for all of M1 is too 
 **Files:**
 - Create: a throwaway spike crate outside the workspace (not merged); results in `docs/measurements/m1-gates.md`
 
-**Approach:** Build on Windows x64, Linux x64 and the Pi; time an empty call, a 200-element tree build and a coroutine resume, each at optimisation level 0 and 2; verify that the replaced builtins of KTD4 are invoked for direct calls, aliases and generic loops at level 0, and time a userdata element model against it (Q4); run `string.rep`, a backtracking pattern, `table.sort` with a Luau comparator and a slow host function under a 20 ms interrupt, and record how far past the deadline each returns; list the builtins and host functions the interrupt cannot stop.
+**Approach:** Build on Windows x64, Linux x64 and the Pi; time an empty call, a 200-element tree build and a coroutine resume; time KTD4's comparison of a 500-element tree after one resume changed one property, against the 1 ms gate (a miss switches to userdata elements, Q4); run `string.rep`, a backtracking pattern, `table.sort` with a Luau comparator and a slow host function under a 20 ms interrupt, and record how far past the deadline each returns; list the builtins and host functions the interrupt cannot stop.
 
 **Test expectation:** none -- a measurement.
 
@@ -506,14 +506,14 @@ A separate PR for review size, as PR2. Everything here is library code; the bar 
 
 ### U13. Element model, bindings and rebuilds
 
-**Goal:** Surface functions return trees of proxy-table elements; bindings refresh without Luau; surfaces rebuild only on SCR-6 triggers; coroutines animate.
+**Goal:** Surface functions return trees of plain-table elements; bindings refresh without Luau; surfaces rebuild only on SCR-6 triggers; coroutines animate.
 
 **Requirements:** SCR-2 (surfaces, simulated second surface), SCR-3, SCR-4, SCR-5, SCR-6, SCR-7, SCR-9, SCR-11, EL-1 (shared properties, `measured`), SAFE-2 (tree bounds).
 
 **Dependencies:** U12, U9.
 
 **Files:**
-- Create: `crates/gamebar-core/src/lua/element.rs` (KTD4 proxy, decoder to a typed tree, depth and count limits), `lua/metrics.rs` (the `metrics` table: `.value` read with demand, bare handle as binding), `lua/scheduler.rs` (SCR-6 triggers, presence confirmed after one refresh, `refresh()`), `lua/animate.rs` (`animate`, `wait`, resume under the 5 ms budget)
+- Create: `crates/gamebar-core/src/lua/element.rs` (KTD4 constructors and `measured`, decoder to a typed tree, the comparison walk, depth and count limits), `lua/metrics.rs` (the `metrics` table: `.value` read with demand, bare handle as binding), `lua/scheduler.rs` (SCR-6 triggers, presence confirmed after one refresh, `refresh()`), `lua/animate.rs` (`animate`, `wait`, resume under the 5 ms budget)
 - Test: `crates/gamebar-core/tests/element.rs`, `tests/scheduler.rs`
 
 **Test scenarios:**
@@ -523,10 +523,11 @@ A separate PR for review size, as PR2. Everything here is library code; the bar 
 - `el.measured` is computed once, cached, and recomputed after a child's `value` changes; `el.measured = 1` raises.
 - A coroutine writing `el.color` redraws without layout; writing `el.ch_width` lays out again; replacing `children` rebuilds that subtree.
 - A rebuild of the simulated second surface leaves the first surface's tree and coroutines alone.
-- `pairs(el)`, `ipairs(el)`, `#el` and `for k, v in el do` list the element's properties or children; `table.insert(el, child)` is tracked as a children change; `rawset(el, "color", x)` is refused; `type(el)` is `"table"`.
+- `type(el)` is `"table"`; `pairs(el)` and `#el` see the element's own properties and children; `table.insert(el, child)`, `table.move` into an element and `rawset(el, "color", x)` in a coroutine are all seen as changes after the resume.
+- `rawset(el, "measured", 1)` fails the surface at the next comparison.
+- A frame with no Luau entry does not walk any tree (a walk counter stays at 0).
 - 1 000 rebuilds of a tree whose elements capture themselves in `on_click` closures keep the state's memory flat after a full collection.
 - A skin starting 300 coroutines, or whose resumes, `item` builders and scale samplings together pass 30 ms in one frame while each stays under its own deadline, fails its surface and the frame still draws (KTD6).
-- `table.insert`, an alias `local ins = table.insert`, `table.move` into an element, and `for _, c in ipairs(el)` all go through the element's tracking (compiled at optimisation level 0).
 - A tree deeper than the limit fails the surface, not the process.
 
 **Verification:** The surface function argument holds only `ch_width`, `ch_height` and the glyph sets.
@@ -677,7 +678,7 @@ A separate PR for review size, as PR2. Everything here is library code; the bar 
 **Dependencies:** U12.
 
 **Files:**
-- Create: `crates/gamebar-core/src/lua/vars.rs` (proxy, size and depth accounting), `lua/literal.rs` (literal-only parser and writer, KTD17), `crates/gamebar/src/vars_store.rs` (per-skin lock, re-read, per-key merge by change time, atomic replace)
+- Create: `crates/gamebar-core/src/lua/vars.rs` (plain table compared per top-level key after each Luau entry, KTD4; size and depth accounting), `lua/literal.rs` (literal-only parser and writer, KTD17), `crates/gamebar/src/vars_store.rs` (per-skin lock, re-read, per-key merge by change time, atomic replace)
 - Test: `crates/gamebar-core/tests/lua_vars.rs`, `crates/gamebar/tests/vars_store.rs`
 
 **Test scenarios:**
@@ -687,7 +688,7 @@ A separate PR for review size, as PR2. Everything here is library code; the bar 
 - Two processes changing different keys both survive a save; the same key keeps the newer change.
 - A key deleted by one process stays deleted when another process saves an older edit of it, even after the deleting process saved twice.
 - A save interrupted between write and rename leaves the previous file whole; a hand-edited value is kept over an older change from another process.
-- `pairs(vars)` lists stored and default keys; `rawset(vars, "x", 1)` is refused.
+- `pairs(vars)` lists stored and default keys; `rawset(vars, "x", 1)` is saved like `vars.x = 1`.
 - A `vars.luau` containing `os.exit()` or a function call is refused, left untouched, and the skin runs with defaults.
 - The lock held for over 50 ms makes the save wait for the next one, not block.
 
