@@ -28,7 +28,7 @@ use gamebar::lock::FileLock;
 use gamebar_core::dirs::{runtime_dir, session_paths, state_paths};
 use gamebar_core::host::Host;
 use gamebar_core::json::{stringify, text};
-use gamebar_core::metrics::{ratelimits, system, tasks};
+use gamebar_core::metrics::{ratelimits, tasks};
 
 const BIN: &str = env!("CARGO_BIN_EXE_claude-game-bar");
 
@@ -652,7 +652,9 @@ fn a_sessions_own_files_stay_in_memory_and_shared_ones_reach_the_disk() {
 
 /// A render that draws the CPU use alone, or a dash before there is one.
 fn cpu_use(host: &mut dyn Host, o: RenderInput) -> Result<Vec<String>, String> {
-    let v = system::sys_values(host, text(&o.data["cwd"]), o.now)?;
+    let mut data = o.data;
+    o.metrics.demand(1, "system.cpu", None);
+    let v = o.metrics.collect(host, &mut data, o.now)?;
     Ok(vec![match v.get("system.cpu").and_then(|v| v.as_num()) {
         Some(p) => format!("cpu {p}"),
         None => "-".to_owned(),
@@ -673,9 +675,11 @@ fn the_cpu_use_comes_from_a_sample_kept_in_memory() {
     );
     let second = text(Duration::from_secs(5));
     assert!(second.starts_with("cpu "), "{second}");
-    let names: Vec<_> = std::fs::read_dir(p.rt())
-        .map(|d| d.map(|e| e.unwrap().file_name()).collect())
-        .unwrap_or_default();
+    let names: Vec<String> = std::fs::read_dir(p.rt())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| !name.starts_with("claude-game-bar-ratelimits-"))
+        .collect();
     assert!(names.is_empty(), "on the disk: {names:?}");
 }
 

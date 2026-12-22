@@ -264,7 +264,7 @@ fn rl(five: Value, seven: Value) -> Value {
     json!({ "five_hour": five, "seven_day": seven })
 }
 
-/// One render's rate limits as `collect_values` makes them: the pool merged with the session's
+/// One render's rate limits as the registry makes them: the pool merged with the session's
 /// readings, then the rate health and the shared file's one write. The merged rate limits and the
 /// headroom.
 fn frame(h: &mut MemHost, sid: &str, mine: &Value) -> (Value, Option<f64>) {

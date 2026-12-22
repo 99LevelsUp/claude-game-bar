@@ -20,6 +20,7 @@ use crate::dirs::{cpu_sample_path, env_num, read_json};
 use crate::host::{Host, env_get, observe};
 use crate::json::{is_set, num, stringify};
 
+use super::catalogue::Source;
 use super::value::{MetricValue, Values, put};
 
 /// Minimum interval between CPU snapshots; below it per-core deltas are tick-quantised noise.
@@ -76,11 +77,10 @@ fn cpu_sample<H: Host + ?Sized>(host: &mut H) -> Value {
     json!({ "now": now, "cores": cores })
 }
 
-fn cpu_metrics<H: Host + ?Sized>(host: &mut H) -> Result<Value, String> {
-    let sample = observe(host, "sys.cpu", |h| Ok(cpu_sample(h)))?;
-    let (Some(now), Some(cores)) = (sample["now"].as_f64(), sample["cores"].as_array()) else {
-        return Ok(Value::Null);
-    };
+/// The CPU use since the last sample, None when the machine gives no reading.
+fn cpu_metrics<H: Host + ?Sized>(host: &mut H) -> Option<Value> {
+    let sample = observe(host, "sys.cpu", |h| Ok(cpu_sample(h))).ok()?;
+    let (now, cores) = (sample["now"].as_f64()?, sample["cores"].as_array()?);
     let sum = |k: &str| num(cores.iter().filter_map(|c| c[k].as_f64()).sum());
     let mut cur = json!({
         "ts": num(now),
@@ -95,48 +95,56 @@ fn cpu_metrics<H: Host + ?Sized>(host: &mut H) -> Result<Value, String> {
     // milliseconds apart, so the values are computed again only once the collect interval has
     // passed, holding the last result (and the old snapshot) in between.
     if !should_sample_cpu(&prev, now, collect_ms(host)) {
-        return Ok(prev["result"].clone());
+        return Some(prev["result"].clone());
     }
     let result = cpu_deltas(&prev, &cur);
     cur["result"] = result.clone();
     let _ = host.write(&cache, stringify(&cur).as_bytes());
-    Ok(result)
+    Some(result)
 }
 
-/// The system values. `cwd` is the session's working directory (the disk reading's), "" for the
-/// process's own.
-pub fn sys_values<H: Host + ?Sized>(host: &mut H, cwd: &str, now: f64) -> Result<Values, String> {
+/// One reading of `source`, None when it failed. `cwd` is the session's working directory (the disk
+/// reading's), "" for the process's own. The first CPU reading has nothing to compare with: it
+/// succeeds and gives no value.
+pub fn measure<H: Host + ?Sized>(
+    host: &mut H,
+    source: Source,
+    cwd: &str,
+    now: f64,
+) -> Option<Values> {
     let mut v = Values::new();
-    let ram = observe(host, "sys.ram", |h| {
-        Ok(ram_percent(h).map_or(Value::Null, num))
-    })?;
-    put(&mut v, "system.memory", MetricValue::Percent, ram.as_f64());
-    let cpu = cpu_metrics(host)?;
-    put(
-        &mut v,
-        "system.cpu",
-        MetricValue::Percent,
-        cpu["cpu"].as_f64(),
-    );
-    if let Some(cores) = cpu["cores"].as_array() {
-        let used = cores.iter().filter_map(Value::as_f64).collect();
-        v.insert("system.cores", MetricValue::Series(used));
+    match source {
+        Source::Memory => {
+            let ram = observe(host, "sys.ram", |h| {
+                Ok(ram_percent(h).map_or(Value::Null, num))
+            });
+            let used = ram.ok()?.as_f64()?;
+            put(&mut v, "system.memory", MetricValue::Percent, used);
+        }
+        Source::Cpu => {
+            let cpu = cpu_metrics(host)?;
+            let total = cpu["cpu"].as_f64();
+            put(&mut v, "system.cpu", MetricValue::Percent, total);
+            if let Some(cores) = cpu["cores"].as_array() {
+                let used = cores.iter().filter_map(Value::as_f64).collect();
+                v.insert("system.cores", MetricValue::Series(used));
+            }
+        }
+        Source::Disk => {
+            let dir = Some(cwd).filter(|d| !d.is_empty());
+            let disk = observe(host, "sys.disk", |h| h.live("sys.disk", &json!(dir))).ok()?;
+            let (blocks, bfree) = (disk["blocks"].as_f64()?, disk["bfree"].as_f64()?);
+            let used = pyround(((blocks - bfree) / blocks) * 100.0);
+            put(&mut v, "system.disk", MetricValue::Percent, used);
+        }
+        Source::Clock => {
+            let clock = observe(host, "sys.clock", |h| h.live("sys.clock", &num(now)));
+            let time = clock.ok()?.as_f64()?;
+            put(&mut v, "system.clock", MetricValue::Time, time);
+        }
+        _ => return None,
     }
-    let dir = if cwd.is_empty() {
-        Value::Null
-    } else {
-        json!(cwd)
-    };
-    let disk = observe(host, "sys.disk", |h| {
-        Ok(h.live("sys.disk", &dir).unwrap_or_default())
-    })?;
-    if let (Some(blocks), Some(bfree)) = (disk["blocks"].as_f64(), disk["bfree"].as_f64()) {
-        let used = pyround(((blocks - bfree) / blocks) * 100.0);
-        put(&mut v, "system.disk", MetricValue::Percent, used);
-    }
-    let clock = observe(host, "sys.clock", |h| h.live("sys.clock", &num(now)))?;
-    put(&mut v, "system.clock", MetricValue::Time, clock.as_f64());
-    Ok(v)
+    Some(v)
 }
 
 #[cfg(test)]
@@ -246,7 +254,14 @@ mod tests {
             json!({ "blocks": 1000.0, "bfree": 390.0 }),
         );
         live(&mut h, "sys.clock", json!(9000.0));
-        let v = sys_values(&mut h, "/work", 1.0).unwrap();
+        let sys_values = |h: &mut MemHost, cwd: &str, now: f64| -> Values {
+            [Source::Memory, Source::Cpu, Source::Disk, Source::Clock]
+                .into_iter()
+                .filter_map(|source| measure(h, source, cwd, now))
+                .flatten()
+                .collect()
+        };
+        let v = sys_values(&mut h, "/work", 1.0);
         assert_eq!(v["system.memory"].as_num(), Some(75.0));
         assert!(
             !v.contains_key("system.cpu"),
@@ -257,7 +272,7 @@ mod tests {
         // A second sample a second later gives the use in between.
         h.clock_ms += 1000.0;
         live(&mut h, "sys.cpu", Value::Array(vec![core(2000.0, 750.0)]));
-        let v = sys_values(&mut h, "", 2.0).unwrap();
+        let v = sys_values(&mut h, "", 2.0);
         assert!(
             !v.contains_key("system.memory") && !v.contains_key("system.disk"),
             "no reading, no value"

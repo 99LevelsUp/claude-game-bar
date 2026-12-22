@@ -50,6 +50,7 @@ use std::time::{Duration, Instant};
 use gamebar_core::dirs::{runtime_dir, state_paths};
 use gamebar_core::host::Host;
 use gamebar_core::json::{parse, text};
+use gamebar_core::metrics::registry::Registry;
 use serde_json::Value;
 
 use crate::host::{FORWARDED_ENV, LiveHost};
@@ -82,7 +83,9 @@ pub const MSYS_TTL: Duration = Duration::from_secs(4);
 const WAKE: Duration = Duration::from_millis(250);
 
 /// What one render draws.
-pub struct RenderInput {
+pub struct RenderInput<'a> {
+    /// The session's metrics: a render demands those it draws and collects them.
+    pub metrics: &'a mut Registry,
     /// The session's payload.
     pub data: Value,
     /// Seconds since the epoch, with a fraction.
@@ -92,7 +95,7 @@ pub struct RenderInput {
 }
 
 /// The render: a session's lines, without newlines, through the host.
-pub type RenderFn = fn(&mut dyn Host, RenderInput) -> Result<Vec<String>, String>;
+pub type RenderFn = fn(&mut dyn Host, RenderInput<'_>) -> Result<Vec<String>, String>;
 
 /// Everything the process runs with, read once at its start. Only [`Config::from_process`] reads
 /// the process's environment, so tests can run a bar in-process with settings of their own.
@@ -410,6 +413,7 @@ struct Bar {
     site: Option<(u32, u32)>,
     session: ModSession,
     files: SessionFiles,
+    metrics: Registry,
     /// Each runtime directory checked, and whether it is private.
     runtime_dirs: HashMap<String, bool>,
     /// When the process, behind the version the mod wants, looks for it again.
@@ -460,6 +464,7 @@ impl Bar {
             site: None,
             session: ModSession::default(),
             files: SessionFiles::new(),
+            metrics: Registry::new(),
             runtime_dirs: HashMap::new(),
             bash: None,
             bash_at: None,
@@ -703,6 +708,7 @@ impl Bar {
         let rates = &self.rates;
         let (files, runtime_dirs) = (&mut self.files, &mut self.runtime_dirs);
         let bash = &mut self.bash;
+        let metrics = &mut self.metrics;
         let mut lines_in = std::mem::take(&mut self.pending);
         let mut hidden_dir = None;
         let drawn = catch_unwind(AssertUnwindSafe(|| {
@@ -729,6 +735,7 @@ impl Bar {
             }
             let mut host = Overlay::new(&mut live, files, &sid, hidden_dir.as_deref());
             let input = RenderInput {
+                metrics,
                 data,
                 now: now_s,
                 columns,
@@ -769,7 +776,7 @@ impl Bar {
 }
 
 /// The journal line for a bash count `n`, which the render folds into
-/// `sys.zombies`.
+/// `system.gitbash`.
 fn msys_line(n: usize, now_s: f64) -> Vec<u8> {
     events::journal_line("msys", &serde_json::json!({ "msys": { "n": n } }), now_s)
 }

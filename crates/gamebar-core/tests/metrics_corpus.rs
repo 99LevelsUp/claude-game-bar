@@ -1,5 +1,5 @@
 //! The metrics against the recorded corpus: for every case whose render collected the session's
-//! values, `collect_values` replayed from the case must make the same outside reads, leave the
+//! values, collecting every metric replayed from the case must make the same outside reads, leave the
 //! metrics' own state files byte for byte as recorded, and give the values in the case's
 //! `values.json`. Those were recorded before the values were typed; each later change to them was
 //! worked out from the case, not from this crate's output. The other state files of a case (the face
@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use gamebar_core::host::Host;
 use gamebar_core::json::{num, stringify};
 use gamebar_core::metrics::catalogue::CATALOGUE;
-use gamebar_core::metrics::collect_values;
 use gamebar_core::metrics::format::format_value;
+use gamebar_core::metrics::registry::Registry;
 use gamebar_core::metrics::value::{Item, MetricValue, Values};
 use gamebar_core::replay::{Case, CaseHost};
 use serde_json::{Value, json};
@@ -119,7 +119,11 @@ fn collected_values_replay_the_corpus_byte_for_byte() {
         let mut host = CaseHost::new(&case);
         let mut data = host.expand_value(&case.record["payload"]);
         let now = case.record["now"].as_f64().unwrap_or(0.0);
-        let collected = collect_values(&mut host, &mut data, now).expect("values");
+        let mut registry = Registry::new();
+        for m in CATALOGUE {
+            registry.demand(1, m.key, None);
+        }
+        let collected = registry.collect(&mut host, &mut data, now).expect("values");
         let mut diffs: Vec<String> = host.diverged.clone();
         let got = values_json(&collected);
         let file = case_dir.join("values.json");

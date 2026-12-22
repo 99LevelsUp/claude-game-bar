@@ -2,8 +2,8 @@
 //! two rate limits, cut to the status line's width.
 
 use gamebar_core::host::Host;
-use gamebar_core::metrics::collect_values;
 use gamebar_core::metrics::format::format_value;
+use gamebar_core::metrics::registry::Owner;
 use gamebar_core::metrics::value::Values;
 use gamebar_core::text::marquee;
 
@@ -17,10 +17,16 @@ const PARTS: [(&str, &str); 4] = [
     ("7d limit ", "limits.per7d"),
 ];
 
+/// The owner of this line's demands.
+const OWNER: Owner = 0;
+
 /// Collects the session's values and draws them.
 pub fn render(host: &mut dyn Host, input: RenderInput) -> Result<Vec<String>, String> {
     let mut data = input.data;
-    let values = collect_values(host, &mut data, input.now)?;
+    for (_, key) in PARTS {
+        input.metrics.demand(OWNER, key, None);
+    }
+    let values = input.metrics.collect(host, &mut data, input.now)?;
     Ok(line(&values, input.columns).into_iter().collect())
 }
 

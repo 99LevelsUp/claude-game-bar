@@ -4,15 +4,73 @@
 
 use super::value::Kind;
 
-/// One catalogued metric: its id, human name and value type.
+/// Where a metric's value is read from when reading it costs something. A metric with no source here
+/// comes with the session's payload and events at every render.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Source {
+    /// The end of the session's transcript.
+    Transcript,
+    /// Claude Code's records of the session's subagents.
+    Subagents,
+    /// Claude Code's task files.
+    Tasks,
+    /// The learned model family.
+    Family,
+    Memory,
+    Disk,
+    Cpu,
+    Clock,
+    /// git, run beside the render.
+    Git,
+    /// gh, run beside the render.
+    PullRequest,
+    /// The machine's processes, counted beside the render.
+    GitBash,
+}
+
+/// Seconds between two readings of a metric: its own, and the bounds of what a skin may ask for.
+/// They matter only to a metric with a source.
+#[derive(Clone, Copy, Debug)]
+pub struct Every {
+    pub default: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+/// One catalogued metric: its id, human name, value type, sources and frequency.
 pub struct Metric {
     pub key: &'static str,
     pub name: &'static str,
     pub kind: Kind,
+    pub sources: &'static [Source],
+    pub every: Every,
 }
 
 const fn m(key: &'static str, name: &'static str, kind: Kind) -> Metric {
-    Metric { key, name, kind }
+    read(key, name, kind, &[], 1.0, 1.0)
+}
+
+/// A metric read from `sources` every `default` seconds, and at least `min` apart.
+const fn read(
+    key: &'static str,
+    name: &'static str,
+    kind: Kind,
+    sources: &'static [Source],
+    default: f64,
+    min: f64,
+) -> Metric {
+    let every = Every {
+        default,
+        min,
+        max: 3600.0,
+    };
+    Metric {
+        key,
+        name,
+        kind,
+        sources,
+        every,
+    }
 }
 
 /// Every metric, in the catalogue's order.
@@ -26,8 +84,22 @@ pub const CATALOGUE: &[Metric] = &[
     m("context.size", "Context window size", Kind::Text),
     m("model.style", "Output style", Kind::Text),
     m("model.permission", "Permission mode", Kind::Enum),
-    m("model.advisor", "Advisor model", Kind::Text),
-    m("model.family", "The newest model of each tier", Kind::Items),
+    read(
+        "model.advisor",
+        "Advisor model",
+        Kind::Text,
+        &[Source::Transcript],
+        1.0,
+        1.0,
+    ),
+    read(
+        "model.family",
+        "The newest model of each tier",
+        Kind::Items,
+        &[Source::Family, Source::Transcript],
+        60.0,
+        1.0,
+    ),
     m("context.used", "Context window used", Kind::Percent),
     m("limits.per5h", "5-hour usage limit used", Kind::Percent),
     m("limits.per7d", "7-day usage limit used", Kind::Percent),
@@ -46,59 +118,172 @@ pub const CATALOGUE: &[Metric] = &[
     m("session.id", "Session id", Kind::Text),
     m("session.duration", "Session duration", Kind::Duration),
     m("project.folder", "Project folder", Kind::Text),
-    m("git.branch", "Git branch", Kind::Text),
-    m("git.changed", "Changed files", Kind::Count),
-    m("git.ahead", "Commits ahead of upstream", Kind::Count),
-    m("git.behind", "Commits behind upstream", Kind::Count),
-    m(
+    read(
+        "git.branch",
+        "Git branch",
+        Kind::Text,
+        &[Source::Git],
+        4.0,
+        4.0,
+    ),
+    read(
+        "git.changed",
+        "Changed files",
+        Kind::Count,
+        &[Source::Git],
+        4.0,
+        4.0,
+    ),
+    read(
+        "git.ahead",
+        "Commits ahead of upstream",
+        Kind::Count,
+        &[Source::Git],
+        4.0,
+        4.0,
+    ),
+    read(
+        "git.behind",
+        "Commits behind upstream",
+        Kind::Count,
+        &[Source::Git],
+        4.0,
+        4.0,
+    ),
+    read(
         "git.work",
         "Changed files and commits to pull or push",
         Kind::Counts,
+        &[Source::Git],
+        4.0,
+        4.0,
     ),
-    m("git.added", "Lines added in the working tree", Kind::Count),
-    m(
+    read(
+        "git.added",
+        "Lines added in the working tree",
+        Kind::Count,
+        &[Source::Git],
+        4.0,
+        4.0,
+    ),
+    read(
         "git.removed",
         "Lines removed in the working tree",
         Kind::Count,
+        &[Source::Git],
+        4.0,
+        4.0,
     ),
-    m("git.pr", "State of the branch's pull request", Kind::Enum),
+    read(
+        "git.pr",
+        "State of the branch's pull request",
+        Kind::Enum,
+        &[Source::PullRequest],
+        60.0,
+        10.0,
+    ),
     m(
         "activity.tools",
         "Tool calls started in the last second",
         Kind::Count,
     ),
-    m("agents.running", "Running subagents", Kind::Count),
-    m(
+    read(
+        "agents.running",
+        "Running subagents",
+        Kind::Count,
+        &[Source::Subagents],
+        1.0,
+        1.0,
+    ),
+    read(
         "agents.list",
         "Running subagents and their time",
         Kind::Items,
+        &[Source::Subagents],
+        1.0,
+        1.0,
     ),
-    m("tasks.progress", "Tasks done of all tasks", Kind::Ratio),
-    m("tasks.list", "Task list", Kind::Items),
+    read(
+        "tasks.progress",
+        "Tasks done of all tasks",
+        Kind::Ratio,
+        &[Source::Tasks],
+        1.0,
+        1.0,
+    ),
+    read(
+        "tasks.list",
+        "Task list",
+        Kind::Items,
+        &[Source::Tasks],
+        1.0,
+        1.0,
+    ),
     m(
         "activity.errors",
         "Failed tools and failed turns",
         Kind::Count,
     ),
-    m("system.memory", "Memory used", Kind::Percent),
-    m("system.disk", "Disk used", Kind::Percent),
-    m("system.cpu", "CPU used", Kind::Percent),
-    m("system.cores", "CPU use per core", Kind::Series),
-    m("system.clock", "Local time of day", Kind::Time),
-    m(
+    read(
+        "system.memory",
+        "Memory used",
+        Kind::Percent,
+        &[Source::Memory],
+        1.0,
+        1.0,
+    ),
+    read(
+        "system.disk",
+        "Disk used",
+        Kind::Percent,
+        &[Source::Disk],
+        10.0,
+        1.0,
+    ),
+    read(
+        "system.cpu",
+        "CPU used",
+        Kind::Percent,
+        &[Source::Cpu],
+        1.0,
+        1.0,
+    ),
+    read(
+        "system.cores",
+        "CPU use per core",
+        Kind::Series,
+        &[Source::Cpu],
+        1.0,
+        1.0,
+    ),
+    read(
+        "system.clock",
+        "Local time of day",
+        Kind::Time,
+        &[Source::Clock],
+        1.0,
+        1.0,
+    ),
+    read(
         "system.gitbash",
         "Git Bash processes (Windows)",
         Kind::Count,
+        &[Source::GitBash],
+        4.0,
+        4.0,
     ),
     m(
         "reaction.expression",
         "The last event's expression",
         Kind::Enum,
     ),
-    m(
+    read(
         "reaction.flash",
         "The reaction to show right now",
         Kind::Enum,
+        &[Source::Transcript],
+        1.0,
+        1.0,
     ),
     m(
         "reaction.health",

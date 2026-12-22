@@ -97,12 +97,14 @@ fn read_advisor<H: Host + ?Sized>(host: &mut H, p: &str) -> Option<Advisor> {
     Some(found)
 }
 
-/// Until when the god face shows: a consult seen for the first time after the first scan starts a
-/// flash of `GOD_FLASH` seconds. Kept in the session's advisor file.
+/// Until when the god face shows: a consult seen for the first time starts a flash of `GOD_FLASH`
+/// seconds, unless the `first_scan` of the transcript found it, since it is old then. Kept in the
+/// session's advisor file.
 pub fn god_flash<H: Host + ?Sized>(
     host: &mut H,
     session_id: &str,
     consulted: Option<&str>,
+    first_scan: bool,
     now: f64,
 ) -> f64 {
     let cache = session_paths(host, session_id).adv;
@@ -113,8 +115,7 @@ pub fn god_flash<H: Host + ?Sized>(
     if let Some(at) = consulted
         && c.get("seen").is_none_or(|seen| seen != at)
     {
-        if c.contains_key("seen") {
-            // not the first scan: a fresh consult
+        if !first_scan || c.contains_key("seen") {
             c.insert("god_until".into(), num(now + GOD_FLASH));
         }
         c.insert("seen".into(), json!(at));
