@@ -60,7 +60,7 @@ docs/                 this file, plans, ideation, measurements, the old backlog'
 `claude-game-bar bar` (`crates/gamebar/src/bar/`) is one session's whole bar, the child the Claude
 Code mod holds. The mod and the process speak one JSON object per line on the process's stdin and
 stdout (`crates/gamebar/src/bar/lines.rs`, whose header comment shows every line): the mod sends
-`hello` with the protocol version, the status line's `site` (columns and rows), the `session`, its
+`hello` with the protocol version and how often a render of this session hung, the status line's `site` (columns and rows), the `session`, its
 `usage`, the settings it sees (`env`, `effort`, `outputStyle`) and `event` lines; the process sends
 `hello`, `frame` (the text and the size it was drawn for),
 `keepalive`, `notice`, `warning`, `error` and `restart`. A line of a type a side does not know is

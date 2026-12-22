@@ -19,6 +19,7 @@ mod metrics;
 mod package;
 mod paint;
 mod scheduler;
+mod stage;
 mod text;
 mod tree;
 mod vars;
@@ -35,6 +36,7 @@ pub use error::{ErrorKind, ScriptError};
 pub use literal::{Key, Literal, parse};
 pub use package::Package;
 pub use scheduler::{Frame, Surface};
+pub use stage::{Skin, Stage};
 pub use tree::{DEPTH, ELEMENTS, TEXT};
 pub use vars::{Edit, LEVELS as VARS_LEVELS, MOST as VARS_SIZE, Param, ParamKind, Vars};
 
@@ -191,6 +193,8 @@ pub struct Script {
     walks: Cell<usize>,
     /// The time of the first frame and of the last one.
     times: Cell<Option<(f64, f64)>>,
+    /// Whether the memory was full once: nothing runs in the state any more.
+    is_full: Cell<bool>,
 }
 
 /// How often something was done since the skin was loaded.
@@ -210,10 +214,25 @@ impl Script {
     /// Starts a state and runs the skin's entry file in it.
     pub fn load(package: Rc<dyn Package>, vars: Vars) -> Result<Self, ScriptError> {
         let script = Self::new(&package, vars).map_err(|e| ScriptError::from_lua(&e))?;
-        script.enter(Entry::Load, |lua| {
-            package::load(lua, package.as_ref(), ENTRY)?.call::<()>(())
-        })?;
+        script.run(package.as_ref())?;
         Ok(script)
+    }
+
+    /// Starts another state in place of this one, with its variables and the last values.
+    fn start_again(&self, package: Rc<dyn Package>) -> Result<Self, ScriptError> {
+        let old = self.vars.borrow();
+        let script = Self::new(&package, old.vars()).map_err(|e| ScriptError::from_lua(&e))?;
+        script.vars.borrow_mut().go_on_from(&old);
+        *script.shared.context.borrow_mut() = self.shared.context.borrow().clone();
+        script.shared.is_demand_new.set(true);
+        script.run(package.as_ref())?;
+        Ok(script)
+    }
+
+    fn run(&self, package: &dyn Package) -> Result<(), ScriptError> {
+        self.enter(Entry::Load, |lua| {
+            package::load(lua, package, ENTRY)?.call::<()>(())
+        })
     }
 
     fn new(package: &Rc<dyn Package>, vars: Vars) -> mlua::Result<Self> {
@@ -254,6 +273,7 @@ impl Script {
             built: RefCell::default(),
             walks: Cell::default(),
             times: Cell::default(),
+            is_full: Cell::default(),
         })
     }
 
@@ -309,7 +329,8 @@ impl Script {
         self.shared.are_vars_touched.set(true);
         let result = self.budget.run(entry, || call(&self.lua));
         if matches!(&result, Err(e) if e.kind == ErrorKind::Memory) {
-            // What is left is small enough to go on with.
+            self.is_full.set(true);
+            // It stays until its successor starts, and need not hold what nothing reaches.
             let _ = self.lua.gc_collect();
         }
         result
@@ -329,6 +350,11 @@ impl Script {
         self.shared.is_building.set(is_building);
         self.shared.running.set(running);
         result
+    }
+
+    /// Whether the memory was full. The state then only draws what it last had.
+    fn is_full(&self) -> bool {
+        self.is_full.get()
     }
 
     pub fn counts(&self) -> Counts {

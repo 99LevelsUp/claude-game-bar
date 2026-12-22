@@ -274,13 +274,13 @@ fn a_wrong_element_stays_wrong_until_it_is_mended() {
         local t = grid { a }
         surfaces.under = function() return t end
         animate(function()
-            a.color = 'blurple' wait(1) refresh() wait(1) a.color = 'red' refresh()
+            a.color = 'blurple' wait(1) refresh() wait(12) a.color = 'red' refresh()
         end)",
     );
-    skin.frame(None);
-    for _ in 0..2 {
-        assert!(skin.error().contains("blurple"));
+    // It is built again after ten seconds and after twenty.
+    for _ in 0..20 {
         skin.frame(None);
+        assert!(skin.error().contains("blurple"));
     }
     skin.frame(None);
     assert_eq!(skin.error(), "");

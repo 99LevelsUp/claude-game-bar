@@ -11,6 +11,7 @@
 mod color;
 mod compose;
 mod emit;
+mod host_cell;
 
 use std::borrow::Cow;
 use std::ops::Range;

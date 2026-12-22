@@ -16,6 +16,7 @@ use super::layout::{Placed, Rect, What};
 use super::level::{SAMPLES, Samples};
 use super::list::Mark;
 use super::paint::paint;
+use super::stage::AGAIN;
 use super::tree::{Id, Missing, Tree};
 use super::{Entry, ErrorKind, Script, ScriptError};
 use crate::cells::Cells;
@@ -52,10 +53,7 @@ impl Surface {
     }
 
     fn error(self, message: String) -> ScriptError {
-        ScriptError {
-            kind: ErrorKind::Runtime,
-            message: format!("{}: {message}", self.name()),
-        }
+        ScriptError::new(ErrorKind::Runtime, &format!("{}: {message}", self.name()))
     }
 
     /// Who demands its metrics. The script's own demands are of owner 0.
@@ -151,6 +149,10 @@ pub(super) struct Built {
     /// What changed since the change was last taken.
     change: Change,
     error: Option<ScriptError>,
+    /// Why a coroutine of it could not go on in this frame.
+    late: Option<ScriptError>,
+    /// When it failed; None while it has a tree or needs none.
+    failed_at: Option<f64>,
     must_build: bool,
     /// Where its elements are; None until it is laid out again.
     placed: Option<Vec<Placed>>,
@@ -175,6 +177,17 @@ impl Built {
         self.shows.clear();
         self.note(Change::Size);
         self.error = Some(error);
+    }
+
+    /// Whether it has nothing to draw because of an error.
+    fn has_failed(&self) -> bool {
+        self.root.is_none() && self.error.is_some()
+    }
+
+    /// When it may be built: what failed waits some time.
+    fn builds_at(&self) -> Option<f64> {
+        let at = self.failed_at.map_or(f64::NEG_INFINITY, |at| at + AGAIN);
+        self.must_build.then_some(at)
     }
 
     /// Notes which metrics the tree shows, and says whether there is a new one.
@@ -209,6 +222,22 @@ pub struct Frame<'a> {
 impl Script {
     /// Runs what is due in this frame and takes in what it changed.
     pub fn frame(&self, frame: &Frame) {
+        if self.is_full() {
+            return;
+        }
+        self.run_frame(frame);
+        for b in self.built.borrow_mut().iter_mut() {
+            if !b.has_failed() {
+                b.failed_at = None;
+            } else if b.failed_at.is_none() {
+                b.failed_at = Some(frame.now);
+                // No trigger may come to a skin that shows no metric, and a busy machine is over.
+                b.must_build |= b.error.as_ref().is_some_and(ScriptError::is_passing);
+            }
+        }
+    }
+
+    fn run_frame(&self, frame: &Frame) {
         self.budget.begin_frame();
         let is_refresh = frame.values.is_some();
         if let Some(values) = &frame.values {
@@ -225,14 +254,20 @@ impl Script {
             let built = self.built.borrow();
             built
                 .iter()
-                .filter(|b| b.must_build)
+                .filter(|b| b.builds_at().is_some_and(|at| at <= frame.now))
                 .map(|b| (b.surface, b.size))
                 .collect()
         };
         for (surface, size) in due {
             self.build(surface, size);
+            if self.is_full() {
+                return;
+            }
         }
         self.resume(frame.now);
+        if self.is_full() {
+            return;
+        }
         self.follow_vars(false);
         // What `enter` ran since the last frame, a click for one, changed elements as well.
         let is_touched = self.shared.is_touched.get();
@@ -283,6 +318,8 @@ impl Script {
                     shows: Vec::new(),
                     change: Change::None,
                     error: None,
+                    late: None,
+                    failed_at: None,
                     must_build: true,
                     placed: None,
                     is_unsettled: false,
@@ -336,6 +373,7 @@ impl Script {
         self.shared.is_demand_new.set(true);
         self.with_built(surface, |b| {
             b.must_build = false;
+            b.failed_at = None;
             if let Some((_, old)) = &b.root {
                 // The function may have returned elements that it holds: those in their cells are
                 // built again with the rest of the surface.
@@ -358,6 +396,11 @@ impl Script {
             let mut all = self.shared.animations.borrow_mut();
             all.extract_if(.., |a| a.wake <= now).collect()
         };
+        for b in self.built.borrow_mut().iter_mut() {
+            if b.late.take().is_some() {
+                b.note(Change::Look);
+            }
+        }
         for mut animation in due {
             let owner = animation.owner;
             let calls = self.budget.calls();
@@ -380,23 +423,32 @@ impl Script {
                 // One that did run and slept too late is stopped, though it could go on.
                 Err(e) if e.kind == ErrorKind::Budget && self.budget.calls() == calls => {
                     self.shared.animations.borrow_mut().push(animation);
-                    self.fail(owner, e);
+                    self.fail(owner, &e, |b| &mut b.late);
                     continue;
                 }
                 Err(e) => Some(e),
             };
             self.shared.live.set(self.shared.live.get() - 1);
             if let Some(e) = error {
-                self.fail(owner, e);
+                self.fail(owner, &e, |b| &mut b.error);
+            }
+            if self.is_full() {
+                return;
             }
         }
     }
 
-    /// Shows `error` on the surface it belongs to; one of the skin's files is of every surface.
-    fn fail(&self, owner: Option<Surface>, error: ScriptError) {
+    /// Notes `error` in the `field` of the surface it belongs to; one of the skin's files is of
+    /// every surface.
+    fn fail(
+        &self,
+        owner: Option<Surface>,
+        error: &ScriptError,
+        field: impl Fn(&mut Built) -> &mut Option<ScriptError>,
+    ) {
         for b in self.built.borrow_mut().iter_mut() {
             if owner.is_none_or(|o| o == b.surface) {
-                b.error = Some(error.clone());
+                *field(b) = Some(error.clone());
                 b.note(Change::Look);
             }
         }
@@ -461,7 +513,7 @@ impl Script {
                     .follow_lists(root, &context, height)
             };
             if let Some(message) = found.doubled {
-                self.fail(Some(surface), surface.error(message));
+                self.fail(Some(surface), &surface.error(message), |b| &mut b.error);
             }
             if found.missing.is_empty() && !found.is_changed {
                 return Ok(());
@@ -804,18 +856,36 @@ impl Script {
     /// Why `surface` could not be built, or a coroutine of it stopped.
     pub fn error(&self, surface: Surface) -> Option<ScriptError> {
         let built = self.built.borrow();
-        built.iter().find(|b| b.surface == surface)?.error.clone()
+        let b = built.iter().find(|b| b.surface == surface)?;
+        b.error.as_ref().or(b.late.as_ref()).cloned()
     }
 
-    /// When the next coroutine goes on, a text moves or a list returns to its focus; None when
-    /// nothing will.
+    /// The errors of all surfaces.
+    pub fn errors(&self) -> Vec<ScriptError> {
+        let all = Surface::ALL.into_iter();
+        all.filter_map(|surface| self.error(surface)).collect()
+    }
+
+    /// Why none of the surfaces that the skin uses has anything to draw; None when one has, or when
+    /// it uses none.
+    pub(super) fn failure(&self) -> Option<ScriptError> {
+        let built = self.built.borrow();
+        if built.iter().any(|b| b.root.is_some()) {
+            return None;
+        }
+        built.iter().find_map(|b| b.error.clone())
+    }
+
+    /// When the next coroutine goes on, a text moves, a list returns to its focus or a failed
+    /// surface is built again; None when nothing will.
     pub fn next_wake(&self) -> Option<f64> {
         let all = self.shared.animations.borrow();
         let built = self.built.borrow();
         let moves = built.iter().filter_map(|b| b.moves_at);
         let tree = self.shared.tree.borrow();
         let wakes = all.iter().map(|a| a.wake).chain(moves);
-        wakes.chain(tree.returns()).reduce(f64::min)
+        let builds = built.iter().filter_map(Built::builds_at);
+        wakes.chain(builds).chain(tree.returns()).reduce(f64::min)
     }
 
     fn root(&self, surface: Surface) -> Option<Id> {
@@ -841,14 +911,19 @@ impl Script {
 
     /// Demands of `registry` what the skin uses, when that changed.
     pub fn demand(&self, registry: &mut Registry) {
+        self.demand_as(0, registry);
+    }
+
+    /// The same as the owner `first` and those right after it.
+    pub(super) fn demand_as(&self, first: Owner, registry: &mut Registry) {
         if !self.shared.is_demand_new.replace(false) {
             return;
         }
         let every = self.shared.every.borrow();
         let mut of = |owner: Owner, keys: BTreeSet<&'static str>| {
-            registry.release(owner);
+            registry.release(first + owner);
             for key in keys {
-                registry.demand(owner, key, every.get(key).copied());
+                registry.demand(first + owner, key, every.get(key).copied());
             }
         };
         of(0, self.shared.used.borrow().clone());

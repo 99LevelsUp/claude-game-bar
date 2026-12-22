@@ -390,6 +390,27 @@ fn the_scripts_of_a_frame_share_its_time() {
 }
 
 #[test]
+fn a_coroutine_that_had_no_time_goes_on_in_the_next_frame() {
+    let skin = Skin::new(
+        "local t = text { value = '0' }
+        surfaces.under = function()
+            animate(function() t.value = '1' end)
+            return t
+        end
+        surfaces.above = function() while true do end end
+        surfaces.pane = surfaces.above",
+    );
+    let all = [Surface::Under, Surface::Above, Surface::Pane].map(|s| (s, 9, 1));
+    skin.frame_on(&all, None);
+    assert_eq!(skin.error(), "ran past the frame's 30 ms");
+    assert_eq!(shown(&skin), "0");
+    skin.script.take_change(Surface::Under);
+    skin.frame_on(&all, None);
+    assert_eq!(skin.error(), "");
+    assert_eq!(shown(&skin), "1");
+}
+
+#[test]
 fn a_skin_demands_what_it_uses() {
     let skin = Skin::new(
         "metrics.git.branch.every = 60

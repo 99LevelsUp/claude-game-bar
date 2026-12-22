@@ -247,10 +247,17 @@ fn a_held_graph_follows_the_glyph_sets() {
     let skin = Skin::new(
         "local held = graph { values = { 1, 2, 3, 4 }, max = 4 }
         local root = row { held, text { value = '!' } }
-        surfaces.under = function() return root end",
+        surfaces.under = function() return root end
+        surfaces.above = function() return text { value = tostring(held.measured.ch_width) } end",
     );
+    let width = || {
+        skin.frame_on(&[(Surface::Under, 9, 1), (Surface::Above, 9, 1)], None);
+        skin.script.outline(Surface::Above).unwrap_or_default()
+    };
+    assert!(width().contains("\"2\""), "{}", width());
     assert_eq!(show(&skin, 9, 1), "⣠⣾!");
     skin.glyphs.set(sets("eighths"));
+    assert!(width().contains("\"4\""), "{}", width());
     assert_eq!(show(&skin, 9, 1), "▂▄▆█!");
 }
 

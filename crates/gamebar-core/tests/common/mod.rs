@@ -13,7 +13,7 @@ use gamebar_core::lua::{Change, Frame, Package, Script, Surface, Vars};
 use gamebar_core::metrics::value::{MetricValue, Values};
 use gamebar_core::text::strip_ansi;
 
-struct OneFile(String);
+pub struct OneFile(pub String);
 
 impl Package for OneFile {
     fn read(&self, path: &str, _: usize) -> Result<Vec<u8>, FsError> {

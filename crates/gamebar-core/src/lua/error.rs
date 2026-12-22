@@ -13,6 +13,9 @@ pub enum ErrorKind {
     Memory,
 }
 
+/// The most characters of a message: a script can raise one as large as its memory.
+const LONGEST: usize = 300;
+
 /// A failed call into a script.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScriptError {
@@ -23,6 +26,21 @@ pub struct ScriptError {
 }
 
 impl ScriptError {
+    /// An error that says the first line of `text`.
+    pub(super) fn new(kind: ErrorKind, text: &str) -> Self {
+        let line = text.lines().next().unwrap_or_default();
+        let end = line.char_indices().nth(LONGEST);
+        Self {
+            kind,
+            message: line[..end.map_or(line.len(), |(i, _)| i)].to_string(),
+        }
+    }
+
+    /// Whether the same call can end well another time.
+    pub(super) fn is_passing(&self) -> bool {
+        self.kind == ErrorKind::Budget
+    }
+
     pub(super) fn from_lua(error: &mlua::Error) -> Self {
         let mut cause = error;
         while let mlua::Error::CallbackError { cause: inner, .. } = cause {
@@ -34,11 +52,7 @@ impl ScriptError {
             mlua::Error::SyntaxError { message, .. } => (ErrorKind::Runtime, message.clone()),
             other => (ErrorKind::Runtime, other.to_string()),
         };
-        let line = text.lines().next().unwrap_or_default();
-        Self {
-            kind,
-            message: line.to_string(),
-        }
+        Self::new(kind, &text)
     }
 }
 

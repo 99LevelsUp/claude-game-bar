@@ -259,6 +259,22 @@ impl State {
         Ok((state, table))
     }
 
+    /// What another state would start with to have the same variables.
+    pub fn vars(&self) -> Vars {
+        let stored = self.kept.iter().filter(|(k, _)| self.stored.contains(k));
+        Vars {
+            params: self.params.clone(),
+            stored: stored.map(|(k, v)| (k.clone(), v.clone())).collect(),
+        }
+    }
+
+    /// Takes on what `old` still had to hand over.
+    pub fn go_on_from(&mut self, old: &State) {
+        self.edits.clone_from(&old.edits);
+        self.notices.clone_from(&old.notices);
+        self.told.clone_from(&old.told);
+    }
+
     fn param(&self, key: &Key) -> Option<&Param> {
         let is_it = |p: &&Param| matches!(key, Key::Name(name) if *name == p.name.as_bytes());
         self.params.iter().find(is_it)
@@ -424,6 +440,10 @@ impl Script {
     /// Takes in what the scripts did to `vars` since the last time.
     pub(super) fn follow_vars(&self, is_all: bool) {
         if !self.shared.are_vars_touched.replace(false) && !is_all {
+            return;
+        }
+        // What the table holds after the memory was full cannot be trusted.
+        if self.is_full() {
             return;
         }
         let start = Instant::now();

@@ -92,6 +92,8 @@ let isOver = false
 let handoverPath: string | undefined
 /** A handed-over binary that ended before its hello: not handed over to again in this load. */
 let failedHandover: string | undefined
+/** How often a render of this session hung: the process then leaves the skin out. */
+let hangs = 0
 let lastLineAt = 0
 let lastTickAt = Number.POSITIVE_INFINITY
 let site: { columns: number; maxRows: number } | undefined
@@ -250,7 +252,7 @@ async function sendUsage($: EngineInterface) {
 
 /** Everything a child needs to draw, sent again to each new child. */
 async function greet($: EngineInterface, b: Bar) {
-  send($, b, { type: 'hello', protocol: PROTOCOL, version: VERSION })
+  send($, b, { type: 'hello', protocol: PROTOCOL, version: VERSION, hangs })
   if (site) send($, b, { type: 'site', columns: site.columns, maxRows: site.maxRows })
   await sendSession($, true)
   await sendEnv($, true)
@@ -471,6 +473,7 @@ function retire($: EngineInterface, b: Bar) {
  */
 function replace($: EngineInterface, b: Bar) {
   if (bar !== b) return
+  hangs = 0
   retire($, b)
   void attempt(() => $.process.end({ token: b.token }))
   clearFrame($)
@@ -585,7 +588,10 @@ async function onLine($: EngineInterface, b: Bar, text: string) {
     // the mod and the process may both have been held, so the next keepalive decides.
     lastLineAt = now - line.stuck_ms
     b.heardAt = now
-    if (now - lastTickAt <= LATE_TICK_MS) await closeSilent($, b, now)
+    if (now - lastTickAt <= LATE_TICK_MS) {
+      hangs += 1
+      await closeSilent($, b, now)
+    }
     return
   }
   lastLineAt = now
