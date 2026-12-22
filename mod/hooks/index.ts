@@ -578,8 +578,12 @@ async function onLine($: EngineInterface, b: Bar, text: string) {
   // A binary of another protocol may still name the one to hand over to, whatever it says first.
   if (b.greeting === 'waiting' && line.type !== 'hello') await refuse($, b, NO_HELLO)
   if (line.type === 'keepalive' && typeof line.stuck_ms === 'number' && line.stuck_ms > SILENT_MS) {
-    // As silent as if its last line had come when the render began.
-    lastLineAt = b.heardAt = now - line.stuck_ms
+    // As silent as if its last line had come when the render began. It is closed now, not at the
+    // next tick: a frame in between would hide that the render hung. After a tick that is late,
+    // the mod and the process may both have been held, so the next keepalive decides.
+    lastLineAt = now - line.stuck_ms
+    b.heardAt = now
+    if (now - lastTickAt <= LATE_TICK_MS) await closeSilent($, b, now)
     return
   }
   lastLineAt = now
@@ -680,6 +684,13 @@ function raiseWarning($: EngineInterface, b: Bar, text: string) {
   $.ui.toast(text, { place: 'bar', key, timeoutMs: WARNING_MS })
 }
 
+/** Closes a child that hangs, its whole tree, and starts another after the backoff. */
+async function closeSilent($: EngineInterface, b: Bar, now: number) {
+  retire($, b)
+  await attempt(() => $.process.close({ token: b.token }))
+  scheduleRestart($, now)
+}
+
 async function liveness($: EngineInterface) {
   const now = await $.clock.now()
   // A tick that comes late means the mod itself was held (a suspend, a busy host): the silence
@@ -688,15 +699,12 @@ async function liveness($: EngineInterface) {
   lastTickAt = now
   const b = bar
   if (b && isLate) b.heardAt = now
-  if (b && now - b.heardAt >= SILENT_MS) {
-    // Not even a keepalive: the child hangs. Its tree is closed and another starts.
-    retire($, b)
-    await attempt(() => $.process.close({ token: b.token }))
-    scheduleRestart($, now)
-  }
+  // Not even a keepalive.
+  if (b && now - b.heardAt >= SILENT_MS) await closeSilent($, b, now)
   const quiet = now - lastLineAt
   const link: GameBarLink = quiet >= LOST_MS ? 'lost' : quiet >= FAINT_MS ? 'faint' : 'live'
-  await patchView($, () => ({ link }))
+  // The host may have refused to store a latched notice while a render hook drew: stored again.
+  await patchView($, () => (latched === undefined ? { link } : { link, notice: latched }))
   await checkSession($)
 }
 

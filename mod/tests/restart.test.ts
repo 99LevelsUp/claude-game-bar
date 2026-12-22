@@ -205,6 +205,23 @@ test('a child whose render does not end is drawn faint, closed and started again
   await ui.unmount()
 })
 
+test('a frame right after a stuck keepalive does not save the child from the restart', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  const child = host.child()
+  child.hello()
+  await host.clock.advance(1_000)
+  child.say({ type: 'keepalive', stuck_ms: 5_500 })
+  child.frame('late', 116, 1)
+  await settle(host)
+  expect(child.isClosed).toBe(true)
+  await host.clock.advance(1_000)
+  await settle(host)
+  expect(host.children).toHaveLength(2)
+  await ui.unmount()
+})
+
 test('a restart line starts the binary it names, and one from that binary is not followed', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())

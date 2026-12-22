@@ -74,6 +74,28 @@ for (const [what, first] of [
   })
 }
 
+test('a protocol notice the host refuses to store is stored again', async ($, on) => {
+  const host = fakeHost(on)
+  let refusals = 0
+  on('state.set', ($, e, next) => {
+    if (refusals > 0 && e.plugin === 'game-bar' && e.key === 'view') {
+      refusals -= 1
+      return { deny: 'a render hook is drawing' } as never
+    }
+    return next(e)
+  })
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  refusals = 1
+  host.child().hello(2)
+  await settle(host)
+  expect(refusals).toBe(0)
+  await host.clock.advance(1_000)
+  await settle(host)
+  expect(await answer(host, ui)).toMatchObject({ text: expect.stringContaining('speaks protocol 1 and its binary 2') })
+  await ui.unmount()
+})
+
 test('a child whose first line names the wanted binary hands over to it', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())
