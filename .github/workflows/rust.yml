@@ -32,6 +32,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
   test:
+    # Named by what a branch rule asks for, not by every value of the matrix.
+    name: test (${{ matrix.os }}, ${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:
