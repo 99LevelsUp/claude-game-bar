@@ -45,16 +45,6 @@ local function wait(seconds)
 	coroutine.yield(seconds)
 end
 
--- The bar knows these two and computes them itself, `log` between the `min` and `max` of the
--- element. Copied, it is the scale from 1 to 100.
-local function linear(x)
-	return x
-end
-
-local function log(x)
-	return math.log(1 + 99 * x) / math.log(100)
-end
-
 local function sample(scale, count)
 	local points = table.create(count)
 	for i = 1, count do
@@ -106,4 +96,4 @@ local function changed(values, known)
 	return keys
 end
 
-return made, { wait = wait, linear = linear, log = log }, sample, changed
+return made, wait, sample, changed

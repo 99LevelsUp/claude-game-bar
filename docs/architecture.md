@@ -41,6 +41,8 @@ crates/gamebar/       the claude-game-bar binary: the bar process (bar/), the li
                       (rates_writer.rs), the file lock, the runtime directory, install
                       records (install/, identity.rs)
 crates/xtask/         developer tooling: `cargo xtask measure`
+skin-lib/             what every Luau skin finds: the standard library (stdlib.luau, compiled into
+                      the binary) and the types for editors and the analyzer (types.d.luau)
 mod/                  the Claude Code mod, plugin game-bar (see mod/README.md)
 games/<game>/         the bundled games, as data:
   game.toml           the manifest
@@ -207,9 +209,13 @@ store's lock. A failed download is held back for 10 minutes. Nothing calls it ye
 ## Glyphs
 
 Images are converted to block glyphs inside the bar (`crates/gamebar-core/src/raster/`): a PNG
-decoder, a shape-matching renderer and a per-image cache. The glyph step (half, quadrant, sextant,
-wedge, octant) comes from `GAMEBAR_GLYPHS` or the terminal's identity in the session's environment
-(`raster/glyph_level.rs`), capped per image by the sprite's `glyphs` parameter.
+decoder, a shape-matching renderer and a per-image cache.
+
+The bar counts on the glyph sets `half`, `eighths`, `box`, `braille` and `emoji`
+(`crates/gamebar-core/src/glyph_sets.rs`). `GAMEBAR_GLYPHS` replaces that list with the sets the
+terminal really draws, for example `half,eighths,box,braille,emoji,octant`; the others are
+`quadrant`, `sextant`, `octant` and `wedge`. A surface function finds them in `glyphs`, and an
+element that would need a missing set is drawn with a plainer one.
 
 ## Text width
 

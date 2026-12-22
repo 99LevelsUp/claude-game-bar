@@ -31,6 +31,21 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      # The analyzer that editors use, pinned by its hash: the library and a skin that uses all of
+      # it must have no type errors.
+      - name: Types of the skin library
+        env:
+          LUAU_LSP_VERSION: 1.71.0
+          LUAU_LSP_SHA256: 8da6ed202c577bca5907ba40d43eb8f50c8807f427a866622c8831fdc11418c2
+        run: |
+          tool="$RUNNER_TEMP/luau-lsp"
+          curl -fsSL --retry 3 -o "$tool.zip" "https://github.com/JohnnyMorganz/luau-lsp/releases/download/$LUAU_LSP_VERSION/luau-lsp-linux-x86_64.zip"
+          echo "$LUAU_LSP_SHA256  $tool.zip" | sha256sum -c
+          unzip -q "$tool.zip" -d "$tool"
+          chmod +x "$tool/luau-lsp"
+          "$tool/luau-lsp" analyze --platform=standard --definitions=skin-lib/types.d.luau \
+            skin-lib/stdlib.luau crates/gamebar-core/tests/fixtures/skins/sample/skin.luau
+
   test:
     # Named by what a branch rule asks for, not by every value of the matrix.
     name: test (${{ matrix.os }}, ${{ matrix.target }})

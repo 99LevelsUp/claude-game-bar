@@ -10,6 +10,7 @@ use super::element::{Align, Border, Context, Dividers, Source, Spec};
 use super::layout::{Rect, What};
 use super::tree::Tree;
 use crate::cells::{Cells, Gradient, Ink, Rgba, printable};
+use crate::glyph_sets::GlyphSets;
 use crate::layout::{Arms, LineStyle, Place, joint};
 use crate::text::{Ellipsis, cut, vlen};
 
@@ -144,7 +145,14 @@ impl Pieces {
     }
 }
 
-fn pieces(tree: &Tree, spec: &Spec, frame: &Frame, axis: usize, color: Option<Rgba>) -> Pieces {
+fn pieces(
+    tree: &Tree,
+    spec: &Spec,
+    frame: &Frame,
+    axis: usize,
+    color: Option<Rgba>,
+    glyphs: GlyphSets,
+) -> Pieces {
     let edges = &frame.edges[axis];
     let tracks = frame.tracks[1 - axis].len();
     let border = spec.border.as_ref().map(|border| match border {
@@ -189,6 +197,11 @@ fn pieces(tree: &Tree, spec: &Spec, frame: &Frame, axis: usize, color: Option<Rg
                     *old = new;
                 }
             }
+        }
+    }
+    if !glyphs.has("box") {
+        for pen in pens.iter_mut().flatten() {
+            pen.style = pen.style.map(|_| LineStyle::Ascii);
         }
     }
     Pieces { pens, tracks }
@@ -291,8 +304,8 @@ pub fn draw(
     };
 
     let border = spec.border.as_ref();
-    let vertical = pieces(tree, spec, frame, 0, color);
-    let horizontal = pieces(tree, spec, frame, 1, color);
+    let vertical = pieces(tree, spec, frame, 0, color, context.glyphs);
+    let horizontal = pieces(tree, spec, frame, 1, color, context.glyphs);
     for (edge, at) in x.iter().enumerate() {
         for track in 0..counts[1] - 1 {
             let Some(pen) = vertical.at(edge, track) else {

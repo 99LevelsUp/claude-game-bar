@@ -5,6 +5,7 @@
 //! only reads tables, past their metatables: it never runs any of the skin's code.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::rc::Rc;
 
 use mlua::{Function, Table, Value};
@@ -30,6 +31,18 @@ pub type Id = usize;
 
 fn id_of(table: &Table) -> Id {
     table.to_pointer() as Id
+}
+
+/// What messages call an element whose properties are not read yet.
+struct Name<'a>(&'a Table, Kind);
+
+impl fmt::Display for Name<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0.raw_get("name") {
+            Ok(Value::String(name)) => f.write_str(&name.to_string_lossy()),
+            _ => f.write_str(self.1.name()),
+        }
+    }
 }
 
 /// The metatables of the elements, by address.
@@ -228,7 +241,7 @@ impl Tree {
         let Some((table, kind)) = self.kind_of(value) else {
             return Err(format!("a {} is not an element", type_name(value)));
         };
-        let name = kind.name();
+        let name = Name(&table, kind);
         let id = id_of(&table);
         if depth == DEPTH {
             return Err(format!("{name}: elements nest deeper than {DEPTH}"));
@@ -357,6 +370,13 @@ impl Tree {
         Ok((measured, Change::None))
     }
 
+    /// Drops the sizes of all elements.
+    pub fn forget_sizes(&mut self) {
+        for node in self.nodes.values_mut() {
+            node.measured = None;
+        }
+    }
+
     /// Drops the sizes of the elements above, which depend on the one that changed.
     fn forget_above(&mut self, mut parent: Option<Id>) {
         for _ in 0..DEPTH {
@@ -411,7 +431,7 @@ impl Tree {
         let Some(node) = self.nodes.get(&id) else {
             return String::new();
         };
-        let name = node.kind.name();
+        let name = node.spec.name.as_deref().unwrap_or(node.kind.name());
         let Some((above, parent)) = node.parent.and_then(|p| Some((p, self.nodes.get(&p)?))) else {
             return name.into();
         };

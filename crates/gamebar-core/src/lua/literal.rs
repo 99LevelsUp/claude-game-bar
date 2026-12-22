@@ -515,6 +515,10 @@ mod tests {
             ("{} {}", "there is more after the data"),
             ("{ [true] = 1 }", "a key is a string or a whole number"),
             ("{ [1.5] = 1 }", "a key is a string or a whole number"),
+            (
+                "{ [9007199254740994] = 1 }",
+                "a key is a string or a whole number",
+            ),
             ("{ [{}] = 1 }", "the tables are too deep"),
             ("{ ['a' = 1 }", "a closing bracket is missing"),
             ("{ ['a'] 1 }", "an equals sign is missing"),

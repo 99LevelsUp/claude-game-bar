@@ -4,6 +4,7 @@ use super::element::{Context, Prop, Source};
 use super::layout::Rect;
 use super::level::{LOWER, Level, within};
 use crate::cells::{Cells, Ink, Link, Rgba};
+use crate::glyph_sets::GlyphSets;
 use crate::metrics::value::{Kind, MetricValue};
 
 /// Where the numbers come from.
@@ -205,11 +206,21 @@ impl Graph {
         })
     }
 
-    fn style(&self) -> Style {
-        self.style.unwrap_or(match self.mode {
+    /// How it is drawn with the glyphs there are.
+    fn look(&self, glyphs: GlyphSets) -> (Mode, Style) {
+        let style = self.style.unwrap_or(match self.mode {
             Mode::Bars => Style::Block,
             _ => Style::Braille,
-        })
+        });
+        match (self.mode, style) {
+            (mode, Style::Octant) if glyphs.has("octant") => (mode, Style::Octant),
+            (mode, Style::Braille | Style::Octant) if glyphs.has("braille") => {
+                (mode, Style::Braille)
+            }
+            // Blocks draw no line.
+            (Mode::Line, _) => (Mode::Area, Style::Block),
+            (mode, _) => (mode, Style::Block),
+        }
     }
 
     /// The numbers of a list; empty for a history, and for a metric that is absent.
@@ -237,7 +248,7 @@ impl Graph {
                     n * (self.bar_width + spacing[0]) - spacing[0],
                     self.bar_width,
                 ),
-                n => (n.div_ceil(self.style().across()), 1),
+                n => (n.div_ceil(self.look(context.glyphs).1.across()), 1),
             }
         };
         if axis == 0 {
@@ -292,7 +303,8 @@ impl Graph {
         context: &Context,
         cells: &mut Cells,
     ) {
-        let (style, is_bars) = (self.style(), self.mode == Mode::Bars);
+        let (mode, style) = self.look(context.glyphs);
+        let is_bars = mode == Mode::Bars;
         let bar = self.bar_width + spacing[0];
         let room = if is_bars {
             (rect.width + spacing[0]) / bar
@@ -310,18 +322,22 @@ impl Graph {
             return;
         };
         let steps = rect.height * style.steps();
+        let grain = match style {
+            Style::Block => context.glyphs.grain(),
+            _ => 1,
+        };
         let mut before = None;
         let filled: Vec<Option<(usize, usize)>> = samples
             .iter()
             .map(|sample| {
                 let at = sample.map(|n| level.curve.at(n, range.0, range.1));
                 // Even the least number is drawn, which tells it from a gap.
-                let top = |at: f64| match self.mode {
+                let top = |at: f64| match mode {
                     Mode::Line => 1 + (at * (steps - 1) as f64).round() as usize,
-                    _ => ((at * steps as f64).round() as usize).max(1),
+                    _ => ((at * (steps / grain) as f64).round() as usize).max(1) * grain,
                 };
                 let before = std::mem::replace(&mut before, at.map(top));
-                at.map(top).map(|top| match self.mode {
+                at.map(top).map(|top| match mode {
                     Mode::Line => stroke(before, top),
                     _ => (0, top),
                 })

@@ -13,6 +13,7 @@ use super::list::List;
 use super::metrics::{Field, FieldHandle, Handle};
 use super::text::Text;
 use crate::cells::{Gradient, Link, Rgba, printable};
+use crate::glyph_sets::GlyphSets;
 use crate::layout::{Claim, LineStyle, Track, Wish};
 use crate::metrics::catalogue::Metric;
 use crate::metrics::format::{format_value, type_width};
@@ -62,6 +63,7 @@ const COMMON: &[Property] = &[
     ("max_ch_width", Change::Size),
     ("min_ch_height", Change::Size),
     ("min_ch_width", Change::Size),
+    ("name", Change::None),
     ("on_click", Change::Look),
     ("priority", Change::Size),
     ("row", Change::Size),
@@ -173,11 +175,14 @@ impl Kind {
         matches!(self, Kind::Grid | Kind::List)
     }
 
+    fn properties(self) -> impl Iterator<Item = Property> {
+        let level = if self.is_level() { LEVEL } else { &[] };
+        COMMON.iter().chain(self.own()).chain(level).copied()
+    }
+
     /// The property `name` and what a change of it touches.
     pub fn property(self, name: &str) -> Option<Property> {
-        let level = if self.is_level() { LEVEL } else { &[] };
-        let mut all = COMMON.iter().chain(self.own()).chain(level);
-        all.find(|(n, _)| *n == name).copied()
+        self.properties().find(|(n, _)| *n == name)
     }
 }
 
@@ -641,6 +646,7 @@ pub struct Context {
     pub trends: Rc<HashMap<&'static str, bool>>,
     pub histories: Rc<Histories>,
     pub joined: JoinedEmoji,
+    pub glyphs: GlyphSets,
 }
 
 impl Context {
@@ -731,6 +737,8 @@ impl Source {
 /// An element's properties, read.
 #[derive(Clone, Debug, Default)]
 pub struct Spec {
+    /// What messages call it, instead of its kind.
+    pub name: Option<String>,
     pub width: Extent,
     pub height: Extent,
     pub grow: f64,
@@ -784,6 +792,7 @@ impl Spec {
 
     fn set(&mut self, kind: Kind, name: &str, prop: &Prop) -> Result<(), String> {
         match name {
+            "name" => self.name = Some(prop.text("a text")?),
             "ch_width" => self.width.fixed = Some(prop.cells()?),
             "min_ch_width" => self.width.min = Some(prop.cells()?),
             "max_ch_width" => self.width.max = Some(prop.cells()?),
@@ -931,4 +940,77 @@ pub struct Measured {
     pub max_ch_width: usize,
     pub ch_height: usize,
     pub min_ch_height: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metrics::catalogue::{CATALOGUE, fields};
+
+    const TYPES: &str = include_str!("../../../../skin-lib/types.d.luau");
+
+    /// The lines of the file with types from the one that starts with `start` to the first one
+    /// that is `end`.
+    fn block(start: &str, end: &str) -> Vec<&'static str> {
+        let lines = TYPES.lines().skip_while(|l| !l.starts_with(start)).skip(1);
+        lines.take_while(|l| *l != end).collect()
+    }
+
+    #[test]
+    fn the_types_have_every_property() {
+        for kind in Kind::ALL {
+            let name = kind.name();
+            let title = name[..1].to_uppercase() + &name[1..];
+            let lines = block(&format!("export type {title} = {{"), "}");
+            let named = lines
+                .iter()
+                .filter_map(|l| l.strip_prefix('\t'))
+                .filter(|l| l.starts_with(|c: char| c.is_ascii_lowercase()))
+                .filter_map(|l| Some(l.split_once(':')?.0));
+            let mut named: Vec<_> = named.collect();
+            let mut want: Vec<_> = kind.properties().map(|(name, _)| name).collect();
+            named.sort_unstable();
+            want.sort_unstable();
+            assert_eq!(named, want, "{name}");
+        }
+    }
+
+    fn type_of(key: &str, kind: ValueKind) -> String {
+        match kind {
+            ValueKind::Text | ValueKind::Enum => "string".into(),
+            ValueKind::Ratio => "Ratio".into(),
+            ValueKind::Counts => "{ [string]: number }".into(),
+            ValueKind::Series => "{ number }".into(),
+            ValueKind::Items => {
+                let field =
+                    |(name, kind): &(&str, ValueKind)| format!("{name}: {}?", type_of("", *kind));
+                let fields: Vec<_> = fields(key).iter().map(field).collect();
+                format!("{{ {{ key: string, {} }} }}", fields.join(", "))
+            }
+            _ => "number".into(),
+        }
+    }
+
+    #[test]
+    fn the_types_have_every_metric() {
+        let mut groups: Vec<(&str, String)> = Vec::new();
+        for metric in CATALOGUE {
+            let (group, name) = metric.key.split_once('.').unwrap();
+            let line = format!(
+                "\t\t--- {}\n\t\t{name}: Metric<{}>,\n",
+                metric.name,
+                type_of(metric.key, metric.kind)
+            );
+            match groups.iter_mut().find(|(g, _)| *g == group) {
+                Some((_, lines)) => lines.push_str(&line),
+                None => groups.push((group, line)),
+            }
+        }
+        let groups = groups.iter();
+        let want: String = groups
+            .map(|(group, lines)| format!("\t{group}: {{\n{lines}\t}},\n"))
+            .collect();
+        let is = block("declare metrics: {", "}").join("\n") + "\n";
+        assert_eq!(is, want, "the catalogue as types:\n{want}");
+    }
 }

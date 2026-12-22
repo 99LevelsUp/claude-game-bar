@@ -3,6 +3,7 @@
 mod common;
 
 use common::{Skin, values};
+use gamebar_core::glyph_sets::GlyphSets;
 use gamebar_core::lua::Surface;
 use gamebar_core::metrics::activity::activity_values;
 use gamebar_core::metrics::registry::Registry;
@@ -15,6 +16,8 @@ type Metric = (&'static str, MetricValue);
 
 fn shown(tree: &str, width: usize, height: usize, metrics: &[Metric]) -> Skin {
     let skin = Skin::showing(tree);
+    let sets = GlyphSets::named("half eighths box braille octant");
+    skin.glyphs.set(sets.unwrap());
     skin.frame_on(&[(Surface::Under, width, height)], values(metrics));
     assert_eq!(skin.error(), "", "{tree}");
     skin

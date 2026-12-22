@@ -264,7 +264,7 @@ impl Script {
         let prelude = lua.load(include_str!("prelude.luau")).set_name("=bar");
         let names = lua.create_sequence_from(Kind::ALL.map(Kind::name))?;
         let rawset: Function = globals.raw_get("rawset")?;
-        let (made, functions, sample, changed): (Table, Table, Function, Function) =
+        let (made, wait, sample, changed): (Table, Function, Function, Function) =
             prelude.call((names, measured(lua, shared)?, rawset))?;
         let mut kinds = HashMap::new();
         for kind in Kind::ALL {
@@ -273,11 +273,14 @@ impl Script {
             let meta: Table = made.raw_get("mt")?;
             kinds.insert(meta.to_pointer() as usize, kind);
         }
-        for pair in functions.pairs::<String, Function>() {
+        globals.raw_set("wait", wait)?;
+        let library = include_str!("../../../../skin-lib/stdlib.luau");
+        let library: Table = lua.load(library).set_name("=stdlib").call(())?;
+        for pair in library.pairs::<String, Function>() {
             let (name, function) = pair?;
             globals.raw_set(name, function)?;
         }
-        let scales = Scales::new(&functions.raw_get("linear")?, &functions.raw_get("log")?);
+        let scales = Scales::new(&library.raw_get("linear")?, &library.raw_get("log")?);
         *shared.tree.borrow_mut() = Tree::new(Rc::new(kinds), scales);
         globals.raw_set("animate", animate::animate(lua, shared)?)?;
         globals.raw_set("refresh", refresh(lua, shared)?)?;

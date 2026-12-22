@@ -9,6 +9,7 @@ use mlua::{Function, Value};
 use super::element::{Context, Kind, Prop, Source};
 use super::layout::Rect;
 use crate::cells::{Cells, Gradient, Ink, Link, Rgba, printable};
+use crate::glyph_sets::GlyphSets;
 use crate::metrics::value::Kind as ValueKind;
 use crate::text::vlen;
 
@@ -433,7 +434,7 @@ impl Level {
         if kind == Kind::Meter {
             self.draw_meter(rect, segment, ink, spacing, context, cells);
         } else {
-            self.draw_bar(rect, segment, ink, cells);
+            self.draw_bar(rect, segment, ink, context.glyphs, cells);
         }
     }
 
@@ -442,6 +443,7 @@ impl Level {
         rect: Rect,
         segment: Segment,
         ink: impl Fn(usize, usize) -> Ink,
+        glyphs: GlyphSets,
         cells: &mut Cells,
     ) {
         if let Some(track) = self.track {
@@ -449,14 +451,17 @@ impl Level {
         }
         let is_vertical = self.is_vertical();
         let (length, across, partial, needles) = if is_vertical {
-            (rect.height, rect.width, LOWER, ["─", "━"])
+            (rect.height, rect.width, LOWER, ["─", "━", "-"])
         } else {
-            (rect.width, rect.height, LEFT, ["│", "┃"])
+            (rect.width, rect.height, LEFT, ["│", "┃", "|"])
         };
+        let needle = |is_thick| needles[if glyphs.has("box") { is_thick } else { 2 }];
         if length == 0 {
             return;
         }
-        let ends = segment.steps(length * 8);
+        let grain = glyphs.grain();
+        let ends = segment.steps(length * 8 / grain);
+        let ends = (ends.0 * grain, ends.1 * grain);
         let mark = (segment.is_mark && ends.0 == ends.1).then(|| (ends.0 / 8).min(length - 1));
         for i in 0..length {
             let (from, to) = within(ends, i, 8);
@@ -477,7 +482,7 @@ impl Level {
                     })
                 };
                 match (from, to) {
-                    _ if mark == Some(i) => cells.draw(x, y, needles[0], &ink),
+                    _ if mark == Some(i) => cells.draw(x, y, needle(0), &ink),
                     _ if from == to => 0,
                     (0, to) => cells.draw(x, y, partial[to], &ink),
                     (from, 8) => match swapped() {
@@ -485,7 +490,7 @@ impl Level {
                         None if from <= 4 => cells.draw(x, y, partial[8], &ink),
                         None => 0,
                     },
-                    _ => cells.draw(x, y, needles[usize::from(to - from > 2)], &ink),
+                    _ => cells.draw(x, y, needle(usize::from(to - from > 2)), &ink),
                 };
             }
         }

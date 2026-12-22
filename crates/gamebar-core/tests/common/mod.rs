@@ -7,6 +7,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gamebar_core::cells::Cells;
+use gamebar_core::glyph_sets::GlyphSets;
 use gamebar_core::host::FsError;
 use gamebar_core::lua::{Change, Frame, Package, Script, Surface, Vars};
 use gamebar_core::metrics::value::{MetricValue, Values};
@@ -26,6 +27,7 @@ impl Package for OneFile {
 pub struct Skin {
     pub script: Script,
     pub now: Cell<f64>,
+    pub glyphs: Cell<GlyphSets>,
 }
 
 pub fn values(list: &[(&'static str, MetricValue)]) -> Option<Rc<Values>> {
@@ -42,6 +44,7 @@ impl Skin {
         Skin {
             script: script.unwrap_or_else(|e| panic!("{e}")),
             now: Cell::new(0.0),
+            glyphs: Cell::default(),
         }
     }
 
@@ -56,7 +59,7 @@ impl Skin {
             now: self.now.get(),
             values,
             surfaces,
-            glyphs: &["braille"],
+            glyphs: self.glyphs.get(),
         });
     }
 

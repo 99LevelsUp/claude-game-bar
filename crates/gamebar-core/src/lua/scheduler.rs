@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::Instant;
 
-use mlua::Value;
+use mlua::{Lua, Table, Value};
 
 use super::element::{Change, Context, Measured, number};
 use super::layout::{Placed, Rect, What};
@@ -19,6 +19,7 @@ use super::paint::paint;
 use super::tree::{Id, Missing, Tree};
 use super::{Entry, ErrorKind, Script, ScriptError};
 use crate::cells::Cells;
+use crate::glyph_sets::GlyphSets;
 use crate::metrics::catalogue::Metric;
 use crate::metrics::registry::{Owner, Registry};
 use crate::metrics::value::{MetricValue, Values};
@@ -202,7 +203,7 @@ pub struct Frame<'a> {
     /// The surfaces there are, and their width and height in cells.
     pub surfaces: &'a [(Surface, usize, usize)],
     /// The glyph sets that may be drawn.
-    pub glyphs: &'a [&'a str],
+    pub glyphs: GlyphSets,
 }
 
 impl Script {
@@ -229,7 +230,7 @@ impl Script {
                 .collect()
         };
         for (surface, size) in due {
-            self.build(surface, size, frame.glyphs);
+            self.build(surface, size);
         }
         self.resume(frame.now);
         self.follow_vars(false);
@@ -255,6 +256,11 @@ impl Script {
     }
 
     fn follow_surfaces(&self, frame: &Frame) {
+        let old = std::mem::replace(&mut self.shared.context.borrow_mut().glyphs, frame.glyphs);
+        let has_new_glyphs = old != frame.glyphs;
+        if has_new_glyphs {
+            self.shared.tree.borrow_mut().forget_sizes();
+        }
         let mut built = self.built.borrow_mut();
         let count = built.len();
         built.retain(|b| frame.surfaces.iter().any(|(s, ..)| *s == b.surface));
@@ -266,7 +272,7 @@ impl Script {
             let size = (*width, *height);
             match built.iter_mut().find(|b| b.surface == *surface) {
                 Some(b) => {
-                    b.must_build |= b.size != size;
+                    b.must_build |= b.size != size || has_new_glyphs;
                     b.size = size;
                 }
                 None => built.push(Built {
@@ -307,18 +313,22 @@ impl Script {
         }
     }
 
+    /// What a function is told of the room that it draws.
+    fn room(&self, lua: &Lua, (width, height): (usize, usize)) -> mlua::Result<Table> {
+        let room = lua.create_table_from([("ch_width", width), ("ch_height", height)])?;
+        let sets = self.shared.context.borrow().glyphs;
+        let sets = sets.names().map(|set| (set, true));
+        room.raw_set("glyphs", lua.create_table_from(sets)?)?;
+        Ok(room)
+    }
+
     /// Calls the function of `surface`. A failed one leaves the surface without a tree.
-    fn build(&self, surface: Surface, (width, height): (usize, usize), glyphs: &[&str]) {
+    fn build(&self, surface: Surface, size: (usize, usize)) {
         self.shared.reads.take();
         let result = match self.surface(surface.name()) {
             None => Ok(Value::Nil),
             Some(function) => self.enter_as(Some(surface), Entry::Surface, |lua| {
-                let about = lua.create_table()?;
-                about.raw_set("ch_width", width)?;
-                about.raw_set("ch_height", height)?;
-                let sets = glyphs.iter().map(|set| (*set, true));
-                about.raw_set("glyphs", lua.create_table_from(sets)?)?;
-                function.call::<Value>(about)
+                function.call::<Value>(self.room(lua, size)?)
             }),
         };
         let reads = self.shared.reads.take().0;
@@ -691,8 +701,7 @@ impl Script {
         shared.tree.borrow_mut().empty_slot(grid, number);
         shared.reads.take();
         let result = self.enter_as(Some(surface), Entry::Surface, |lua| {
-            let about = lua.create_table_from([("ch_width", size.0), ("ch_height", size.1)])?;
-            slot.function.call::<Value>(about)
+            slot.function.call::<Value>(self.room(lua, size)?)
         });
         self.add_reads(surface);
         let returned = result?;
