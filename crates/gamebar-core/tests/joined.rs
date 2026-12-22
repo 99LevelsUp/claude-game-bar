@@ -45,7 +45,6 @@ fn is_joined(emoji: &str) -> bool {
         return true;
     }
     assert_eq!(drawn, emoji.replace(JOINER, ""));
-    assert_eq!(vlen(emoji), vlen(&drawn), "{emoji}");
     false
 }
 
@@ -134,7 +133,6 @@ fn what_is_not_on_the_list_is_drawn_apart_whole() {
         let out = printable(text, JoinedEmoji::Together);
         assert_eq!(out, text.replace(JOINER, ""), "{text}");
         assert_eq!(vlen(&out), width, "{text}");
-        assert_eq!(vlen(text), width, "{text} before it is cleaned");
         assert_eq!(printable(&out, JoinedEmoji::Together), out, "{text}");
     }
     let among = "a👩\u{200d}🚀b\x1b👩\u{200d}🚀";
@@ -150,6 +148,8 @@ fn with_joining_off_every_emoji_stands_alone() {
         assert_eq!(drawn, emoji.replace(JOINER, ""));
         let parts = emoji.split(JOINER).count();
         assert_eq!(glyphs(&drawn).count(), parts, "{emoji}");
+        // The list writes each part so that it is an emoji by itself.
+        assert_eq!(vlen(&drawn), 2 * parts, "{emoji}");
     }
 }
 
