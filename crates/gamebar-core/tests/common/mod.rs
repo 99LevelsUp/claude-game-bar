@@ -1,0 +1,72 @@
+//! A skin in memory, driven frame by frame.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gamebar_core::host::FsError;
+use gamebar_core::lua::{Change, Frame, Package, Script, Surface};
+use gamebar_core::metrics::value::{MetricValue, Values};
+
+struct OneFile(String);
+
+impl Package for OneFile {
+    fn read(&self, path: &str, _: usize) -> Result<Vec<u8>, FsError> {
+        match path {
+            "skin.luau" => Ok(self.0.clone().into_bytes()),
+            _ => Err(FsError::NotFound),
+        }
+    }
+}
+
+pub struct Skin {
+    pub script: Script,
+    pub now: Cell<f64>,
+}
+
+pub fn values(list: &[(&'static str, MetricValue)]) -> Option<Rc<Values>> {
+    Some(Rc::new(list.iter().cloned().collect()))
+}
+
+impl Skin {
+    pub fn new(source: &str) -> Skin {
+        let script = Script::load(Rc::new(OneFile(source.to_owned())));
+        Skin {
+            script: script.unwrap_or_else(|e| panic!("{e}")),
+            now: Cell::new(0.0),
+        }
+    }
+
+    /// A skin whose function under the prompt returns `tree`.
+    pub fn showing(tree: &str) -> Skin {
+        Skin::new(&format!("surfaces.under = function(s) return {tree} end"))
+    }
+
+    pub fn frame_on(&self, surfaces: &[(Surface, usize, usize)], values: Option<Rc<Values>>) {
+        self.now.set(self.now.get() + 1.0);
+        self.script.frame(&Frame {
+            now: self.now.get(),
+            values,
+            surfaces,
+            glyphs: &["braille"],
+        });
+    }
+
+    /// A frame a second after the last one, on the surface under the prompt alone.
+    pub fn frame(&self, values: Option<Rc<Values>>) -> Change {
+        self.frame_on(&[(Surface::Under, 80, 5)], values);
+        self.script.take_change(Surface::Under)
+    }
+
+    pub fn refresh(&self, list: &[(&'static str, MetricValue)]) -> Change {
+        self.frame(values(list))
+    }
+
+    pub fn outline(&self) -> String {
+        self.script.outline(Surface::Under).unwrap_or_default()
+    }
+
+    pub fn error(&self) -> String {
+        let error = self.script.error(Surface::Under);
+        error.map(|e| e.message).unwrap_or_default()
+    }
+}

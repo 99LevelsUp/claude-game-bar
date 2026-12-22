@@ -49,6 +49,7 @@ pub struct Every {
 }
 
 /// One catalogued metric: its id, human name, value type, sources and frequency.
+#[derive(Debug)]
 pub struct Metric {
     pub key: &'static str,
     pub name: &'static str,

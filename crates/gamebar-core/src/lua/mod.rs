@@ -5,19 +5,35 @@
 //! reads files of its own package only, through [`Package`]. A script that breaks a rule fails
 //! its call, never the bar.
 
+mod animate;
 mod budget;
+mod element;
 mod error;
+mod metrics;
 mod package;
+mod scheduler;
+mod tree;
 
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value, chunk::Compiler};
 
 pub use budget::Entry;
+pub use element::{Change, Measured};
 pub use error::{ErrorKind, ScriptError};
 pub use package::Package;
+pub use scheduler::{Frame, Surface};
+pub use tree::{DEPTH, ELEMENTS};
 
-use budget::Budget;
+use crate::metrics::catalogue::Metric;
+use crate::metrics::value::MetricValue;
+use animate::Animation;
+use budget::{Budget, position};
+use element::{Context, Kind};
+use scheduler::{Built, Reads};
+use tree::Tree;
 
 /// The file a skin starts with.
 const ENTRY: &str = "skin.luau";
@@ -49,11 +65,105 @@ const REMOVED: &[&str] = &[
     "rawset",
 ];
 
+/// What a skin's functions and the bar both reach. Nothing here stays borrowed while a script runs.
+#[derive(Default)]
+struct Shared {
+    tree: RefCell<Tree>,
+    context: RefCell<Context>,
+    animations: RefCell<Vec<Animation>>,
+    /// The coroutines that have not ended.
+    live: Cell<usize>,
+    /// The surface for which a script runs now.
+    running: Cell<Option<Surface>>,
+    /// Whether a surface function runs, whose reads are noted in `reads`.
+    is_building: Cell<bool>,
+    reads: RefCell<Reads>,
+    /// The metrics read anywhere else, which stay demanded.
+    used: RefCell<BTreeSet<&'static str>>,
+    /// The seconds between two readings that the skin asked for.
+    every: RefCell<BTreeMap<&'static str, f64>>,
+    is_demand_new: Cell<bool>,
+    /// The surfaces that `refresh` asked to build again.
+    asked: RefCell<BTreeSet<Surface>>,
+    /// Whether the trees may differ from what was last read of them.
+    is_touched: Cell<bool>,
+    /// What reading `measured` found changed since the trees were last compared.
+    missed: Cell<Change>,
+}
+
+impl Shared {
+    fn note_read(&self, metric: &'static Metric, value: Option<&MetricValue>) {
+        if self.is_building.get() {
+            self.reads.borrow_mut().note(metric, value);
+        } else if self.used.borrow_mut().insert(metric.key) {
+            self.is_demand_new.set(true);
+        }
+    }
+}
+
+/// `el.measured`: a table with the room the element needs.
+fn measured(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function> {
+    let shared = shared.clone();
+    lua.create_function(move |lua, el: Value| {
+        let context = shared.context.borrow().clone();
+        let read = shared.tree.borrow_mut().measure_now(&el, &context);
+        let (m, change) =
+            read.map_err(|e| mlua::Error::runtime(format!("{}{e}", position(lua))))?;
+        if change != Change::None {
+            // The walk at the end of the frame will find it as it is now, and not as changed.
+            shared.missed.set(shared.missed.get().max(change));
+        }
+        let table = lua.create_table_from([
+            ("ch_width", m.ch_width),
+            ("min_ch_width", m.min_ch_width),
+            ("max_ch_width", m.max_ch_width),
+            ("ch_height", m.ch_height),
+            ("min_ch_height", m.min_ch_height),
+        ])?;
+        table.set_readonly(true);
+        Ok(table)
+    })
+}
+
+/// `refresh(name)`: builds one surface again in the next frame, or all of them.
+fn refresh(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function> {
+    let shared = shared.clone();
+    lua.create_function(move |lua, name: Option<String>| {
+        let all = Surface::ALL.into_iter();
+        let named: Vec<_> = all
+            .filter(|s| name.as_deref().is_none_or(|n| n == s.name()))
+            .collect();
+        if named.is_empty() {
+            let name = name.unwrap_or_default();
+            return Err(mlua::Error::runtime(format!(
+                "{}there is no surface {name:?}",
+                position(lua)
+            )));
+        }
+        shared.asked.borrow_mut().extend(named);
+        Ok(())
+    })
+}
+
 /// The running scripts of one skin.
 pub struct Script {
     lua: Lua,
     budget: Rc<Budget>,
     surfaces: Table,
+    shared: Rc<Shared>,
+    built: RefCell<Vec<Built>>,
+    walks: Cell<usize>,
+}
+
+/// How often something was done since the skin was loaded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Counts {
+    /// Calls into the scripts.
+    pub calls: usize,
+    /// Comparisons of the trees.
+    pub walks: usize,
+    /// Elements measured.
+    pub measures: usize,
 }
 
 impl Script {
@@ -68,8 +178,13 @@ impl Script {
 
     fn new(package: &Rc<dyn Package>) -> mlua::Result<Self> {
         let lua = Lua::new_with(libraries(), LuaOptions::default())?;
-        lua.set_compiler(Compiler::new().set_optimization_level(2));
+        // The compiler turns a call of a function it knows into an instruction that never looks at
+        // the global. One that is only removed could still be called.
+        let compiler = Compiler::new().set_optimization_level(2);
+        lua.set_compiler(compiler.set_disabled_builtins(REMOVED.iter().copied()));
+        let shared = Rc::new(Shared::default());
         let globals = lua.globals();
+        Self::add_interface(&lua, &shared)?;
         for name in REMOVED {
             globals.raw_set(*name, Value::Nil)?;
         }
@@ -89,7 +204,32 @@ impl Script {
             lua,
             budget,
             surfaces,
+            shared,
+            built: RefCell::default(),
+            walks: Cell::default(),
         })
+    }
+
+    /// Puts what a skin builds with among the globals.
+    fn add_interface(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<()> {
+        let globals = lua.globals();
+        let prelude = lua.load(include_str!("prelude.luau")).set_name("=bar");
+        let names = lua.create_sequence_from(Kind::ALL.map(Kind::name))?;
+        let rawset: Function = globals.raw_get("rawset")?;
+        let (made, wait): (Table, Function) =
+            prelude.call((names, measured(lua, shared)?, rawset))?;
+        let mut kinds = HashMap::new();
+        for kind in Kind::ALL {
+            let made: Table = made.raw_get(kind.name())?;
+            globals.raw_set(kind.name(), made.raw_get::<Function>("make")?)?;
+            let meta: Table = made.raw_get("mt")?;
+            kinds.insert(meta.to_pointer() as usize, kind);
+        }
+        *shared.tree.borrow_mut() = Tree::new(Rc::new(kinds));
+        globals.raw_set("wait", wait)?;
+        globals.raw_set("animate", animate::animate(lua, shared)?)?;
+        globals.raw_set("refresh", refresh(lua, shared)?)?;
+        globals.raw_set("metrics", metrics::table(lua, shared)?)
     }
 
     /// The skin's function for the surface `name`; None when it does not draw there.
@@ -108,11 +248,43 @@ impl Script {
         entry: Entry,
         call: impl FnOnce(&Lua) -> mlua::Result<T>,
     ) -> Result<T, ScriptError> {
+        self.shared.is_touched.set(true);
         let result = self.budget.run(entry, || call(&self.lua));
         if matches!(&result, Err(e) if e.kind == ErrorKind::Memory) {
             // What is left is small enough to go on with.
             let _ = self.lua.gc_collect();
         }
         result
+    }
+
+    /// Runs `call` for `surface`: what it starts belongs there, and what a surface function reads
+    /// is what the surface depends on.
+    fn enter_as<T>(
+        &self,
+        surface: Option<Surface>,
+        entry: Entry,
+        call: impl FnOnce(&Lua) -> mlua::Result<T>,
+    ) -> Result<T, ScriptError> {
+        self.shared.running.set(surface);
+        self.shared.is_building.set(entry == Entry::Surface);
+        let result = self.enter(entry, call);
+        self.shared.is_building.set(false);
+        self.shared.running.set(None);
+        result
+    }
+
+    pub fn counts(&self) -> Counts {
+        Counts {
+            calls: self.budget.calls(),
+            walks: self.walks.get(),
+            measures: self.shared.tree.borrow().measures(),
+        }
+    }
+
+    /// The memory the state holds after everything unreachable was freed.
+    pub fn memory(&self) -> usize {
+        let _ = self.lua.gc_collect();
+        let _ = self.lua.gc_collect();
+        self.lua.used_memory()
     }
 }

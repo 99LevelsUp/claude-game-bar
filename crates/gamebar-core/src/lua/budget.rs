@@ -41,6 +41,7 @@ pub(super) struct Budget {
     /// None while no call runs; a script that runs all the same is stopped.
     deadline: Cell<Option<Instant>>,
     left: Cell<Duration>,
+    calls: Cell<usize>,
     /// Where the script was when it was first stopped, as `file:line: `.
     stopped_at: RefCell<Option<String>>,
 }
@@ -50,6 +51,7 @@ impl Default for Budget {
         Self {
             deadline: Cell::default(),
             left: Cell::new(FRAME),
+            calls: Cell::default(),
             stopped_at: RefCell::default(),
         }
     }
@@ -105,6 +107,7 @@ impl Budget {
             return Err(over(""));
         }
         self.stopped_at.take();
+        self.calls.set(self.calls.get() + 1);
         self.deadline.set(Some(start + allowed));
         let result = call().map_err(|e| ScriptError::from_lua(&e));
         self.deadline.set(outer);
@@ -118,6 +121,11 @@ impl Budget {
             return Err(over(&self.stopped_at.take().unwrap_or_default()));
         }
         result
+    }
+
+    /// How many calls ran so far.
+    pub fn calls(&self) -> usize {
+        self.calls.get()
     }
 
     /// Takes `time` from what is left of the frame.

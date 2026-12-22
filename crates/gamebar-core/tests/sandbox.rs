@@ -76,6 +76,7 @@ fn a_script_sees_exactly_these_globals() {
     let expected = [
         "_G",
         "_VERSION",
+        "animate",
         "assert",
         "bit32",
         "buffer",
@@ -83,9 +84,11 @@ fn a_script_sees_exactly_these_globals() {
         "coroutine",
         "error",
         "gcinfo",
+        "grid",
         "getmetatable",
         "ipairs",
         "math",
+        "metrics",
         "next",
         "pairs",
         "pcall",
@@ -93,17 +96,20 @@ fn a_script_sees_exactly_these_globals() {
         "rawget",
         "rawlen",
         "read",
+        "refresh",
         "require",
         "select",
         "setmetatable",
         "string",
         "table",
+        "text",
         "tonumber",
         "tostring",
         "type",
         "typeof",
         "unpack",
         "utf8",
+        "wait",
         "xpcall",
     ];
     assert_eq!(names, expected.map(String::from).into());
@@ -133,6 +139,17 @@ fn what_reaches_out_of_the_sandbox_is_gone() {
         "rawset",
     ] {
         assert_eq!(eval(name), Value::Nil, "{name}");
+        // The compiler knows some of them, and could call what is no longer there.
+        for source in [
+            format!("{name}({{}}, 1, 1)"),
+            format!("local f = {name} f({{}}, 1, 1)"),
+        ] {
+            let error = load(&source).err().map(|e| e.message).unwrap_or_default();
+            assert!(
+                error.contains("attempt to call a nil value"),
+                "{source}: {error}"
+            );
+        }
     }
     assert_eq!(
         eval("pcall(collectgarbage, 'collect')"),
