@@ -35,7 +35,7 @@ impl JoinedEmoji {
 }
 
 /// One emoji of a joined one.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Part {
     base: char,
     tone: Option<char>,
@@ -45,31 +45,41 @@ struct Part {
 /// The most emoji a listed one consists of.
 const MOST_PARTS: usize = 4;
 
-/// The length in bytes of the listed joined emoji `text` starts with, the longest when there are
-/// several; None without one.
+/// The length in bytes of the listed joined emoji `text` starts with. None without one, and when
+/// something more is joined to it or drawn on it.
 pub(crate) fn joined_len(text: &str) -> Option<usize> {
-    let mut parts: Vec<Part> = Vec::new();
-    let mut longest = None;
+    let mut parts = [Part::default(); MOST_PARTS];
     let mut chars = text.char_indices().peekable();
-    while parts.len() < MOST_PARTS {
+    for n in 0..MOST_PARTS {
         let (_, base) = chars.next()?;
         let tone = chars.next_if(|(_, c)| is_tone(*c)).map(|(_, c)| c);
         let has_form = chars.next_if(|(_, c)| *c == EMOJI_FORM).is_some();
-        parts.push(Part {
+        parts[n] = Part {
             base,
             tone,
             has_form,
-        });
-        let next = chars.peek().copied();
-        let is_whole = next.is_none_or(|(_, c)| c == JOINER || !rides(c));
-        if is_whole && is_listed(&parts) {
-            longest = Some(next.map_or(text.len(), |(i, _)| i));
-        }
-        if chars.next_if(|(_, c)| *c == JOINER).is_none() || chars.peek().is_none() {
-            break;
+        };
+        if chars.next_if(|(_, c)| *c == JOINER).is_none() {
+            let next = chars.peek();
+            let is_whole = next.is_none_or(|(_, c)| !rides(*c));
+            return (is_whole && is_listed(&parts[..=n]))
+                .then(|| next.map_or(text.len(), |(i, _)| *i));
         }
     }
-    longest
+    None
+}
+
+/// The length in bytes of what `text` starts with up to the first character that is neither joined
+/// to the one before nor drawn on it.
+pub(crate) fn chain_len(text: &str) -> usize {
+    let mut is_joined = true;
+    text.char_indices()
+        .find(|(_, c)| {
+            let is_next = !is_joined && !rides(*c);
+            is_joined = *c == JOINER;
+            is_next
+        })
+        .map_or(text.len(), |(i, _)| i)
 }
 
 fn is_tone(c: char) -> bool {
@@ -100,8 +110,11 @@ fn is_listed(parts: &[Part]) -> bool {
     if !parts.iter().all(is_written_so) || middle.iter().any(|p| p.tone.is_some()) {
         return false;
     }
-    let bases: Vec<char> = parts.iter().map(|p| p.base).collect();
-    match tones(&bases) {
+    let mut bases = ['\0'; MOST_PARTS];
+    for (base, part) in bases.iter_mut().zip(parts) {
+        *base = part.base;
+    }
+    match tones(&bases[..parts.len()]) {
         Some(Tones::None) => first.tone.is_none() && last.tone.is_none(),
         Some(Tones::First) => last.tone.is_none(),
         Some(Tones::Pair) => first.tone.is_some() == last.tone.is_some(),

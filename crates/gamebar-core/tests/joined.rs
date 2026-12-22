@@ -37,11 +37,15 @@ fn listed() -> Vec<(String, f64)> {
         .collect()
 }
 
+/// Whether `emoji` is drawn as one glyph; it must fall apart whole when it is not.
 fn is_joined(emoji: &str) -> bool {
     let drawn = printable(emoji, JoinedEmoji::Together);
-    let is_one = glyphs(&drawn).collect::<Vec<_>>() == [(emoji, 2)];
-    assert_eq!(is_one, drawn == emoji, "{emoji}: a joiner is left in it");
-    is_one
+    if drawn == emoji {
+        assert_eq!(glyphs(&drawn).collect::<Vec<_>>(), [(emoji, 2)]);
+        return true;
+    }
+    assert_eq!(drawn, emoji.replace(JOINER, ""));
+    false
 }
 
 #[test]
@@ -102,38 +106,39 @@ fn no_other_skin_tones_join() {
 }
 
 #[test]
-fn what_is_not_on_the_list_is_drawn_apart() {
-    let family = "👨\u{200d}👩\u{200d}👧";
-    let boat = "🚣";
-    for (text, drawn, width) in [
-        // Two adults without a child, and a child too many.
-        ("👨\u{200d}👩", "👨👩".to_owned(), 4),
-        (
-            "👨\u{200d}👩\u{200d}👧\u{200d}👦\u{200d}👦",
-            format!("{family}\u{200d}👦👦"),
-            4,
-        ),
-        ("👨\u{200d}👩\u{200d}👧\u{200d}👩", format!("{family}👩"), 4),
+fn what_is_not_on_the_list_is_drawn_apart_whole() {
+    for (text, width) in [
+        // Two adults without a child, a child too many, and a third adult.
+        ("👨\u{200d}👩", 4),
+        ("👨\u{200d}👩\u{200d}👧\u{200d}👦\u{200d}👦", 10),
+        ("👨\u{200d}👩\u{200d}👧\u{200d}👩", 8),
+        // A listed one at the end of another, and at the start of a newer one.
+        ("🚣\u{200d}👨\u{200d}👩\u{200d}👧", 8),
+        ("🚶\u{200d}♀\u{fe0f}\u{200d}➡\u{fe0f}", 6),
         // The sign of a doctor and of a flag not in its emoji form.
-        ("👩\u{200d}⚕", "👩⚕".to_owned(), 3),
-        ("🏳\u{200d}🌈", "🏳🌈".to_owned(), 4),
-        // A tone after the whole, a joiner at an end, and one with nothing to join.
-        ("👩\u{200d}🚀🏽", "👩🚀🏽".to_owned(), 4),
-        ("👩\u{200d}⚕\u{fe0f}🏽", "👩⚕\u{fe0f}🏽".to_owned(), 4),
-        ("🚣\u{200d}", boat.to_owned(), 2),
-        ("a\u{200d}b", "ab".to_owned(), 2),
-        // One joined to another emoji.
-        (
-            "🚣\u{200d}👨\u{200d}👩\u{200d}👧",
-            format!("{boat}{family}"),
-            4,
-        ),
+        ("👩\u{200d}⚕", 3),
+        ("🏳\u{200d}🌈", 4),
+        // Something drawn on the whole, with a joiner before it or without one.
+        ("👩\u{200d}🚀🏽", 4),
+        ("👩\u{200d}🚀\u{200d}🏽", 4),
+        ("👩\u{200d}🚀\u{200d}\u{fe0f}", 4),
+        ("👩\u{200d}🚀\u{200d}\u{301}", 4),
+        ("👩\u{200d}⚕\u{fe0f}🏽", 4),
+        // A joiner with nothing to join, and two of them.
+        ("👩\u{200d}🚀\u{200d}", 4),
+        ("\u{200d}👩\u{200d}🚀", 4),
+        ("👩\u{200d}\u{200d}🚀", 4),
+        ("a\u{200d}b", 2),
     ] {
         let out = printable(text, JoinedEmoji::Together);
-        assert_eq!(out, drawn, "{text}");
+        assert_eq!(out, text.replace(JOINER, ""), "{text}");
         assert_eq!(vlen(&out), width, "{text}");
         assert_eq!(printable(&out, JoinedEmoji::Together), out, "{text}");
     }
+    let among = "a👩\u{200d}🚀b\x1b👩\u{200d}🚀";
+    let out = printable(among, JoinedEmoji::Together);
+    assert_eq!(out, among.replace('\x1b', "\u{fffd}"));
+    assert_eq!(vlen(&out), 7);
 }
 
 #[test]

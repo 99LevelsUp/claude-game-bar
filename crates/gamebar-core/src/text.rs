@@ -6,7 +6,7 @@
 mod joined;
 
 pub use joined::JoinedEmoji;
-pub(crate) use joined::{JOINER, joined_len};
+pub(crate) use joined::{JOINER, chain_len, joined_len};
 
 use joined::EMOJI_FORM;
 

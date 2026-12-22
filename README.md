@@ -111,7 +111,7 @@ To see what your terminal does, print these two lines in it, outside Claude Code
 12|
 ```
 
-When the first line shows one picture and the two bars stand under each other, there is nothing to do. When they do not, tell the bar to draw such emoji apart, in the `env` of `~/.claude/settings.json`, and start Claude Code again:
+The first line should show one picture, and the two bars should stand under each other. Terminals and fonts may know the family and not every other one, so try any emoji that shifts your row the same way. When the bars do not line up, tell the bar to draw such emoji apart, in the `env` of `~/.claude/settings.json`, and start Claude Code again:
 
 ```json
 { "env": { "GAMEBAR_JOINED_EMOJI": "0" } }

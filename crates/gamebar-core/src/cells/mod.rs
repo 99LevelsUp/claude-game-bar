@@ -15,7 +15,7 @@ mod emit;
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use crate::text::{JOINER, JoinedEmoji, joined_len};
+use crate::text::{JOINER, JoinedEmoji, chain_len, joined_len};
 
 pub use color::{Rgb, Rgba};
 
@@ -148,16 +148,22 @@ pub fn printable(text: &str, joined: JoinedEmoji) -> Cow<'_, str> {
     }
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(c) = rest.chars().next() {
+    while !rest.is_empty() {
         let whole = match joined {
             JoinedEmoji::Together => joined_len(rest),
             JoinedEmoji::Apart => None,
         };
-        let (head, after) = rest.split_at(whole.unwrap_or(c.len_utf8()));
-        if is_unsafe(c) {
-            out.push_str(REPLACED);
-        } else if c != JOINER {
-            out.push_str(head);
+        let (chain, after) = rest.split_at(whole.unwrap_or_else(|| chain_len(rest)));
+        if whole.is_some() {
+            out.push_str(chain);
+        } else {
+            for c in chain.chars().filter(|c| *c != JOINER) {
+                if is_unsafe(c) {
+                    out.push_str(REPLACED);
+                } else {
+                    out.push(c);
+                }
+            }
         }
         rest = after;
     }
