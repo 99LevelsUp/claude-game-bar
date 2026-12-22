@@ -62,6 +62,11 @@ fn a_write_is_seen_for_what_it_touches() {
         ("t[1], t[2] = b, a", Change::Size, "b a"),
         // Filled in another order than it reads.
         (
+            "for i = 40, 3, -1 do t[i] = text { value = tostring(i) } end for i = 6, 40 do t[i] = nil end",
+            Change::Size,
+            "a b 3 4 5",
+        ),
+        (
             "t[5] = text { value = 'e' } t[4] = text { value = 'd' }",
             Change::Size,
             "a b d e",
@@ -349,7 +354,7 @@ fn rebuilds_leave_nothing_behind() {
     let skin = Skin::new(
         "surfaces.under = function()
             local t = grid {}
-            for i = 1, 50 do
+            for i = 1, 10 do
                 local el = text { value = metrics.session.cost }
                 el.on_click = function() el.color = 'red' end
                 t[i] = el
@@ -365,7 +370,10 @@ fn rebuilds_leave_nothing_behind() {
         assert_eq!(skin.error(), "");
         skin.script.memory()
     };
-    let before = after(20);
-    let grown = after(1000).saturating_sub(before);
-    assert!(grown < 16 * 1024, "{grown} bytes");
+    // The memory goes up and down by a few pages of 16 KiB. One empty table left behind by each
+    // rebuild would come to more than twice the limit.
+    after(500);
+    let before = after(500);
+    let grown = after(5000).saturating_sub(before);
+    assert!(grown < 100 * 1024, "{grown} bytes");
 }

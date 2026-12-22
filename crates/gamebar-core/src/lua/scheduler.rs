@@ -270,6 +270,7 @@ impl Script {
         };
         for mut animation in due {
             let owner = animation.owner;
+            let calls = self.budget.calls();
             let result = self.enter_as(owner, Entry::Resume, |_| {
                 animation.thread.resume::<Value>(())
             });
@@ -286,7 +287,8 @@ impl Script {
                 }
                 Ok(_) => None,
                 // The frame's time was over before it could start: it goes on in the next one.
-                Err(e) if e.kind == ErrorKind::Budget && animation.thread.is_resumable() => {
+                // One that did run and slept too late is stopped, though it could go on.
+                Err(e) if e.kind == ErrorKind::Budget && self.budget.calls() == calls => {
                     self.shared.animations.borrow_mut().push(animation);
                     self.fail(owner, e);
                     continue;

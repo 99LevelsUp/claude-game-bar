@@ -31,7 +31,6 @@ fn a_value_reaches_its_element_without_a_script() {
     let folder = |name: &str| ("project.folder", MetricValue::text(name));
     skin.refresh(&[("context.used", Percent(1.0)), folder("a")]);
     skin.refresh(&[("context.used", Percent(1.0)), folder("a")]);
-    skin.script.measured(Surface::Under);
     let before = skin.script.counts();
     // A percentage has one width whatever it is.
     let change = skin.refresh(&[("context.used", Percent(42.0)), folder("a")]);
@@ -298,6 +297,29 @@ fn a_coroutine_sleeps_as_long_as_it_says() {
             "{bad}: {}",
             skin.error()
         );
+        assert_eq!(skin.script.next_wake(), None);
+    }
+}
+
+#[test]
+fn a_coroutine_that_sleeps_too_late_is_stopped() {
+    // A library function asks nothing while it runs, so nothing can stop it on the way.
+    let skin = Skin::new(
+        "local t = text { value = '0' }
+        surfaces.under = function() return t end
+        animate(function()
+            for n = 1, 9 do
+                t.value = tostring(n)
+                local _ = string.find(string.rep('a', 20000), '.-.-b')
+                wait(1)
+            end
+        end)",
+    );
+    for _ in 0..3 {
+        skin.frame(None);
+        assert_eq!(shown(&skin), "1");
+        let error = skin.script.error(Surface::Under).unwrap();
+        assert_eq!(error.kind, ErrorKind::Budget);
         assert_eq!(skin.script.next_wake(), None);
     }
 }

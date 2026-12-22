@@ -369,6 +369,17 @@ fn a_call_that_ended_too_late_by_itself_failed_too() {
 }
 
 #[test]
+fn a_surface_is_what_the_skin_wrote_itself() {
+    let script = load(
+        "setmetatable(surfaces, { __index = { under = function() end } })
+        surfaces.above = function() end",
+    )
+    .unwrap();
+    assert!(script.surface("under").is_none());
+    assert!(script.surface("above").is_some());
+}
+
+#[test]
 fn a_script_runs_only_inside_a_call() {
     let script = skin("while true do end");
     let under = script.surface("under").unwrap();

@@ -265,11 +265,11 @@ impl Script {
         entry: Entry,
         call: impl FnOnce(&Lua) -> mlua::Result<T>,
     ) -> Result<T, ScriptError> {
-        self.shared.running.set(surface);
-        self.shared.is_building.set(entry == Entry::Surface);
+        let running = self.shared.running.replace(surface);
+        let is_building = self.shared.is_building.replace(entry == Entry::Surface);
         let result = self.enter(entry, call);
-        self.shared.is_building.set(false);
-        self.shared.running.set(None);
+        self.shared.is_building.set(is_building);
+        self.shared.running.set(running);
         result
     }
 

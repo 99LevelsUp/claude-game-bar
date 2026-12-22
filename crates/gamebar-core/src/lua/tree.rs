@@ -258,7 +258,7 @@ impl Tree {
             change = change.max(Change::Look);
             if old != Some(new) {
                 change = Change::Size;
-                self.nodes.get_mut(&id).expect("under the root").measured = None;
+                self.nodes.get_mut(&id).expect("under the root").measured = Some(new);
                 self.forget_above(parent);
             }
         }
