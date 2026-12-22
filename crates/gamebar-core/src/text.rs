@@ -74,8 +74,9 @@ fn is_east_asian(cp: u32) -> bool {
         | 0x20000..=0x3fffd)
 }
 
-/// Joins the emoji on its two sides into one.
-const JOINER: char = '\u{200d}';
+/// Asks a terminal to draw the emoji on its two sides as one. Which ones it does differs, so the bar
+/// draws none ([`crate::cells::printable`]) and counts each emoji by itself.
+pub(crate) const JOINER: char = '\u{200d}';
 /// Asks for the emoji form of the character before it.
 const EMOJI_FORM: char = '\u{fe0f}';
 
@@ -98,53 +99,25 @@ pub(crate) fn rides(c: char) -> bool {
         | 0xe0020..=0xe007f)
 }
 
-/// Whether `c` can be a part of a joined emoji: an emoji, or one of the older signs the joined ones
-/// are made with (a heart, the two sexes, an arrow, ...).
-fn is_joinable(c: char) -> bool {
-    matches!(
-        u32::from(c),
-        0x1f300
-            ..=0x1faff
-                | 0x2194
-                | 0x2195
-                | 0x2620
-                | 0x2640
-                | 0x2642
-                | 0x2695
-                | 0x2696
-                | 0x26a7
-                | 0x26d3
-                | 0x26f9
-                | 0x2708
-                | 0x2764
-                | 0x27a1
-                | 0x2b1b
-    )
-}
-
 fn is_flag_half(c: char) -> bool {
     matches!(u32::from(c), 0x1f1e6..=0x1f1ff)
 }
 
 /// The glyphs of a plain `text`, each with the columns it takes: a character with those that are
-/// drawn on it, a joined emoji or a flag is one glyph.
+/// drawn on it, or a flag, is one glyph.
 pub fn glyphs(text: &str) -> impl Iterator<Item = (&str, usize)> {
     let mut rest = text;
     std::iter::from_fn(move || {
         let mut chars = rest.char_indices().peekable();
         let (_, first) = chars.next()?;
         let mut width = char_width(first);
-        let mut last = first;
         if is_flag_half(first) && chars.next_if(|(_, c)| is_flag_half(*c)).is_some() {
             width = 2;
         }
-        while let Some((_, c)) = chars.next_if(|(_, c)| {
-            rides(*c) || (last == JOINER && is_joinable(first) && is_joinable(*c))
-        }) {
-            if c == EMOJI_FORM || !rides(c) {
+        while let Some((_, c)) = chars.next_if(|(_, c)| rides(*c)) {
+            if c == EMOJI_FORM {
                 width = 2;
             }
-            last = c;
         }
         let end = chars.peek().map_or(rest.len(), |(i, _)| *i);
         let (glyph, after) = rest.split_at(end);
@@ -344,18 +317,13 @@ mod tests {
         let of = |s| glyphs(s).collect::<Vec<_>>();
         assert_eq!(of("ae\u{301}b"), [("a", 1), ("e\u{301}", 1), ("b", 1)]);
         assert_eq!(of("❤\u{fe0f}x"), [("❤\u{fe0f}", 2), ("x", 1)]);
-        assert_eq!(of("👨\u{200d}👩a"), [("👨\u{200d}👩", 2), ("a", 1)]);
+        // A joiner takes no column and joins nothing.
+        assert_eq!(
+            of("👨\u{200d}👩a"),
+            [("👨\u{200d}", 2), ("👩", 2), ("a", 1)]
+        );
         assert_eq!(of("🇨🇿🇸🇰"), [("🇨🇿", 2), ("🇸🇰", 2)]);
         assert_eq!(of("漢字"), [("漢", 2), ("字", 2)]);
-        let flag = "🏳\u{fe0f}\u{200d}🌈";
-        assert_eq!(of(flag), [(flag, 2)]);
-        assert_eq!(of("👩\u{200d}❤\u{fe0f}\u{200d}👨").len(), 1);
-        // Only emoji join; any other character keeps its own columns.
-        assert_eq!(of("a\u{200d}漢"), [("a\u{200d}", 1), ("漢", 2)]);
-        assert_eq!(of("👨\u{200d}ab").len(), 3);
-        assert_eq!(of("─\u{200d}─").len(), 2);
-        assert_eq!(of("∑\u{200d}🖤"), [("∑\u{200d}", 1), ("🖤", 2)]);
-        assert_eq!(of("❤\u{200d}🔥"), [("❤\u{200d}🔥", 2)]);
         assert_eq!(of(""), []);
         assert_eq!(marquee("👍🏽👍🏽", 3, 0.0, "clip"), "👍🏽…");
     }

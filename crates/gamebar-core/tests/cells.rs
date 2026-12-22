@@ -133,13 +133,11 @@ fn a_wide_glyph_takes_two_cells_and_is_never_half_drawn() {
 
 #[test]
 fn a_glyph_of_several_characters_stays_in_its_cells() {
-    let family = "👨\u{200d}👩\u{200d}👧";
     for (glyph, width) in [
         ("e\u{301}", 1),
         ("❤\u{fe0f}", 2),
         ("👍🏽", 2),
         ("🇨🇿", 2),
-        (family, 2),
         ("漢", 2),
     ] {
         let mut c = Cells::new(4, 1);
@@ -148,6 +146,14 @@ fn a_glyph_of_several_characters_stays_in_its_cells() {
         let rest = " ".repeat(3 - width);
         assert_eq!(c.lines(), [format!("{glyph}|{rest}")]);
     }
+}
+
+#[test]
+fn joined_emoji_are_drawn_apart_in_the_columns_each_takes() {
+    let mut c = Cells::new(6, 1);
+    let family = "👨\u{200d}👩\u{200d}👧";
+    assert_eq!(c.draw(0, 0, family, &Ink::default()), 6);
+    assert_eq!(c.lines(), ["👨👩👧"]);
 }
 
 #[test]

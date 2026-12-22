@@ -15,6 +15,8 @@ mod emit;
 use std::borrow::Cow;
 use std::rc::Rc;
 
+use crate::text::JOINER;
+
 pub use color::{Rgb, Rgba};
 
 /// The address of a hyperlink.
@@ -130,10 +132,11 @@ fn is_unsafe(c: char) -> bool {
             | '\u{2066}'..='\u{2069}')
 }
 
-/// `text` with every character that could steer the terminal replaced.
+/// `text` with every character that could steer the terminal replaced, and without the joiners that
+/// make the width of emoji differ between terminals.
 pub fn printable(text: &str) -> Cow<'_, str> {
-    if text.contains(is_unsafe) {
-        text.replace(is_unsafe, REPLACED).into()
+    if text.contains(|c| is_unsafe(c) || c == JOINER) {
+        text.replace(JOINER, "").replace(is_unsafe, REPLACED).into()
     } else {
         text.into()
     }
