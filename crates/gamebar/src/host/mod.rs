@@ -7,8 +7,6 @@
 //!   leaves unset is unset for the render, whatever the base says;
 //! - Node's `path` for the platform it runs on, with the package root (the folder holding
 //!   `games/`) as the directory paths resolve from;
-//! - the asset installs the render asked for, queued for the caller to drain
-//!   ([`LiveHost::take_installs`]): a render never fetches anything itself;
 //! - the script host its scripts run in ([`ScriptHost`]), lent by the caller, which keeps it for
 //!   the life of the process, and the pass the scripts' time comes from.
 //!
@@ -55,15 +53,6 @@ pub fn process_env() -> HashMap<String, String> {
     std::env::vars_os()
         .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
         .collect()
-}
-
-/// An asset install a render asked for: the game, its folder and the store key of the pinned
-/// package (`<game>@<version>`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AssetInstall {
-    pub game: String,
-    pub dir: String,
-    pub key: String,
 }
 
 /// The script host and the pass its time comes from. The runner keeps which scripts are off for
@@ -115,7 +104,6 @@ pub struct LiveHost<'s> {
     base: Arc<HashMap<String, String>>,
     session: HashMap<String, String>,
     scripts: Option<&'s mut ScriptHost>,
-    installs: Vec<AssetInstall>,
     /// The UTC offset, read once per host so one render sees one offset.
     utc_offset: Cell<Option<i64>>,
 }
@@ -134,7 +122,6 @@ impl<'s> LiveHost<'s> {
             base,
             session,
             scripts: None,
-            installs: Vec::new(),
             utc_offset: Cell::new(None),
         }
     }
@@ -143,11 +130,6 @@ impl<'s> LiveHost<'s> {
     pub fn with_scripts(mut self, scripts: &'s mut ScriptHost) -> LiveHost<'s> {
         self.scripts = Some(scripts);
         self
-    }
-
-    /// The asset installs asked for since the last call, in order.
-    pub fn take_installs(&mut self) -> Vec<AssetInstall> {
-        std::mem::take(&mut self.installs)
     }
 
     fn env_nonempty(&self, key: &str) -> Option<String> {
@@ -161,16 +143,6 @@ impl<'s> LiveHost<'s> {
         scripts.spent_ms += started.elapsed().as_secs_f64() * 1000.0;
         self.scripts = Some(scripts);
         results
-    }
-
-    fn queue_install(&mut self, args: &Value) -> Value {
-        let text = |k: &str| args.get(k).as_str().unwrap_or_default().to_string();
-        self.installs.push(AssetInstall {
-            game: text("game"),
-            dir: text("dir"),
-            key: text("key"),
-        });
-        Value::Undefined
     }
 }
 
@@ -279,8 +251,6 @@ impl Host for LiveHost<'_> {
                 let (blocks, bfree) = machine::disk(&dir).map_err(err)?;
                 Ok(gamebar_core::obj! { "blocks" => blocks, "bfree" => bfree })
             }
-            "assets.usage" => Ok(Value::str(crate::identity::current().id)),
-            "assets.install" => Ok(self.queue_install(args)),
             "scripts.left" => Ok(Value::Num(
                 self.scripts.as_ref().map_or(0.0, |s| s.left_ms()),
             )),

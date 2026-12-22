@@ -20,7 +20,7 @@ There are three games: the built-in **default** game, **DOOM** and **Minecraft**
 
 ### The default game
 
-Until you choose a game, the bar draws one row with the basics: the model and its effort, the context, the 5h and 7d limits with their resets, the folder and a column per CPU core. It ships inside the bar and needs no asset package.
+Until you choose a game, the bar draws one row with the basics: the model and its effort, the context, the 5h and 7d limits with their resets, the folder and a column per CPU core. It ships inside the bar and needs no assets.
 
 ### DOOM
 
@@ -59,7 +59,7 @@ The selected hotbar slot jumps to what just happened and wanders on its own when
 - Windows x64, or Linux x64 or arm64.
 - A terminal with truecolor and a colour emoji font.
 - To build: the Rust toolchain that `rust-toolchain.toml` pins (rustup installs it).
-- The npm registry, reachable over HTTPS, the first time a skin needs a game's assets outside a checkout. A checkout uses its own `packages/<game>/` folders and fetches nothing.
+- A checkout of this repository: the games' images come from its `packages/<game>/` folders. The bar downloads nothing.
 
 ## Running from a checkout
 

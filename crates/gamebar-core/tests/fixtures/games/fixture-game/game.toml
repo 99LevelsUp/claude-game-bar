@@ -4,8 +4,3 @@
 name = "fixture"
 description = "a test-only game"
 default_skin = "fixture"
-
-[assets]
-package = "@claude-game-bar/fixture"
-version = "0.0.0"
-integrity = ""

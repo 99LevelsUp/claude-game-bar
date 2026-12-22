@@ -157,20 +157,6 @@ fn the_production_list() {
             "{}",
             g.name
         );
-        if g.name == "default" {
-            assert!(g.assets.is_none(), "default: it needs no asset package");
-        } else {
-            let a = g.assets.as_ref().expect("an asset package");
-            assert_eq!(
-                a.package.as_str(),
-                Some(format!("@claude-game-bar/{}", g.name).as_str())
-            );
-            assert!(
-                a.version.as_str().is_some() && a.integrity.as_str().is_some(),
-                "{}: pinned",
-                g.name
-            );
-        }
         let file = host.paths.join(&[&dir, &format!("{}.toml", g.name)]);
         assert!(
             g.skins
@@ -460,10 +446,6 @@ fn v2_the_default_game() {
         "with no saved choice the default game is drawn"
     );
     assert!(Rc::ptr_eq(s.skin.game.as_ref().unwrap(), &fx_default));
-    assert!(
-        fx_default.assets.is_none(),
-        "the default game needs no asset package"
-    );
     let s = select(&mut host, &reg, &[("GAMEBAR_SKIN", "ghost")]);
     assert!(s.warnings.iter().any(|w| w.cause == "unknown-skin") && s.skin.name == "plain");
 }

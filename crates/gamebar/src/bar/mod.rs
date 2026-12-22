@@ -28,7 +28,6 @@
 
 pub mod events;
 pub mod git;
-pub mod installer;
 pub mod lines;
 pub mod overlay;
 pub mod payload;
@@ -50,10 +49,9 @@ use gamebar_core::host::Host;
 use gamebar_core::js::{Obj, Value, json_parse};
 use gamebar_core::render::{RenderOptions, ScriptState, Scripts, WarningStore, render_session};
 
-use crate::host::{AssetInstall, FORWARDED_ENV, LiveHost, ScriptHost};
+use crate::host::{FORWARDED_ENV, LiveHost, ScriptHost};
 
 use git::{GIT_TTL, GitCommand, GitProbe};
-use installer::Installer;
 use lines::{BarLine, MAX_LINE, PROTOCOL, ShimLine};
 use overlay::{Overlay, SessionFiles};
 use payload::ModSession;
@@ -85,9 +83,6 @@ const WAKE: Duration = Duration::from_millis(250);
 /// The render: a session's lines through the host, as `render_session` draws them.
 pub type RenderFn = fn(&mut dyn Host, RenderOptions<'_>) -> Result<Vec<String>, String>;
 
-/// Starts an asset install a render asked for.
-pub type InstallFn = Box<dyn Fn(&AssetInstall) + Send>;
-
 /// Everything the process runs with, read once at its start. Only [`Config::from_process`] reads
 /// the process's environment, so tests can run a bar in-process with settings of their own.
 pub struct Config {
@@ -95,10 +90,8 @@ pub struct Config {
     pub package_root: String,
     /// The process's environment, which every render's variables go over.
     pub base_env: Arc<HashMap<String, String>>,
-    /// `GAMEBAR_INERT=1`: no asset fetching and no bash count.
+    /// `GAMEBAR_INERT=1`: no bash count.
     pub inert: bool,
-    /// Where the asset installs renders ask for go; None fetches nothing.
-    pub install: Option<InstallFn>,
     pub render: RenderFn,
     /// The time renders draw at, in seconds since the epoch.
     pub clock: fn() -> f64,
@@ -124,17 +117,9 @@ impl Config {
         let get = |k: &str| vars.get(k).filter(|v| !v.is_empty()).cloned();
         let inert = vars.get("GAMEBAR_INERT").map(String::as_str) == Some("1");
         let git_ttl = crate::env::env_millis(get("GAMEBAR_GIT_TTL").as_deref(), GIT_TTL);
-        let install = match (crate::env::user_dir_from(get), inert) {
-            (Some(dir), false) => {
-                let installer = Installer::new(&dir);
-                Some(Box::new(move |i: &AssetInstall| installer.request(i)) as InstallFn)
-            }
-            _ => None,
-        };
         Config {
             package_root: crate::env::package_root().to_string_lossy().into_owned(),
             inert,
-            install,
             base_env: Arc::new(vars),
             render: render_session,
             clock: wall_clock,
@@ -735,7 +720,7 @@ impl Bar {
                 .is_some_and(|(f, c, r)| *f == frame && *c == columns && *r == rows);
             let placed = if same { None } else { placements(&mut host) };
             drop(host);
-            Ok::<_, String>((frame, placed, live.take_installs()))
+            Ok::<_, String>((frame, placed))
         }));
         if let Some(rt) = &hidden_dir {
             self.warn_once(format!(
@@ -744,10 +729,7 @@ impl Bar {
             ));
         }
         match drawn {
-            Ok(Ok((frame, placed, installs))) => {
-                if let Some(install) = &self.config.install {
-                    installs.iter().for_each(install);
-                }
+            Ok(Ok((frame, placed))) => {
                 let placements =
                     placed.or_else(|| self.last.as_ref().and_then(|l| l.placements.clone()));
                 Ok(DrawnFrame {
@@ -810,7 +792,6 @@ mod tests {
             package_root: ".".into(),
             base_env: Arc::new(HashMap::new()),
             inert,
-            install: None,
             render: render_session,
             clock: wall_clock,
             count_bash: || Some(3),

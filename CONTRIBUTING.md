@@ -85,9 +85,8 @@ outside its two folders. A new kind of node, such as a minimap, is ordinary plat
 games/<game>/
   game.toml          the manifest
   <game>.toml        the game's skins, as named entries of one file
-packages/<game>/     the npm package @claude-game-bar/<game> (see packages/README.md)
-  package.json
-  images/, scripts/, conversations/   its assets, in subfolders by kind
+packages/<game>/     its assets (see packages/README.md)
+  images/, scripts/, conversations/   in subfolders by kind
 ```
 
 The registry (`crates/gamebar-core/src/games.rs`) finds the game folders under `games/` itself,
@@ -101,10 +100,6 @@ The manifest, `game.toml` (the comment at the top of `games.rs` lists every key)
 - `[vars]`: the game's style, variables its skins read (`panel = "#1c2036"`,
   `threshold = ["$good", "$warn", "$bad"]`); see [Variables and expressions](#variables-and-expressions).
 - `[lines]`: line sets of its own, eleven characters each (see [Lines](#lines)).
-- `[assets]`: `package` (`@claude-game-bar/<game>`), `version` and `integrity`, the one version of
-  the assets package the bar installs. `0.0.0`, or an integrity that is not a sha512 one, pins
-  nothing: the assets then come only from a checkout's `packages/<game>/`. A game without
-  `[assets]` (the built-in default game) has no package at all.
 
 `crates/gamebar-core/tests/fixtures/games/fixture-game/` is a working example of a game that is a
 folder and nothing else; `crates/gamebar-core/tests/games.rs` registers and draws it.
@@ -271,20 +266,13 @@ joint, bottom-left corner, bottom joint, bottom-right corner. The bar has `light
 
 ### Assets
 
-An asset reference is `<game>:<path>`, a path inside that game's assets package
+An asset reference is `<game>:<path>`, a path inside that game's `packages/<game>/` folder
 (`doom:images/mugshot/STFST01.png`). A plain path is the skin's own: inside a user skin's folder,
 or for a bundled skin inside its game folder `games/<game>/`. A reference naming an npm package
-(`@scope/...`) is refused with a warning; the bar installs only the packages game manifests pin.
+(`@scope/...`) is refused with a warning.
 
-A checkout finds a game's assets in its own `packages/<game>/`. Anywhere else the bar installs the
-pinned version into the store, `<user dir>/assets/<game>@<version>/node_modules/@claude-game-bar/<game>/`
-(`crates/gamebar/src/assets/`). It fetches the tarball from the npm registry over HTTPS (rustls
-with bundled roots), checks that the whole file hashes to the pinned sha512 before decompressing
-anything, refuses a tarball larger than 50 MiB, and unpacks only plain files and folders below
-`package/` into a temporary folder of the store, which it renames into place under the store's
-`install.lock`. A failed install leaves a `<game>@<version>.retry` marker that holds the next
-attempt back for 10 minutes, and a version no skin drawn within 30 days used is removed. With
-`GAMEBAR_INERT=1` the store fetches nothing and writes nothing.
+A game's assets are found only when the bar runs from a checkout; without them each element draws
+its default. The bar downloads nothing.
 
 A `sprite` draws every frame of its `frames` folder on one canvas, the size of the folder's largest
 frame, so frames of different sizes keep one scale and never jump; it is as wide as that canvas

@@ -10,9 +10,9 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -20,7 +20,6 @@ use serde_json::{Value, json};
 use gamebar::bar::git::{GIT_TIMEOUT, GIT_TTL, GitCommand};
 use gamebar::bar::lines::PROTOCOL;
 use gamebar::bar::{Config, EXIT_GRACE, KEEPALIVE, Out, events, serve, version, wall_clock};
-use gamebar::host::AssetInstall;
 use gamebar::identity::{BIN_DIR, Placed};
 use gamebar::install;
 use gamebar_core::dirs::{runtime_dir, session_paths, state_paths};
@@ -566,9 +565,6 @@ impl InProcess {
             package_root: root.path().to_string_lossy().into_owned(),
             base_env: Arc::new(env),
             inert: true,
-            install: Some(Box::new(|i: &AssetInstall| {
-                INSTALLS.lock().unwrap().push(i.key.clone());
-            })),
             render,
             clock: wall_clock,
             count_bash: || None,
@@ -732,7 +728,6 @@ fn a_render_still_running_when_stdout_breaks_ends_within_the_grace() {
         package_root: root.path().to_string_lossy().into_owned(),
         base_env: Arc::new([("GAMEBAR_RUNTIME_DIR".to_owned(), rt)].into()),
         inert: true,
-        install: None,
         render: stalled,
         clock: wall_clock,
         count_bash: || None,
@@ -774,27 +769,6 @@ fn a_render_still_running_when_stdout_breaks_ends_within_the_grace() {
 }
 
 /// The installs every in-process bar was asked for, by store key.
-static INSTALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-/// A render that asks for an asset install, as a skin's missing pinned package does.
-fn asks_for_assets(host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, String> {
-    let args =
-        gamebar_core::obj! { "game" => "doom", "dir" => "doom", "key" => "doom@test-install" };
-    host.live("assets.install", &args)?;
-    Ok(vec!["assets".to_owned()])
-}
-
-#[test]
-fn an_install_a_render_asks_for_is_started() {
-    let p = InProcess::start(asks_for_assets);
-    line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "frame").expect("no frame");
-    assert!(eventually(Duration::from_secs(2), || INSTALLS
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|k| k == "doom@test-install")));
-}
-
 static STILL: AtomicUsize = AtomicUsize::new(0);
 
 fn still(_host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, String> {

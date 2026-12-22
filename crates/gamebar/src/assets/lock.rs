@@ -1,5 +1,5 @@
-//! The store's lock file: `<store>/install.lock` (`{pid, time}`) names the process installing or
-//! cleaning up, and is taken over when that process is gone or after [`LOCK_STALE_MS`].
+//! The store's lock file: `<store>/install.lock` (`{pid, time}`) names the process installing,
+//! and is taken over when that process is gone or after [`LOCK_STALE_MS`].
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use serde_json::{Value, json};
 
 use super::store::read_json;
-pub(super) use crate::procs::is_alive as alive;
+use crate::procs::is_alive as alive;
 
 /// When the store's lock counts as abandoned even though its process lives.
 pub const LOCK_STALE_MS: i64 = 10 * 60 * 1000;

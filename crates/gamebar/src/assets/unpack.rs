@@ -1,6 +1,6 @@
-//! Unpacking a verified npm tarball into a folder of the store.
+//! Unpacking a verified package archive, a gzipped tarball, into a folder of the store.
 //!
-//! An npm tarball keeps its files under `package/`; that prefix is stripped. Only plain files and
+//! The archive keeps its files under `package/`; that prefix is stripped. Only plain files and
 //! folders are taken. Anything else fails the whole tarball, and the caller discards the folder:
 //! an entry outside `package/`, an absolute path, a `..` segment, a segment a file system reads as
 //! more than a name (a drive or stream colon, a backslash, a Windows device name), a symbolic or

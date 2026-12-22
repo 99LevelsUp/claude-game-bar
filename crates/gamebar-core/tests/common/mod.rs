@@ -1,5 +1,5 @@
 //! What the integration tests share: a host over memory that reads the repository's own files
-//! (games, fixtures, asset packages) from disk, the recorded metric sample, drawing helpers and a
+//! (games, fixtures, assets) from disk, the recorded metric sample, drawing helpers and a
 //! clock for the script runner.
 #![allow(dead_code)]
 

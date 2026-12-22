@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gamebar::host::{AssetInstall, LiveHost, ScriptHost};
+use gamebar::host::{LiveHost, ScriptHost};
 use gamebar_core::host::{DirEntry, FsError, Host};
 use gamebar_core::js::{Obj, Value, json_parse};
 use gamebar_core::render::{RenderOptions, ScriptState, Scripts, WarningStore, render_session};
@@ -332,31 +332,6 @@ fn a_disk_has_free_blocks_within_its_blocks() {
 }
 
 #[test]
-fn the_usage_hash_is_the_install_id() {
-    let mut h = host(&[], &[]);
-    let v = h.live("assets.usage", &Value::Undefined).unwrap();
-    assert_eq!(v.as_str(), Some(gamebar::identity::current().id.as_str()));
-}
-
-#[test]
-fn an_install_is_queued_not_run() {
-    let mut h = host(&[], &[]);
-    let args =
-        gamebar_core::obj! { "game" => "doom", "dir" => "/games/doom", "key" => "doom@1.2.3" };
-    let v = h.live("assets.install", &args).unwrap();
-    assert!(matches!(v, Value::Undefined));
-    assert_eq!(
-        h.take_installs(),
-        [AssetInstall {
-            game: "doom".into(),
-            dir: "/games/doom".into(),
-            key: "doom@1.2.3".into(),
-        }]
-    );
-    assert!(h.take_installs().is_empty(), "drained");
-}
-
-#[test]
 fn an_unknown_read_fails() {
     let mut h = host(&[], &[]);
     let e = h.live("sys.nope", &Value::Undefined).unwrap_err();
@@ -447,7 +422,7 @@ fn a_session_renders_through_the_host() {
     let mut store = Obj::new();
     let lines = {
         let mut h = host(&base, &session).with_scripts(&mut scripts);
-        let lines = render_session(
+        render_session(
             &mut h,
             RenderOptions {
                 data: payload,
@@ -458,9 +433,7 @@ fn a_session_renders_through_the_host() {
                 scripts: Scripts::Kept(&mut state),
             },
         )
-        .expect("the session renders");
-        assert!(h.take_installs().is_empty(), "the checkout has the assets");
-        lines
+        .expect("the session renders")
     };
     let text: Vec<String> = lines
         .iter()

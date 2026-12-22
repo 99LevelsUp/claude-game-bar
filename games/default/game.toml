@@ -1,5 +1,5 @@
 # The default game: what the bar draws when no game is installed or chosen (docs/ideation/2026-11-20-
-# skin-component-system.md §11.3). It ships inside the bar and needs no asset package, so it draws
+# skin-component-system.md §11.3). It ships inside the bar and needs no assets, so it draws
 # offline from the first run. Its skin is the entry of default.toml.
 name = "default"
 description = "one row: the model, the context, both limits, the folder and the CPU"

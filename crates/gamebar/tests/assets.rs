@@ -1,5 +1,5 @@
-//! Black-box tests of the asset store against a local fixture registry: a plain HTTP server on
-//! 127.0.0.1 at a random port, serving tarballs built here. Nothing reaches the real registry.
+//! Black-box tests of the package store against a local fixture: a plain HTTP server on 127.0.0.1
+//! at a random port, serving archives built here. Nothing reaches the network.
 
 use std::collections::HashMap;
 use std::fs;
@@ -13,15 +13,14 @@ use std::time::Duration;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use gamebar::assets::fetch::{MAX_DOWNLOAD, integrity_of};
-use gamebar::assets::{FailureKind, Found, Install, Pin, Store, pin_of_manifest};
+use gamebar::assets::fetch::{MAX_DOWNLOAD, sha256_of};
+use gamebar::assets::{FailureKind, Install, Package, Store};
 use tar::{EntryType, Header};
 
 const NOW: i64 = 1_800_000_000_000;
 const MINUTE: i64 = 60 * 1000;
-const DAY: i64 = 24 * 60 * MINUTE;
 
-/// What the fixture registry answers for a path.
+/// What the fixture server answers for a path.
 #[derive(Clone)]
 enum Reply {
     /// 200 with this body, announcing this length (more than the body: a dropped download).
@@ -32,8 +31,8 @@ enum Reply {
 
 type Routes = Arc<Mutex<HashMap<String, Reply>>>;
 
-/// A registry on 127.0.0.1 serving fixed bodies by path and counting the requests it got.
-struct Registry {
+/// A server on 127.0.0.1 serving fixed bodies by path and counting the requests it got.
+struct Server {
     addr: String,
     routes: Routes,
     hits: Arc<AtomicUsize>,
@@ -41,8 +40,8 @@ struct Registry {
     thread: Option<JoinHandle<()>>,
 }
 
-impl Registry {
-    fn start() -> Registry {
+impl Server {
+    fn start() -> Server {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let routes: Routes = Arc::default();
@@ -59,7 +58,7 @@ impl Registry {
                 }
             }
         });
-        Registry {
+        Server {
             addr,
             routes,
             hits,
@@ -85,7 +84,7 @@ impl Registry {
     }
 }
 
-impl Drop for Registry {
+impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         let _ = TcpStream::connect(&self.addr);
@@ -172,27 +171,20 @@ fn tgz(entries: &[Entry]) -> Vec<u8> {
 
 fn good_tarball() -> Vec<u8> {
     tgz(&[
-        Entry::File(
-            "package/package.json",
-            b"{\"name\":\"@claude-game-bar/doom\"}",
-        ),
+        Entry::File("package/skin.toml", b"name = \"doom\""),
         Entry::Dir("package/images/"),
         Entry::File("package/images/face.png", b"PNG"),
     ])
 }
 
-fn pin_for(version: &str, tarball: &[u8]) -> Pin {
-    Pin::new(
-        "doom",
-        "@claude-game-bar/doom",
-        version,
-        &integrity_of(tarball),
-    )
-    .unwrap()
+/// The package `doom` at `version`, served by `server`, whose archive must be `archive`.
+fn package(server: &Server, version: &str, archive: &[u8]) -> Package {
+    let url = format!("{}{}", server.base(), url_path(version));
+    Package::new("doom", version, &url, &sha256_of(archive)).unwrap()
 }
 
 fn url_path(version: &str) -> String {
-    format!("/@claude-game-bar/doom/-/doom-{version}.tgz")
+    format!("/releases/doom-{version}.tar.gz")
 }
 
 /// Every name under `root`, with whether it is a link, not following links.
@@ -223,8 +215,8 @@ fn names_in(dir: &Path) -> Vec<String> {
     names
 }
 
-fn retry_marker(store: &Store, pin: &Pin) -> serde_json::Value {
-    let text = fs::read_to_string(store.dir().join(format!("{}.retry", pin.key))).unwrap();
+fn retry_marker(store: &Store, package: &Package) -> serde_json::Value {
+    let text = fs::read_to_string(store.dir().join(format!("{}.retry", package.key()))).unwrap();
     serde_json::from_str(&text).unwrap()
 }
 
@@ -249,116 +241,107 @@ fn exited() -> Exited {
 }
 
 #[test]
-fn a_matching_tarball_is_stored_in_the_3x_layout() {
-    let user = tempfile::tempdir().unwrap();
-    let registry = Registry::start();
-    let tarball = good_tarball();
-    let pin = pin_for("1.2.3", &tarball);
-    registry.serve(&url_path("1.2.3"), &tarball);
-    let store = Store::new(user.path(), false).with_registry(registry.base());
+fn a_matching_archive_is_stored_under_its_name_and_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start();
+    let archive = good_tarball();
+    let package = package(&server, "1.2.3", &archive);
+    server.serve(&url_path("1.2.3"), &archive);
+    let store = Store::new(dir.path().join("store"), false);
 
-    assert_eq!(store.locate("doom", Some(&pin), None), Found::Missing);
-    let root = user
-        .path()
-        .join("assets/doom@1.2.3/node_modules/@claude-game-bar/doom");
+    assert_eq!(store.installed_root(&package), None);
+    let root = store.dir().join("doom@1.2.3");
     assert_eq!(
-        store.need("doom", Some(&pin), None, NOW),
-        Ok(Found::Installed(root.clone()))
+        store.install(&package, NOW, false),
+        Install::Installed(root.clone())
     );
     assert_eq!(fs::read(root.join("images/face.png")).unwrap(), b"PNG");
-    assert!(root.join("package.json").is_file());
+    assert!(root.join("skin.toml").is_file());
     // Nothing else is left in the store: no temporary folder, no lock, no retry marker.
     assert_eq!(names_in(store.dir()), ["doom@1.2.3"]);
-    assert_eq!(registry.hits(), 1);
+    assert_eq!(server.hits(), 1);
 
     // Installed once, found from then on.
-    assert_eq!(
-        store.install(&pin, NOW, false),
-        Install::Present(root.clone())
-    );
-    assert_eq!(
-        store.locate("doom", Some(&pin), None),
-        Found::Installed(root)
-    );
-    assert_eq!(registry.hits(), 1);
+    assert_eq!(store.installed_root(&package), Some(root.clone()));
+    assert_eq!(store.install(&package, NOW, false), Install::Present(root));
+    assert_eq!(server.hits(), 1);
 }
 
 #[test]
-fn a_wrong_sha512_is_discarded_and_held_back_for_the_retry_interval() {
+fn a_wrong_sha256_is_discarded_and_held_back_for_the_retry_interval() {
     let user = tempfile::tempdir().unwrap();
-    let registry = Registry::start();
+    let server = Server::start();
     let tarball = good_tarball();
-    let pin = pin_for("1.0.0", &tarball);
-    // Not the pinned file, and not even a gzip stream: a failure here that names the integrity
+    let package = package(&server, "1.0.0", &tarball);
+    // Not the expected file, and not even a gzip stream: a failure here that names the integrity
     // shows the hash was checked before anything was decompressed.
-    registry.serve(&url_path("1.0.0"), b"not the pinned tarball");
-    let store = Store::new(user.path(), false).with_registry(registry.base());
+    server.serve(&url_path("1.0.0"), b"not the expected archive");
+    let store = Store::new(user.path(), false);
 
-    match store.install(&pin, NOW, false) {
+    match store.install(&package, NOW, false) {
         Install::Failed(f) => {
             assert_eq!(f.kind, FailureKind::Integrity);
-            assert_eq!(f.reason, "its integrity is not the pinned one");
+            assert_eq!(f.reason, "its SHA-256 is not the expected one");
         }
         other => panic!("{other:?}"),
     }
     assert_eq!(names_in(store.dir()), ["doom@1.0.0.retry"]);
-    let marker = retry_marker(&store, &pin);
+    let marker = retry_marker(&store, &package);
     assert_eq!(
         marker.to_string(),
         format!(
-            "{{\"until\":{},\"reason\":\"its integrity is not the pinned one\"}}",
+            "{{\"until\":{},\"reason\":\"its SHA-256 is not the expected one\"}}",
             NOW + 10 * MINUTE
         )
     );
 
     // Held back for ten minutes.
     for at in [NOW + 5 * MINUTE, NOW + 10 * MINUTE - 1] {
-        match store.install(&pin, at, false) {
+        match store.install(&package, at, false) {
             Install::Retry(r) => assert_eq!(r.until, NOW + 10 * MINUTE),
             other => panic!("{other:?}"),
         }
     }
-    assert_eq!(registry.hits(), 1);
+    assert_eq!(server.hits(), 1);
 
-    // Then tried again: the registry now serves the pinned file.
-    registry.serve(&url_path("1.0.0"), &tarball);
+    // Then tried again: the server now has the expected file.
+    server.serve(&url_path("1.0.0"), &tarball);
     assert!(matches!(
-        store.install(&pin, NOW + 10 * MINUTE, false),
+        store.install(&package, NOW + 10 * MINUTE, false),
         Install::Installed(_)
     ));
-    assert_eq!(registry.hits(), 2);
+    assert_eq!(server.hits(), 2);
     assert_eq!(names_in(store.dir()), ["doom@1.0.0"]);
 }
 
 #[test]
 fn an_install_the_user_asks_for_ignores_the_retry_marker() {
     let user = tempfile::tempdir().unwrap();
-    let registry = Registry::start();
+    let server = Server::start();
     let tarball = good_tarball();
-    let pin = pin_for("1.0.0", &tarball);
-    let store = Store::new(user.path(), false).with_registry(registry.base());
+    let package = package(&server, "1.0.0", &tarball);
+    let store = Store::new(user.path(), false);
 
-    // Nothing is served yet: the registry answers 404.
+    // Nothing is served yet: the server answers 404.
     assert!(matches!(
-        store.install(&pin, NOW, false),
+        store.install(&package, NOW, false),
         Install::Failed(_)
     ));
-    registry.serve(&url_path("1.0.0"), &tarball);
+    server.serve(&url_path("1.0.0"), &tarball);
     assert!(matches!(
-        store.install(&pin, NOW + MINUTE, false),
+        store.install(&package, NOW + MINUTE, false),
         Install::Retry(_)
     ));
     assert!(matches!(
-        store.install(&pin, NOW + MINUTE, true),
+        store.install(&package, NOW + MINUTE, true),
         Install::Installed(_)
     ));
-    assert_eq!(registry.hits(), 2);
+    assert_eq!(server.hits(), 2);
 }
 
 #[test]
 fn a_network_failure_is_a_fetch_failure_not_corruption() {
     let tarball = good_tarball();
-    let pin = pin_for("1.0.0", &tarball);
     let half = tarball[..tarball.len() / 2].to_vec();
     let cases = [
         // The connection closes without an answer.
@@ -368,21 +351,22 @@ fn a_network_failure_is_a_fetch_failure_not_corruption() {
             Some(Reply::Body(half, tarball.len())),
             "the download failed",
         ),
-        // The registry does not have the package.
-        (None, "the registry answered 404"),
+        // The server does not have the package.
+        (None, "the server answered 404"),
     ];
     for (reply, reason) in cases {
         let user = tempfile::tempdir().unwrap();
-        let registry = Registry::start();
+        let server = Server::start();
+        let package = package(&server, "1.0.0", &tarball);
         if let Some(reply) = reply {
-            registry.reply(&url_path("1.0.0"), reply);
+            server.reply(&url_path("1.0.0"), reply);
         }
-        let store = Store::new(user.path(), false).with_registry(registry.base());
-        match store.install(&pin, NOW, false) {
+        let store = Store::new(user.path(), false);
+        match store.install(&package, NOW, false) {
             Install::Failed(f) => {
                 assert_eq!(f.kind, FailureKind::Fetch, "{}", f.reason);
                 assert!(f.reason.starts_with(reason), "{}", f.reason);
-                assert_eq!(retry_marker(&store, &pin)["reason"], f.reason.as_str());
+                assert_eq!(retry_marker(&store, &package)["reason"], f.reason.as_str());
             }
             other => panic!("{other:?}"),
         }
@@ -393,12 +377,12 @@ fn a_network_failure_is_a_fetch_failure_not_corruption() {
 #[test]
 fn a_download_over_the_size_cap_is_a_fetch_failure_that_names_the_size() {
     let user = tempfile::tempdir().unwrap();
-    let registry = Registry::start();
-    let pin = pin_for("1.0.0", &good_tarball());
-    registry.serve(&url_path("1.0.0"), &vec![0u8; MAX_DOWNLOAD as usize + 1]);
-    let store = Store::new(user.path(), false).with_registry(registry.base());
+    let server = Server::start();
+    let package = package(&server, "1.0.0", &good_tarball());
+    server.serve(&url_path("1.0.0"), &vec![0u8; MAX_DOWNLOAD as usize + 1]);
+    let store = Store::new(user.path(), false);
 
-    match store.install(&pin, NOW, false) {
+    match store.install(&package, NOW, false) {
         Install::Failed(f) => {
             assert_eq!(f.kind, FailureKind::Fetch, "{}", f.reason);
             assert!(
@@ -406,7 +390,7 @@ fn a_download_over_the_size_cap_is_a_fetch_failure_that_names_the_size() {
                 "{}",
                 f.reason
             );
-            assert_eq!(retry_marker(&store, &pin)["reason"], f.reason.as_str());
+            assert_eq!(retry_marker(&store, &package)["reason"], f.reason.as_str());
         }
         other => panic!("{other:?}"),
     }
@@ -425,16 +409,16 @@ fn a_verified_tarball_that_cannot_be_unpacked_is_an_unpack_failure() {
     ];
     for (name, tarball, reason) in cases {
         let user = tempfile::tempdir().unwrap();
-        let registry = Registry::start();
-        let pin = pin_for("1.0.0", &tarball);
-        registry.serve(&url_path("1.0.0"), &tarball);
-        let store = Store::new(user.path(), false).with_registry(registry.base());
+        let server = Server::start();
+        let package = package(&server, "1.0.0", &tarball);
+        server.serve(&url_path("1.0.0"), &tarball);
+        let store = Store::new(user.path(), false);
 
-        match store.install(&pin, NOW, false) {
+        match store.install(&package, NOW, false) {
             Install::Failed(f) => {
                 assert_eq!(f.kind, FailureKind::Unpack, "{name}: {}", f.reason);
                 assert!(f.reason.starts_with(reason), "{name}: {}", f.reason);
-                assert_eq!(retry_marker(&store, &pin)["reason"], f.reason.as_str());
+                assert_eq!(retry_marker(&store, &package)["reason"], f.reason.as_str());
             }
             other => panic!("{name}: {other:?}"),
         }
@@ -445,11 +429,11 @@ fn a_verified_tarball_that_cannot_be_unpacked_is_an_unpack_failure() {
 #[test]
 fn a_fresh_lock_of_a_live_process_is_respected() {
     let user = tempfile::tempdir().unwrap();
-    let registry = Registry::start();
+    let server = Server::start();
     let tarball = good_tarball();
-    let pin = pin_for("1.0.0", &tarball);
-    registry.serve(&url_path("1.0.0"), &tarball);
-    let store = Store::new(user.path(), false).with_registry(registry.base());
+    let package = package(&server, "1.0.0", &tarball);
+    server.serve(&url_path("1.0.0"), &tarball);
+    let store = Store::new(user.path(), false);
     fs::create_dir_all(store.dir()).unwrap();
     let lock = store.dir().join("install.lock");
     let held = format!(
@@ -459,112 +443,34 @@ fn a_fresh_lock_of_a_live_process_is_respected() {
     );
     fs::write(&lock, &held).unwrap();
 
-    assert_eq!(store.install(&pin, NOW, false), Install::Locked);
-    assert_eq!(
-        store.remove_unused(NOW, &[]).skipped.as_deref(),
-        Some("an install of assets is running")
-    );
+    assert_eq!(store.install(&package, NOW, false), Install::Locked);
     assert_eq!(fs::read_to_string(&lock).unwrap(), held);
-    assert_eq!(registry.hits(), 0);
+    assert_eq!(server.hits(), 0);
 }
 
 #[test]
 fn a_stale_lock_is_taken_over() {
     let tarball = good_tarball();
-    let pin = pin_for("1.0.0", &tarball);
     // Older than ten minutes though its process lives; and fresh but its process is gone.
     let gone = exited();
     let stale = [(std::process::id(), NOW - 10 * MINUTE), (gone.id(), NOW)];
     for (pid, time) in stale {
         let user = tempfile::tempdir().unwrap();
-        let registry = Registry::start();
-        registry.serve(&url_path("1.0.0"), &tarball);
-        let store = Store::new(user.path(), false).with_registry(registry.base());
+        let server = Server::start();
+        let package = package(&server, "1.0.0", &tarball);
+        server.serve(&url_path("1.0.0"), &tarball);
+        let store = Store::new(user.path(), false);
         fs::create_dir_all(store.dir()).unwrap();
         let lock = store.dir().join("install.lock");
         fs::write(&lock, format!("{{\"pid\":{pid},\"time\":{time}}}")).unwrap();
 
         assert!(
-            matches!(store.install(&pin, NOW, false), Install::Installed(_)),
+            matches!(store.install(&package, NOW, false), Install::Installed(_)),
             "pid {pid}"
         );
         assert!(!lock.exists(), "the lock is released after the install");
-        assert_eq!(registry.hits(), 1);
+        assert_eq!(server.hits(), 1);
     }
-}
-
-#[test]
-fn versions_unused_for_30_days_are_removed_and_used_ones_stay() {
-    let user = tempfile::tempdir().unwrap();
-    let store = Store::new(user.path(), false);
-    let assets = store.dir().to_path_buf();
-    let gone = exited();
-    let dead = gone.id();
-    let own = std::process::id();
-    for dir in [
-        "doom@1.0.0",
-        "minecraft@1.0.1",
-        "old@0.1.0",
-        "kept@2.0.0",
-        "notes",
-        &format!(".tmp-{dead}-abc"),
-        &format!(".tmp-{own}-def"),
-    ] {
-        fs::create_dir_all(assets.join(dir).join("node_modules")).unwrap();
-    }
-    fs::write(assets.join("minecraft@1.0.1.retry"), "{}").unwrap();
-
-    let hash = "0123abcd";
-    assert!(store.record_usage("doom", &["doom@1.0.0".to_owned()], hash, NOW - 29 * DAY));
-    assert!(store.record_usage(
-        "minecraft",
-        &["minecraft@1.0.1".to_owned()],
-        hash,
-        NOW - 31 * DAY
-    ));
-    // The record keeps its exact shape.
-    assert_eq!(
-        fs::read_to_string(store.usage_file(hash)).unwrap(),
-        format!(
-            "{{\"skins\":{{\"doom\":{{\"time\":{},\"packages\":[\"doom@1.0.0\"]}},\
-             \"minecraft\":{{\"time\":{},\"packages\":[\"minecraft@1.0.1\"]}}}}}}",
-            NOW - 29 * DAY,
-            NOW - 31 * DAY
-        )
-    );
-
-    let removal = store.remove_unused(NOW, &["kept@2.0.0".to_owned()]);
-    assert_eq!(removal.skipped, None);
-    assert_eq!(removal.removed, ["minecraft@1.0.1", "old@0.1.0"]);
-    assert_eq!(
-        names_in(&assets),
-        [
-            format!(".tmp-{own}-def"),
-            "doom@1.0.0".to_owned(),
-            "kept@2.0.0".to_owned(),
-            "notes".to_owned(),
-        ]
-    );
-}
-
-#[test]
-fn usage_is_written_at_most_once_a_minute_per_skin() {
-    let user = tempfile::tempdir().unwrap();
-    let store = Store::new(user.path(), false);
-    let doom = ["doom@1.0.0".to_owned()];
-    assert!(store.record_usage("doom", &doom, "ab", NOW));
-    assert!(!store.record_usage("doom", &doom, "ab", NOW + MINUTE - 1));
-    // Another process sees the file's record as fresh too.
-    let other = Store::new(user.path(), false);
-    assert!(!other.record_usage("doom", &doom, "ab", NOW + 1));
-    assert!(store.record_usage("doom", &doom, "ab", NOW + MINUTE));
-    // A changed chain is written at once; a skin using no package is not.
-    assert!(store.record_usage("doom", &["doom@1.0.1".to_owned()], "ab", NOW + MINUTE + 1));
-    assert!(!store.record_usage("default", &[], "ab", NOW));
-    // A hash that is not lowercase hex names no record.
-    assert!(!store.record_usage("doom", &doom, "../x", NOW));
-    assert_eq!(names_in(user.path()), ["usage-ab.json"]);
-    assert!(store.used_packages(NOW).contains("doom@1.0.1"));
 }
 
 #[test]
@@ -599,18 +505,18 @@ fn a_hostile_tarball_writes_nothing_outside_its_temporary_folder() {
         let mut entries = vec![Entry::File("package/ok.txt", b"ok")];
         entries.extend(bad);
         let tarball = tgz(&entries);
-        let pin = pin_for("1.0.0", &tarball);
-        let registry = Registry::start();
-        registry.serve(&url_path("1.0.0"), &tarball);
-        let store = Store::new(&user, false).with_registry(registry.base());
+        let server = Server::start();
+        let package = package(&server, "1.0.0", &tarball);
+        server.serve(&url_path("1.0.0"), &tarball);
+        let store = Store::new(&user, false);
 
-        match store.install(&pin, NOW, false) {
+        match store.install(&package, NOW, false) {
             Install::Failed(f) => assert_eq!(f.kind, FailureKind::Unpack, "{name}: {}", f.reason),
             other => panic!("{name}: {other:?}"),
         }
         // Discarded: the store holds only the retry marker.
         assert_eq!(names_in(store.dir()), ["doom@1.0.0.retry"], "{name}");
-        assert_eq!(registry.hits(), 1);
+        assert_eq!(server.hits(), 1);
     }
     for (path, link) in walk(root.path()) {
         assert!(!link, "a link was made: {}", path.display());
@@ -628,61 +534,15 @@ fn a_hostile_tarball_writes_nothing_outside_its_temporary_folder() {
 }
 
 #[test]
-fn a_checkout_draws_from_its_packages_folder_and_fetches_nothing() {
-    let user = tempfile::tempdir().unwrap();
-    let checkout = tempfile::tempdir().unwrap();
-    let packages = checkout.path().join("packages");
-    fs::create_dir_all(packages.join("doom/images")).unwrap();
-    let registry = Registry::start();
-    let tarball = good_tarball();
-    registry.serve(&url_path("1.0.0"), &tarball);
-    let store = Store::new(user.path(), false).with_registry(registry.base());
-
-    // A placeholder pin: the checkout only.
-    let placeholder = pin_of_manifest(
-        "name = \"doom\"\n[assets]\npackage = \"@claude-game-bar/doom\"\n\
-         version = \"0.0.0\"\nintegrity = \"\"\n",
-    );
-    assert_eq!(placeholder, None);
-    assert_eq!(
-        store.need("doom", placeholder.as_ref(), Some(&packages), NOW),
-        Ok(Found::Checkout(packages.join("doom")))
-    );
-    // A real pin does not outrank the checkout either.
-    let pin = pin_for("1.0.0", &tarball);
-    assert_eq!(
-        store.need("doom", Some(&pin), Some(&packages), NOW),
-        Ok(Found::Checkout(packages.join("doom")))
-    );
-    // A game the checkout lacks and that pins nothing has no assets.
-    assert_eq!(
-        store.need("minecraft", None, Some(&packages), NOW),
-        Ok(Found::Unpinned)
-    );
-    assert_eq!(registry.hits(), 0);
-    assert!(!store.dir().exists());
-}
-
-#[test]
 fn an_inert_store_fetches_nothing_and_writes_nothing() {
     let user = tempfile::tempdir().unwrap();
-    let registry = Registry::start();
+    let server = Server::start();
     let tarball = good_tarball();
-    let pin = pin_for("1.0.0", &tarball);
-    registry.serve(&url_path("1.0.0"), &tarball);
-    let store = Store::new(user.path(), true).with_registry(registry.base());
+    let package = package(&server, "1.0.0", &tarball);
+    server.serve(&url_path("1.0.0"), &tarball);
+    let store = Store::new(user.path(), true);
 
-    assert_eq!(
-        store.need("doom", Some(&pin), None, NOW),
-        Err(Install::Inert)
-    );
-    assert_eq!(store.install(&pin, NOW, true), Install::Inert);
-    assert!(!store.record_usage("doom", std::slice::from_ref(&pin.key), "ab", NOW));
-    assert_eq!(registry.hits(), 0);
+    assert_eq!(store.install(&package, NOW, true), Install::Inert);
+    assert_eq!(server.hits(), 0);
     assert!(names_in(user.path()).is_empty(), "nothing is written");
-
-    // Nor does it clean up a store that is there.
-    fs::create_dir_all(store.dir().join("old@0.1.0")).unwrap();
-    assert!(store.remove_unused(NOW, &[]).removed.is_empty());
-    assert_eq!(names_in(store.dir()), ["old@0.1.0"]);
 }

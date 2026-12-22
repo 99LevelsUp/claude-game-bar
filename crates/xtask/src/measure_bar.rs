@@ -11,7 +11,7 @@
 //! summed memory, and whether the account's shared rate file held the readings at the end, so a
 //! run in which the bars drew without it shows. Everything runs in a sandbox under the temp
 //! directory, so the live bar's files are never touched; the bars make the sandbox's runtime
-//! directory themselves, as they make the real one. The bars are inert (no asset fetching) unless
+//! directory themselves, as they make the real one. The bars are inert (no bash count) unless
 //! `--bash-count on`, which lets each take its Git Bash count as a real session does (Windows
 //! only; on by default there); the sandbox names no skin, so nothing is fetched either way. The
 //! owner runs it on the Pi and on Windows.

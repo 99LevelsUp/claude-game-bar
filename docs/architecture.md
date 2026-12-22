@@ -9,8 +9,7 @@ the user-facing behaviour is in the [README](../README.md), the skin format and 
 The bar has one general part, the **platform**, and **games** that are only data. The platform reads
 the session, turns it into raw metric values and a game-neutral reaction, and draws a **skin**: a
 tree of shared nodes (containers and metric visuals) described in TOML. A game brings a manifest,
-one skin file of named skins and an npm package of assets (images, script data forms, conversation
-libraries). One game, the one-row `default` game, ships inside the bar and is drawn when nothing
+one skin file of named skins and its assets (images, script data forms, conversation libraries). One game, the one-row `default` game, ships inside the bar and is drawn when nothing
 is chosen. Nothing in the platform names a game; it finds games through the registry.
 
 Each session's bar is one process, `claude-game-bar bar`, held by the Claude Code mod. There is no
@@ -28,8 +27,7 @@ flowchart LR
   core --> scripts[script pass and data engine<br/>skin/scripts.rs, script/]
   games[games: manifests and skins<br/>games/] --> core
   bar --> rates[(shared rate file<br/>runtime directory)]
-  bar --> store[asset store<br/>crates/gamebar/src/assets/]
-  packages[asset packages<br/>@claude-game-bar/&lt;game&gt;] --> store
+  packages[game assets<br/>packages/] --> core
 ```
 
 ## Repository layout
@@ -39,7 +37,7 @@ crates/gamebar-core/  the render core: metrics, reaction, games registry, skin s
                       loader, variables and expressions, nodes, fit and draw, image raster, chat
                       library, script data engine, replay of recorded cases
 crates/gamebar/       the claude-game-bar binary: the bar process (bar/), the live host (host/),
-                      the asset store (assets/), the file lock, the runtime directory, install
+                      the package store (assets/), the file lock, the runtime directory, install
                       records (install/, identity.rs)
 crates/xtask/         developer tooling: `cargo xtask measure`
 mod/                  the Claude Code mod, plugin game-bar (see mod/README.md)
@@ -47,8 +45,8 @@ games/<game>/         the bundled games, as data:
   game.toml           the manifest
   <game>.toml         the game's skins, as named entries of one file
   default/            the built-in one-row game drawn when nothing is chosen
-packages/<game>/      the npm package @claude-game-bar/<game>: images, scripts and their data
-                      forms, conversations (see packages/README.md)
+packages/<game>/      the game's assets: images, scripts and their data forms, conversations
+                      (see packages/README.md)
 corpus/               recorded render cases the Rust tests replay byte for byte
 assets/images/        the pictures the README shows
 docs/                 this file, plans, ideation, measurements, the old backlog's ID map
@@ -116,8 +114,6 @@ reloads.
 - The runtime directory is made before the first render that uses it, owner-only. One that is not
   a private directory of this user is hidden from every render, with a warning: the bar then draws
   without the shared rate limits and writes nothing there.
-- Asset installs a render asks for run in the background (`crates/gamebar/src/bar/installer.rs`);
-  a render never fetches anything itself.
 - When stdin closes or stdout breaks, the render in progress finishes, so no write is left half
   done, and the process exits; a render still running 0.8 seconds later is left to the process's
   end.
@@ -186,17 +182,14 @@ growing cooldown. A script never changes a node's size. The interface is in CONT
 
 ## Game assets
 
-A skin names an asset as `<game>:<path>`. The asset store resolves it:
+A skin names an asset as `<game>:<path>`, a file in `packages/<game>/` of the checkout the bar runs
+from. Without a checkout there are no assets, and each node that needs one draws its default. The
+bar downloads nothing.
 
-1. in a checkout of the repository, from `packages/<game>/`;
-2. otherwise from `~/.claude/claude-game-bar/assets/<game>@<version>/`, the one version of
-   `@claude-game-bar/<game>` that the game's manifest pins by version and integrity.
-
-A missing pinned package is fetched in the background from the npm registry over HTTPS
-(`crates/gamebar/src/assets/`), checked against the pinned sha512 before anything is unpacked, and
-renamed into the store under its lock; until then the node draws its default and the warning line
-names the package. A failed fetch is retried after 10 minutes, and a version no skin used for 30
-days is removed.
+`crates/gamebar/src/assets/` is the package store that skins from added sources will use: it
+downloads an archive over HTTPS, checks the whole file against its SHA-256 before anything is
+unpacked, takes only plain files and folders, and renames the result into the store under the
+store's lock. A failed download is held back for 10 minutes. Nothing calls it yet.
 
 ## Glyphs
 
@@ -212,7 +205,7 @@ wedge, octant) comes from `GAMEBAR_GLYPHS` or the terminal's identity in the ses
   account's rate file, `claude-game-bar-ratelimits-<key>.json`, and its lock. A session's own
   files are not on disk.
 - **User directory:** `~/.claude/claude-game-bar/` (`GAMEBAR_USER_DIR` moves it): the saved skin
-  choice (`skin.json`), the user's own skins (`skins/`), the asset store (`assets/`), the learned
+  choice (`skin.json`), the user's own skins (`skins/`), the learned
   model family (`models.json`) and the install records (`installs/`).
 
 ## Where the design came from

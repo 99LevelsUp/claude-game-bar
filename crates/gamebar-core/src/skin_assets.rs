@@ -1,15 +1,12 @@
-//! The asset store as skins use it: the games whose assets a skin uses and the store folders of
-//! those games. Installing them (the `install` and `skin` commands) belongs to the asset store and
-//! is not here.
+//! The games whose assets a skin uses.
 //!
 //! A skin is an entry of its game's skin file: its tree holds every alternative (switch cases,
 //! inline nodes, references), so walking it finds every asset a narrower terminal may need.
 
-use crate::games::{Game, Registry};
 use crate::host::Host;
-use crate::js::{Value, utf16_cmp};
+use crate::js::Value;
 use crate::nodes::schema::lookup;
-use crate::select::{Skin, find_skin};
+use crate::select::Skin;
 use crate::skin::load::{Entry, Node, ParamDef, SkinCache};
 use std::rc::Rc;
 
@@ -21,7 +18,7 @@ pub enum AssetRef {
     Own { path: String },
 }
 
-/// `parseAssetRef` of the asset store: what a reference names.
+/// What a reference names.
 pub fn parse_asset_ref(reference: &str) -> AssetRef {
     if reference
         .get(..4)
@@ -119,37 +116,4 @@ pub fn entry_of(host: &mut dyn Host, cache: &mut SkinCache, skin: &Skin) -> Opti
     // `choose` skips empty names, so an unset entry is passed as "".
     f.choose(&[skin.entry.as_deref().unwrap_or(""), skin.name.as_str()])
         .cloned()
-}
-
-/// The asset store's pin of a game: the name of the store folder of the package the game's
-/// manifest pins (`<game>@<version>`), or None.
-pub trait AssetPins {
-    fn pin_key(&self, game: &Game) -> Option<String>;
-}
-
-/// The store folders (`<game>@<version>`) the skin called `name` uses, sorted.
-pub fn skin_packages(
-    host: &mut dyn Host,
-    reg: &Registry,
-    cache: &mut SkinCache,
-    pins: &dyn AssetPins,
-    name: &str,
-) -> Vec<String> {
-    let Some(skin) = find_skin(host, reg, name) else {
-        return Vec::new();
-    };
-    let Some(entry) = entry_of(host, cache, &skin) else {
-        return Vec::new();
-    };
-    let mut keys: Vec<String> = Vec::new();
-    for g in entry_games(&entry) {
-        if let Some(game) = reg.find_game(&g)
-            && let Some(k) = pins.pin_key(&game)
-            && !keys.contains(&k)
-        {
-            keys.push(k);
-        }
-    }
-    keys.sort_by(|a, b| utf16_cmp(a, b));
-    keys
 }

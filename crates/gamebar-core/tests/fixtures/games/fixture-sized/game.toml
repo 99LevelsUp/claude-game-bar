@@ -2,8 +2,3 @@
 name = "sized"
 description = "a test-only game with two sizes"
 default_skin = "sized-full"
-
-[assets]
-package = "@claude-game-bar/sized"
-version = "0.0.0"
-integrity = ""
