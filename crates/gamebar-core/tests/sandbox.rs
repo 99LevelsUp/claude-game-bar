@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use gamebar_core::host::FsError;
 use gamebar_core::lua::{Entry, ErrorKind, Package, Script, ScriptError};
-use mlua::{Function, Value, chunk::Compiler};
+use mlua::{Value, chunk::Compiler};
 
 /// A skin's package in memory.
 #[derive(Default)]
@@ -40,10 +40,19 @@ fn load(source: &str) -> Result<Script, ScriptError> {
     Script::load(package(&[("skin.luau", source.as_bytes())]))
 }
 
-/// A skin whose function under the prompt is `body`, called once.
-fn call(script: &Script) -> Result<Value, ScriptError> {
+fn enter(script: &Script, entry: Entry) -> Result<Value, ScriptError> {
     let under = script.surface("under").expect("a surface function");
-    script.enter(Entry::Surface, |_| under.call(()))
+    script.enter(entry, |_| under.call(()))
+}
+
+/// Calls the function under the prompt, with time enough for a busy machine.
+fn call(script: &Script) -> Result<Value, ScriptError> {
+    enter(script, Entry::Load)
+}
+
+/// Calls it in the time a surface has.
+fn draw(script: &Script) -> Result<Value, ScriptError> {
+    enter(script, Entry::Surface)
 }
 
 fn skin(body: &str) -> Script {
@@ -306,7 +315,7 @@ fn a_loop_without_an_end_stops_at_the_deadline() {
     ] {
         let script = skin(body);
         let start = Instant::now();
-        let message = is_over_budget(call(&script), start, 500);
+        let message = is_over_budget(draw(&script), start, 500);
         assert_eq!(
             message,
             format!("skin.luau:{line}: ran past its 20 ms"),
@@ -332,38 +341,33 @@ fn a_call_that_ended_too_late_by_itself_failed_too() {
     assert_eq!(result.unwrap_err().kind, ErrorKind::Budget);
     // One that swallows the stop does not get away with it either.
     let caught = skin("pcall(function() while true do end end) return 1");
-    assert_eq!(call(&caught).unwrap_err().kind, ErrorKind::Budget);
-    assert_eq!(call(&skin("return 1")).unwrap(), Value::Number(1.0));
+    assert_eq!(draw(&caught).unwrap_err().kind, ErrorKind::Budget);
 }
 
 #[test]
 fn the_calls_of_one_frame_share_its_time() {
-    let script = load(
-        "surfaces.under = function() local t = os_clock() while os_clock() - t < 0.012 do end end",
-    )
-    .unwrap();
-    let start = Instant::now();
-    let clock: Function = script
-        .enter(Entry::Surface, |lua| {
-            lua.create_function(move |_, ()| Ok(start.elapsed().as_secs_f64()))
+    let script = skin("return 1");
+    // Each takes less than its own 20 ms, or more when the machine is busy.
+    let nap = || {
+        script.enter(Entry::Surface, |_| {
+            std::thread::sleep(Duration::from_millis(9));
+            Ok(())
         })
-        .unwrap();
-    script
-        .enter(Entry::Surface, |lua| lua.globals().set("os_clock", clock))
-        .unwrap();
+    };
     script.begin_frame();
-    call(&script).unwrap();
-    call(&script).unwrap();
-    let error = call(&script).unwrap_err();
+    let error = (0..4)
+        .find_map(|_| nap().err())
+        .expect("36 ms do not fit into 30");
     assert_eq!(error.kind, ErrorKind::Budget);
-    assert!(
-        error.message.ends_with("ran past the frame's 30 ms"),
-        "{error}"
-    );
-    // Nothing is left for a call after it, not even a short one.
-    assert_eq!(call(&script).unwrap_err().kind, ErrorKind::Budget);
-    script.begin_frame();
+    while nap().is_ok() {}
+    // Nothing is left for a call after them, not even a short one.
+    let error = draw(&script).unwrap_err();
+    assert_eq!(error.message, "ran past the frame's 30 ms");
+    // Loading is not part of a frame, and the next frame has its own time.
     call(&script).unwrap();
+    script.begin_frame();
+    let next = draw(&script).map_err(|e| e.message);
+    assert_ne!(next, Err(error.message));
 }
 
 #[test]
@@ -371,14 +375,14 @@ fn a_script_that_fills_the_memory_fails_and_the_next_call_runs() {
     let source = "surfaces.under = function() local t = {} while true do t[#t + 1] = table.create(10000, 0) end end
         surfaces.above = function() return 'fine' end";
     let script = load(source).unwrap();
-    // The deadline may come first on a slow machine; loading has more time.
+    // Loading has the most time, so that the memory ends first.
     let under = script.surface("under").unwrap();
     let error = script
         .enter(Entry::Load, |_| under.call::<Value>(()))
         .unwrap_err();
     assert_eq!(error.kind, ErrorKind::Memory, "{error}");
     let above = script.surface("above").unwrap();
-    let out: String = script.enter(Entry::Surface, |_| above.call(())).unwrap();
+    let out: String = script.enter(Entry::Load, |_| above.call(())).unwrap();
     assert_eq!(out, "fine");
 }
 

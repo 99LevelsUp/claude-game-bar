@@ -75,7 +75,7 @@ mod tests {
     fn a_skin_loads_its_own_modules_and_files() {
         let script = load("local x, text = require('lib/x'), read('lib/x.luau') surfaces.under = function() return x .. text end").unwrap();
         let under = script.surface("under").unwrap();
-        let out: String = script.enter(Entry::Surface, |_| under.call(())).unwrap();
+        let out: String = script.enter(Entry::Load, |_| under.call(())).unwrap();
         assert_eq!(out, "7return 7");
     }
 
