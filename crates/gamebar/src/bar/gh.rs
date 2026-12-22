@@ -22,7 +22,8 @@ const QUERY: &str = "query($owner: String!, $name: String!, $branch: String!) { 
     nodes { state isDraft isCrossRepository headRepositoryOwner { login } } } } }";
 
 /// The state of the newest pull request of `branch` in the repository checked out at `root`, whose
-/// remote is on `site`. Null when there is none, or no `gh` that can tell.
+/// remote is on `site`. Null when there is none, or no `gh`; a `gh` that fails or gives no answer
+/// fails the measurement.
 pub fn measure(
     gh: &ToolCommand,
     root: &Path,
@@ -44,33 +45,37 @@ pub fn measure(
         &format!("query={QUERY}"),
     ];
     match gh.run(&args, Some(root), stop) {
-        Ran::Done(out) => {
-            let answer = out.and_then(|t| parse(&t)).unwrap_or_default();
-            Measured::Value(state(&answer).map_or(Value::Null, |s| json!(s)))
-        }
-        Ran::TimedOut => Measured::Failed,
+        Ran::Done(out) => parse(&out)
+            .and_then(|answer| state(&answer))
+            .map_or(Measured::Failed, Measured::Value),
+        Ran::Missing | Ran::TooLong => Measured::Value(Value::Null),
+        Ran::Failed | Ran::TimedOut => Measured::Failed,
         Ran::Stopped => Measured::Stopped,
     }
 }
 
-/// The pull request's state in GitHub's answer. A pull request from someone else's fork can have a
+/// The pull request's state in GitHub's answer, null when there is none; None when it is no answer. A pull request from someone else's fork can have a
 /// branch of the same name, so one from a fork counts only when the fork is the user's.
-fn state(answer: &Value) -> Option<&'static str> {
+fn state(answer: &Value) -> Option<Value> {
     let data = &answer["data"];
     let user = text(&data["viewer"]["login"]);
     let requests = data["repository"]["pullRequests"]["nodes"].as_array()?;
     let own = requests.iter().find(|r| {
         r["isCrossRepository"] == false
             || (!user.is_empty() && text(&r["headRepositoryOwner"]["login"]) == user)
-    })?;
+    });
+    let Some(own) = own else {
+        return Some(Value::Null);
+    };
     let [draft, open, merged, closed] = PR_STATES;
-    match (text(&own["state"]), own["isDraft"] == true) {
-        ("OPEN", true) => Some(draft),
-        ("OPEN", false) => Some(open),
-        ("MERGED", _) => Some(merged),
-        ("CLOSED", _) => Some(closed),
-        _ => None,
-    }
+    let state = match (text(&own["state"]), own["isDraft"] == true) {
+        ("OPEN", true) => draft,
+        ("OPEN", false) => open,
+        ("MERGED", _) => merged,
+        ("CLOSED", _) => closed,
+        _ => return None,
+    };
+    Some(json!(state))
 }
 
 #[cfg(test)]
@@ -106,17 +111,17 @@ mod tests {
                 request(state_name, draft, None),
                 request("CLOSED", false, None),
             ]));
-            assert_eq!(state(&a), Some(want));
+            assert_eq!(state(&a), Some(json!(want)));
         }
         let mine = answer(json!([request("OPEN", false, Some("me"))]));
-        assert_eq!(state(&mine), Some("open"));
+        assert_eq!(state(&mine), Some(json!("open")));
     }
 
     #[test]
-    fn no_pull_request_and_no_answer_give_no_state() {
+    fn no_pull_request_is_not_the_same_as_no_answer() {
         let theirs = answer(json!([request("OPEN", false, Some("someone"))]));
-        assert_eq!(state(&theirs), None);
-        assert_eq!(state(&answer(json!([]))), None);
+        assert_eq!(state(&theirs), Some(Value::Null));
+        assert_eq!(state(&answer(json!([]))), Some(Value::Null));
         assert_eq!(state(&json!({ "errors": [] })), None);
         assert_eq!(state(&Value::Null), None);
     }

@@ -16,8 +16,8 @@ pub fn root_of(cwd: &Path) -> PathBuf {
 }
 
 /// Measures the worktree at `root`: `{branch, behind, ahead, changed, added, removed}`, each left
-/// out when git has no answer, or null outside a repository. A command that ran out of time fails
-/// the measurement.
+/// out when git has no answer or gives too much output, or null outside a repository and without
+/// git. A command that fails or runs out of time fails the measurement.
 pub fn measure(git: &ToolCommand, root: &Path, stop: &AtomicBool) -> Measured {
     let mut out = Map::new();
     match counts(git, &root.to_string_lossy(), stop, &mut out) {
@@ -33,24 +33,32 @@ fn counts(
     stop: &AtomicBool,
     out: &mut Map<String, Value>,
 ) -> Result<(), Measured> {
-    let ask = |args: &[&str]| match git.run(&[&["-C", root], args].concat(), None, stop) {
-        Ran::Done(text) => Ok(text),
+    // The repository's own configuration can name a program for git to run as its file-system
+    // monitor, and one that git starts would end with the command.
+    let own = ["-c", "core.fsmonitor=false", "-C", root];
+    let ask = |args: &[&str]| match git.run(&[&own, args].concat(), None, stop) {
         Ran::TimedOut => Err(Measured::Failed),
         Ran::Stopped => Err(Measured::Stopped),
+        ran => Ok(ran),
     };
-    let Some(branch) = ask(&["branch", "--show-current"])? else {
-        return Ok(()); // no repository, or no git
+    let branch = match ask(&["branch", "--show-current"])? {
+        Ran::Done(branch) => branch,
+        Ran::Failed if Path::new(root).join(".git").exists() => return Err(Measured::Failed),
+        _ => return Ok(()), // no repository, or no git
     };
     out.insert("branch".into(), json!(branch));
-    let sides = ask(&["rev-list", "--count", "--left-right", "@{u}...HEAD"])?;
-    if let Some((behind, ahead)) = sides.as_deref().and_then(|s| s.split_once('\t'))
+    // Fails when there is no upstream.
+    if let Ran::Done(sides) = ask(&["rev-list", "--count", "--left-right", "@{u}...HEAD"])?
+        && let Some((behind, ahead)) = sides.split_once('\t')
         && let (Ok(behind), Ok(ahead)) = (behind.parse::<u64>(), ahead.parse::<u64>())
     {
         out.insert("behind".into(), json!(behind));
         out.insert("ahead".into(), json!(ahead));
     }
-    if let Some(status) = ask(&["status", "--porcelain"])? {
-        out.insert("changed".into(), json!(status.lines().count()));
+    match ask(&["status", "--porcelain"])? {
+        Ran::Done(status) => _ = out.insert("changed".into(), json!(status.lines().count())),
+        Ran::TooLong => {}
+        _ => return Err(Measured::Failed),
     }
     // Staged and unstaged changes together; before the first commit there are only staged ones.
     let diff = |against| {
@@ -62,15 +70,16 @@ fn counts(
             against,
         ])
     };
-    let lines = match diff("HEAD")? {
-        Some(lines) => Some(lines),
-        None => diff("--cached")?,
-    };
-    if let Some(lines) = lines {
-        let (added, removed) = shortstat(&lines);
-        out.insert("added".into(), json!(added));
-        out.insert("removed".into(), json!(removed));
+    let mut lines = diff("HEAD")?;
+    if lines == Ran::Failed && ask(&["rev-parse", "--verify", "--quiet", "HEAD"])? == Ran::Failed {
+        lines = diff("--cached")?;
     }
+    let Ran::Done(lines) = lines else {
+        return Err(Measured::Failed);
+    };
+    let (added, removed) = shortstat(&lines);
+    out.insert("added".into(), json!(added));
+    out.insert("removed".into(), json!(removed));
     Ok(())
 }
 

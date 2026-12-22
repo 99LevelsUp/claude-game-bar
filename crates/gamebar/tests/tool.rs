@@ -35,7 +35,7 @@ fn note_pid(pid: u32) {
     std::fs::write(dir.join(pid.to_string()), "").unwrap();
 }
 
-/// Prints far more than is kept, then succeeds. Run on its own, it does nothing.
+/// Prints far more than is kept, then sleeps far past the timeout. Run on its own, it does nothing.
 #[test]
 fn fake_floods() {
     if !plays("fake_floods") {
@@ -45,9 +45,10 @@ fn fake_floods() {
     let mut out = std::io::stdout().lock();
     for _ in 0..3 * 1024 {
         if out.write_all(line.as_bytes()).is_err() {
-            return;
+            break;
         }
     }
+    std::thread::sleep(Duration::from_secs(30));
 }
 
 /// Sleeps far past the timeout. Run on its own, it does nothing.
@@ -66,13 +67,26 @@ fn fake_launches() {
     if !plays("fake_launches") {
         return;
     }
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    let _ = start_sleeper().wait();
+}
+
+fn start_sleeper() -> std::process::Child {
+    let child = Command::new(std::env::current_exe().unwrap())
         .args(["fake_sleeps", "--exact", "--nocapture", "--"])
         .env(FAKE, "fake_sleeps")
         .spawn()
         .unwrap();
     note_pid(child.id());
-    let _ = child.wait();
+    child
+}
+
+/// Starts [`fake_sleeps`], sharing its output, and succeeds without waiting for it. Run on its own,
+/// it does nothing.
+#[test]
+fn fake_leaves_a_child() {
+    if plays("fake_leaves_a_child") {
+        drop(start_sleeper());
+    }
 }
 
 fn pids(dir: &Path) -> Vec<u32> {
@@ -88,18 +102,46 @@ fn more_output_than_is_kept_fails_the_command() {
     let tool = fake("fake_floods", dir.path());
     // On a loaded machine it may not have written that much in time.
     let mut runs = (0..10).map(|_| tool.run(&[], None, &AtomicBool::new(false)));
-    assert_eq!(runs.find(|r| *r != Ran::TimedOut), Some(Ran::Done(None)));
+    assert_eq!(runs.find(|r| *r != Ran::TimedOut), Some(Ran::TooLong));
 }
 
 #[test]
-fn a_missing_tool_fails_the_command() {
+fn a_missing_tool_is_told_from_one_that_fails() {
     let none = ToolCommand {
         program: "gamebar-no-such-tool".into(),
         prefix: Vec::new(),
         env: Vec::new(),
     };
     let ran = none.run(&["x"], None, &AtomicBool::new(false));
-    assert_eq!(ran, Ran::Done(None));
+    assert_eq!(ran, Ran::Missing);
+    let failing = ToolCommand {
+        program: std::env::current_exe().unwrap(),
+        ..none
+    };
+    let ran = failing.run(&["--no-such-option"], None, &AtomicBool::new(false));
+    assert_eq!(ran, Ran::Failed);
+}
+
+#[test]
+fn a_command_that_is_done_leaves_no_process_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let tool = fake("fake_leaves_a_child", dir.path());
+    // On a loaded machine it may not be done in time.
+    let mut runs = (0..10).map(|_| tool.run(&[], None, &AtomicBool::new(false)));
+    let ran = runs.find(|r| *r != Ran::TimedOut);
+    assert!(matches!(ran, Some(Ran::Done(_))), "{ran:?}");
+    assert!(!pids(dir.path()).is_empty());
+    all_end(dir.path());
+}
+
+/// Waits for every process noted in `dir` to end.
+fn all_end(dir: &Path) {
+    let started = pids(dir);
+    let end = Instant::now() + Duration::from_secs(3);
+    while started.iter().any(|p| gamebar::procs::is_alive(*p)) {
+        assert!(Instant::now() < end, "one of {started:?} still runs");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
@@ -118,11 +160,7 @@ fn a_command_that_runs_out_of_time_ends_with_every_process_it_started() {
     }
     let started = pids(dir.path());
     assert!(!started.is_empty(), "the launcher never started its child");
-    let end = Instant::now() + Duration::from_secs(3);
-    while started.iter().any(|p| gamebar::procs::is_alive(*p)) {
-        assert!(Instant::now() < end, "one of {started:?} still runs");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    all_end(dir.path());
 }
 
 #[test]

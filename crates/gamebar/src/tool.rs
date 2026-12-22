@@ -1,11 +1,11 @@
 //! The command-line tools the bar asks: started directly, never through a shell, with no input,
 //! bounded in time and output, and ended with every process they started.
 
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 /// How long one command may run.
@@ -26,8 +26,14 @@ pub struct ToolCommand {
 /// How one command ended.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Ran {
-    /// Its trimmed output, None when it failed.
-    Done(Option<String>),
+    /// It succeeded; its trimmed output.
+    Done(String),
+    /// It ended with an error.
+    Failed,
+    /// There is no such program.
+    Missing,
+    /// It gave more output than [`MAX_OUTPUT`].
+    TooLong,
     TimedOut,
     Stopped,
 }
@@ -64,10 +70,9 @@ impl ToolCommand {
         }
     }
 
-    /// Runs one command in `dir`, or in the process's own directory. It is killed with every
-    /// process it started when it runs out of time or `stop` is set. Its output counts against the
-    /// same time: a process it started that keeps the output open does not hold the caller. Output
-    /// over [`MAX_OUTPUT`] is not kept: the command fails.
+    /// Runs one command in `dir`, or in the process's own directory. However it ends, every process
+    /// it started ends with it: when the command itself is done, and at once when it runs out of
+    /// time, gives too much output or `stop` is set.
     pub fn run(&self, args: &[&str], dir: Option<&Path>, stop: &AtomicBool) -> Ran {
         let mut cmd = Command::new(&self.program);
         cmd.args(&self.prefix)
@@ -80,59 +85,88 @@ impl ToolCommand {
             cmd.current_dir(dir);
         }
         tree::prepare(&mut cmd);
-        let Ok(mut child) = cmd.spawn() else {
-            return Ran::Done(None);
+        let mut running = match cmd.spawn() {
+            Ok(child) => Running {
+                tree: tree::start(&child),
+                child,
+            },
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ran::Missing,
+            Err(_) => return Ran::Failed,
         };
-        let tree = tree::start(&child);
         let (sent, output) = mpsc::channel();
-        if let Some(out) = child.stdout.take() {
+        if let Some(out) = running.child.stdout.take() {
             std::thread::spawn(move || {
                 let mut bytes = Vec::new();
                 let read = out.take(MAX_OUTPUT + 1).read_to_end(&mut bytes);
-                // Past the limit the reader stops and closes the pipe: the command's next write fails
-                // and it ends, or the timeout ends it.
-                let text = (read.is_ok() && bytes.len() as u64 <= MAX_OUTPUT)
-                    .then(|| String::from_utf8_lossy(&bytes).into_owned());
-                let _ = sent.send(text);
+                let _ = sent.send(read.map(|_| bytes));
             });
         }
         let end = Instant::now() + TIMEOUT;
-        // The command's leader is not reaped before its tree is done with, so the tree's id is still
-        // its own whenever it is ended.
-        loop {
+        let mut bytes = None;
+        let mut has_exited = false;
+        while !has_exited || bytes.is_none() {
             if stop.load(Ordering::SeqCst) {
-                end_child(&mut child, &tree);
                 return Ran::Stopped;
             }
-            match tree::has_exited(&mut child) {
-                Ok(true) => break,
-                Ok(false) if Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
-                Ok(false) => {
-                    end_child(&mut child, &tree);
-                    return Ran::TimedOut;
+            if Instant::now() >= end {
+                return Ran::TimedOut;
+            }
+            if !has_exited {
+                match tree::has_exited(&mut running.child) {
+                    Ok(exited) => has_exited = exited,
+                    Err(_) => return Ran::Failed,
                 }
-                Err(_) => {
-                    end_child(&mut child, &tree);
-                    return Ran::Done(None);
+                if has_exited {
+                    // What it left running would keep the output open.
+                    running.end_tree();
                 }
             }
+            if bytes.is_some() {
+                std::thread::sleep(POLL);
+                continue;
+            }
+            match output.recv_timeout(POLL) {
+                Ok(Ok(b)) if b.len() as u64 > MAX_OUTPUT => return Ran::TooLong,
+                Ok(Ok(b)) => bytes = Some(b),
+                Err(RecvTimeoutError::Timeout) => {}
+                Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => return Ran::Failed,
+            }
         }
-        let left = end.saturating_duration_since(Instant::now());
-        let Ok(text) = output.recv_timeout(left) else {
-            end_child(&mut child, &tree);
-            return Ran::TimedOut;
-        };
-        Ran::Done(match (child.wait(), text) {
-            (Ok(s), Some(text)) if s.success() => Some(text.trim().to_owned()),
-            _ => None,
-        })
+        match running.child.wait() {
+            Ok(s) if s.success() => {
+                let text = String::from_utf8_lossy(bytes.as_deref().unwrap_or_default());
+                Ran::Done(text.trim().to_owned())
+            }
+            _ => Ran::Failed,
+        }
     }
 }
 
-fn end_child(child: &mut Child, tree: &Option<tree::Tree>) {
-    tree::end(tree);
-    let _ = child.kill();
-    let _ = child.wait();
+/// How often a running command is looked at.
+const POLL: Duration = Duration::from_millis(10);
+
+/// A command not yet done with; dropped, it ends with its tree.
+struct Running {
+    child: Child,
+    tree: Option<tree::Tree>,
+}
+
+impl Running {
+    /// Ends the tree, once: the command must not be reaped yet, so that the tree's id is still its
+    /// own.
+    fn end_tree(&mut self) {
+        if let Some(tree) = self.tree.take() {
+            tree::end(&tree);
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.end_tree();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 /// A command and the processes it starts, ended together: the `git` on a Windows PATH is often
@@ -186,11 +220,9 @@ mod tree {
     }
 
     /// Kills the group.
-    pub fn end(tree: &Option<Tree>) {
-        if let Some(Tree(pgid)) = tree {
-            // SAFETY: kill takes no pointers; a negative pid names the process group.
-            unsafe { libc::kill(-pgid, libc::SIGKILL) };
-        }
+    pub fn end(Tree(pgid): &Tree) {
+        // SAFETY: kill takes no pointers; a negative pid names the process group.
+        unsafe { libc::kill(-pgid, libc::SIGKILL) };
     }
 }
 
@@ -250,10 +282,8 @@ mod tree {
         Ok(child.try_wait()?.is_some())
     }
 
-    pub fn end(tree: &Option<Tree>) {
-        if let Some(Tree(job)) = tree {
-            // SAFETY: the handle is a job this module made and still owns.
-            unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
-        }
+    pub fn end(Tree(job): &Tree) {
+        // SAFETY: the handle is a job this module made and still owns.
+        unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
     }
 }
