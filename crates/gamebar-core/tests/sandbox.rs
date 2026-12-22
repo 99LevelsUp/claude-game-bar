@@ -91,6 +91,7 @@ fn a_script_sees_exactly_these_globals() {
         "history",
         "ipairs",
         "linear",
+        "list",
         "log",
         "math",
         "meter",

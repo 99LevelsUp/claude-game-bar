@@ -9,7 +9,8 @@ use mlua::{Function, Value};
 
 use super::graph::Graph;
 use super::level::Level;
-use super::metrics::Handle;
+use super::list::List;
+use super::metrics::{Field, FieldHandle, Handle};
 use super::text::Text;
 use crate::cells::{Gradient, Link, Rgba, printable};
 use crate::layout::{Claim, LineStyle, Track, Wish};
@@ -27,6 +28,7 @@ pub enum Kind {
     Bar,
     Meter,
     Graph,
+    List,
 }
 
 /// What a change means for the surface it is on.
@@ -81,7 +83,14 @@ const LEVEL: &[Property] = &[
 ];
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [Kind::Grid, Kind::Text, Kind::Bar, Kind::Meter, Kind::Graph];
+    pub const ALL: [Kind; 6] = [
+        Kind::Grid,
+        Kind::Text,
+        Kind::Bar,
+        Kind::Meter,
+        Kind::Graph,
+        Kind::List,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -90,6 +99,7 @@ impl Kind {
             Kind::Bar => "bar",
             Kind::Meter => "meter",
             Kind::Graph => "graph",
+            Kind::List => "list",
         }
     }
 
@@ -121,6 +131,16 @@ impl Kind {
                 ("style", Change::Size),
                 ("values", Change::Size),
             ],
+            Kind::List => &[
+                ("focus", Change::Size),
+                ("focus_align", Change::Size),
+                ("focus_return", Change::Look),
+                ("item", Change::Size),
+                ("more_above", Change::Size),
+                ("more_below", Change::Size),
+                ("scroll_step", Change::Size),
+                ("values", Change::Size),
+            ],
             Kind::Bar => &[("track", Change::Look)],
             Kind::Meter => &[
                 ("count", Change::Size),
@@ -150,7 +170,7 @@ impl Kind {
     }
 
     pub fn has_children(self) -> bool {
-        self == Kind::Grid
+        matches!(self, Kind::Grid | Kind::List)
     }
 
     /// The property `name` and what a change of it touches.
@@ -302,7 +322,7 @@ impl Prop {
     }
 
     /// A number of cells.
-    fn cells(&self) -> Result<usize, String> {
+    pub fn cells(&self) -> Result<usize, String> {
         const MOST: f64 = 10_000.0;
         let what = "a whole number of cells";
         let n = self.number(what)?;
@@ -366,13 +386,15 @@ impl Prop {
             Ok(Source::Number(n)) => Ok(Source::Number(n)),
             Ok(Source::History(h)) => Ok(Source::History(h)),
             Ok(Source::Metric(m)) if m.kind.is_amount() => Ok(Source::Metric(m)),
+            Ok(Source::Field(f)) if f.kind.is_amount() => Ok(Source::Field(f)),
             Ok(Source::Metric(m)) => Err(format!("{} is not a number", m.key)),
+            Ok(Source::Field(f)) => Err(format!("{} is not a number", f.name)),
             _ => Err(self.is_not("a number or a metric that is one")),
         }
     }
 
     /// The entry `name` of a table.
-    fn entry(&self, name: &str) -> Option<&Prop> {
+    pub fn entry(&self, name: &str) -> Option<&Prop> {
         let Prop::Table(entries) = self else {
             return None;
         };
@@ -476,7 +498,7 @@ impl Prop {
         }
     }
 
-    fn align(&self) -> Result<Align, String> {
+    pub fn align(&self) -> Result<Align, String> {
         let what = "one of start, center, end, stretch";
         match self.text(what)?.as_str() {
             "start" => Ok(Align::Start),
@@ -500,6 +522,9 @@ impl Prop {
             Prop::One(Value::UserData(data)) => {
                 if let Ok(handle) = data.borrow::<Handle>() {
                     return Ok(Source::Metric(handle.metric));
+                }
+                if let Ok(handle) = data.borrow::<FieldHandle>() {
+                    return Ok(Source::Field(handle.field.clone()));
                 }
                 let history = data.borrow::<History>().map(|h| Source::History(*h));
                 history.map_err(|_| self.is_not("a value"))
@@ -594,6 +619,8 @@ pub enum Source {
     Text(Rc<str>),
     Number(f64),
     Metric(&'static Metric),
+    /// A field of an item in a list.
+    Field(Field),
     History(History),
 }
 
@@ -630,6 +657,7 @@ impl Source {
     pub fn metric(&self) -> Option<&'static Metric> {
         match self {
             Source::Metric(m) => Some(m),
+            Source::Field(f) => Some(f.metric),
             Source::History(h) => Some(h.metric),
             Source::Text(_) | Source::Number(_) => None,
         }
@@ -639,6 +667,7 @@ impl Source {
     pub fn kind(&self) -> Option<ValueKind> {
         match self {
             Source::Metric(m) => Some(m.kind),
+            Source::Field(f) => Some(f.kind),
             Source::History(h) => Some(h.kind()),
             Source::Text(_) | Source::Number(_) => None,
         }
@@ -648,6 +677,7 @@ impl Source {
     pub fn live<'a>(&self, context: &'a Context) -> Option<Cow<'a, MetricValue>> {
         match self {
             Source::Metric(m) => context.values.get(m.key).map(Cow::Borrowed),
+            Source::Field(f) => f.value(&context.values).map(Cow::Borrowed),
             Source::History(h) => {
                 let n = context.histories.whole(h)?;
                 MetricValue::of(h.kind(), n).map(Cow::Owned)
@@ -705,6 +735,7 @@ pub struct Spec {
     pub text: Text,
     pub level: Level,
     pub graph: Graph,
+    pub list: List,
     /// The cell of its grid it asks for.
     pub cell: Wish,
     pub columns: Option<Vec<Track>>,
@@ -738,6 +769,7 @@ impl Spec {
         }
         spec.text.check()?;
         spec.graph.check()?;
+        spec.list.check()?;
         Ok(spec)
     }
 
@@ -789,6 +821,7 @@ impl Spec {
                 self.level.set(name, prop)?;
             }
             _ if kind == Kind::Graph => self.graph.set(name, prop)?,
+            _ if kind == Kind::List => self.list.set(name, prop)?,
             _ if kind.is_level() => self.level.set(name, prop)?,
             _ => self.text.set(name, prop)?,
         }
@@ -802,6 +835,7 @@ impl Spec {
             .sources()
             .chain(self.level.sources())
             .chain(self.graph.sources())
+            .chain(self.list.source())
             .chain(titles)
     }
 

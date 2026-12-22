@@ -1,6 +1,7 @@
 //! The table `metrics`: `metrics.git.branch` placed in an element shows the metric and is kept
 //! fresh by the bar; `metrics.git.branch.value` is what it is now, for a decision.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -9,9 +10,9 @@ use mlua::{Function, Lua, Table, UserData, UserDataFields, Value};
 use super::Shared;
 use super::budget::position;
 use super::element::number;
-use crate::metrics::catalogue::{CATALOGUE, Metric};
+use crate::metrics::catalogue::{CATALOGUE, Metric, fields};
 use crate::metrics::history::{Aggregate, History, LONGEST};
-use crate::metrics::value::{Item, MetricValue};
+use crate::metrics::value::{Item, Kind, MetricValue, Values};
 
 /// One metric in a script.
 pub struct Handle {
@@ -47,6 +48,83 @@ impl UserData for Handle {
     }
 }
 
+/// An item of a list metric, wherever in the list it is.
+#[derive(Debug)]
+pub struct Place {
+    pub key: Rc<str>,
+    /// Where it was last.
+    pub at: Cell<usize>,
+}
+
+impl Place {
+    pub fn new(key: &str, at: usize) -> Place {
+        Place {
+            key: key.into(),
+            at: Cell::new(at),
+        }
+    }
+}
+
+/// One field of an item.
+#[derive(Clone, Debug)]
+pub struct Field {
+    pub metric: &'static Metric,
+    pub item: Rc<Place>,
+    pub name: &'static str,
+    pub kind: Kind,
+}
+
+impl Field {
+    /// Its value; None when the item is gone or does not have it.
+    pub fn value<'a>(&self, values: &'a Values) -> Option<&'a MetricValue> {
+        let items = values.get(self.metric.key)?.as_items()?;
+        let is_it = |item: &&Item| *item.key == *self.item.key;
+        let there = items.get(self.item.at.get()).filter(is_it);
+        there.or_else(|| items.iter().find(is_it))?.get(self.name)
+    }
+}
+
+/// One field of an item in a script.
+pub struct FieldHandle {
+    pub field: Field,
+    shared: Rc<Shared>,
+}
+
+impl UserData for FieldHandle {
+    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("value", |lua, this| {
+            let values = this.shared.context.borrow().values.clone();
+            let value = this.field.value(&values);
+            this.shared.note_field(&this.field, value);
+            value.map_or(Ok(Value::Nil), |v| to_lua(lua, v))
+        });
+    }
+}
+
+/// What a list's `item` function is given for the item at `place`: its key and its fields.
+pub(super) fn item(
+    lua: &Lua,
+    shared: &Rc<Shared>,
+    metric: &'static Metric,
+    place: &Rc<Place>,
+) -> mlua::Result<Table> {
+    let table = lua.create_table()?;
+    for (name, kind) in fields(metric.key) {
+        let field = Field {
+            metric,
+            item: place.clone(),
+            name,
+            kind: *kind,
+        };
+        let shared = shared.clone();
+        table.raw_set(*name, lua.create_userdata(FieldHandle { field, shared })?)?;
+    }
+    table.raw_set("key", &*place.key)?;
+    let missing = format!("the items of {} have no field ", metric.key);
+    close(lua, &table, "item", missing)?;
+    Ok(table)
+}
+
 /// A value as a script reads it: a number, a text, or a table of them.
 fn to_lua(lua: &Lua, value: &MetricValue) -> mlua::Result<Value> {
     let table = match value {
@@ -80,17 +158,16 @@ fn item_to_lua(lua: &Lua, item: &Item) -> mlua::Result<Table> {
     Ok(table)
 }
 
-/// Makes a name that is not in `table` an error that says so, and the table read-only.
-fn close(lua: &Lua, table: &Table, prefix: String) -> mlua::Result<()> {
+/// Makes a name that is not in `table` an error that says it is `missing`, and the table, which is
+/// one of `what`, read-only.
+fn close(lua: &Lua, table: &Table, what: &str, missing: String) -> mlua::Result<()> {
     let missing = lua.create_function(move |lua, (_, name): (Value, Value)| {
         let name = name.to_string()?;
         let at = position(lua);
-        Err::<(), _>(mlua::Error::runtime(format!(
-            "{at}there is no metric {prefix}{name}"
-        )))
+        Err::<(), _>(mlua::Error::runtime(format!("{at}{missing}{name}")))
     })?;
     let meta = lua.create_table_from([("__index", missing)])?;
-    meta.raw_set("__metatable", "metrics")?;
+    meta.raw_set("__metatable", what)?;
     table.set_metatable(Some(meta))?;
     table.set_readonly(true);
     Ok(())
@@ -151,9 +228,14 @@ pub(super) fn table(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Table> {
         groups[group].raw_set(name, handle)?;
     }
     for (group, table) in groups {
-        close(lua, &table, format!("{group}."))?;
+        close(
+            lua,
+            &table,
+            "metrics",
+            format!("there is no metric {group}."),
+        )?;
         all.raw_set(group, table)?;
     }
-    close(lua, &all, String::new())?;
+    close(lua, &all, "metrics", "there is no metric ".into())?;
     Ok(all)
 }

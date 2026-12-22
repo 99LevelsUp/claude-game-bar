@@ -13,6 +13,7 @@ mod error;
 mod graph;
 mod layout;
 mod level;
+mod list;
 mod metrics;
 mod package;
 mod paint;
@@ -39,7 +40,8 @@ use animate::Animation;
 use budget::{Budget, position};
 use element::{Context, Kind};
 use level::Scales;
-use scheduler::{Built, Reads};
+use metrics::{Field, Place};
+use scheduler::{Built, Dependency, Reads};
 use tree::Tree;
 
 /// The file a skin starts with.
@@ -85,6 +87,8 @@ struct Shared {
     /// Whether a surface function runs, whose reads are noted in `reads`.
     is_building: Cell<bool>,
     reads: RefCell<Reads>,
+    /// The item that a list's function runs for, and the fields of it that it read.
+    item: RefCell<Option<(Rc<Place>, Vec<Dependency>)>>,
     /// The metrics read anywhere else, which stay demanded.
     used: RefCell<BTreeSet<&'static str>>,
     /// The seconds between two readings that the skin asked for.
@@ -94,6 +98,8 @@ struct Shared {
     asked: RefCell<BTreeSet<Surface>>,
     /// Whether the trees may differ from what was last read of them.
     is_touched: Cell<bool>,
+    /// Whether the items of the lists may be others than those that are built.
+    are_lists_due: Cell<bool>,
     /// What reading `measured` found changed since the trees were last compared.
     missed: Cell<Change>,
 }
@@ -104,6 +110,16 @@ impl Shared {
             self.reads.borrow_mut().note(metric, value);
         } else if self.used.borrow_mut().insert(metric.key) {
             self.is_demand_new.set(true);
+        }
+    }
+
+    /// Notes that a script read `field`, on which only the item it runs for can depend.
+    fn note_field(&self, field: &Field, value: Option<&MetricValue>) {
+        if let Some((item, reads)) = &mut *self.item.borrow_mut()
+            && item.key == field.item.key
+            && !reads.iter().any(|d| d.key == field.name)
+        {
+            reads.push(Dependency::read(field.name, value));
         }
     }
 }

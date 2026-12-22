@@ -14,13 +14,15 @@ use mlua::Value;
 use super::element::{Change, Context, Measured, number};
 use super::layout::{Placed, Rect, What};
 use super::level::{SAMPLES, Samples};
+use super::list::Mark;
 use super::paint::paint;
-use super::tree::{Id, Tree};
+use super::tree::{Id, Missing, Tree};
 use super::{Entry, ErrorKind, Script, ScriptError};
 use crate::cells::Cells;
 use crate::metrics::catalogue::Metric;
 use crate::metrics::registry::{Owner, Registry};
 use crate::metrics::value::{MetricValue, Values};
+use crate::text::vlen;
 
 /// A place where a skin can draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -70,11 +72,11 @@ enum Shape {
     Items(usize),
 }
 
-/// A metric that a surface's tree was built from.
+/// A metric that a surface's tree was built from, or a field that an item of a list was.
 #[derive(Clone, Debug)]
-struct Dependency {
-    key: &'static str,
-    /// What the metric was; None when it was absent.
+pub(super) struct Dependency {
+    pub key: &'static str,
+    /// What its value was; None when it was absent.
     was: Option<Shape>,
     /// Whether it was already absent instead of present, or the other way round, at the last
     /// refresh.
@@ -90,9 +92,9 @@ fn shape(value: &MetricValue) -> Shape {
 }
 
 impl Dependency {
-    fn read(metric: &'static Metric, value: Option<&MetricValue>) -> Dependency {
+    pub fn read(key: &'static str, value: Option<&MetricValue>) -> Dependency {
         Dependency {
-            key: metric.key,
+            key,
             was: value.map(shape),
             has_flipped: false,
         }
@@ -107,9 +109,9 @@ impl Dependency {
         }
     }
 
-    /// Whether the refresh to `values` changes what was built.
-    fn follow(&mut self, values: &Values) -> bool {
-        let is = values.get(self.key).map(shape);
+    /// Whether a refresh that brings `value` changes what was built.
+    pub fn follow(&mut self, value: Option<&MetricValue>) -> bool {
+        let is = value.map(shape);
         match (&self.was, is) {
             (Some(was), Some(is)) => {
                 self.has_flipped = false;
@@ -132,7 +134,7 @@ pub(super) struct Reads(Vec<Dependency>);
 impl Reads {
     pub fn note(&mut self, metric: &'static Metric, value: Option<&MetricValue>) {
         if !self.0.iter().any(|d| d.key == metric.key) {
-            self.0.push(Dependency::read(metric, value));
+            self.0.push(Dependency::read(metric.key, value));
         }
     }
 }
@@ -151,6 +153,8 @@ pub(super) struct Built {
     must_build: bool,
     /// Where its elements are; None until it is laid out again.
     placed: Option<Vec<Placed>>,
+    /// Whether items were built while it was laid out, so that it has to be once more.
+    is_unsettled: bool,
     /// How far its moving texts have moved, and when the next one moves on.
     moved: Vec<usize>,
     moves_at: Option<f64>,
@@ -229,8 +233,14 @@ impl Script {
         }
         self.resume(frame.now);
         // What `enter` ran since the last frame, a click for one, changed elements as well.
-        if self.shared.is_touched.get() {
+        let is_touched = self.shared.is_touched.get();
+        if is_touched {
             self.compare();
+        }
+        let has_returned = self.shared.tree.borrow_mut().return_lists(frame.now);
+        let is_due = self.shared.are_lists_due.replace(false);
+        if is_touched || is_refresh || has_returned || is_due {
+            self.follow_lists();
         }
         if is_refresh {
             self.follow_values();
@@ -268,6 +278,7 @@ impl Script {
                     error: None,
                     must_build: true,
                     placed: None,
+                    is_unsettled: false,
                     moved: Vec::new(),
                     moves_at: None,
                 }),
@@ -282,7 +293,7 @@ impl Script {
             b.must_build |= asked.contains(&b.surface);
             if is_refresh {
                 for d in b.reads.iter_mut().chain(&mut b.shows) {
-                    b.must_build |= d.follow(&context.values);
+                    b.must_build |= d.follow(context.values.get(d.key));
                 }
             }
         }
@@ -411,6 +422,92 @@ impl Script {
         self.budget.charge(start.elapsed());
     }
 
+    /// Brings the lists of all surfaces up to date.
+    fn follow_lists(&self) {
+        let roots: Vec<_> = {
+            let built = self.built.borrow();
+            let roots = built.iter().map(|b| Some((b.surface, b.root.as_ref()?.1)));
+            roots.flatten().collect()
+        };
+        for (surface, root) in roots {
+            if let Err(e) = self.follow_lists_of(surface, root) {
+                self.with_built(surface, |b| b.fail(e));
+            }
+        }
+    }
+
+    /// Brings the lists of the tree under `root` up to date and builds the items they lack. An
+    /// item may hold a list itself.
+    fn follow_lists_of(&self, surface: Surface, root: Id) -> Result<(), ScriptError> {
+        loop {
+            let mut height = 0;
+            self.with_built(surface, |b| height = b.size.1);
+            let found = {
+                let context = self.shared.context.borrow();
+                self.shared
+                    .tree
+                    .borrow_mut()
+                    .follow_lists(root, &context, height)
+            };
+            if let Some(message) = found.doubled {
+                self.fail(Some(surface), surface.error(message));
+            }
+            if found.missing.is_empty() && !found.is_changed {
+                return Ok(());
+            }
+            self.with_built(surface, |b| {
+                b.note(Change::Size);
+                b.is_unsettled = true;
+            });
+            for missing in &found.missing {
+                self.build_items(surface, missing)?;
+            }
+            self.compare();
+            let mut failed = None;
+            self.with_built(surface, |b| {
+                failed = b.error.clone().filter(|_| b.root.is_none());
+            });
+            if let Some(e) = failed {
+                return Err(e);
+            }
+        }
+    }
+
+    fn build_items(&self, surface: Surface, missing: &Missing) -> Result<(), ScriptError> {
+        let shared = &self.shared;
+        for place in &missing.items {
+            *shared.item.borrow_mut() = Some((place.clone(), Vec::new()));
+            shared.reads.take();
+            let result = self.enter_as(Some(surface), Entry::Surface, |lua| {
+                let item = super::metrics::item(lua, shared, missing.metric, place)?;
+                missing.function.call::<Value>(item)
+            });
+            self.add_reads(surface);
+            let fields = shared.item.take().map(|(_, reads)| reads);
+            let mut tree = shared.tree.borrow_mut();
+            tree.set_item(
+                missing.list,
+                place.clone(),
+                result?,
+                fields.unwrap_or_default(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Makes `surface` depend on the metrics that a function in it has just read.
+    fn add_reads(&self, surface: Surface) {
+        let reads = self.shared.reads.take().0;
+        self.with_built(surface, |b| {
+            for read in reads {
+                if !b.reads.iter().any(|d| d.key == read.key) {
+                    b.reads.push(read);
+                    self.shared.is_demand_new.set(true);
+                }
+            }
+        });
+    }
+
     fn follow_values(&self) {
         let mut tree = self.shared.tree.borrow_mut();
         let context = self.shared.context.borrow();
@@ -499,12 +596,24 @@ impl Script {
 
     /// Lays out the surfaces whose layout is no longer right.
     fn lay_out(&self) {
-        let due: Vec<_> = {
-            let built = self.built.borrow();
-            let due = built.iter().filter(|b| b.placed.is_none());
-            due.filter_map(|b| Some((b.surface, b.size, b.root.as_ref()?.1)))
-                .collect()
-        };
+        // A function in a cell may return a list, whose items then change the layout.
+        const MOST: usize = 8;
+        for _ in 0..MOST {
+            let mut due = Vec::new();
+            for b in self.built.borrow_mut().iter_mut() {
+                let is_due = std::mem::take(&mut b.is_unsettled) || b.placed.is_none();
+                if let Some((_, root)) = b.root.as_ref().filter(|_| is_due) {
+                    due.push((b.surface, b.size, *root));
+                }
+            }
+            if due.is_empty() {
+                return;
+            }
+            self.lay_out_all(due);
+        }
+    }
+
+    fn lay_out_all(&self, due: Vec<(Surface, (usize, usize), Id)>) {
         for (surface, (width, height), root) in due {
             let rect = Rect {
                 width,
@@ -547,7 +656,15 @@ impl Script {
             };
             let size = (p.rect.width, p.rect.height);
             if let Some(root) = self.fill_cell(surface, grid, number, size)? {
+                self.follow_lists_of(surface, root)?;
+                let start = out.len();
                 self.lay(surface, root, p.rect, out)?;
+                for below in &mut out[start..] {
+                    below.view = match (below.view.take(), &p.view) {
+                        (Some(own), Some(outer)) => Some(own.inside(outer)),
+                        (own, outer) => own.or_else(|| outer.clone()),
+                    };
+                }
             }
         }
         Ok(())
@@ -576,15 +693,7 @@ impl Script {
             let about = lua.create_table_from([("ch_width", size.0), ("ch_height", size.1)])?;
             slot.function.call::<Value>(about)
         });
-        let reads = shared.reads.take().0;
-        self.with_built(surface, |b| {
-            for read in reads {
-                if !b.reads.iter().any(|d| d.key == read.key) {
-                    b.reads.push(read);
-                    shared.is_demand_new.set(true);
-                }
-            }
-        });
+        self.add_reads(surface);
         let returned = result?;
 
         // It may have reached any element there is, but may change only the one it returns.
@@ -625,6 +734,35 @@ impl Script {
         }
     }
 
+    /// Scrolls the list whose sign for more items is at `x`, `y` of `surface`; false when there is
+    /// none.
+    pub fn scroll(&self, surface: Surface, x: usize, y: usize) -> bool {
+        let mut clicked = None;
+        self.with_built(surface, |b| {
+            clicked = b.placed.iter().flatten().rev().find_map(|p| {
+                let (What::Element(id), Some(window)) = (p.what, &p.window) else {
+                    return None;
+                };
+                let is_at = |mark: &&Mark| {
+                    let row = p.view.as_ref().map_or(Some(mark.y), |v| v.seen(mark.y));
+                    row == Some(y) && (mark.x..mark.x + vlen(&mark.text)).contains(&x)
+                };
+                window
+                    .marks
+                    .iter()
+                    .find(is_at)
+                    .map(|mark| (id, mark.is_below))
+            });
+        });
+        let Some((id, is_below)) = clicked else {
+            return false;
+        };
+        let now = self.times.get().map_or(0.0, |(_, now)| now);
+        self.shared.tree.borrow_mut().scroll(id, is_below, now);
+        self.shared.are_lists_due.set(true);
+        true
+    }
+
     /// The places on `surface`, one line for each: what it is, where, and how large.
     pub fn places(&self, surface: Surface) -> Option<String> {
         let built = self.built.borrow();
@@ -659,12 +797,15 @@ impl Script {
         built.iter().find(|b| b.surface == surface)?.error.clone()
     }
 
-    /// When the next coroutine goes on or a text moves; None when neither will.
+    /// When the next coroutine goes on, a text moves or a list returns to its focus; None when
+    /// nothing will.
     pub fn next_wake(&self) -> Option<f64> {
         let all = self.shared.animations.borrow();
         let built = self.built.borrow();
         let moves = built.iter().filter_map(|b| b.moves_at);
-        all.iter().map(|a| a.wake).chain(moves).reduce(f64::min)
+        let tree = self.shared.tree.borrow();
+        let wakes = all.iter().map(|a| a.wake).chain(moves);
+        wakes.chain(tree.returns()).reduce(f64::min)
     }
 
     fn root(&self, surface: Surface) -> Option<Id> {

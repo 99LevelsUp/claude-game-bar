@@ -256,7 +256,7 @@ fn plain_value(source: &Source, kind: Option<Kind>) -> Shown<'static> {
             None => Shown::Number(*n),
         },
         Source::Text(text) => Shown::Value(Cow::Owned(MetricValue::text(&**text))),
-        Source::Metric(_) | Source::History(_) => Shown::Value(Cow::Owned(MetricValue::text(""))),
+        _ => Shown::Value(Cow::Owned(MetricValue::text(""))),
     }
 }
 

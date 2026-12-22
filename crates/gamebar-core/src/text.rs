@@ -284,35 +284,6 @@ pub fn has_esc(s: &str) -> bool {
     s.contains('\x1b')
 }
 
-/// The visible window of a list of `n` rows in `h` rows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ScrollWindow {
-    pub start: i64,
-    pub up: i64,
-    pub down: i64,
-}
-
-pub fn scroll_window(n: i64, h: i64, anchor: &str, boundary: i64) -> ScrollWindow {
-    if n <= h {
-        return ScrollWindow {
-            start: 0,
-            up: 0,
-            down: 0,
-        };
-    }
-    let start = if anchor == "boundary" {
-        boundary - (h as f64 / 2.0).floor() as i64
-    } else {
-        0
-    };
-    let start = start.min(n - h).max(0);
-    ScrollWindow {
-        start,
-        up: start,
-        down: n - start - h,
-    }
-}
-
 const MARQUEE_STEP: i64 = 1;
 const MARQUEE_DWELL: i64 = 3;
 
@@ -450,25 +421,5 @@ mod tests {
         assert_eq!(steps, ["🤖a", " ab", "abc"]);
         let link = wrap_link("abcdef", "u");
         assert_eq!(marquee(&link, 4, 0.0, "clip"), wrap_link("abc…", "u"));
-    }
-
-    #[test]
-    fn scroll_window_centres_the_boundary() {
-        assert_eq!(
-            scroll_window(10, 4, "boundary", 5),
-            ScrollWindow {
-                start: 3,
-                up: 3,
-                down: 3
-            }
-        );
-        assert_eq!(
-            scroll_window(3, 4, "top", 0),
-            ScrollWindow {
-                start: 0,
-                up: 0,
-                down: 0
-            }
-        );
     }
 }

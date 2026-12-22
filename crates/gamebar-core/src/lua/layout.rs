@@ -9,8 +9,11 @@ use std::rc::Rc;
 
 use super::decor::Frame;
 use super::element::{Align, Context, Kind, Measured, Spec};
+use super::list::{Mark, Window};
 use super::tree::{Child, Id, Node, Tree};
+use crate::cells::{View, printable};
 use crate::layout::{Axis, Cell, Claim, Flow, Item, Place, Track, Wish, flow};
+use crate::text::{Ellipsis, cut, vlen};
 
 /// How many elements one layout may ask for their needs before it stops looking for some to drop.
 const WORK: usize = 200_000;
@@ -39,8 +42,12 @@ pub enum What {
 pub struct Placed {
     pub what: What,
     pub rect: Rect,
+    /// The window of the list around it that cuts it.
+    pub view: Option<View>,
     /// Where the tracks of a grid are.
     pub frame: Option<Rc<Frame>>,
+    /// Where the items of a list are.
+    pub window: Option<Rc<Window>>,
 }
 
 struct Grid {
@@ -61,6 +68,7 @@ struct Part<'a> {
     /// The first part after its last descendant.
     end: usize,
     grid: Option<Grid>,
+    window: Option<Window>,
     /// The axis along which it may grow.
     grows_along: Option<usize>,
     is_dropped: bool,
@@ -153,6 +161,7 @@ impl<'a> Pass<'a> {
             children: Vec::new(),
             end: index + 1,
             grid: None,
+            window: None,
             grows_along,
             is_dropped: false,
             claims: [None; 2],
@@ -161,6 +170,16 @@ impl<'a> Pass<'a> {
         let Some((node, What::Element(id))) = node.map(|n| (n, what)) else {
             return Ok(index);
         };
+        if node.kind == Kind::List {
+            let mut children = Vec::with_capacity(node.children.len());
+            for child in &node.children {
+                if let Child::Element(id) = child {
+                    children.push(self.add(tree, What::Element(*id), Some(index), None, blank)?);
+                }
+            }
+            self.parts[index].end = self.parts.len();
+            self.parts[index].children = children;
+        }
         if node.kind != Kind::Grid {
             return Ok(index);
         }
@@ -229,6 +248,120 @@ impl<'a> Pass<'a> {
         solved
     }
 
+    /// The room that the items of the list `index` need: that of the widest one, and that of all
+    /// one below the other. It can do with less, for it shows only some of them.
+    fn items(&mut self, index: usize, axis: usize) -> Claim {
+        let children = std::mem::take(&mut self.parts[index].children);
+        let claims: Vec<Claim> = children.iter().map(|&c| self.claim(c, axis)).collect();
+        self.parts[index].children = children;
+        let state = self.parts[index].node.and_then(|n| n.list.as_ref());
+        let nat = if axis == 0 {
+            claims.iter().map(|c| c.nat).max().unwrap_or(0)
+        } else {
+            let heights = claims.iter().map(|c| c.nat.max(1));
+            state.map_or(0, |s| s.near.rows(heights))
+        };
+        Claim {
+            min: nat.min(1),
+            nat,
+            max: claims.iter().map(|c| c.max).fold(nat, usize::max),
+            grow: 0.0,
+        }
+    }
+
+    /// Gives the items of the list `index` their places along `axis` in `place`.
+    fn settle_items(&mut self, index: usize, axis: usize, place: Place) -> bool {
+        let children = std::mem::take(&mut self.parts[index].children);
+        let mut has_dropped = false;
+        if axis == 0 {
+            for &child in &children {
+                has_dropped |= self.place(child, axis, place);
+            }
+        } else if let Some(state) = self.parts[index].node.and_then(|n| n.list.as_ref()) {
+            let heights = children.iter().map(|&c| self.claim(c, axis).nat.max(1));
+            let heights: Vec<usize> = heights.collect();
+            let is_border = self.borders(index, place);
+            let list = &self.parts[index].spec.list;
+            let mut window = list.window(&state.near, &heights, place, is_border);
+            window.marks = self.marks(index, &window, place, is_border);
+            for (&child, cell) in children.iter().zip(&window.cells) {
+                has_dropped |= match cell {
+                    Some(cell) => self.place(child, axis, *cell),
+                    None => self.settle(child, axis, Place { at: 0, size: 0 }),
+                };
+            }
+            self.parts[index].window = Some(window);
+        }
+        self.parts[index].children = children;
+        has_dropped
+    }
+
+    /// Whether the list `index`, whose rows are `place`, touches the border of the grid it is in,
+    /// above and below.
+    fn borders(&self, index: usize, place: Place) -> [bool; 2] {
+        let parent = self.parts[index].parent.map(|i| &self.parts[i]);
+        let Some(grid) = parent.filter(|p| p.spec.border.is_some()) else {
+            return [false; 2];
+        };
+        let rows = grid.place[1];
+        [
+            place.at == rows.at + 1,
+            place.at + place.size + 1 == rows.at + rows.size,
+        ]
+    }
+
+    /// The signs for more items of the list `index`: in its own first and last row, or at the end
+    /// of the border line it touches, away from a title there.
+    fn marks(&self, index: usize, window: &Window, rows: Place, is_border: [bool; 2]) -> Vec<Mark> {
+        let part = &self.parts[index];
+        let columns = part.place[0];
+        let grid = part.parent.map(|i| &self.parts[i]);
+        let mark = |is_below: bool| {
+            let i = usize::from(is_below);
+            if !is_border[i] && !window.has_row[i] {
+                return None;
+            }
+            let sign = part.spec.list.sign(i, window.hidden[i])?;
+            let sign = printable(&sign, self.context.joined);
+            let y = match (is_below, is_border[i]) {
+                (false, false) => rows.at,
+                (false, true) => rows.at - 1,
+                (true, false) => rows.at + rows.size.checked_sub(1)?,
+                (true, true) => rows.at + rows.size,
+            };
+            let Some(grid) = grid.filter(|_| is_border[i]) else {
+                let text = cut(&sign, columns.size, Ellipsis::Right);
+                let x = columns.at;
+                return Some(Mark {
+                    x,
+                    y,
+                    text,
+                    is_below,
+                });
+            };
+            // A corner and a piece of line stay beside it.
+            let line = grid.place[0];
+            let from = columns.at.max(line.at + 2);
+            let to = (columns.at + columns.size).min((line.at + line.size).saturating_sub(2));
+            let text = cut(&sign, to.saturating_sub(from), Ellipsis::Right);
+            let title = [
+                (&grid.spec.header, grid.spec.header_align),
+                (&grid.spec.footer, grid.spec.footer_align),
+            ][i];
+            let x = match title {
+                (Some(_), Some(Align::End)) => from,
+                _ => to.saturating_sub(vlen(&text)).max(from),
+            };
+            Some(Mark {
+                x,
+                y,
+                text,
+                is_below,
+            })
+        };
+        [false, true].into_iter().filter_map(mark).collect()
+    }
+
     /// The room the part needs along `axis`. Its height is that at the width it was given.
     fn claim(&mut self, index: usize, axis: usize) -> Claim {
         let part = &self.parts[index];
@@ -248,6 +381,8 @@ impl<'a> Pass<'a> {
                 grow: 0.0,
             };
             self.parts[index].spec.framed(axis, tracks, self.context)
+        } else if part.node.is_some_and(|n| n.kind == Kind::List) {
+            self.items(index, axis)
         } else if let Some(node) = part.node {
             part.spec
                 .content(node.kind, axis, part.place[0].size, self.context)
@@ -347,6 +482,9 @@ impl<'a> Pass<'a> {
     /// Gives the part its place along `axis`, and its children theirs in it.
     fn settle(&mut self, index: usize, axis: usize, place: Place) -> bool {
         self.parts[index].place[axis] = place;
+        if self.parts[index].node.is_some_and(|n| n.kind == Kind::List) {
+            return self.settle_items(index, axis, place);
+        }
         if self.parts[index].grid.is_none() {
             return false;
         }
@@ -378,12 +516,26 @@ impl<'a> Pass<'a> {
     fn placed(&self) -> Vec<Placed> {
         let mut out = Vec::new();
         let mut next = 0;
+        // The view that each part is drawn through; its parent comes before it.
+        let mut views: Vec<Option<View>> = vec![None; self.parts.len()];
         while let Some(part) = self.parts.get(next) {
             let [x, y] = part.place;
             if part.is_dropped || x.size == 0 || y.size == 0 {
                 next = part.end;
                 continue;
             }
+            if let Some(parent) = part.parent {
+                let outer = views[parent].clone();
+                let own = self.parts[parent]
+                    .window
+                    .as_ref()
+                    .and_then(|w| w.view.clone());
+                views[next] = match (own, outer) {
+                    (Some(own), Some(outer)) => Some(own.inside(&outer)),
+                    (own, outer) => own.or(outer),
+                };
+            }
+            let view = views[next].clone();
             next += 1;
             let rect = Rect {
                 x: x.at,
@@ -403,7 +555,9 @@ impl<'a> Pass<'a> {
             out.push(Placed {
                 what: part.what,
                 rect,
+                view,
                 frame,
+                window: part.window.clone().map(Rc::new),
             });
         }
         out

@@ -12,6 +12,9 @@ use mlua::{Function, Table, Value};
 use super::element::{Change, Context, Kind, Measured, Prop, Spec, number, type_name};
 use super::layout::{self, Placed, Rect, What};
 use super::level::{Curve, Samples, Scales};
+use super::list::{Scrolled, State};
+use super::metrics::Place;
+use super::scheduler::Dependency;
 use crate::metrics::catalogue::Metric;
 use crate::metrics::history::History;
 
@@ -84,6 +87,8 @@ pub struct Node {
     props: Vec<(&'static str, Value, Prop)>,
     pub spec: Spec,
     pub children: Vec<Child>,
+    /// What a list knows of its items.
+    pub list: Option<Box<State>>,
     measured: Option<Measured>,
     /// The width a text with a metric was laid out in, and the rows it took there.
     laid: Option<(usize, usize)>,
@@ -96,12 +101,31 @@ pub struct Tree {
     kinds: Kinds,
     scales: Scales,
     nodes: HashMap<Id, Node>,
+    /// Where the lists are that a click has moved from their focus.
+    scrolled: HashMap<Id, Scrolled>,
     walk: u64,
     /// The elements this walk has seen.
     seen: usize,
     measures: usize,
     /// How many needs of elements the layouts asked for.
     work: usize,
+}
+
+/// The items of a list that its function is to be called for.
+pub struct Missing {
+    pub list: Id,
+    pub metric: &'static Metric,
+    pub function: Function,
+    pub items: Vec<Rc<Place>>,
+}
+
+/// What a look at the lists of a tree found.
+#[derive(Default)]
+pub struct Lists {
+    pub missing: Vec<Missing>,
+    pub is_changed: bool,
+    /// What to tell of items that have the same key.
+    pub doubled: Option<String>,
 }
 
 /// What a table holds now.
@@ -144,6 +168,7 @@ impl Tree {
     pub fn end_walk(&mut self) {
         let walk = self.walk;
         self.nodes.retain(|_, node| node.walk == walk);
+        self.scrolled.retain(|id, _| self.nodes.contains_key(id));
         let levels = self.nodes.values().map(|node| &node.spec.level);
         self.scales.keep_those_of(levels);
     }
@@ -214,6 +239,7 @@ impl Tree {
             props: Vec::new(),
             spec: Spec::default(),
             children: Vec::new(),
+            list: (kind == Kind::List).then(Box::default),
             measured: None,
             laid: None,
             walk: 0,
@@ -238,10 +264,24 @@ impl Tree {
             change = change.max(changed(kind, &old, &props));
             node.props = props;
         }
+        let mut given = entries.children;
+        if kind == Kind::List {
+            if node.spec.list.bound().is_some() {
+                if !given.is_empty() {
+                    return Err(format!("{name}: it has values or children, not both"));
+                }
+                given = node.list.iter().flat_map(|list| list.elements()).collect();
+            } else if let Some(i) = given.iter().position(Value::is_function) {
+                return Err(format!(
+                    "{name}[{}]: only a grid has functions in it",
+                    i + 1
+                ));
+            }
+        }
         let old = node.children.iter().filter_map(Child::slot);
         let mut slots: Vec<Slot> = old.cloned().collect();
-        let mut children = Vec::with_capacity(entries.children.len());
-        for (i, child) in entries.children.into_iter().enumerate() {
+        let mut children = Vec::with_capacity(given.len());
+        for (i, child) in given.into_iter().enumerate() {
             children.push(match child {
                 Value::Function(function) => {
                     let is_it = |s: &Slot| s.function.to_pointer() == function.to_pointer();
@@ -337,6 +377,11 @@ impl Tree {
             }
         }
         for p in &placed {
+            if let (What::Element(id), Some(window)) = (p.what, &p.window)
+                && let Some(list) = self.nodes.get_mut(&id).and_then(|n| n.list.as_mut())
+            {
+                list.window = Some(window.clone());
+            }
             if let What::Element(id) = p.what
                 && let Some(node) = self.nodes.get_mut(&id)
                 && node.spec.text.sources().any(|s| s.metric().is_some())
@@ -397,9 +442,85 @@ impl Tree {
         self.set_slot(grid, number, slot);
     }
 
-    /// Empties every cell with a function in the tree under `root`.
+    /// Looks at the lists of the tree under `root`, whose windows are at most `height` rows high.
+    pub fn follow_lists(&mut self, root: Id, context: &Context, height: usize) -> Lists {
+        let mut found = Lists::default();
+        for id in self.under(root) {
+            let Some(node) = self.nodes.get_mut(&id) else {
+                continue;
+            };
+            let Some(state) = &mut node.list else {
+                continue;
+            };
+            let list = &node.spec.list;
+            let scrolled = self.scrolled.get(&id);
+            let new = state.follow(list, node.children.len(), scrolled, context, height);
+            if let Some((metric, function)) = list.bound() {
+                if !new.missing.is_empty() {
+                    found.missing.push(Missing {
+                        list: id,
+                        metric,
+                        function: function.clone(),
+                        items: new.missing,
+                    });
+                }
+                let told = |key| format!("two items of {} have the key {key:?}", metric.key);
+                if let Some(told) = new.doubled.map(told) {
+                    found.doubled = Some(format!("{}: {told}", self.path(id)));
+                }
+            }
+            if new.is_changed {
+                found.is_changed = true;
+                self.forget_above(Some(id));
+            }
+        }
+        found
+    }
+
+    /// Keeps what the function of the list `id` returned for the item at `place`.
+    pub fn set_item(&mut self, id: Id, place: Rc<Place>, value: Value, reads: Vec<Dependency>) {
+        if let Some(list) = self.nodes.get_mut(&id).and_then(|n| n.list.as_mut()) {
+            list.set(place, value, reads);
+        }
+    }
+
+    /// Scrolls the list `id` by one step at the time `now`.
+    pub fn scroll(&mut self, id: Id, is_below: bool, now: f64) {
+        let Some(node) = self.nodes.get(&id) else {
+            return;
+        };
+        let state = node.list.as_ref();
+        if let Some(to) = state.and_then(|s| s.scroll(&node.spec.list, is_below, now)) {
+            self.scrolled.insert(id, to);
+        }
+    }
+
+    /// When the lists that were scrolled return to their focus.
+    pub fn returns(&self) -> impl Iterator<Item = f64> {
+        self.scrolled.iter().filter_map(|(id, scrolled)| {
+            let after = self.nodes.get(id)?.spec.list.returns()?;
+            Some(scrolled.since + after)
+        })
+    }
+
+    /// Returns the lists to their focus whose time has come by `now`, and says whether there was
+    /// one.
+    pub fn return_lists(&mut self, now: f64) -> bool {
+        let count = self.scrolled.len();
+        self.scrolled.retain(|id, scrolled| {
+            let after = self.nodes.get(id).and_then(|n| n.spec.list.returns());
+            after.is_none_or(|after| scrolled.since + after > now)
+        });
+        self.scrolled.len() < count
+    }
+
+    /// Lets go of what the functions in the tree under `root` returned, those in cells and those
+    /// of lists.
     pub fn empty_slots(&mut self, root: Id) {
         for grid in self.under(root) {
+            if let Some(node) = self.nodes.get_mut(&grid) {
+                node.list = node.list.take().map(|_| Box::default());
+            }
             let count = self.nodes.get(&grid).map_or(0, |n| n.children.len());
             for number in 0..count {
                 self.empty_slot(grid, number);
