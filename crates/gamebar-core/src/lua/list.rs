@@ -509,10 +509,7 @@ impl State {
         let (number, align, offset) = match (list.step, below) {
             (Step::Rows(rows), true) => (first, Align::Start, (window.cut + rows) as i64),
             (Step::Rows(rows), false) => (first, Align::Start, window.cut as i64 - rows as i64),
-            (Step::Page, true) => {
-                let next = window.next.max(window.first + 1);
-                (number(next).unwrap_or(first + 1), Align::Start, 0)
-            }
+            (Step::Page, true) => (number(window.next).unwrap_or(first + 1), Align::Start, 0),
             (Step::Item, true) => (first + 1, Align::Start, 0),
             (Step::Page, false) => (first.checked_sub(1)?, Align::End, 0),
             (Step::Item, false) => (first.checked_sub(1)?, Align::Start, 0),

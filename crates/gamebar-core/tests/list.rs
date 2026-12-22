@@ -3,6 +3,7 @@
 mod common;
 
 use common::{Skin, values};
+use gamebar_core::cells::View;
 use gamebar_core::lua::Surface;
 use gamebar_core::metrics::value::{Item, MetricValue};
 
@@ -110,6 +111,67 @@ fn a_field_that_was_read_builds_its_item_again() {
 }
 
 #[test]
+fn any_field_that_was_read_counts() {
+    let skin = Skin::showing(
+        "list { values = metrics.tasks.list, item = function(task)
+            return text { value = `{task.status.value}:{task.title.value}` }
+        end }",
+    );
+    let refresh = |status, title| show(&skin, 20, 1, tasks(&[("1", status, title)]));
+    assert_eq!(refresh("pending", "a"), "pending:a");
+    assert_eq!(refresh("done", "a"), "done:a");
+    assert_eq!(refresh("done", "b"), "done:b");
+}
+
+#[test]
+fn a_binding_finds_its_item_wherever_it_moved() {
+    let skin = Skin::showing(
+        "list { values = metrics.tasks.list, item = function(task)
+            local el = text { value = '' }
+            animate(function() while true do
+                el.value = task.title.value or 'gone'
+                wait(1)
+            end end)
+            return el
+        end }",
+    );
+    show(&skin, 9, 3, named("a b c"));
+    assert_eq!(show(&skin, 9, 3, named("a b c")), "a|b|c");
+    assert_eq!(show(&skin, 9, 3, named("c a b")), "c|a|b");
+}
+
+#[test]
+fn a_list_that_the_skin_holds_is_built_again_with_its_surface() {
+    let skin = Skin::new(
+        "held = list { values = metrics.tasks.list,
+            item = function(task) return text { value = task.title } end }
+        count = 0
+        surfaces.under = function() refresh() return held end",
+    );
+    show(&skin, 9, 3, named("a b"));
+    assert_eq!(
+        calls(&skin, || assert_eq!(show(&skin, 9, 3, named("a b")), "a|b")),
+        3
+    );
+}
+
+#[test]
+fn an_item_may_change_another_element() {
+    let skin = Skin::showing(
+        "(function()
+            local other = text { value = 'x' }
+            return grid { column_defs = { 'auto', '*' }, row_defs = { '*' }, other, function()
+                return list { values = metrics.tasks.list, item = function(task)
+                    other.value = `<{task.title.value}>`
+                    return text { value = task.title }
+                end }
+            end }
+        end)()",
+    );
+    assert_eq!(show(&skin, 12, 1, named("long")), "<long>long");
+}
+
+#[test]
 fn a_field_that_comes_or_goes_must_do_so_for_one_refresh() {
     let skin = Skin::showing(
         "list { values = metrics.agents.list, item = function(agent)
@@ -205,6 +267,14 @@ fn signs_for_more_items_sit_in_the_border() {
     // It leaves the end to a title that is there.
     let (many, _) = of("header = 'T', header_align = 'end'");
     assert!(many.starts_with("┌─↑2── T ─┐"), "{many}");
+    // Nor when it is in another row of the grid.
+    let skin = Skin::showing(
+        "grid { border = 'single', text { value = 'T' }, list { values = metrics.tasks.list,
+            item = function(task) return text { value = task.title } end,
+            more_above = '^{count}', focus = 3 } }",
+    );
+    let drawn = show(&skin, 5, 5, numbered(9));
+    assert_eq!(drawn, "┌───┐|│T  │|│^2 │|│3  │|└───┘");
     // The line is not the list's when there is room between.
     let (many, _) = of("padding = { ch_height = 1 }");
     assert_eq!(many, "┌─────────┐|│         │|│         │|└─────────┘");
@@ -313,7 +383,9 @@ fn a_scrolled_list_returns_to_its_focus() {
     for _ in 0..3 {
         assert_eq!(refresh(), "3|4|v5");
     }
-    assert_eq!(refresh(), "1|2|v7");
+    // It needs no new values for that.
+    skin.frame_on(&[(UNDER, 9, 3)], None);
+    assert_eq!(lines(&skin, 9, 3), "1|2|v7");
     assert_eq!(skin.script.next_wake(), None);
 
     // Without a time it stays, at the same item when others come before it.
@@ -383,6 +455,8 @@ fn an_item_without_an_element_takes_no_room() {
     assert_eq!(click(&skin, (0, 0), 9, 4), "|2|5|v3");
     assert_eq!(show(&skin, 9, 4, all(&[1, 2, 3, 4, 5, 6, 7])), "8");
     assert_eq!(show(&skin, 9, 4, all(&[1, 2, 3, 4, 5, 6, 7, 8])), "");
+    // One may get an element later.
+    assert_eq!(show(&skin, 9, 4, all(&[1, 3, 4])), "|2|5|v3");
 }
 
 #[test]
@@ -429,6 +503,13 @@ fn a_list_is_as_large_as_its_items() {
     assert_eq!(show(&skin, 9, 5, named("a b")), "a|b|--");
     assert_eq!(show(&skin, 9, 5, named("a b c")), "a|b|c|--");
     assert_eq!(show(&skin, 9, 3, named("a b c")), "a|b|--");
+
+    // Every item has a row, an empty one too.
+    let skin = Skin::showing(
+        "grid { list { values = metrics.tasks.list, item = function() return grid {} end },
+            text { value = '--' } }",
+    );
+    assert_eq!(show(&skin, 9, 5, named("a b")), "||--");
 }
 
 #[test]
@@ -524,5 +605,24 @@ fn a_mistake_in_a_list_is_named() {
         of(bad).contains("list[1] a number is not an element"),
         "{}",
         of(bad)
+    );
+}
+
+#[test]
+fn a_view_in_a_view_shows_what_both_do() {
+    let view = |up, rows| View { up, rows };
+    let outer = view(2, 1..5);
+    for (inner, want) in [
+        (view(0, 4..6), view(2, 2..4)),
+        (view(3, 0..9), view(5, 1..5)),
+        (view(1, 6..9), view(3, 4..5)),
+        (view(1, 0..2), view(3, 1..1)),
+        (view(1, 8..9), view(3, 6..6)),
+    ] {
+        assert_eq!(inner.inside(&outer), want);
+    }
+    assert_eq!(
+        (outer.seen(2), outer.seen(3), outer.seen(6), outer.seen(7)),
+        (None, Some(1), Some(4), None)
     );
 }
