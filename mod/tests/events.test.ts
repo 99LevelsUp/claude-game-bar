@@ -1,7 +1,7 @@
 // The events the mod forwards, made from its own events in the shape of hook events.
 import { expect, test } from 'claude-code/testing'
 
-import { fakeHost, liveChild, settle, statusLine } from './fake'
+import { fakeHost, liveChild, passAlive, settle, statusLine } from './fake'
 import type { Host } from './fake'
 
 const events = (host: Host) =>
@@ -171,22 +171,14 @@ test("the permission mode is the settings' default until a spawn names the live 
   await $.tool.call({ tool: 'Bash', command: 'ls' } as never)
   await settle(host)
   // The settings read again with the usage name the same default: the spawn's mode stands.
-  for (let i = 0; i < 16; i++) {
-    await host.clock.advance(1_000)
-    host.child().say({ type: 'keepalive' })
-    await settle(host)
-  }
+  await passAlive(host, 16)
   await $.tool.call({ tool: 'Bash', command: 'ls' } as never)
   await settle(host)
   expect(events(host).filter(e => e.name === 'PreToolUse').map(e => e.ev.permission_mode)).toEqual(['acceptEdits', 'acceptEdits'])
 
   // A changed default in the settings is taken.
   host.settings.permissions = { defaultMode: 'auto' }
-  for (let i = 0; i < 16; i++) {
-    await host.clock.advance(1_000)
-    host.child().say({ type: 'keepalive' })
-    await settle(host)
-  }
+  await passAlive(host, 16)
   await $.tool.call({ tool: 'Bash', command: 'ls' } as never)
   await settle(host)
   expect(events(host).filter(e => e.name === 'PreToolUse').at(-1)?.ev.permission_mode).toBe('auto')

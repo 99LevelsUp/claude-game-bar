@@ -230,6 +230,15 @@ export async function settle(host: Host) {
   for (let i = 0; i < 5; i++) await host.clock.settle()
 }
 
+/** Lets `seconds` pass, a multiple of 4, while the child says often enough that it is alive. */
+export async function passAlive(host: Host, seconds: number) {
+  for (let passed = 0; passed < seconds; passed += 4) {
+    await host.clock.advance(4_000)
+    host.child().say({ type: 'keepalive' })
+    await settle(host)
+  }
+}
+
 /** Waits, half a second at a time, until a child runs that the shim has not closed or ended. */
 export async function liveChild(host: Host, withinMs = 60_000): Promise<FakeChild> {
   for (let t = 0; t <= withinMs; t += 500) {
