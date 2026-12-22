@@ -3,7 +3,8 @@
 //! metrics' own state files byte for byte as recorded, and give the values in the case's
 //! `values.json`. Those were recorded before the values were typed; each later change to them was
 //! worked out from the case, not from this crate's output. The other state files of a case (the face
-//! cache) are not checked here.
+//! cache) are not checked here, nor is when an event set a task's status, which the recorded bar did
+//! not keep.
 
 use std::path::{Path, PathBuf};
 
@@ -41,6 +42,24 @@ fn metrics_file(alias: &str) -> bool {
         return alias == "user/models.json";
     }
     !name.starts_with("gamebar_faces_")
+}
+
+/// A state file without the times events set its tasks' statuses at.
+fn without_changed(file: &[u8]) -> Vec<u8> {
+    let read = std::str::from_utf8(file).ok().and_then(parse);
+    let Some(mut state) = read.filter(|s| s["tasks"].is_object()) else {
+        return file.to_vec();
+    };
+    for task in state["tasks"]
+        .as_object_mut()
+        .into_iter()
+        .flat_map(|t| t.values_mut())
+    {
+        if let Some(task) = task.as_object_mut() {
+            task.shift_remove("changed");
+        }
+    }
+    stringify(&state).into_bytes()
 }
 
 /// The collected values as `values.json` holds them: one metric a line, in the catalogue's order.
@@ -173,6 +192,7 @@ fn collected_values_replay_the_corpus_byte_for_byte() {
             if !metrics_file(&alias) {
                 continue;
             }
+            let got = got.map(|g| without_changed(&g));
             let want = case.after.get(&alias);
             if want.is_some() {
                 compared += 1;

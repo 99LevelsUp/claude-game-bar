@@ -41,6 +41,7 @@ const MAX_MARK: u64 = 10_000;
 fn read_task_files<H: Host + ?Sized>(host: &mut H, dir: &str) -> Option<Map<String, Value>> {
     let names = host.read_dir(dir).ok()?;
     let mut out = Map::new();
+    let mut unread = Vec::new();
     for entry in names {
         let Some(stem) = entry.name.strip_suffix(".json") else {
             continue;
@@ -50,13 +51,11 @@ fn read_task_files<H: Host + ?Sized>(host: &mut H, dir: &str) -> Option<Map<Stri
         }
         let f = host.paths().join(&[dir, &entry.name]);
         // A half-written or foreign file is skipped.
-        let Some(t) = host.read_text(&f).ok().and_then(|t| parse(&t)) else {
+        let read = host.read_text(&f).ok().and_then(|t| parse(&t));
+        let (Some(t), Ok(stat)) = (read.filter(Value::is_object), host.stat(&f)) else {
+            unread.push(stem.to_owned());
             continue;
         };
-        if !t.is_object() {
-            continue;
-        }
-        let Ok(stat) = host.stat(&f) else { continue };
         let first = |of: &[&str], dflt: &str| {
             let mut texts = of.iter().map(|k| text(&t[*k]));
             texts.find(|s| !s.is_empty()).unwrap_or(dflt).to_owned()
@@ -79,8 +78,9 @@ fn read_task_files<H: Host + ?Sized>(host: &mut H, dir: &str) -> Option<Map<Stri
         && let Ok(stat) = host.stat(&f)
     {
         let mark = mark.trim().parse::<u64>().unwrap_or(0).min(MAX_MARK);
-        for id in 1..=mark {
-            out.entry(id.to_string()).or_insert_with(|| {
+        let ids = (1..=mark).map(|id| id.to_string());
+        for id in ids.filter(|id| !unread.contains(id)) {
+            out.entry(id).or_insert_with(|| {
                 json!({
                     "title": "task",
                     "status": "completed",
@@ -101,8 +101,8 @@ fn in_id_order(tasks: Map<String, Value>) -> Map<String, Value> {
     list.into_iter().collect()
 }
 
-/// Lays the on-disk task list over the folded state (a copy; the checkpoint is untouched). A task
-/// file's status wins. A task the journal saw deleted stays deleted. A cleaned-up task takes its
+/// Lays the on-disk task list over the folded state (a copy; the checkpoint is untouched). The newer
+/// status wins: the task file's, or the one an event set after the file was written. A task the journal saw deleted stays deleted. A cleaned-up task takes its
 /// title from the journal when the journal still has it, and shows in the list again. Journal
 /// tasks with no file are kept as the journal last saw them. From the journal the creation time is
 /// kept too, for a stable order.
@@ -118,9 +118,11 @@ pub fn merge_disk_tasks(mut st: Value, disk: &Value) -> Value {
             Some(seen) if seen["status"] == "deleted" => {}
             Some(seen) if is_set(&t["cleaned"]) => seen["status"] = json!("completed"),
             Some(seen) => {
-                let made = seen["ts"].take();
-                *seen = t.clone();
-                seen["ts"] = made;
+                let was = std::mem::replace(seen, t.clone());
+                seen["ts"] = was["ts"].clone();
+                if was["changed"].as_f64() > t["ts"].as_f64() {
+                    seen["status"] = was["status"].clone();
+                }
             }
             None => {
                 tasks.insert(id.clone(), t.clone());
@@ -159,8 +161,7 @@ pub fn load_state<H: Host + ?Sized>(host: &mut H, session_id: &str) -> Result<Va
             }
             o
         }
-        // No checkpoint, or a corrupt one: recompute from the journal's start, which has the full
-        // history.
+        // No checkpoint, or a corrupt one: recompute from what the journal still holds.
         _ => fresh(),
     };
     let Some(size) = size else {
@@ -354,8 +355,8 @@ mod tests {
         let want = format!(
             concat!(
                 r#"{{"offset":{},"calls":[],"squad":{{}},"pending":[],"tasks":{{"#,
-                r#""1":{{"title":"scaffold","status":"completed","ts":100}},"#,
-                r#""2":{{"title":"render","status":"deleted","ts":101}},"#,
+                r#""1":{{"title":"scaffold","status":"completed","ts":100,"changed":106}},"#,
+                r#""2":{{"title":"render","status":"deleted","ts":101,"changed":104}},"#,
                 r#""3":{{"title":"hook","status":"pending","ts":102}}}},"#,
                 r#""errors":0,"tasks_ts":106,"expr":"evl","ts":106}}"#
             ),
@@ -502,6 +503,16 @@ mod tests {
         assert_eq!(t1["ts"].as_f64(), Some(10.0));
         assert_eq!(st["tasks"]["1"]["status"].as_str(), Some("pending"));
 
+        // An event after the file was read is newer than the file, one before it is not.
+        for (changed, want) in [(now, "completed"), (now - 2.0, "in_progress")] {
+            let mut seen = task("first", "completed", 10.0);
+            seen["changed"] = json!(changed);
+            let file = json!({ "1": task("renamed", "in_progress", now - 1.0) });
+            let m = merge_disk_tasks(json!({ "tasks": { "1": seen } }), &file);
+            assert_eq!(m["tasks"]["1"]["status"], want);
+            assert_eq!(m["tasks"]["1"]["title"], "renamed");
+        }
+
         // A task the journal saw deleted stays deleted.
         let gone = json!({ "tasks": { "9": task("gone", "deleted", 5.0) }, "tasks_ts": now });
         let d = merge_disk_tasks(gone, &disk);
@@ -529,6 +540,16 @@ mod tests {
         let journal_only = json!({ "tasks": { "7": task("j", "completed", 1.0) } });
         let kept = merge_disk_tasks(journal_only, &json!({}));
         assert_eq!(kept["tasks"]["7"]["status"].as_str(), Some("completed"));
+    }
+
+    #[test]
+    fn a_task_whose_file_cannot_be_read_is_not_a_finished_one() {
+        let mut h = MemHost::new();
+        h.put("/hw/.highwatermark", "2");
+        h.put("/hw/2.json", "{ half");
+        let read = read_disk_tasks(&mut h, Some("/hw")).unwrap();
+        assert!(read["1"]["cleaned"] == true);
+        assert!(read["2"].is_null(), "{read}");
     }
 
     #[test]

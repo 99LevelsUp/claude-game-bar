@@ -134,7 +134,7 @@ pub fn fold_activity(st: &mut Map<String, Value>, name: &str, ev: &Value, now: f
     arr_mut(st, "calls"); // when each call started
     obj_mut(st, "squad");
     arr_mut(st, "pending");
-    obj_mut(st, "tasks"); // id -> { title, status, ts }
+    obj_mut(st, "tasks"); // id -> { title, status, ts, changed: when an event set the status }
     let errors = st.get("errors").and_then(Value::as_f64).unwrap_or(0.0);
     st.insert("errors".into(), num(errors));
 
@@ -190,6 +190,7 @@ pub fn fold_activity(st: &mut Map<String, Value>, name: &str, ev: &Value, now: f
             match obj_mut(st, "tasks").get_mut(&id) {
                 Some(Value::Object(t)) => {
                     t.insert("status".into(), json!("completed"));
+                    t.insert("changed".into(), num(now));
                 }
                 _ => {
                     obj_mut(st, "tasks").insert(id, task("completed"));
@@ -204,6 +205,7 @@ pub fn fold_activity(st: &mut Map<String, Value>, name: &str, ev: &Value, now: f
                 && let Some(Value::Object(t)) = obj_mut(st, "tasks").get_mut(&id)
             {
                 t.insert("status".into(), json!(status));
+                t.insert("changed".into(), num(now));
                 st.insert("tasks_ts".into(), num(now));
             }
         }
