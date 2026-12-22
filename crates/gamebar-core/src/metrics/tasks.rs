@@ -118,7 +118,13 @@ pub fn merge_disk_tasks(mut st: Value, disk: &Value) -> Value {
         latest = latest.max(t["ts"].as_f64().unwrap_or(0.0));
         match tasks.get_mut(id) {
             Some(seen) if seen["status"] == "deleted" => {}
-            Some(seen) if is_set(&t["cleaned"]) => seen["status"] = json!("completed"),
+            Some(seen) if is_set(&t["cleaned"]) => {
+                if seen["title"].is_string() {
+                    seen["status"] = json!("completed");
+                } else {
+                    *seen = t.clone();
+                }
+            }
             Some(seen) => {
                 let was = std::mem::replace(seen, t.clone());
                 seen["ts"] = was["ts"].clone();

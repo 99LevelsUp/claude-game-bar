@@ -88,8 +88,10 @@ pub fn activity_values(
     v.insert("agents.list", MetricValue::Items(subagents));
 
     // done/total: done = completed, total = done + open (pending, in_progress); deleted tasks
-    // count in neither.
-    let mut tasks: Vec<(&String, &Value)> = entries(&st["tasks"]).collect();
+    // count in neither, nor does one without a title, known from an update alone.
+    let mut tasks: Vec<(&String, &Value)> = entries(&st["tasks"])
+        .filter(|(_, t)| t["title"].is_string())
+        .collect();
     let having = |wanted: &[&str]| {
         let status = tasks.iter().map(|(_, t)| text(&t["status"]));
         status.filter(|s| wanted.contains(s)).count()

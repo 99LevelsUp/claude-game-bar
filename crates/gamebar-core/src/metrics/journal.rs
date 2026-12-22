@@ -204,9 +204,10 @@ pub fn fold_activity(st: &mut Map<String, Value>, name: &str, ev: &Value, now: f
             let id = id_text(&input["taskId"]).unwrap_or_default();
             let status = text(&input["status"]);
             if ["pending", "in_progress", "completed", "deleted"].contains(&status) {
-                // One made before this process started is known from its file alone.
+                // One the journal did not see made has no title: its file gives it, and without
+                // one it is not shown.
                 let tasks = obj_mut(st, "tasks");
-                let t = tasks.entry(id).or_insert_with(|| task(status));
+                let t = tasks.entry(id).or_insert_with(|| json!({ "ts": num(now) }));
                 t["status"] = json!(status);
                 t["changed"] = num(now);
                 st.insert("tasks_ts".into(), num(now));
@@ -312,6 +313,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_task_known_from_an_update_alone_is_not_shown() {
+        let mut st = Map::new();
+        let update = json!({
+            "tool_name": "TaskUpdate",
+            "tool_input": { "taskId": "7", "status": "in_progress" },
+        });
+        fold_activity(&mut st, "PostToolUse", &update, 100.0);
+        let shown = |disk: Value| {
+            let st = crate::metrics::tasks::merge_disk_tasks(Value::Object(st.clone()), &disk);
+            let v = crate::metrics::activity::activity_values(&st, 100.0, |_| Ok(None)).unwrap();
+            let listed = v["tasks.list"].as_items().unwrap().len();
+            (listed, v["tasks.progress"].clone())
+        };
+        let ratio = |done, total| crate::metrics::value::MetricValue::Ratio { done, total };
+        assert_eq!(shown(Value::Null), (0, ratio(0.0, 0.0)));
+        assert_eq!(shown(json!({})), (0, ratio(0.0, 0.0)));
+        // One whose file was cleaned up is finished, and its title is gone.
+        let cleaned =
+            json!({ "title": "task", "status": "completed", "ts": 90.0, "cleaned": true });
+        assert_eq!(shown(json!({ "7": cleaned })), (0, ratio(1.0, 1.0)));
     }
 
     #[test]
