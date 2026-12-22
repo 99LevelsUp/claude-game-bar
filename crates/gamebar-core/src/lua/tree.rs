@@ -95,6 +95,8 @@ pub struct Tree {
     /// The elements this walk has seen.
     seen: usize,
     measures: usize,
+    /// How many needs of elements the layouts asked for.
+    work: usize,
 }
 
 /// What a table holds now.
@@ -119,6 +121,11 @@ impl Tree {
     /// How many elements were measured so far.
     pub fn measures(&self) -> usize {
         self.measures
+    }
+
+    /// How many needs of elements were worked out for layouts so far.
+    pub fn work(&self) -> usize {
+        self.work
     }
 
     /// Starts a walk: an element may be met once until the next one.
@@ -279,7 +286,8 @@ impl Tree {
 
     /// The places of the tree under `root` in the cell `rect`.
     pub fn lay(&mut self, root: Id, rect: Rect, context: &Context) -> Result<Vec<Placed>, String> {
-        let placed = layout::lay(self, root, rect, context)?;
+        let (placed, work) = layout::lay(self, root, rect, context)?;
+        self.work += work;
         // What a later value is compared with.
         for id in self.under(root) {
             if self.nodes[&id].spec.metrics().next().is_some() {
@@ -327,6 +335,16 @@ impl Tree {
         }
         (slot.root, slot.size) = (None, None);
         self.set_slot(grid, number, slot);
+    }
+
+    /// Empties every cell with a function in the tree under `root`.
+    pub fn empty_slots(&mut self, root: Id) {
+        for grid in self.under(root) {
+            let count = self.nodes.get(&grid).map_or(0, |n| n.children.len());
+            for number in 0..count {
+                self.empty_slot(grid, number);
+            }
+        }
     }
 
     /// Takes in what the function returned for a cell of the size `size`. It is part of the walk

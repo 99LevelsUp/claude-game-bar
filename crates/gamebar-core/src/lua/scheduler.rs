@@ -298,6 +298,11 @@ impl Script {
         self.shared.is_demand_new.set(true);
         self.with_built(surface, |b| {
             b.must_build = false;
+            if let Some((_, old)) = &b.root {
+                // The function may have returned elements that it holds: those in their cells are
+                // built again with the rest of the surface.
+                self.shared.tree.borrow_mut().empty_slots(*old);
+            }
             b.reads = reads;
             b.shows.clear();
             b.note(Change::Size);
@@ -457,8 +462,8 @@ impl Script {
         Ok(())
     }
 
-    /// The element that the function in a cell of the size `size` returns. It is called only when
-    /// that size is another one than before.
+    /// The element that the function in a cell of the size `size` returns. After the surface was
+    /// built it is called once, and again only when that size is another one.
     fn fill_cell(
         &self,
         surface: Surface,

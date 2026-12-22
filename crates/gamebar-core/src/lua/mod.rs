@@ -170,6 +170,8 @@ pub struct Counts {
     pub walks: usize,
     /// Elements measured.
     pub measures: usize,
+    /// Needs of elements that layouts worked out.
+    pub work: usize,
 }
 
 impl Script {
@@ -284,6 +286,7 @@ impl Script {
             calls: self.budget.calls(),
             walks: self.walks.get(),
             measures: self.shared.tree.borrow().measures(),
+            work: self.shared.tree.borrow().work(),
         }
     }
 

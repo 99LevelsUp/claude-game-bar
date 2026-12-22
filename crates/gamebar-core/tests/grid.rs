@@ -179,15 +179,36 @@ fn a_function_gets_the_size_of_its_cell() {
         skin.drawn(10, 1)
     };
     assert_eq!(on(20), "1 10x5\n");
-    // Built again, but the cell is as large as it was.
-    assert_eq!(on(19), "1 10x5\n");
-    assert_eq!(on(17), "2 9x5\n");
+    assert_eq!(on(20), "1 10x5\n");
     assert_eq!(on(17), "2 9x5\n");
     assert!(
         lines(&skin).contains(&"[1] 0,0 9x5".to_owned()),
         "{:?}",
         lines(&skin)
     );
+}
+
+#[test]
+fn a_function_is_called_again_when_its_cell_changes_or_the_surface_is_built() {
+    let skin = Skin::new(&format!(
+        "{T} built, calls, seen = 0, 0, 'a'
+        local g = grid {{ column_defs = {{ 'auto', '*' }}, row_defs = {{ '*' }}, t(metrics.git.pr),
+            function(c) calls += 1 return t(`{{built}} {{calls}} {{c.ch_width}} {{seen}}`) end }}
+        surfaces.under = function() built += 1 return g end
+        animate(function() wait(4) seen = 'b' refresh() end)"
+    ));
+    let on = |pr: &str| {
+        skin.refresh(&[("git.pr", Enum(pr.into()))]);
+        assert_eq!(skin.error(), "");
+        skin.drawn(20, 1)
+    };
+    assert_eq!(on("open"), "open1 1 76 a\n");
+    assert_eq!(on("shut"), "shut1 1 76 a\n");
+    assert_eq!(on("merged"), "merged1 2 74 a\n");
+    assert_eq!(on("merged"), "merged1 2 74 a\n");
+    // Its cell is the same, but the skin asked for the surface.
+    on("merged");
+    assert_eq!(on("merged"), "merged2 3 74 b\n");
 }
 
 #[test]
@@ -240,10 +261,8 @@ fn a_function_changes_only_what_it_returns() {
         "function(c) el.value = tostring(c.ch_width) return t'y' end",
     );
     assert_eq!(error(shared, returns, changes).1, message(2));
-    let (skin, first) = error(shared, changes, returns);
-    assert_eq!(first, "", "it was on no surface yet");
-    skin.frame_on(&[(Surface::Under, 60, 5)], None);
-    assert_eq!(skin.error(), message(1));
+    // On no surface yet, so nobody knows that it is another one's.
+    assert_eq!(error(shared, changes, returns).1, "");
 }
 
 #[test]
@@ -280,8 +299,11 @@ fn what_a_function_returned_lives_like_any_other_element() {
     skin.refresh(&values(2.0, "open"));
     assert!(skin.outline().contains("\"1\""), "{}", skin.outline());
     // What the function read decides about the surface like what the surface function read.
-    skin.refresh(&values(2.0, "merged"));
-    assert_eq!(skin.error(), "");
+    for pr in ["merged", "closed"] {
+        skin.refresh(&values(2.0, pr));
+        assert_eq!(skin.error(), "");
+        assert!(skin.outline().contains(pr), "{}", skin.outline());
+    }
 }
 
 #[test]

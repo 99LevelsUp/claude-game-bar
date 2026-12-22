@@ -2,8 +2,6 @@
 
 mod common;
 
-use std::time::{Duration, Instant};
-
 use common::Skin;
 use gamebar_core::lua::Surface;
 
@@ -136,18 +134,26 @@ fn nothing_leaves_a_surface_however_small() {
 }
 
 #[test]
-fn a_tree_made_to_be_hard_does_not_take_long() {
+fn a_dropped_one_in_a_set_column_leaves_its_room() {
+    let tree = "grid { column_defs = { '*', 3 }, t'abcdef',
+        t('xxxxx', { min_ch_width = 5, priority = 1 }) }";
+    assert_eq!(drawn(tree, 6, 1), "abcdef\n");
+}
+
+#[test]
+fn a_tree_made_to_be_hard_is_given_up() {
+    // None of the first ones helps, and after each of the others they are all tried again.
     let skin = Skin::new(&format!(
-        "{T} local g = {{ row_defs = {{ 'auto' }} }}
-        for i = 1, 1900 do
-            g[i] = t('x', {{ col = i % 40 + 1, row = 1, min_ch_width = 5, priority = i }})
+        "{T} local g = {{ row_defs = {{ 'auto' }}, t('x', {{ col = 1, row = 1, min_ch_width = 5 }}) }}
+        for i = 1, 900 do
+            table.insert(g, t('x', {{ col = 1, row = 1, min_ch_width = 5, priority = 1 }}))
+            table.insert(g, t('x', {{ col = i + 1, row = 1, min_ch_width = 5, priority = 2 }}))
         end
         g = grid(g)
         surfaces.under = function() return g end"
     ));
-    let start = Instant::now();
     skin.frame_on(&[(Surface::Under, 20, 5)], None);
-    let took = start.elapsed();
     assert_eq!(skin.error(), "");
-    assert!(took < Duration::from_secs(3), "{took:?}");
+    let work = skin.script.counts().work;
+    assert!((200_000..250_000).contains(&work), "{work}");
 }

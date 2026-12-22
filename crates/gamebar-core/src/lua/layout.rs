@@ -72,8 +72,14 @@ struct Pass<'a> {
     work: usize,
 }
 
-/// The places of the tree under `root` in the cell `rect`, in the order they are drawn.
-pub fn lay(tree: &Tree, root: Id, rect: Rect, context: &Context) -> Result<Vec<Placed>, String> {
+/// The places of the tree under `root` in the cell `rect`, in the order they are drawn, and how many
+/// needs of elements that took.
+pub fn lay(
+    tree: &Tree,
+    root: Id,
+    rect: Rect,
+    context: &Context,
+) -> Result<(Vec<Placed>, usize), String> {
     let blank = Spec::default();
     let mut pass = Pass::new(tree, root, context, &blank)?;
     let cell = [(rect.x, rect.width), (rect.y, rect.height)];
@@ -81,7 +87,7 @@ pub fn lay(tree: &Tree, root: Id, rect: Rect, context: &Context) -> Result<Vec<P
         // Without the dropped ones the others may have more room.
         while pass.place(0, axis, Place { at, size }) && !pass.parts[0].is_dropped {}
     }
-    Ok(pass.placed())
+    Ok((pass.placed(), pass.work))
 }
 
 /// The room the tree under `root` needs.
