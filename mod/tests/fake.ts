@@ -93,7 +93,20 @@ export type Host = ReturnType<typeof fakeHost>
  * may be changed between reads; `refuse` makes `$.process.open` refuse.
  */
 export function fakeHost(on: On, init: { bridgePath?: string | null; statusLine?: unknown; refuse?: string } = {}) {
-  const clock = mock.clock(on, { now: 1_000_000 })
+  // The mock clock answers `$.clock.now`, and an event takes one hook: the gate goes around it.
+  const gated = ((event: string, hook: (...args: unknown[]) => unknown) =>
+    (on as (event: string, hook: unknown) => unknown)(
+      event,
+      event !== 'clock.now'
+        ? hook
+        : async (...args: unknown[]) => {
+            const gate = host.nowGate
+            host.nowGate = undefined
+            if (gate) await gate
+            return hook(...args)
+          },
+    )) as unknown as On
+  const clock = mock.clock(gated, { now: 1_000_000 })
   mock.env(on, { GAMEBAR_SKIN: 'doom' })
   const settings: Record<string, unknown> = {}
   const setBridgePath = (path: string | null) => {
@@ -117,6 +130,8 @@ export function fakeHost(on: On, init: { bridgePath?: string | null; statusLine?
     openGate: undefined as Promise<void> | undefined,
     /** While set, `$.process.close` answers only once it settles: a close that takes its time. */
     closeGate: undefined as Promise<void> | undefined,
+    /** Once set, the next `$.clock.now` alone answers only once it settles. */
+    nowGate: undefined as Promise<void> | undefined,
     /** What the status line was last handed by the plugin; `undefined` when it drew a tree. */
     handed: undefined as string | null | undefined,
     child(i = children.length - 1): FakeChild {

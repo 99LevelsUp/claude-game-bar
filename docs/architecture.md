@@ -117,7 +117,7 @@ reloads.
   with a warning that it is behind and looks again about once a minute. No version is promoted
   into a folder yet.
 - The process lowers its own priority once its `hello` is out, so the bar yields to the work the
-  machine is for. It reads no Claude Code settings file.
+  machine is for. It never reads Claude Code's `settings.json`.
 - The runtime directory is made before the first render that uses it, owner-only. One that is not
   a private directory of this user is hidden from every render, with a warning: the bar then draws
   without the shared rate limits and writes nothing there.

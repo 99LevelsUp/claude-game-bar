@@ -88,6 +88,33 @@ test("a new session never draws the old session's frame", async ($, on) => {
   await ui.unmount()
 })
 
+test('a line the old child sent just before it was replaced does not stop the new one', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  const old = host.child()
+
+  // The mod has read the line, no hello, and is held before it judges it.
+  let release = () => {}
+  host.nowGate = new Promise<void>(resolve => (release = resolve))
+  old.frame('too early', 116, 1)
+  await settle(host)
+  expect(host.nowGate).toBe(undefined)
+  host.sessionId = 'session-2'
+  await $.session.end({ reason: 'clear', sessionId: 'session-1', resume: { id: 'session-1' } } as never)
+  await settle(host)
+  expect(old.isEnded).toBe(true)
+  release()
+  await settle(host)
+
+  const next = await liveChild(host)
+  next.hello()
+  next.frame('session two', 116, 1)
+  await settle(host)
+  expect(await answer(host, ui)).toEqual({ text: 'session two' })
+  await ui.unmount()
+})
+
 test('/clear starts one new child, however many signals see the new id', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())
