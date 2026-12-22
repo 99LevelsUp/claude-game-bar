@@ -45,6 +45,7 @@ pub fn collect_values<H: Host + ?Sized>(
     // Account-wide limits: the freshest reading any session of the same Claude account has seen
     // (see `ratelimits::sync_rate_limits`; the account comes from `account`). A brand-new chat that
     // has not called the API yet gets them too. GAMEBAR_RATELIMITS_SHARE=0 turns it off.
+    data["rate_limits"] = ratelimits::plausible_rate_limits(&data["rate_limits"], now);
     let mut shared_rates = None;
     if env_get(host, "RATELIMITS_SHARE").as_deref() != Some("0") {
         // On a failure the session keeps its own.
@@ -146,5 +147,11 @@ mod tests {
         let mut data = json!({ "session_id": "new" });
         let c = collect_values(&mut h, &mut data, now).unwrap();
         assert!(!c.contains_key("limits.per7d"));
+        // A reset time that cannot be real is not shown; its percentage is.
+        let far = json!({ "five_hour": window(30.0, 9e9) });
+        let mut data = json!({ "session_id": "far", "rate_limits": far });
+        let c = collect_values(&mut h, &mut data, now).unwrap();
+        assert_eq!(c["limits.per5h"].as_num(), Some(30.0));
+        assert!(!c.contains_key("limits.reset5h"));
     }
 }

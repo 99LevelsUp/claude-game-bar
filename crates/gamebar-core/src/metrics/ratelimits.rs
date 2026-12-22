@@ -122,7 +122,7 @@ pub fn rate_health_value<H: Host + ?Sized>(
 ) -> Result<Option<f64>, String> {
     let rl = &data["rate_limits"];
     // Numbers only, and the accumulator is the account's, shared like the pool: a reading that
-    // cannot be real stays out of it too, also when sharing is off.
+    // cannot be real stays out of it too.
     let now5 = wall_clock(host)? / 1000.0;
     let p5 = reading_pct("five_hour", rl, now5);
     let now7 = wall_clock(host)? / 1000.0;
@@ -231,27 +231,28 @@ fn window_s(k: &str) -> f64 {
     }
 }
 
-/// A reading that cannot be real never enters the pool, and one already in it is dropped: the pool
-/// lets the reading that changed last win, so one made-up reading (a scratch render with a
-/// resets_at centuries ahead) once overrode every real session's. A window resets at most its own
-/// length from now (plus a margin for clock skew), and a percentage is a finite number not below
-/// 0. Above 100 is kept as 100: it can only mean the limit is reached. A reading whose window has
-/// already reset is real, only old; `fresher_window` handles it.
+/// The reading as far as it can be real, or None when its percentage cannot: a percentage is a
+/// finite number not below 0, and above 100 it is kept as 100, since it can only mean the limit is
+/// reached. A window resets at most its own length from now (plus a margin for clock skew); a
+/// reset time later than that is dropped and the percentage kept, so in the pool any reading that
+/// names its window beats it. A reading whose window has already reset is real, only old;
+/// `fresher_window` handles it.
 pub fn plausible_reading(k: &str, w: &Value, now: f64) -> Option<Value> {
     let up = w["used_percentage"].as_f64().filter(|up| *up >= 0.0)?;
-    let r = &w["resets_at"];
-    let latest = now + window_s(k) + AHEAD_MARGIN_S;
-    if !r.is_null() && !r.as_f64().is_some_and(|r| r <= latest) {
-        return None;
-    }
     let mut w = w.clone();
     if up > 100.0 {
         w["used_percentage"] = json!(100);
     }
+    let latest = now + window_s(k) + AHEAD_MARGIN_S;
+    if !w["resets_at"].as_f64().is_some_and(|r| r <= latest)
+        && let Value::Object(w) = &mut w
+    {
+        w.shift_remove("resets_at");
+    }
     Some(w)
 }
 
-/// `rl` (a rate_limits object, or anything else) with each window that cannot be real removed.
+/// `rl` (a rate_limits object, or anything else) with what cannot be real removed.
 pub fn plausible_rate_limits(rl: &Value, now: f64) -> Value {
     let mut out = rl.clone();
     if let Value::Object(o) = &mut out {
@@ -484,8 +485,7 @@ fn parse_shared(text: Option<&str>) -> Parsed {
 /// write when anything in it changed.
 fn merge_pool(as_read: &Value, input: &PoolInput) -> (Value, Option<Value>) {
     let now = input.now;
-    // Readings that cannot be real: this session's are not pooled, the pool's are dropped and the
-    // file is written without them.
+    // What cannot be real is neither pooled nor kept in the file.
     let shared = plausible_rate_limits(as_read, now);
     let mine = plausible_rate_limits(&input.mine, now);
     let (stamped, sessions) = stamp_readings(&mine, &shared, &input.sid, now);

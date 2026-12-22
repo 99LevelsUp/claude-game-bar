@@ -207,33 +207,36 @@ fn readings_merge_by_window() {
 #[test]
 fn readings_that_cannot_be_real() {
     let now = 2_000_000_000.0 - 7200.0;
-    let real = |k: &str, w: &Value| plausible_reading(k, w, now).is_some();
+    // Some(whether the reading keeps its reset time), None for a dropped reading.
+    let kept = |k: &str, w: &Value| Some(plausible_reading(k, w, now)?["resets_at"].is_number());
+    let real = |k: &str, w: &Value| kept(k, w) == Some(true);
+    let no_reset = |k: &str, w: &Value| kept(k, w) == Some(false);
     assert!(real("five_hour", &w(30.0, now + 5.0 * 3600.0)));
     assert!(
         real("five_hour", &w(30.0, now + 6.0 * 3600.0)),
         "an hour more is clock skew"
     );
-    assert!(!real("five_hour", &w(30.0, now + 7.0 * 3600.0)));
-    assert!(!real("five_hour", &w(30.0, 9e9)));
+    assert!(no_reset("five_hour", &w(30.0, now + 7.0 * 3600.0)));
+    assert!(no_reset("five_hour", &w(30.0, 9e9)));
     assert!(real("seven_day", &w(30.0, now + 6.0 * 86400.0)));
-    assert!(!real("seven_day", &w(30.0, now + 9.0 * 86400.0)));
+    assert!(no_reset("seven_day", &w(30.0, now + 9.0 * 86400.0)));
     assert!(
         real("five_hour", &w(30.0, now - 60.0)),
         "an old window is real, only old"
     );
-    assert!(real("five_hour", &json!({ "used_percentage": 30.0 })));
-    assert!(!real(
+    assert!(no_reset("five_hour", &json!({ "used_percentage": 30.0 })));
+    assert!(no_reset(
         "five_hour",
         &json!({ "used_percentage": 30.0, "resets_at": "soon" })
     ));
-    assert!(!real("five_hour", &w(-1.0, now + 60.0)));
-    assert!(!real("five_hour", &w(f64::NAN, now + 60.0)));
-    assert!(!real("five_hour", &w(f64::INFINITY, now + 60.0)));
+    for up in [-1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(kept("five_hour", &w(up, now + 60.0)), None, "{up}");
+    }
     let capped = plausible_reading("five_hour", &w(100.4, now + 60.0), now).unwrap();
     assert_eq!(capped["used_percentage"].as_f64(), Some(100.0));
     let pr = plausible_rate_limits(
         &json!({
-            "five_hour": w(30.0, 9e9),
+            "five_hour": w(-30.0, now + 60.0),
             "seven_day": w(40.0, now + 86400.0),
             "sessions": { "a": 1.0 },
         }),
@@ -588,7 +591,7 @@ fn a_pool_from_before_readings_carried_at() {
 }
 
 #[test]
-fn a_made_up_reading_never_wins_the_pool() {
+fn a_made_up_reset_time_never_wins_the_pool() {
     let mut h = pool_host();
     let wn = soon(&h);
     let real = rl(w(21.0, wn - 3600.0), w(16.0, wn));
@@ -598,7 +601,7 @@ fn a_made_up_reading_never_wins_the_pool() {
     let five = pool_of(&h, POOL)["five_hour"].clone();
     assert_eq!(five["resets_at"].as_f64(), Some(wn - 3600.0));
     assert_eq!(five["used_percentage"].as_f64(), Some(21.0));
-    // One already in the pool, with the newest `at`, is dropped and the file healed.
+    // One already in the pool, with the newest `at`, loses too and the file is healed.
     let mut doc = read(&h, POOL);
     doc["pool"]["five_hour"] = json!({ "used_percentage": 30.0, "resets_at": 9e9, "at": 9e9 });
     h.put(POOL, &stringify(&doc));
@@ -607,12 +610,29 @@ fn a_made_up_reading_never_wins_the_pool() {
         pool_of(&h, POOL)["five_hour"]["resets_at"].as_f64(),
         Some(wn - 3600.0)
     );
-    // Nor does it enter the health accumulator, also with sharing off.
+    // With sharing off the session's own percentage counts, whatever its reset time.
     let before = health_of(&h, POOL);
     rate_health_value(&mut h, &json!({ "rate_limits": scratch }), None).unwrap();
     let after = health_of(&h, POOL);
-    assert_eq!(after["sum5"].as_f64(), before["sum5"].as_f64());
-    assert_eq!(after["p5"].as_f64(), before["p5"].as_f64());
+    assert_eq!(before["p5"].as_f64(), Some(21.0));
+    assert_eq!(after["p5"].as_f64(), Some(30.0));
+    assert_eq!(
+        after["sum5"].as_f64(),
+        before["sum5"].as_f64().map(|s| s + 9.0)
+    );
+}
+
+#[test]
+fn a_percentage_alone_is_pooled_until_a_window_is_known() {
+    let mut h = pool_host();
+    let wn = soon(&h);
+    let far = rl(w(30.0, 9e9), w(16.0, wn));
+    week(&mut h, "scratch", &far);
+    let five = pool_of(&h, POOL)["five_hour"].clone();
+    assert_eq!(five["used_percentage"].as_f64(), Some(30.0));
+    assert!(five.get("resets_at").is_none(), "{five}");
+    week(&mut h, "real", &rl(w(5.0, wn - 3600.0), w(16.0, wn)));
+    assert_eq!(pct(&pool_of(&h, POOL), "five_hour"), Some(5.0));
 }
 
 #[test]
