@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gamebar_core::host::DirEntry;
+use gamebar_core::host::{DirEntry, Host};
 use gamebar_core::metrics::collect_values;
 use gamebar_core::replay::{Case, CaseHost, PackageFiles};
 
@@ -74,7 +74,13 @@ fn collected_values_replay_the_corpus_byte_for_byte() {
         let now = case.record.get("now").as_num().unwrap_or(0.0);
         let _ = collect_values(&mut host, &mut data, now);
         let mut diffs: Vec<String> = host.diverged.clone();
+        // The recorded bar looked the account up for its own file of the rate health; this one
+        // keeps the health in the rate file, and needs no account when the case names that file.
+        let names_rate_file = host.env("GAMEBAR_RATELIMITS").is_some_and(|f| !f.is_empty());
         for unread in host.unread() {
+            if names_rate_file && unread.starts_with("account: read 0 times") {
+                continue;
+            }
             if METRIC_READS
                 .iter()
                 .any(|r| unread.starts_with(&format!("{r}:")))

@@ -678,3 +678,22 @@ fn two_accounts_keep_their_own_pools() {
         }
     }
 }
+
+#[test]
+fn a_frame_looks_the_account_up_once_and_only_for_a_file_named_by_it() {
+    let lookups = |h: &mut MemHost| {
+        h.observed.clear();
+        let mine = rl(w(30.0, soon(h)), Value::Undefined);
+        frame(h, "s", &mine);
+        h.observed.iter().filter(|n| *n == "account").count()
+    };
+    let mut h = MemHost::new();
+    assert_eq!(lookups(&mut h), 1);
+    h.set_env("GAMEBAR_RATELIMITS", "/rt/one.json");
+    assert_eq!(lookups(&mut h), 0);
+    // Without the pool the health alone opens the file.
+    h.unset_env("GAMEBAR_RATELIMITS");
+    h.observed.clear();
+    health(&mut h, 30.0, 10.0);
+    assert_eq!(h.observed.iter().filter(|n| *n == "account").count(), 1);
+}

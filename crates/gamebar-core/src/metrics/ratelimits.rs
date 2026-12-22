@@ -180,14 +180,9 @@ pub fn rate_health_value<H: Host + ?Sized>(
     // Rate limits, and so the cap ratio k, are account-wide: every session samples the same
     // used_percentage. One accumulator per account means one shared k, so identical accounts show
     // identical health, and movement made while a session was not sampling still counts.
-    let key = if health {
-        Some(account_key(host)?)
-    } else {
-        None
-    };
     let mut rates = match rates {
         Some(r) => r,
-        None => SharedRates::open(host, key.as_ref()),
+        None => SharedRates::open(host)?,
     };
     let mut step = Step {
         pool: rates.pool.take(),
@@ -496,13 +491,15 @@ pub struct SharedRates {
 }
 
 impl SharedRates {
-    /// Reads the file of the account `key` (unused when `GAMEBAR_RATELIMITS` names the file).
-    fn open<H: Host + ?Sized>(host: &mut H, key: Option<&Value>) -> SharedRates {
+    /// Reads the account's file, or the one `GAMEBAR_RATELIMITS` names for every account. The
+    /// account is looked up only for a file named by it, and the render keeps what is opened here,
+    /// so one frame reads Claude Code's config file at most once.
+    fn open<H: Host + ?Sized>(host: &mut H) -> Result<SharedRates, String> {
         let file = match rates_file_set(host) {
             Some(set) => set,
             None => {
+                let name = shared_rates_file_name(&account_key(host)?);
                 let rt = runtime_dir(host);
-                let name = shared_rates_file_name(key.unwrap_or(&Value::Null));
                 host.paths().join(&[&rt, &name])
             }
         };
@@ -510,11 +507,11 @@ impl SharedRates {
             .read_shared(&file)
             .ok()
             .map(|b| String::from_utf8_lossy(&b).into_owned());
-        SharedRates {
+        Ok(SharedRates {
             file,
             text,
             pool: None,
-        }
+        })
     }
 }
 
@@ -749,13 +746,7 @@ pub fn sync_rate_limits<H: Host + ?Sized>(
     sid: &Value,
 ) -> Result<(Value, SharedRates), String> {
     let now = wall_clock(host)? / 1000.0;
-    // One file per Claude account, or the shared one without a known account. GAMEBAR_RATELIMITS
-    // names one file for every account.
-    let key = match rates_file_set(host) {
-        Some(_) => None,
-        None => Some(account_key(host)?),
-    };
-    let mut rates = SharedRates::open(host, key.as_ref());
+    let mut rates = SharedRates::open(host)?;
     let doc = parse_shared(rates.text.as_deref());
     let input = PoolInput {
         mine: mine.clone(),

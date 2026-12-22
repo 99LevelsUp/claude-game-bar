@@ -23,6 +23,8 @@ pub struct MemHost {
     /// A file another process writes between a render's read and its update: written (path,
     /// text) as the next `update_shared` starts.
     pub before_update: Option<(String, String)>,
+    /// The outside reads made, by name, in order.
+    pub observed: Vec<String>,
 }
 
 impl MemHost {
@@ -39,6 +41,7 @@ impl MemHost {
             tick: 1_000_000.0,
             writes: 0,
             before_update: None,
+            observed: Vec::new(),
         }
     }
 
@@ -109,7 +112,8 @@ impl Host for MemHost {
     fn home_dir(&self) -> String {
         "/home/u".into()
     }
-    fn replayed(&mut self, _name: &str) -> Option<Result<Value, String>> {
+    fn replayed(&mut self, name: &str) -> Option<Result<Value, String>> {
+        self.observed.push(name.to_string());
         None
     }
     fn live(&mut self, name: &str, _args: &Value) -> Result<Value, String> {
