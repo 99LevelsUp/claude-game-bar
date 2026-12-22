@@ -69,4 +69,41 @@ local function sample(scale, count)
 	return points
 end
 
-return made, { wait = wait, linear = linear, log = log }, sample
+-- Whether `value` holds what `known` does, which has no cycles and no metatables. It takes no
+-- longer than `known` is large.
+local function same(value, known)
+	if rawequal(value, known) then
+		return true
+	elseif type(value) ~= "table" or type(known) ~= "table" then
+		return false
+	end
+	for key, inner in next, known do
+		if not same(rawget(value, key), inner) then
+			return false
+		end
+	end
+	for key in next, value do
+		if rawget(known, key) == nil then
+			return false
+		end
+	end
+	return true
+end
+
+-- The keys under which two tables differ.
+local function changed(values, known)
+	local keys = {}
+	for key, value in next, values do
+		if not same(value, rawget(known, key)) then
+			table.insert(keys, key)
+		end
+	end
+	for key in next, known do
+		if rawget(values, key) == nil then
+			table.insert(keys, key)
+		end
+	end
+	return keys
+end
+
+return made, { wait = wait, linear = linear, log = log }, sample, changed

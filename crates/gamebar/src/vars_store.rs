@@ -1,0 +1,280 @@
+//! A skin's variables on disk: `vars.luau` in the skin's data folder, a table literal that every
+//! session of the skin shares and its user may edit.
+//!
+//! The file holds the values and when each was last changed, in milliseconds since the epoch:
+//! `{ values = { … }, changed = { … } }`. A removed variable stays in `changed` for 30 days, so an
+//! older change that another process still holds cannot bring it back. A save reads the file again
+//! under the lock beside it and puts in only what this process changed, and of that only what is
+//! newer than the file's. A value that moved while its time did not was edited by hand, at the
+//! time the file was written.
+//!
+//! A file that is no such literal is never touched.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::PathBuf;
+use std::time::{Duration, UNIX_EPOCH};
+
+use gamebar_core::lua::{Edit, Key, Literal, VARS_LEVELS, VARS_SIZE, parse};
+
+use crate::assets::write_atomic_bytes;
+use crate::lock::FileLock;
+
+const FILE: &str = "vars.luau";
+const LOCK: &str = "vars.lock";
+/// How long a save waits for another process; after that the next save does it.
+const WAIT: Duration = Duration::from_millis(50);
+/// How long a removed variable is remembered, in milliseconds.
+const REMEMBERED: f64 = 30.0 * 24.0 * 3600.0 * 1000.0;
+/// What an entry of `changed` takes besides its key.
+const TIME_SIZE: usize = 20;
+
+/// The time on two clocks, in seconds: that of the frames and that since the epoch.
+#[derive(Clone, Copy, Debug)]
+pub struct Clock {
+    pub now: f64,
+    pub unix: f64,
+}
+
+/// One variable in the file.
+#[derive(Clone, Debug)]
+struct Entry {
+    /// None when it was removed.
+    value: Option<Literal>,
+    /// The time that the file names.
+    named: Option<f64>,
+    /// When it really changed.
+    at: f64,
+}
+
+type Entries = BTreeMap<Key, Entry>;
+
+/// Variables that changed, a removed one as None.
+pub type Changes = BTreeMap<Key, Option<Literal>>;
+
+/// What a save brought.
+#[derive(Debug, Default, PartialEq)]
+pub struct Saved {
+    /// What other processes, or the user, changed since the last save.
+    pub taken: Changes,
+    /// Why nothing is saved, once for as long as it lasts.
+    pub warning: Option<String>,
+}
+
+/// The variables of one skin as this process shares them.
+pub struct VarsStore {
+    dir: PathBuf,
+    /// The file as it was last read or written.
+    seen: Entries,
+    /// What is not saved yet, with its time.
+    pending: BTreeMap<Key, (Option<Literal>, f64)>,
+    warned: Option<String>,
+}
+
+/// The two tables of the file.
+type Tables = [BTreeMap<Key, Literal>; 2];
+
+fn tables(text: &[u8]) -> Result<Tables, String> {
+    let wrong = || "it is not { values = { ... }, changed = { ... } }".to_owned();
+    let Literal::Table(mut all) = parse(text, VARS_LEVELS + 2)? else {
+        return Err(wrong());
+    };
+    let mut table = |name: &str| match all.remove(&Key::from(name)) {
+        None => Ok(BTreeMap::new()),
+        Some(Literal::Table(entries)) => Ok(entries),
+        Some(_) => Err(wrong()),
+    };
+    let tables = [table("values")?, table("changed")?];
+    if all.is_empty() {
+        Ok(tables)
+    } else {
+        Err(wrong())
+    }
+}
+
+impl VarsStore {
+    /// The variables in `dir`, the skin's data folder, which need not exist; with their values and
+    /// what is wrong with the file.
+    pub fn open(dir: PathBuf, clock: Clock) -> (Self, BTreeMap<Key, Literal>, Option<String>) {
+        let mut store = VarsStore {
+            dir,
+            seen: Entries::new(),
+            pending: BTreeMap::new(),
+            warned: None,
+        };
+        let warning = match store.read(clock.unix * 1000.0) {
+            Ok(entries) => {
+                store.seen = entries;
+                None
+            }
+            Err(why) => store.warn(why),
+        };
+        let values = store.seen.iter();
+        let values = values.filter_map(|(key, e)| Some((key.clone(), e.value.clone()?)));
+        let values = values.collect();
+        (store, values, warning)
+    }
+
+    /// Saves `edits` and what could not be saved before, and finds what others changed.
+    pub fn save(&mut self, edits: Vec<Edit>, clock: Clock) -> Saved {
+        for edit in edits {
+            let at = (clock.unix - (clock.now - edit.at)) * 1000.0;
+            self.pending.insert(edit.key, (edit.value, at.round()));
+        }
+        match self.exchange((clock.unix * 1000.0).round()) {
+            Ok((taken, None)) => {
+                self.warned = None;
+                Saved {
+                    taken,
+                    warning: None,
+                }
+            }
+            Ok((taken, Some(why))) => Saved {
+                taken,
+                warning: self.warn(why),
+            },
+            Err(why) => Saved {
+                taken: BTreeMap::new(),
+                warning: self.warn(why),
+            },
+        }
+    }
+
+    fn warn(&mut self, why: String) -> Option<String> {
+        let warning = format!("{} is not used: {why}", self.dir.join(FILE).display());
+        let is_new = self.warned.as_ref() != Some(&warning);
+        self.warned = Some(warning.clone());
+        is_new.then_some(warning)
+    }
+
+    /// The file's entries at `now`, none when there is no file.
+    fn read(&self, now: f64) -> Result<Entries, String> {
+        let file = match File::open(self.dir.join(FILE)) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Entries::new()),
+            Err(e) => return Err(e.to_string()),
+        };
+        let written = file.metadata().and_then(|m| m.modified());
+        let written = written.ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+        let written = written.map_or(now, |t| (t.as_secs_f64() * 1000.0).round());
+        let mut text = Vec::new();
+        file.take(VARS_SIZE as u64 + 1)
+            .read_to_end(&mut text)
+            .map_err(|e| e.to_string())?;
+        if text.len() > VARS_SIZE {
+            return Err(format!("it is over {VARS_SIZE} bytes"));
+        }
+        let [mut values, times] = tables(&text)?;
+        let keys: BTreeSet<Key> = values.keys().chain(times.keys()).cloned().collect();
+        let entries = keys.into_iter().map(|key| {
+            let value = values.remove(&key);
+            let named = match times.get(&key) {
+                Some(Literal::Number(at)) => Some(*at),
+                _ => None,
+            };
+            let at = match self.seen.get(&key) {
+                Some(seen) if seen.named == named && seen.value == value => seen.at,
+                Some(seen) if seen.named == named => written,
+                _ => named.unwrap_or(written),
+            };
+            // A time still to come would win over every change until then.
+            let at = at.min(now);
+            (key, Entry { value, named, at })
+        });
+        Ok(entries.collect())
+    }
+
+    /// Puts what is pending into the file. Returns what is new in it, and why it could not be
+    /// written.
+    fn exchange(&mut self, now: f64) -> Result<(Changes, Option<String>), String> {
+        let _lock = if self.pending.is_empty() {
+            None
+        } else {
+            fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+            match FileLock::acquire(&self.dir.join(LOCK), WAIT) {
+                Ok(lock) => Some(lock),
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => return Ok(Default::default()),
+                Err(e) => return Err(e.to_string()),
+            }
+        };
+        let found = self.read(now)?;
+        let mut taken = BTreeMap::new();
+        for (key, entry) in &found {
+            let own = self.pending.get(key);
+            if own.is_some_and(|(_, at)| *at < entry.at) {
+                self.pending.remove(key);
+                taken.insert(key.clone(), entry.value.clone());
+            } else if own.is_none() && self.seen.get(key).map(|e| &e.value) != Some(&entry.value) {
+                taken.insert(key.clone(), entry.value.clone());
+            }
+        }
+        let gone = self.seen.iter().filter(|(key, entry)| {
+            entry.value.is_some() && !found.contains_key(key) && !self.pending.contains_key(key)
+        });
+        taken.extend(gone.map(|(key, _)| (key.clone(), None)));
+
+        self.seen = found;
+        if !self.pending.is_empty() {
+            let mut entries = self.seen.clone();
+            for (key, (value, at)) in &self.pending {
+                let entry = Entry {
+                    value: value.clone(),
+                    named: None,
+                    at: *at,
+                };
+                entries.insert(key.clone(), entry);
+            }
+            entries.retain(|_, e| e.value.is_some() || now - e.at < REMEMBERED);
+            for entry in entries.values_mut() {
+                entry.named = Some(entry.at);
+            }
+            if let Err(why) = self.write(&mut entries) {
+                return Ok((taken, Some(why)));
+            }
+            self.pending.clear();
+            self.seen = entries;
+        }
+        Ok((taken, None))
+    }
+
+    /// Replaces the file by one with `entries`, without the oldest removed ones if it would be too
+    /// large.
+    fn write(&self, entries: &mut Entries) -> Result<(), String> {
+        let mut text = written(entries);
+        if text.len() > VARS_SIZE {
+            let removed = entries.iter().filter(|(_, e)| e.value.is_none());
+            let mut removed: Vec<_> = removed.map(|(key, e)| (e.at, key.clone())).collect();
+            removed.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut over = text.len() - VARS_SIZE;
+            for (_, key) in removed {
+                if over == 0 {
+                    break;
+                }
+                let name = match &key {
+                    Key::Name(name) => name.len(),
+                    Key::Index(_) => 0,
+                };
+                over = over.saturating_sub(name + TIME_SIZE);
+                entries.remove(&key);
+            }
+            text = written(entries);
+        }
+        if text.len() > VARS_SIZE {
+            return Err(format!("it would be over {VARS_SIZE} bytes"));
+        }
+        write_atomic_bytes(&self.dir.join(FILE), text.as_bytes()).map_err(|e| e.to_string())
+    }
+}
+
+fn written(entries: &Entries) -> String {
+    let values = entries.iter();
+    let values = values.filter_map(|(key, e)| Some((key.clone(), e.value.clone()?)));
+    let times = entries.iter();
+    let times = times.filter_map(|(key, e)| Some((key.clone(), Literal::Number(e.named?))));
+    let all = [
+        (Key::from("values"), Literal::Table(values.collect())),
+        (Key::from("changed"), Literal::Table(times.collect())),
+    ];
+    Literal::Table(all.into()).write(2) + "\n"
+}

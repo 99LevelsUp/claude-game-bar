@@ -232,6 +232,7 @@ impl Script {
             self.build(surface, size, frame.glyphs);
         }
         self.resume(frame.now);
+        self.follow_vars(false);
         // What `enter` ran since the last frame, a click for one, changed elements as well.
         let is_touched = self.shared.is_touched.get();
         if is_touched {

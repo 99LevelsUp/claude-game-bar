@@ -277,6 +277,15 @@ impl Prop {
         }
     }
 
+    /// The bytes of the strings in it.
+    pub fn text_size(&self) -> usize {
+        match self {
+            Prop::One(Value::String(text)) => text.as_bytes().len(),
+            Prop::One(_) => 0,
+            Prop::Table(entries) => entries.iter().map(|(_, prop)| prop.text_size()).sum(),
+        }
+    }
+
     /// Whether two readings are of the same value.
     pub fn equals(&self, other: &Prop) -> bool {
         match (self, other) {

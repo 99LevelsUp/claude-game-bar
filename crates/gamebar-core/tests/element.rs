@@ -3,7 +3,7 @@
 mod common;
 
 use common::Skin;
-use gamebar_core::lua::{Change, DEPTH, ELEMENTS, Surface};
+use gamebar_core::lua::{Change, DEPTH, ELEMENTS, Surface, TEXT};
 use gamebar_core::metrics::value::MetricValue::{Money, Percent};
 
 /// What the surface shows once a coroutine ran `step` on the tree `t` in a second frame.
@@ -310,6 +310,16 @@ fn a_tree_has_a_limit_to_its_depth_and_size() {
     };
     assert_eq!(wide(ELEMENTS), "");
     assert!(wide(ELEMENTS + 1).contains("more than"));
+    let long = |bytes: usize| {
+        let skin = Skin::showing(&format!(
+            "grid {{ text {{ value = string.rep('x', {bytes} - 1) }},
+                text {{ spans = {{ {{ value = 'y' }} }} }} }}"
+        ));
+        skin.refresh(&[]);
+        skin.error()
+    };
+    assert_eq!(long(TEXT), "");
+    assert!(long(TEXT + 1).contains("bytes of text"));
 }
 
 #[test]

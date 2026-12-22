@@ -50,7 +50,7 @@ mod tests {
     use std::fs;
     use std::rc::Rc;
 
-    use gamebar_core::lua::{Entry, Script};
+    use gamebar_core::lua::{Entry, Script, Vars};
 
     use super::*;
     use crate::fsx::tests::link_dir;
@@ -68,7 +68,7 @@ mod tests {
         link_dir(&root.join("lib"), &root.join("in"));
         #[cfg(unix)]
         std::os::unix::fs::symlink("../outside/x.luau", root.join("file.luau")).unwrap();
-        Script::load(Rc::new(SkinPackage::new(root))).map_err(|e| e.message)
+        Script::load(Rc::new(SkinPackage::new(root)), Vars::default()).map_err(|e| e.message)
     }
 
     #[test]

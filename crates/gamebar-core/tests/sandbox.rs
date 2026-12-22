@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gamebar_core::host::FsError;
-use gamebar_core::lua::{Entry, ErrorKind, Package, Script, ScriptError};
+use gamebar_core::lua::{Entry, ErrorKind, Package, Script, ScriptError, Vars};
 use mlua::{Value, chunk::Compiler};
 
 /// A skin's package in memory.
@@ -37,7 +37,10 @@ fn package(files: &[(&str, &[u8])]) -> Rc<Files> {
 }
 
 fn load(source: &str) -> Result<Script, ScriptError> {
-    Script::load(package(&[("skin.luau", source.as_bytes())]))
+    Script::load(
+        package(&[("skin.luau", source.as_bytes())]),
+        Vars::default(),
+    )
 }
 
 fn enter(script: &Script, entry: Entry) -> Result<Value, ScriptError> {
@@ -126,7 +129,9 @@ fn a_script_sees_exactly_these_globals() {
         let own = own.pairs::<String, Value>();
         own.map(|p| Ok(p?.0)).collect::<mlua::Result<Vec<_>>>()
     });
-    assert_eq!(own.unwrap(), ["surfaces"]);
+    let mut own = own.unwrap();
+    own.sort();
+    assert_eq!(own, ["surfaces", "vars"]);
 }
 
 #[test]
@@ -190,11 +195,11 @@ fn compiled_code_is_not_run() {
     let code = Compiler::new()
         .compile("surfaces.under = function() end")
         .unwrap();
-    let skin = Script::load(package(&[("skin.luau", &code)]));
+    let skin = Script::load(package(&[("skin.luau", &code)]), Vars::default());
     assert!(skin.is_err());
     let code = Compiler::new().compile("return 1").unwrap();
     let files = [("skin.luau", b"require('a')".as_slice()), ("a.luau", &code)];
-    assert!(Script::load(package(&files)).is_err());
+    assert!(Script::load(package(&files), Vars::default()).is_err());
 }
 
 const MARK: &str = "written by the skin";
@@ -256,14 +261,19 @@ fn a_module_is_a_file_of_the_package_and_runs_once() {
         ("lib/x.luau", b"return { n = require('y') }"),
         ("y.luau", b"return 7"),
     ]);
-    let script = Script::load(files.clone()).unwrap();
+    let script = Script::load(files.clone(), Vars::default()).unwrap();
     assert_eq!(call(&script).unwrap(), Value::Number(7.0));
     assert_eq!(files.reads.get(), 3);
 }
 
 #[test]
 fn a_module_that_fails_names_itself() {
-    let failing = |files: &[(&str, &[u8])]| Script::load(package(files)).err().unwrap().message;
+    let failing = |files: &[(&str, &[u8])]| {
+        Script::load(package(files), Vars::default())
+            .err()
+            .unwrap()
+            .message
+    };
     let message = failing(&[
         ("skin.luau", b"require('m')"),
         ("m.luau", b"\nerror('broken')"),
@@ -294,7 +304,7 @@ fn only_plain_paths_inside_the_package_are_read() {
         ),
         ("img/face.png", &png),
     ]);
-    let script = Script::load(files).unwrap();
+    let script = Script::load(files, Vars::default()).unwrap();
     let read = call(&script).unwrap();
     assert_eq!(read.as_string().unwrap().as_bytes(), png);
     for path in [
@@ -313,7 +323,7 @@ fn only_plain_paths_inside_the_package_are_read() {
     ] {
         for reader in ["read", "require"] {
             let files = package(&[("skin.luau", format!("{reader}('{path}')").as_bytes())]);
-            let error = Script::load(files.clone()).err().unwrap();
+            let error = Script::load(files.clone(), Vars::default()).err().unwrap();
             assert!(
                 error.message.contains("a path inside the skin"),
                 "{reader} {path}: {error}"

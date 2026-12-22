@@ -21,6 +21,8 @@ use crate::metrics::history::History;
 /// How deep elements may nest, and how many of them one skin may show.
 pub const DEPTH: usize = 32;
 pub const ELEMENTS: usize = 2000;
+/// The most bytes of text in their properties. A layout reads all of it, more than once.
+pub const TEXT: usize = 256 * 1024;
 
 /// An element's identity: the address of its table, which cannot be used again while the node
 /// holds the table.
@@ -87,6 +89,8 @@ pub struct Node {
     props: Vec<(&'static str, Value, Prop)>,
     pub spec: Spec,
     pub children: Vec<Child>,
+    /// The bytes of text in its properties.
+    text: usize,
     /// What a list knows of its items.
     pub list: Option<Box<State>>,
     measured: Option<Measured>,
@@ -106,6 +110,8 @@ pub struct Tree {
     walk: u64,
     /// The elements this walk has seen.
     seen: usize,
+    /// The bytes of text in them.
+    text: usize,
     measures: usize,
     /// How many needs of elements the layouts asked for.
     work: usize,
@@ -162,6 +168,7 @@ impl Tree {
     pub fn start_walk(&mut self) {
         self.walk += 1;
         self.seen = 0;
+        self.text = 0;
     }
 
     /// Lets go of every element that the walk has not met.
@@ -239,6 +246,7 @@ impl Tree {
             props: Vec::new(),
             spec: Spec::default(),
             children: Vec::new(),
+            text: 0,
             list: (kind == Kind::List).then(Box::default),
             measured: None,
             laid: None,
@@ -261,8 +269,13 @@ impl Tree {
             }
             spec.level.check(kind).map_err(|e| format!("{name}: {e}"))?;
             node.spec = spec;
+            node.text = props.iter().map(|(_, _, prop)| prop.text_size()).sum();
             change = change.max(changed(kind, &old, &props));
             node.props = props;
+        }
+        self.text += node.text;
+        if self.text > TEXT {
+            return Err(format!("{name}: there are more than {TEXT} bytes of text"));
         }
         let mut given = entries.children;
         if kind == Kind::List {

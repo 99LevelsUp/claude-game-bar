@@ -14,12 +14,14 @@ mod graph;
 mod layout;
 mod level;
 mod list;
+mod literal;
 mod metrics;
 mod package;
 mod paint;
 mod scheduler;
 mod text;
 mod tree;
+mod vars;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -30,9 +32,11 @@ use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value, chunk::Compiler};
 pub use budget::Entry;
 pub use element::{Change, Measured};
 pub use error::{ErrorKind, ScriptError};
+pub use literal::{Key, Literal, parse};
 pub use package::Package;
 pub use scheduler::{Frame, Surface};
-pub use tree::{DEPTH, ELEMENTS};
+pub use tree::{DEPTH, ELEMENTS, TEXT};
+pub use vars::{Edit, LEVELS as VARS_LEVELS, MOST as VARS_SIZE, Param, ParamKind, Vars};
 
 use crate::metrics::catalogue::Metric;
 use crate::metrics::value::MetricValue;
@@ -100,6 +104,8 @@ struct Shared {
     is_touched: Cell<bool>,
     /// Whether the items of the lists may be others than those that are built.
     are_lists_due: Cell<bool>,
+    /// Whether `vars` may differ from what was last read of it.
+    are_vars_touched: Cell<bool>,
     /// What reading `measured` found changed since the trees were last compared.
     missed: Cell<Change>,
 }
@@ -180,6 +186,7 @@ pub struct Script {
     sample: Function,
     surfaces: Table,
     shared: Rc<Shared>,
+    vars: RefCell<vars::State>,
     built: RefCell<Vec<Built>>,
     walks: Cell<usize>,
     /// The time of the first frame and of the last one.
@@ -201,23 +208,25 @@ pub struct Counts {
 
 impl Script {
     /// Starts a state and runs the skin's entry file in it.
-    pub fn load(package: Rc<dyn Package>) -> Result<Self, ScriptError> {
-        let script = Self::new(&package).map_err(|e| ScriptError::from_lua(&e))?;
+    pub fn load(package: Rc<dyn Package>, vars: Vars) -> Result<Self, ScriptError> {
+        let script = Self::new(&package, vars).map_err(|e| ScriptError::from_lua(&e))?;
         script.enter(Entry::Load, |lua| {
             package::load(lua, package.as_ref(), ENTRY)?.call::<()>(())
         })?;
         Ok(script)
     }
 
-    fn new(package: &Rc<dyn Package>) -> mlua::Result<Self> {
+    fn new(package: &Rc<dyn Package>, vars: Vars) -> mlua::Result<Self> {
         let lua = Lua::new_with(libraries(), LuaOptions::default())?;
         // The compiler turns a call of a function it knows into an instruction that never looks at
         // the global. One that is only removed could still be called.
         let compiler = Compiler::new().set_optimization_level(2);
+        // It also looks up a field of a global only once, which these change under it.
+        let compiler = compiler.set_mutable_globals(["vars", "metrics", "surfaces"]);
         lua.set_compiler(compiler.set_disabled_builtins(REMOVED.iter().copied()));
         let shared = Rc::new(Shared::default());
         let globals = lua.globals();
-        let sample = Self::add_interface(&lua, &shared)?;
+        let (sample, changed) = Self::add_interface(&lua, &shared)?;
         for name in REMOVED {
             globals.raw_set(*name, Value::Nil)?;
         }
@@ -229,6 +238,8 @@ impl Script {
         // From here on the globals are the skin's own table in front of the shared ones.
         let surfaces = lua.create_table()?;
         lua.globals().raw_set("surfaces", &surfaces)?;
+        let (vars, vars_table) = vars::State::new(&lua, changed, vars)?;
+        lua.globals().raw_set("vars", &vars_table)?;
         lua.set_memory_limit(MEMORY)?;
         let budget = Rc::new(Budget::default());
         let watch = budget.clone();
@@ -239,19 +250,21 @@ impl Script {
             sample,
             surfaces,
             shared,
+            vars: RefCell::new(vars),
             built: RefCell::default(),
             walks: Cell::default(),
             times: Cell::default(),
         })
     }
 
-    /// Puts what a skin builds with among the globals. Returns the function that samples a scale.
-    fn add_interface(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function> {
+    /// Puts what a skin builds with among the globals. Returns the function that samples a scale
+    /// and the one that compares two tables.
+    fn add_interface(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<(Function, Function)> {
         let globals = lua.globals();
         let prelude = lua.load(include_str!("prelude.luau")).set_name("=bar");
         let names = lua.create_sequence_from(Kind::ALL.map(Kind::name))?;
         let rawset: Function = globals.raw_get("rawset")?;
-        let (made, functions, sample): (Table, Table, Function) =
+        let (made, functions, sample, changed): (Table, Table, Function, Function) =
             prelude.call((names, measured(lua, shared)?, rawset))?;
         let mut kinds = HashMap::new();
         for kind in Kind::ALL {
@@ -270,7 +283,7 @@ impl Script {
         globals.raw_set("refresh", refresh(lua, shared)?)?;
         globals.raw_set("metrics", metrics::table(lua, shared)?)?;
         globals.raw_set("history", metrics::history(lua, shared)?)?;
-        Ok(sample)
+        Ok((sample, changed))
     }
 
     /// The skin's function for the surface `name`; None when it does not draw there.
@@ -290,6 +303,7 @@ impl Script {
         call: impl FnOnce(&Lua) -> mlua::Result<T>,
     ) -> Result<T, ScriptError> {
         self.shared.is_touched.set(true);
+        self.shared.are_vars_touched.set(true);
         let result = self.budget.run(entry, || call(&self.lua));
         if matches!(&result, Err(e) if e.kind == ErrorKind::Memory) {
             // What is left is small enough to go on with.

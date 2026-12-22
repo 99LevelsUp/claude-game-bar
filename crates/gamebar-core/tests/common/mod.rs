@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use gamebar_core::cells::Cells;
 use gamebar_core::host::FsError;
-use gamebar_core::lua::{Change, Frame, Package, Script, Surface};
+use gamebar_core::lua::{Change, Frame, Package, Script, Surface, Vars};
 use gamebar_core::metrics::value::{MetricValue, Values};
 use gamebar_core::text::strip_ansi;
 
@@ -34,7 +34,11 @@ pub fn values(list: &[(&'static str, MetricValue)]) -> Option<Rc<Values>> {
 
 impl Skin {
     pub fn new(source: &str) -> Skin {
-        let script = Script::load(Rc::new(OneFile(source.to_owned())));
+        Skin::with_vars(source, Vars::default())
+    }
+
+    pub fn with_vars(source: &str, vars: Vars) -> Skin {
+        let script = Script::load(Rc::new(OneFile(source.to_owned())), vars);
         Skin {
             script: script.unwrap_or_else(|e| panic!("{e}")),
             now: Cell::new(0.0),
