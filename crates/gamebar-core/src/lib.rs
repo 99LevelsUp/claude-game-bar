@@ -6,6 +6,7 @@
 //! be replayed exactly.
 
 pub mod ansi;
+pub mod cells;
 pub mod dirs;
 pub mod host;
 pub mod json;

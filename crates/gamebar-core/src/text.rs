@@ -1,7 +1,7 @@
 //! Text primitives for the bar: display width, OSC 8 hyperlinks, the text cap that shrinks with
 //! the bar cells, the scroll window for long lists, and the marquee that fits long text into its
-//! column budget. Widths follow the bar's own table, not Unicode's East Asian Width, because the
-//! terminals the bar was measured on draw it that way.
+//! column budget. The widths of symbols and emoji follow the bar's own table, because the terminals
+//! the bar was measured on draw them that way; East Asian writing is wide, as everywhere.
 
 /// Emoji outside the wide ranges that default to emoji presentation (2 columns).
 const WIDE_EMOJI: [u32; 6] = [0x231a, 0x231b, 0x23f0, 0x23f3, 0x2705, 0x274c];
@@ -44,11 +44,12 @@ pub fn strip_ansi(s: &str) -> String {
     out
 }
 
-pub(crate) fn char_width(ch: char) -> usize {
+fn char_width(ch: char) -> usize {
     let cp = ch as u32;
     if (0x1f300..=0x1faff).contains(&cp)
         || (0x23e9..=0x23ec).contains(&cp)
         || WIDE_EMOJI.contains(&cp)
+        || is_east_asian(cp)
     {
         2
     } else {
@@ -56,12 +57,82 @@ pub(crate) fn char_width(ch: char) -> usize {
     }
 }
 
+/// Hangul, kana, the ideographs with their punctuation, and the full-width forms.
+fn is_east_asian(cp: u32) -> bool {
+    matches!(cp,
+        0x1100..=0x115f
+        | 0x2e80..=0x303e
+        | 0x3041..=0x33ff
+        | 0x3400..=0x4dbf
+        | 0x4e00..=0xa4cf
+        | 0xa960..=0xa97f
+        | 0xac00..=0xd7a3
+        | 0xf900..=0xfaff
+        | 0xfe30..=0xfe6f
+        | 0xff00..=0xff60
+        | 0xffe0..=0xffe6
+        | 0x20000..=0x3fffd)
+}
+
+/// Joins the emoji on its two sides into one.
+const JOINER: char = '\u{200d}';
+/// Asks for the emoji form of the character before it.
+const EMOJI_FORM: char = '\u{fe0f}';
+
+/// Whether `c` is drawn on the character before it and takes no column of its own.
+pub(crate) fn rides(c: char) -> bool {
+    matches!(u32::from(c),
+        0x300..=0x36f
+        | 0x483..=0x489
+        | 0x591..=0x5bd
+        | 0x64b..=0x65f
+        | 0x1ab0..=0x1aff
+        | 0x1dc0..=0x1dff
+        | 0x200b..=0x200d
+        | 0x2060..=0x2064
+        | 0x20d0..=0x20ff
+        | 0xfe00..=0xfe0f
+        | 0xfe20..=0xfe2f
+        | 0xfeff
+        | 0x1f3fb..=0x1f3ff
+        | 0xe0020..=0xe007f)
+}
+
+fn is_flag_half(c: char) -> bool {
+    matches!(u32::from(c), 0x1f1e6..=0x1f1ff)
+}
+
+/// The glyphs of a plain `text`, each with the columns it takes: a character with those that are
+/// drawn on it, a joined emoji or a flag is one glyph.
+pub fn glyphs(text: &str) -> impl Iterator<Item = (&str, usize)> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        let mut chars = rest.char_indices().peekable();
+        let (_, first) = chars.next()?;
+        let mut width = char_width(first);
+        let mut last = first;
+        if is_flag_half(first) && chars.next_if(|(_, c)| is_flag_half(*c)).is_some() {
+            width = 2;
+        }
+        while let Some((_, c)) = chars.next_if(|(_, c)| rides(*c) || last == JOINER) {
+            if c == EMOJI_FORM {
+                width = 2;
+            }
+            last = c;
+        }
+        let end = chars.peek().map_or(rest.len(), |(i, _)| *i);
+        let (glyph, after) = rest.split_at(end);
+        rest = after;
+        Some((glyph, width))
+    })
+}
+
 /// The display width of `s` in terminal columns, escapes not counted.
 pub fn vlen(s: &str) -> usize {
     if !has_esc(s) {
-        return s.chars().map(char_width).sum();
+        return glyphs(s).map(|(_, width)| width).sum();
     }
-    strip_ansi(s).chars().map(char_width).sum()
+    glyphs(&strip_ansi(s)).map(|(_, width)| width).sum()
 }
 
 /// A hyperlink in the form `ESC ] 8 ; ; url ST text ESC ] 8 ; ; ST` spanning the whole string:
@@ -104,12 +175,11 @@ pub fn wrap_link(text: &str, url: &str) -> String {
 fn head_cols(text: &str, width: usize) -> String {
     let mut col = 0;
     let mut out = String::new();
-    for ch in text.chars() {
-        let cw = char_width(ch);
+    for (glyph, cw) in glyphs(text) {
         if col + cw > width {
             break;
         }
-        out.push(ch);
+        out.push_str(glyph);
         col += cw;
     }
     out
@@ -209,8 +279,7 @@ fn slice_cols(text: &str, off: i64, width: usize) -> String {
     let mut col: i64 = 0;
     let mut taken = 0usize;
     let mut out = String::new();
-    for ch in text.chars() {
-        let cw = char_width(ch);
+    for (glyph, cw) in glyphs(text) {
         if col < off {
             col += cw as i64;
             continue;
@@ -218,7 +287,7 @@ fn slice_cols(text: &str, off: i64, width: usize) -> String {
         if taken + cw > width {
             break;
         }
-        out.push(ch);
+        out.push_str(glyph);
         taken += cw;
         col += cw as i64;
     }
@@ -265,6 +334,19 @@ mod tests {
         assert_eq!(vlen("✅"), 2);
         assert_eq!(vlen("█"), 1);
         assert_eq!(vlen("\x1b]8;;http://x\x1b\\ab\x1b]8;;\x1b\\"), 2);
+    }
+
+    #[test]
+    fn a_glyph_is_what_the_terminal_draws_as_one() {
+        let of = |s| glyphs(s).collect::<Vec<_>>();
+        assert_eq!(of("ae\u{301}b"), [("a", 1), ("e\u{301}", 1), ("b", 1)]);
+        assert_eq!(of("❤\u{fe0f}x"), [("❤\u{fe0f}", 2), ("x", 1)]);
+        assert_eq!(of("👨\u{200d}👩a"), [("👨\u{200d}👩", 2), ("a", 1)]);
+        assert_eq!(of("🇨🇿🇸🇰"), [("🇨🇿", 2), ("🇸🇰", 2)]);
+        assert_eq!(of("漢字"), [("漢", 2), ("字", 2)]);
+        assert_eq!(of("a\u{200d}"), [("a\u{200d}", 1)]);
+        assert_eq!(of(""), []);
+        assert_eq!(marquee("👍🏽👍🏽", 3, 0.0, "clip"), "👍🏽…");
     }
 
     #[test]

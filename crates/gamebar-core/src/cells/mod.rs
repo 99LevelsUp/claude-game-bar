@@ -1,0 +1,118 @@
+//! The cells of one surface: what the elements draw into, and the one place their text becomes
+//! terminal output.
+//!
+//! Elements draw bottom to top, a parent before its children: [`Cells::fill`] lays a colour,
+//! [`Cells::draw`] writes text over it ([`compose`] says how the layers of one cell mix), and
+//! [`Cells::lines`] turns the result into lines ([`emit`]).
+//!
+//! Nothing drawn can carry a terminal command: a control character in a text is replaced as it is
+//! written, and a [`Link`] exists only for an address without one.
+
+mod color;
+mod compose;
+mod emit;
+
+use std::rc::Rc;
+
+pub use color::{Rgb, Rgba};
+
+/// The address of a hyperlink.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link(Rc<str>);
+
+impl Link {
+    /// The link to `url`; None unless it is an `https:` or `http:` address without control
+    /// characters and spaces.
+    pub fn new(url: &str) -> Option<Link> {
+        let (scheme, _) = url.split_once(':')?;
+        let is_web = ["https", "http"]
+            .iter()
+            .any(|s| scheme.eq_ignore_ascii_case(s));
+        let is_plain = !url.chars().any(|c| is_unsafe(c) || c.is_whitespace());
+        (is_web && is_plain).then(|| Link(url.into()))
+    }
+
+    pub fn url(&self) -> &str {
+        &self.0
+    }
+}
+
+/// How a text is drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ink {
+    /// None for the terminal's own text colour.
+    pub color: Option<Rgba>,
+    pub background: Rgba,
+    pub link: Option<Link>,
+}
+
+impl Default for Ink {
+    fn default() -> Ink {
+        Ink {
+            color: None,
+            background: Rgba::TRANSPARENT,
+            link: None,
+        }
+    }
+}
+
+/// What a cell shows over its ground.
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Glyph {
+    #[default]
+    None,
+    Drawn {
+        text: Box<str>,
+        is_wide: bool,
+        color: Option<Rgb>,
+        /// The ground when the glyph was drawn; None when it is not known.
+        background: Option<Rgb>,
+    },
+    /// The second cell of the wide glyph to its left.
+    Rest,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Cell {
+    /// The colour the layers so far give the cell; None while it is not known.
+    ground: Option<Rgb>,
+    glyph: Glyph,
+    link: Option<Link>,
+}
+
+/// The cells of a surface, `width` by `height`. What is drawn outside them is left out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cells {
+    width: usize,
+    height: usize,
+    cells: Vec<Cell>,
+}
+
+impl Cells {
+    /// Cells with nothing in them, over a colour that is not known.
+    pub fn new(width: usize, height: usize) -> Cells {
+        Cells {
+            width,
+            height,
+            cells: vec![Cell::default(); width * height],
+        }
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    fn index(&self, x: usize, y: usize) -> Option<usize> {
+        (x < self.width && y < self.height).then(|| y * self.width + x)
+    }
+}
+
+/// A character that could steer the terminal: a control character (C0, DEL and C1), or one that
+/// breaks the line or turns the direction of the text around it.
+fn is_unsafe(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
