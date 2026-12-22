@@ -13,7 +13,8 @@ A case may be excused only for an intentional difference:
 - 4.0 does not read names from before 1.0.0 (`DOOMBAR_*`, `MUGSHOT_STATE`, `mugshot_*` files,
   `GAMEBAR_PRESET`), so a case whose 3.x output depended on one of them differs by design;
 - the text of a TOML parse error after 3.x's `does not parse: ` prefix comes from the parser and
-  may differ.
+  may differ;
+- 4.0 has no token-savings values, so a case that draws one differs by design.
 
 Any other difference is a defect of the port and is fixed, not excused. No recorded file is ever
 edited to make a case pass, with two exceptions, and nothing else in the cases changed:
@@ -21,11 +22,14 @@ edited to make a case pass, with two exceptions, and nothing else in the cases c
 - when the bundled games moved from `src/games/` to `games/` (19.12.2026), the games path in the
   recorded script state keys of 63 cases was rewritten to the new folder;
 - when 4.0 stopped making a read or keeping a state file altogether, its recording was removed from
-  the cases that had it (from 22.12.2026): the read of the saved theme (`theme`).
+  the cases that had it (from 22.12.2026): the read of the saved theme (`theme`), and the
+  token-savings reads (`savings.leanctx`, `savings.lingua`) with their accumulator file
+  (`savings_<session>.json`).
 
 ## Excused cases
 
-None: every case matches.
+- `savings-doom-200-counted`: draws the tokens saved, a value 4.0 does not have
+- `savings-doom-200-first`: draws the tokens saved, a value 4.0 does not have
 
 ## Changed state files
 

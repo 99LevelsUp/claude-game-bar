@@ -147,24 +147,6 @@
         "value": 9101
       }
     ],
-    "savings.leanctx": [
-      {
-        "value": {
-          "size": 410,
-          "offset": 410,
-          "saved": 8300,
-          "original": 13200
-        }
-      }
-    ],
-    "savings.lingua": [
-      {
-        "value": {
-          "count": 1200,
-          "share": 23.08
-        }
-      }
-    ],
     "advisor": [
       {
         "value": [
@@ -249,10 +231,6 @@
       "after": false
     },
     "runtime/pool_session-1.json": {
-      "before": true,
-      "after": true
-    },
-    "runtime/savings_session-1.json": {
       "before": true,
       "after": true
     },

@@ -1,9 +1,8 @@
 //! The session process's host: the live host with the session's own files kept in memory.
 //!
 //! Every file `session_paths` names for the session (the checkpoint, the journal, the advisor
-//! cache, the savings accumulator and the git and bash-count markers) lives in [`SessionFiles`],
-//! which the process keeps for its life, so a session leaves none of them on disk and starts empty
-//! after a restart. Every other path goes to the live host as it is, and a shared file's update
+//! cache and the git and bash-count markers) lives in [`SessionFiles`], which the process keeps for
+//! its life, so a session leaves none of them on disk and starts empty after a restart. Every other path goes to the live host as it is, and a shared file's update
 //! goes to the live host's own update, which holds the file lock: the trait's unlocked default is
 //! never used here.
 //!
@@ -14,9 +13,7 @@
 use std::collections::HashMap;
 
 use gamebar_core::dirs::session_paths;
-use gamebar_core::host::{
-    DirEntry, FileStat, FsError, Host, SharedUpdate, env_get, read_update_write,
-};
+use gamebar_core::host::{DirEntry, FileStat, FsError, Host, SharedUpdate, read_update_write};
 use gamebar_core::js::Value;
 use gamebar_core::path::Paths;
 
@@ -90,12 +87,7 @@ impl<'h, 's> Overlay<'h, 's> {
         hidden_dir: Option<&str>,
     ) -> Overlay<'h, 's> {
         let p = session_paths(inner, session_id);
-        let mut own_paths = vec![p.checkpoint, p.journal, p.git, p.msys, p.adv, p.savings];
-        // The savings accumulator the settings name in place of the session's own is the
-        // session's all the same: the metric writes it there (`lean_ctx_savings`).
-        if let Some(set) = env_get(inner, "SAVINGS_STATE").filter(|s| !s.is_empty()) {
-            own_paths.push(set);
-        }
+        let own_paths = [p.checkpoint, p.journal, p.git, p.msys, p.adv];
         let own = own_paths.iter().map(|f| key_of(inner, f)).collect();
         let hidden = hidden_dir.map(|d| key_of(inner, d));
         Overlay {
@@ -328,24 +320,6 @@ mod tests {
             let dotted = format!("{}{sep}.{sep}rates.json", s(&rt));
             assert_eq!(o.read(&dotted), Err(FsError::NotFound), "{spelled}");
         }
-    }
-
-    #[test]
-    fn a_savings_accumulator_the_settings_name_stays_in_memory() {
-        let tmp = tempfile::tempdir().unwrap();
-        let named = tmp.path().join("savings.json");
-        // The name the savings metric reads (`env_get`, as here).
-        let env = [
-            ("GAMEBAR_RUNTIME_DIR".to_owned(), s(tmp.path())),
-            ("GAMEBAR_SAVINGS_STATE".to_owned(), s(&named)),
-        ]
-        .into();
-        let mut host = LiveHost::new("/", Arc::new(HashMap::new()), env);
-        let mut files = SessionFiles::new();
-        let mut o = Overlay::new(&mut host, &mut files, &Value::str("abc"), None);
-        o.write(&s(&named), b"{\"n\":1}").unwrap();
-        assert_eq!(o.read(&s(&named)).unwrap(), b"{\"n\":1}");
-        assert!(!named.exists(), "the accumulator reached the disk");
     }
 
     #[test]

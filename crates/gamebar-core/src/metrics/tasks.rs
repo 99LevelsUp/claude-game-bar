@@ -232,8 +232,8 @@ mod tests {
     use crate::metrics::testhost::MemHost;
     use crate::obj;
 
-    const CHECKPOINT: &str = "/s/state.json";
-    const JOURNAL: &str = "/s/state.json.jsonl";
+    const CHECKPOINT: &str = "/s/gamebar_x.json";
+    const JOURNAL: &str = "/s/gamebar_x.json.jsonl";
 
     fn line(name: &str, ev: Value, ts: f64) -> String {
         json_stringify(&obj! { "name" => name, "ev" => ev, "ts" => ts }, "").unwrap() + "\n"
@@ -241,7 +241,7 @@ mod tests {
 
     fn host() -> MemHost {
         let mut h = MemHost::new();
-        h.set_env("GAMEBAR_STATE", CHECKPOINT);
+        h.set_env("GAMEBAR_RUNTIME_DIR", "/s");
         h
     }
 

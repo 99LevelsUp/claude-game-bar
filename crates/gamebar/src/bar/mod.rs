@@ -847,11 +847,11 @@ mod tests {
     #[test]
     fn a_shell_count_is_a_journal_line_the_fold_reads() {
         let dir = tempfile::tempdir().unwrap();
-        let checkpoint = dir.path().join("s.json");
-        std::fs::write(dir.path().join("s.json.jsonl"), msys_line(4, 12.5)).unwrap();
+        let journal = dir.path().join("gamebar_s.json.jsonl");
+        std::fs::write(journal, msys_line(4, 12.5)).unwrap();
         let env: HashMap<String, String> = [(
-            "GAMEBAR_STATE".to_owned(),
-            checkpoint.to_string_lossy().into_owned(),
+            "GAMEBAR_RUNTIME_DIR".to_owned(),
+            dir.path().to_string_lossy().into_owned(),
         )]
         .into();
         let mut host = LiveHost::new("/", Arc::new(HashMap::new()), env);

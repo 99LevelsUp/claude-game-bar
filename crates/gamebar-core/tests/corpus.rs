@@ -4,10 +4,12 @@
 //! in `corpus/divergences.md`; no recorded file is edited to make a case pass, but for the two
 //! exceptions that file names.
 
-use std::collections::BTreeMap;
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use common::divergences;
 use gamebar_core::host::{DirEntry, Host};
 use gamebar_core::js::{Obj, Value};
 use gamebar_core::render::{RenderOptions, ScriptState, Scripts, WarningStore, render_session};
@@ -44,22 +46,6 @@ impl PackageFiles for Checkout {
         out.sort_by(|a, b| a.name.cmp(&b.name));
         Some(out)
     }
-}
-
-/// The cases `corpus/divergences.md` excuses, with their reasons: lines of the form
-/// "- `case-name`: reason".
-fn divergences(root: &Path) -> BTreeMap<String, String> {
-    let text = fs::read_to_string(root.join("corpus/divergences.md")).unwrap_or_default();
-    text.lines()
-        .filter_map(|l| {
-            let rest = l.strip_prefix("- `")?;
-            let (name, reason) = rest.split_once('`')?;
-            Some((
-                name.to_string(),
-                reason.trim_start_matches(':').trim().to_string(),
-            ))
-        })
-        .collect()
 }
 
 fn script_state(v: &Value) -> ScriptState {

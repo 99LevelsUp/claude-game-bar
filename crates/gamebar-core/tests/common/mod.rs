@@ -555,3 +555,19 @@ impl CallClock {
         })
     }
 }
+
+/// The cases `corpus/divergences.md` excuses, with their reasons: lines of the form
+/// "- `case-name`: reason".
+pub fn divergences(root: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+    let text = std::fs::read_to_string(root.join("corpus/divergences.md")).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| {
+            let rest = l.strip_prefix("- `")?;
+            let (name, reason) = rest.split_once('`')?;
+            Some((
+                name.to_string(),
+                reason.trim_start_matches(':').trim().to_string(),
+            ))
+        })
+        .collect()
+}

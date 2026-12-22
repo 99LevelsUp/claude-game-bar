@@ -85,7 +85,7 @@ reloads.
   bytes or its size differ from the last one sent. The width is the status line's columns; the row
   budget is its rows, or `GAMEBAR_MAX_ROWS` when that is lower (`sized_env` in `bar/render.rs`).
 - Renders go through an overlay host (`crates/gamebar/src/bar/overlay.rs`): every file the core
-  names for the session (checkpoint, journal, advisor cache, savings, git and bash-count markers)
+  names for the session (checkpoint, journal, advisor cache, git and bash-count markers)
   lives in memory for the life of the process, so a session leaves none on disk and starts empty
   after a restart. Every other path goes to the live host, and the account's shared rate file is
   updated under its file lock.

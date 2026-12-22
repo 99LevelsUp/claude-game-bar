@@ -23,7 +23,7 @@ use gamebar::bar::{Config, EXIT_GRACE, KEEPALIVE, Out, events, serve, version, w
 use gamebar::host::AssetInstall;
 use gamebar::identity::{BIN_DIR, Placed};
 use gamebar::install;
-use gamebar_core::dirs::{runtime_dir, session_paths};
+use gamebar_core::dirs::{runtime_dir, session_paths, state_paths};
 use gamebar_core::host::Host;
 use gamebar_core::js::json_stringify;
 use gamebar_core::metrics::tasks;
@@ -623,7 +623,7 @@ impl Drop for InProcess {
 /// A render that writes every file of the session, and one shared file, through its host.
 fn writes_files(host: &mut dyn Host, o: RenderOptions<'_>) -> Result<Vec<String>, String> {
     let p = session_paths(host, o.data.get("session_id"));
-    for f in [p.checkpoint, p.journal, p.git, p.msys, p.adv, p.savings] {
+    for f in [p.checkpoint, p.journal, p.git, p.msys, p.adv] {
         host.write(&f, b"kept").unwrap();
         assert_eq!(host.read(&f).unwrap(), b"kept");
     }
@@ -1179,17 +1179,19 @@ fn a_restarted_process_shows_the_tasks_on_disk_and_no_tool_counts() {
     assert!(st["spans"].as_array().is_none_or(|s| s.is_empty()), "{st}");
 }
 
-/// The state `journal` folds into, through the core's own fold, with the offset left out.
-fn fold_journal(dir: &Path, name: &str, journal: &[u8]) -> Value {
-    let checkpoint = dir.join(name);
-    std::fs::write(dir.join(format!("{name}.jsonl")), journal).unwrap();
+/// The state `journal` folds into, through the core's own fold, with the offset left out. `rt` is
+/// a runtime directory of its own.
+fn fold_journal(rt: &Path, journal: &[u8]) -> Value {
+    std::fs::create_dir(rt).unwrap();
     let env: HashMap<String, String> = [(
-        "GAMEBAR_STATE".to_owned(),
-        checkpoint.to_string_lossy().into_owned(),
+        "GAMEBAR_RUNTIME_DIR".to_owned(),
+        rt.to_string_lossy().into_owned(),
     )]
     .into();
     let mut host = gamebar::host::LiveHost::new("/", Arc::new(HashMap::new()), env);
     let data = gamebar_core::obj! { "session_id" => "s" };
+    let file = state_paths(&mut host, data.get("session_id")).journal;
+    std::fs::write(file, journal).unwrap();
     let st = tasks::load_state(&mut host, &data).unwrap();
     let mut st: Value = serde_json::from_str(&json_stringify(&st, "").unwrap()).unwrap();
     st.as_object_mut().unwrap().remove("offset");
@@ -1223,8 +1225,8 @@ fn a_3x_journal_replayed_as_event_lines_folds_the_same() {
         .prefix("gamebar-bar-test-")
         .tempdir()
         .unwrap();
-    let want = fold_journal(dir.path(), "recorded.json", &recorded);
-    let got = fold_journal(dir.path(), "replayed.json", &replayed);
+    let want = fold_journal(&dir.path().join("recorded"), &recorded);
+    let got = fold_journal(&dir.path().join("replayed"), &replayed);
     assert!(
         want["squad"].is_object() && want["tasks"].is_object(),
         "{want}"

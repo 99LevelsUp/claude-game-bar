@@ -12,7 +12,6 @@ pub mod ratelimits;
 #[cfg(test)]
 mod ratelimits_tests;
 pub mod reaction;
-pub mod savings;
 pub mod session;
 pub mod subagents;
 pub mod system;
@@ -109,8 +108,7 @@ pub fn try_collect_values<H: Host + ?Sized>(
         subagents::subagent_meta(host, &transcript, id)
     })?;
     let system = system::sys_values(host, &cwd, now)?;
-    let savings = savings::stats_values(host, data, &cwd)?;
-    for part in [activity, system, savings] {
+    for part in [activity, system] {
         for (k, v) in part.entries() {
             values.set(k.clone(), v.clone());
         }
