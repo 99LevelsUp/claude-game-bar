@@ -267,7 +267,7 @@ joint, bottom-left corner, bottom joint, bottom-right corner. The bar has `light
 ### Assets
 
 An asset reference is `<game>:<path>`, a path inside that game's `packages/<game>/` folder
-(`doom:images/mugshot/STFST01.png`). A plain path is the skin's own: inside a user skin's folder,
+(`doom:scripts/mugshot.js`). A plain path is the skin's own: inside a user skin's folder,
 or for a bundled skin inside its game folder `games/<game>/`. A reference naming an npm package
 (`@scope/...`) is refused with a warning.
 

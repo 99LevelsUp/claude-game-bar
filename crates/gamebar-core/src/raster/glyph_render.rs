@@ -278,7 +278,7 @@ mod tests {
 
     fn sprite(name: &str) -> Image {
         let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/doom/images/mugshot")
+            .join("tests/fixtures/mugshot")
             .join(format!("{name}.png"));
         decode_png(&std::fs::read(p).unwrap()).unwrap()
     }
@@ -395,8 +395,7 @@ mod tests {
 
     #[test]
     fn a_richer_step_never_errs_more() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/doom/images/mugshot");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mugshot");
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
             .filter_map(|e| {

@@ -9,7 +9,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{divergences, repo_root};
+use common::{divergences, on_disk, repo_root};
 use gamebar_core::host::{DirEntry, FileStat, FsError, Host};
 use gamebar_core::js::{Obj, Value};
 use gamebar_core::path::Paths;
@@ -23,11 +23,11 @@ struct Checkout(PathBuf);
 
 impl PackageFiles for Checkout {
     fn read(&self, rel: &str) -> Option<Vec<u8>> {
-        let p = self.0.join(rel);
+        let p = on_disk(&self.0.join(rel));
         if p.is_file() { fs::read(p).ok() } else { None }
     }
     fn read_dir(&self, rel: &str) -> Option<Vec<DirEntry>> {
-        let p = self.0.join(rel);
+        let p = on_disk(&self.0.join(rel));
         if !p.is_dir() {
             return None;
         }

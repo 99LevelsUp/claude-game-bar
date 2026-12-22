@@ -389,7 +389,7 @@ mod tests {
     const NOW: f64 = 1_800_000_000_000.0;
 
     fn sprites() -> std::path::PathBuf {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/doom/images/mugshot")
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mugshot")
     }
 
     fn sprite(name: &str) -> Vec<u8> {
@@ -790,10 +790,10 @@ mod tests {
                     let parts: Vec<&str> = key.split('|').collect();
                     let (img, stamp, spec) = (parts[0], parts[1], parts[2]);
                     let rel = img.strip_prefix(package).unwrap().replace('\\', "/");
-                    h.put(
-                        img,
-                        &std::fs::read(root.join(rel.trim_start_matches('/'))).unwrap(),
-                    );
+                    let name = rel
+                        .strip_prefix("/packages/doom/images/mugshot/")
+                        .expect("only the mugshot's images were cached");
+                    h.put(img, &sprite(name));
                     let spec: Vec<&str> = spec.split('@').collect();
                     let bg: Vec<f64> = spec[2].split(',').map(|n| n.parse().unwrap()).collect();
                     let canvas = spec.get(3).map(|c| {

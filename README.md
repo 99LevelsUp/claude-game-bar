@@ -59,7 +59,6 @@ The selected hotbar slot jumps to what just happened and wanders on its own when
 - Windows x64, or Linux x64 or arm64.
 - A terminal with truecolor and a colour emoji font.
 - To build: the Rust toolchain that `rust-toolchain.toml` pins (rustup installs it).
-- A checkout of this repository: the games' images come from its `packages/<game>/` folders. The bar downloads nothing.
 
 ## Running from a checkout
 

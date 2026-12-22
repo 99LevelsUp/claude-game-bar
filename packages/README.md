@@ -11,16 +11,16 @@ The rest of a game is in `games/<game>/`: its manifest (`game.toml`) and its bun
 ```
 packages/<game>/
   package.json      the manifest of the npm package that was published from here
-  images/           pictures the skins draw, such as the DOOM mugshot frames
+  images/           pictures the skins draw
   scripts/          skin scripts and their TOML data forms, which the bar runs, such as the
                     mugshot's frame choice or the hotbar highlight
   conversations/    conversation libraries for the chat element
 ```
 
 A game has only the folders it needs. A skin names an asset by game and path inside the folder,
-for example `doom:images/mugshot/STFST01.png`.
+for example `doom:scripts/mugshot.js`.
 
 | Folder | What it holds |
 |---|---|
-| `doom/` | the mugshot frames (DOOM status-face sprites) and the script that picks a frame |
+| `doom/` | the script that picks the mugshot's frame; the frames are a test fixture (`crates/gamebar-core/tests/fixtures/mugshot/`), so the bar draws the skin without the face |
 | `minecraft/` | the hotbar highlight script and the Minecraft chat's conversation library |
