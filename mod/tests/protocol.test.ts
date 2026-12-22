@@ -96,11 +96,12 @@ test('a protocol notice the host refuses to store is stored again', async ($, on
   await ui.unmount()
 })
 
-test('a child whose first line names the wanted binary hands over to it', async ($, on) => {
+for (const isStuck of [false, true]) test(`a child whose first line${isStuck ? ', after a stuck keepalive,' : ''} names the wanted binary hands over to it`, async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())
   await settle(host)
   const wanted = '/opt/gamebar/bin/4.0.0-alpha.0-0123456789/claude-game-bar'
+  if (isStuck) host.child().say({ type: 'keepalive', stuck_ms: 6_000 })
   host.child().say({ type: 'restart', path: wanted })
   host.child().exit(0)
   await settle(host)

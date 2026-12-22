@@ -577,7 +577,8 @@ async function onLine($: EngineInterface, b: Bar, text: string) {
   if (bar !== b) return
   // A binary of another protocol may still name the one to hand over to, whatever it says first.
   if (b.greeting === 'waiting' && line.type !== 'hello') await refuse($, b, NO_HELLO)
-  if (line.type === 'keepalive' && typeof line.stuck_ms === 'number' && line.stuck_ms > SILENT_MS) {
+  // A refused child draws nothing and may still name the binary to hand over to: it is not closed.
+  if (b.greeting === 'spoken' && line.type === 'keepalive' && typeof line.stuck_ms === 'number' && line.stuck_ms > SILENT_MS) {
     // As silent as if its last line had come when the render began. It is closed now, not at the
     // next tick: a frame in between would hide that the render hung. After a tick that is late,
     // the mod and the process may both have been held, so the next keepalive decides.
