@@ -71,10 +71,6 @@ pub fn cpu_sample_path<H: Host + ?Sized>(host: &mut H) -> String {
 pub struct SessionPaths {
     pub checkpoint: String,
     pub journal: String,
-    /// The git probe's throttle marker.
-    pub git: String,
-    /// The bash-count probe's throttle marker.
-    pub msys: String,
     /// The advisor consult cache.
     pub adv: String,
     /// The last CPU sample ([`cpu_sample_path`]).
@@ -90,8 +86,6 @@ pub fn session_paths<H: Host + ?Sized>(host: &mut H, session_id: &str) -> Sessio
     let key = sid_key(session_id);
     let p = host.paths().clone();
     SessionPaths {
-        git: p.join(&[&dir, &format!("{FILE_PREFIX}git_{key}.json")]),
-        msys: p.join(&[&dir, &format!("{FILE_PREFIX}msys_{key}.json")]),
         adv: p.join(&[&dir, &format!("{FILE_PREFIX}adv_{key}.json")]),
         cpu: cpu_sample_path(host),
         checkpoint,

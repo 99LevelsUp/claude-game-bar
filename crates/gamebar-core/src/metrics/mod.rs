@@ -15,6 +15,7 @@ pub mod registry;
 #[cfg(test)]
 mod registry_tests;
 pub mod session;
+pub mod shared;
 pub mod subagents;
 pub mod system;
 pub mod tasks;

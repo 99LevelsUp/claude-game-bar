@@ -87,8 +87,7 @@ reloads.
   bytes or its size differ from the last one sent. The width is the status line's columns; the row
   budget is its rows, or `GAMEBAR_MAX_ROWS` when that is lower (`sized_env` in `bar/render.rs`).
 - Renders go through an overlay host (`crates/gamebar/src/bar/overlay.rs`): every file the core
-  names for the session (checkpoint, journal, advisor cache, CPU sample, git and bash-count markers)
-  lives in memory for the life of the process, so a session leaves none on disk and starts empty
+  names for the session (checkpoint, journal, advisor cache, CPU sample) lives in memory for the life of the process, so a session leaves none on disk and starts empty
   after a restart. Every other path goes to the live host.
 - The account's shared rate file is written by a thread of its own
   (`crates/gamebar/src/rates_writer.rs`), which alone takes the file's lock, so no frame waits for
@@ -105,12 +104,17 @@ reloads.
   becomes a line of the session's journal, cut down to what the fold reads
   (`crates/gamebar/src/bar/events.rs`), and the render folds the journal into the session's state:
   the last reaction, tool activity, running subagents, tasks and errors.
-- Git is probed on a thread of its own (`crates/gamebar/src/bar/git.rs`): the branch, the commits
-  ahead and behind, and the working tree's status, each command with a one-second timeout, at the
-  session's start, at each turn's end, after a write tool and on a new directory. Its result
-  becomes a `git` journal line; a probe that runs out of time gives none, so the branch stays.
-- On Windows the process counts the live Git Bash shells at most once per `GAMEBAR_MSYS_TTL`
-  (default 4 s) and journals the count, which the `sys.zombies` metric shows.
+- What sessions can measure for each other is measured on a thread of its own
+  (`crates/gamebar/src/bar/shared.rs`), and only while something drawn demands it: git per worktree
+  (the branch, the commits ahead and behind, the changed files, the lines added and removed), the
+  pull request of the branch through the user's `gh`, and on Windows the live Git Bash shells. Each
+  measurement has one file in the runtime directory (`crates/gamebar/src/lease.rs`): the session
+  that finds it due and gets its lock measures, the others read the file, and a held lock is never
+  waited for. Git is measured every 30 s, and sooner after a turn's end or a write tool, but at most
+  once per `GAMEBAR_GIT_TTL` (default 4 s); the shells once per `GAMEBAR_MSYS_TTL` (default 4 s).
+- A command has one second and 1 MiB of output (`crates/gamebar/src/tool.rs`) and is ended with
+  every process it started. After one that ran out of time the last value stays; it goes after a
+  second failure in a row or three times its frequency.
 - The mod's `hello` names the plugin's version (`crates/gamebar/src/bar/version.rs`). A process of
   another version looks for that version among its install's owner-only version folders and, when
   it is there, answers `restart` with its binary and ends. When it is not, the process draws anyway

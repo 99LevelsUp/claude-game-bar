@@ -123,7 +123,7 @@ pub const CATALOGUE: &[Metric] = &[
         "Git branch",
         Kind::Text,
         &[Source::Git],
-        4.0,
+        30.0,
         4.0,
     ),
     read(
@@ -131,7 +131,7 @@ pub const CATALOGUE: &[Metric] = &[
         "Changed files",
         Kind::Count,
         &[Source::Git],
-        4.0,
+        30.0,
         4.0,
     ),
     read(
@@ -139,7 +139,7 @@ pub const CATALOGUE: &[Metric] = &[
         "Commits ahead of upstream",
         Kind::Count,
         &[Source::Git],
-        4.0,
+        30.0,
         4.0,
     ),
     read(
@@ -147,7 +147,7 @@ pub const CATALOGUE: &[Metric] = &[
         "Commits behind upstream",
         Kind::Count,
         &[Source::Git],
-        4.0,
+        30.0,
         4.0,
     ),
     read(
@@ -155,7 +155,7 @@ pub const CATALOGUE: &[Metric] = &[
         "Changed files and commits to pull or push",
         Kind::Counts,
         &[Source::Git],
-        4.0,
+        30.0,
         4.0,
     ),
     read(
@@ -163,7 +163,7 @@ pub const CATALOGUE: &[Metric] = &[
         "Lines added in the working tree",
         Kind::Count,
         &[Source::Git],
-        4.0,
+        30.0,
         4.0,
     ),
     read(
@@ -171,7 +171,7 @@ pub const CATALOGUE: &[Metric] = &[
         "Lines removed in the working tree",
         Kind::Count,
         &[Source::Git],
-        4.0,
+        30.0,
         4.0,
     ),
     read(

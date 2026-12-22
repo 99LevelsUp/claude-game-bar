@@ -17,14 +17,14 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use gamebar::bar::git::{GIT_TIMEOUT, GIT_TTL, GitCommand};
 use gamebar::bar::lines::PROTOCOL;
 use gamebar::bar::{
-    Config, EXIT_GRACE, KEEPALIVE, Out, RenderInput, events, serve, version, wall_clock,
+    Config, EXIT_GRACE, KEEPALIVE, Out, RenderInput, SHARED_TTL, events, serve, version, wall_clock,
 };
 use gamebar::identity::{BIN_DIR, Placed};
 use gamebar::install;
 use gamebar::lock::FileLock;
+use gamebar::tool::{TIMEOUT, ToolCommand};
 use gamebar_core::dirs::{runtime_dir, session_paths, state_paths};
 use gamebar_core::host::Host;
 use gamebar_core::json::{stringify, text};
@@ -570,12 +570,13 @@ impl InProcess {
         let env: HashMap<String, String> = [("GAMEBAR_RUNTIME_DIR".to_owned(), rt)].into();
         let mut config = Config {
             base_env: Arc::new(env),
-            inert: true,
             render,
             clock: wall_clock,
-            count_bash: || None,
-            git: GitCommand::default(),
-            git_ttl: GIT_TTL,
+            git: ToolCommand::git(),
+            gh: None,
+            count_bash: None,
+            git_ttl: SHARED_TTL,
+            msys_ttl: SHARED_TTL,
             // The version every test's hello names, so a bar draws as its own version.
             version: "test".into(),
             placed: None,
@@ -627,7 +628,7 @@ impl Drop for InProcess {
 /// A render that writes every file of the session, and one shared file, through its host.
 fn writes_files(host: &mut dyn Host, o: RenderInput) -> Result<Vec<String>, String> {
     let p = session_paths(host, text(&o.data["session_id"]));
-    for f in [p.checkpoint, p.journal, p.git, p.msys, p.adv, p.cpu] {
+    for f in [p.checkpoint, p.journal, p.adv, p.cpu] {
         host.write(&f, b"kept").unwrap();
         assert_eq!(host.read(&f).unwrap(), b"kept");
     }
@@ -683,6 +684,19 @@ fn the_cpu_use_comes_from_a_sample_kept_in_memory() {
     assert!(names.is_empty(), "on the disk: {names:?}");
 }
 
+static COUNTED: AtomicUsize = AtomicUsize::new(0);
+
+#[test]
+fn what_nothing_draws_is_not_measured() {
+    let p = InProcess::start_with(cpu_use, |_, c| {
+        c.count_bash = Some(|| Some(COUNTED.fetch_add(1, Ordering::SeqCst)));
+    });
+    for _ in 0..2 {
+        line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "frame").expect("no frame");
+    }
+    assert_eq!(COUNTED.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn a_render_still_running_when_stdin_closes_ends_within_the_grace() {
     let mut p = InProcess::start(held);
@@ -736,12 +750,13 @@ fn a_render_still_running_when_stdout_breaks_ends_within_the_grace() {
     let rt = root.path().join("rt").to_string_lossy().into_owned();
     let config = Config {
         base_env: Arc::new([("GAMEBAR_RUNTIME_DIR".to_owned(), rt)].into()),
-        inert: true,
         render: stalled,
         clock: wall_clock,
-        count_bash: || None,
-        git: GitCommand::default(),
-        git_ttl: GIT_TTL,
+        git: ToolCommand::git(),
+        gh: None,
+        count_bash: None,
+        git_ttl: SHARED_TTL,
+        msys_ttl: SHARED_TTL,
         version: "test".into(),
         placed: None,
         recheck: Duration::from_secs(60),
@@ -918,11 +933,25 @@ fn a_held_rate_lock_stalls_no_frame_and_the_reading_lands_with_its_first_time() 
 /// A render that draws the session's folded state as one JSON line: the journal folded into the
 /// checkpoint, with the task list on disk laid over it, as the metrics read it.
 fn state_dump(host: &mut dyn Host, o: RenderInput) -> Result<Vec<String>, String> {
-    let sid = text(&o.data["session_id"]);
+    Ok(vec![stringify(&folded_state(host, &o.data)?)])
+}
+
+fn folded_state(host: &mut dyn Host, data: &Value) -> Result<Value, String> {
+    let sid = text(&data["session_id"]);
     let st = tasks::load_state(host, sid)?;
     let dir = tasks::tasks_dir(&*host, sid);
     let disk = tasks::read_disk_tasks(host, dir.as_deref())?;
-    let st = tasks::merge_disk_tasks(st, &disk);
+    Ok(tasks::merge_disk_tasks(st, &disk))
+}
+
+/// [`state_dump`] with the branch and the number of Git Bash shells drawn beside the state.
+fn state_and_branch(host: &mut dyn Host, mut o: RenderInput) -> Result<Vec<String>, String> {
+    o.metrics.demand(1, "git.branch", None);
+    o.metrics.demand(1, "system.gitbash", None);
+    let v = o.metrics.collect(host, &mut o.data, o.now)?;
+    let mut st = folded_state(host, &o.data)?;
+    st["branch"] = json!(v.get("git.branch").and_then(|b| b.as_text()));
+    st["bash"] = json!(v.get("system.gitbash").and_then(|n| n.as_num()));
     Ok(vec![stringify(&st)])
 }
 
@@ -1019,7 +1048,7 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 #[test]
-fn the_branch_shows_after_the_first_probe() {
+fn the_branch_and_the_shells_show_once_measured() {
     let repo = tempfile::Builder::new()
         .prefix("gamebar-bar-test-")
         .tempdir()
@@ -1028,16 +1057,19 @@ fn the_branch_shows_after_the_first_probe() {
         repo.path(),
         &["-c", "init.defaultBranch=trunk", "init", "-q"],
     );
-    let mut p = InProcess::start(state_dump);
+    let mut p = InProcess::start_with(state_and_branch, |_, c| c.count_bash = Some(|| Some(3)));
     p.send(json!({ "type": "session", "cwd": repo.path().to_string_lossy() }));
     let st = p
-        .state_where(Duration::from_secs(10), |st| st["git"]["br"].is_string())
+        .state_where(Duration::from_secs(10), |st| {
+            st["branch"].is_string() && st["bash"].is_number()
+        })
         .expect("no branch");
-    assert_eq!(st["git"]["br"], "trunk");
+    assert_eq!(st["branch"], "trunk");
+    assert_eq!(st["bash"], 3);
 }
 
-/// Stands in for git when the bar's probe runs this test binary: notes its pid in the directory
-/// `GAMEBAR_TEST_FAKE_GIT` names, then sleeps far past the probe's timeout. Run on its own, it
+/// Stands in for git when the bar runs this test binary: notes its pid in the directory
+/// `GAMEBAR_TEST_FAKE_GIT` names, then sleeps far past the timeout. Run on its own, it
 /// does nothing.
 #[test]
 fn fake_git_sleeps() {
@@ -1069,8 +1101,8 @@ fn a_slow_git_holds_no_frame_back_and_dies_with_the_process() {
         .tempdir()
         .unwrap();
     let pid_dir = pids.path().to_path_buf();
-    let mut p = InProcess::start_with(state_dump, |_, c| {
-        c.git = GitCommand {
+    let mut p = InProcess::start_with(state_and_branch, |_, c| {
+        c.git = ToolCommand {
             program: std::env::current_exe().unwrap(),
             prefix: ["fake_git_sleeps", "--exact", "--nocapture", "--"]
                 .map(String::from)
@@ -1086,7 +1118,7 @@ fn a_slow_git_holds_no_frame_back_and_dies_with_the_process() {
         pids.path()
     )
     .is_empty()));
-    // The probe runs; a change still draws at once.
+    // Git runs; a change still draws at once.
     let sent = Instant::now();
     p.event(
         "TaskCreated",
@@ -1099,15 +1131,15 @@ fn a_slow_git_holds_no_frame_back_and_dies_with_the_process() {
         "took {:?}",
         sent.elapsed()
     );
-    // A probe that ran out of time gives no git state, also once all three commands have.
-    std::thread::sleep(3 * GIT_TIMEOUT + Duration::from_millis(500));
+    // One that ran out of time gives no value.
+    std::thread::sleep(TIMEOUT + Duration::from_millis(500));
     p.event("TaskCompleted", json!({ "task_id": "9" }));
     let st = p
         .state_where(Duration::from_secs(3), |st| {
             st["tasks"]["9"]["status"] == "completed"
         })
         .expect("no frame");
-    assert!(st["git"].is_null(), "{st}");
+    assert!(st["branch"].is_null(), "{st}");
     // Its stdin closed, the process leaves no git behind.
     p.input = None;
     p.served.take().unwrap().join().unwrap();
@@ -1117,117 +1149,6 @@ fn a_slow_git_holds_no_frame_back_and_dies_with_the_process() {
             "git {pid} still runs"
         );
     }
-}
-
-/// Stands in for a git that prints far more than a probe keeps, then succeeds. Run on its own, it
-/// does nothing.
-#[test]
-fn fake_git_floods() {
-    if std::env::var("GAMEBAR_TEST_FAKE_GIT_FLOOD").is_err() {
-        return;
-    }
-    let line = "x".repeat(1023) + "\n";
-    let mut out = std::io::stdout().lock();
-    for _ in 0..3 * 1024 {
-        if out.write_all(line.as_bytes()).is_err() {
-            return;
-        }
-    }
-}
-
-#[test]
-fn a_git_that_prints_more_than_is_kept_gives_no_value() {
-    let dir = tempfile::Builder::new()
-        .prefix("gamebar-bar-test-")
-        .tempdir()
-        .unwrap();
-    let mut p = InProcess::start_with(state_dump, |_, c| {
-        c.git = GitCommand {
-            program: std::env::current_exe().unwrap(),
-            prefix: ["fake_git_floods", "--exact", "--nocapture", "--quiet", "--"]
-                .map(String::from)
-                .to_vec(),
-            env: vec![("GAMEBAR_TEST_FAKE_GIT_FLOOD".to_owned(), "1".to_owned())],
-        };
-    });
-    p.send(json!({ "type": "session", "cwd": dir.path().to_string_lossy() }));
-    let st = p
-        .state_where(Duration::from_secs(10), |st| st["git"].is_object())
-        .expect("no git state");
-    let br = &st["git"]["br"];
-    assert!(
-        br.is_null(),
-        "a branch of {} bytes was kept",
-        br.as_str().map_or(0, str::len)
-    );
-}
-
-/// Stands in for a git launcher (the `git` on a Windows PATH): runs [`fake_git_sleeps`] as its own
-/// child, sharing its output, and waits for it. Run on its own, it does nothing.
-#[test]
-fn fake_git_launches() {
-    if std::env::var("GAMEBAR_TEST_FAKE_GIT_LAUNCH").is_err() {
-        return;
-    }
-    let Ok(mut child) = Command::new(std::env::current_exe().unwrap())
-        .args(["fake_git_sleeps", "--exact", "--nocapture", "--"])
-        .env_remove("GAMEBAR_TEST_FAKE_GIT_LAUNCH")
-        .spawn()
-    else {
-        return;
-    };
-    // Noted at once, so a child killed before it notes itself is still counted.
-    if let Ok(dir) = std::env::var("GAMEBAR_TEST_FAKE_GIT") {
-        let _ = std::fs::write(Path::new(&dir).join(format!("{}.pid", child.id())), "");
-    }
-    let _ = child.wait();
-}
-
-#[test]
-fn a_git_that_runs_out_of_time_ends_with_every_process_it_started() {
-    let pids = tempfile::Builder::new()
-        .prefix("gamebar-bar-test-")
-        .tempdir()
-        .unwrap();
-    let pid_dir = pids.path().to_path_buf();
-    let mut p = InProcess::start_with(state_dump, |_, c| {
-        c.git = GitCommand {
-            program: std::env::current_exe().unwrap(),
-            prefix: ["fake_git_launches", "--exact", "--nocapture", "--"]
-                .map(String::from)
-                .to_vec(),
-            env: vec![
-                (
-                    "GAMEBAR_TEST_FAKE_GIT".to_owned(),
-                    pid_dir.to_string_lossy().into_owned(),
-                ),
-                ("GAMEBAR_TEST_FAKE_GIT_LAUNCH".to_owned(), "1".to_owned()),
-            ],
-        };
-    });
-    // On a loaded machine the launcher may not reach its child before the probe's timeout ends
-    // it: each new directory asks for another probe until one does.
-    let mut launched = false;
-    for attempt in 0..10 {
-        let cwd = pids.path().join(format!("try-{attempt}"));
-        p.send(json!({ "type": "session", "cwd": cwd.to_string_lossy() }));
-        launched = eventually(GIT_TIMEOUT * 3, || !fake_git_pids(pids.path()).is_empty());
-        if launched {
-            break;
-        }
-    }
-    assert!(launched, "the launcher never started its git");
-    // The process runs on: only the probe's timeout may end the launched git.
-    for pid in fake_git_pids(pids.path()) {
-        assert!(
-            eventually(GIT_TIMEOUT + Duration::from_secs(3), || {
-                !gamebar::procs::is_alive(pid)
-            }),
-            "git {pid}, started by the launcher, still runs"
-        );
-    }
-    p.input = None;
-    p.served.take().unwrap().join().unwrap();
 }
 
 #[test]
@@ -1285,20 +1206,14 @@ fn a_3x_journal_replayed_as_event_lines_folds_the_same() {
         "../../corpus/journal-doom-200-tick5/state/before/runtime/gamebar_session-1.json.jsonl",
     );
     let recorded = std::fs::read(&corpus).unwrap();
-    // Each line as the mod's event line becomes one: cut down, at the time it came. A git line
-    // comes from the probe, as it is.
+    // Each line as the mod's event line becomes one: cut down, at the time it came.
     let mut replayed = Vec::new();
     let mut names = Vec::new();
     for line in String::from_utf8(recorded.clone()).unwrap().lines() {
         let v: Value = serde_json::from_str(line).unwrap();
         let name = v["name"].as_str().unwrap();
         let ts = v["ts"].as_f64().unwrap();
-        let ev = if name == "git" {
-            v["ev"].clone()
-        } else {
-            events::slim(&v["ev"])
-        };
-        replayed.extend(events::journal_line(name, &ev, ts));
+        replayed.extend(events::journal_line(name, &events::slim(&v["ev"]), ts));
         names.push(name.to_owned());
     }
     assert!(names.len() >= 8, "a journal worth replaying: {names:?}");
@@ -1450,7 +1365,6 @@ fn an_installed_bar_reads_no_claude_code_settings_file() {
             root.to_string_lossy().into_owned(),
         );
         c.base_env = Arc::new(env);
-        c.inert = false;
         c.placed = Some(placed);
     });
     line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "frame").expect("no frame");

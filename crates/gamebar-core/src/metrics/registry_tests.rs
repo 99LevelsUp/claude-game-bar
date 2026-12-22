@@ -135,18 +135,33 @@ fn a_frequency_stays_within_the_metrics_bounds() {
 fn a_reading_made_elsewhere_holds_for_three_times_its_frequency() {
     let mut h = MemHost::new();
     let mut r = demanding(&["system.gitbash"]);
-    let count = |n: f64| {
-        Some(Values::from_iter([(
-            "system.gitbash",
-            MetricValue::Count(n),
-        )]))
-    };
     let bash = |r: &mut Registry, h: &mut MemHost, now| num(&at(r, h, now), "system.gitbash");
-    r.push(Source::GitBash, 100.0, count(3.0));
+    r.push(Source::GitBash, 100.0, 0, 4.0, &json!(3));
     assert_eq!(bash(&mut r, &mut h, 112.0), Some(3.0));
     assert_eq!(bash(&mut r, &mut h, 112.5), None);
-    r.push(Source::GitBash, 113.0, count(4.0));
-    assert_eq!(bash(&mut r, &mut h, 113.0), Some(4.0));
+    // One measured less often than this session asks holds as long as its own frequency says.
+    r.push(Source::GitBash, 113.0, 1, 10.0, &json!(4));
+    assert_eq!(bash(&mut r, &mut h, 143.0), Some(4.0));
+    r.push(Source::GitBash, 113.0, 2, 10.0, &json!(4));
+    assert_eq!(bash(&mut r, &mut h, 114.0), None);
+}
+
+#[test]
+fn what_sessions_share_outlives_a_new_session_and_git_not_a_new_directory() {
+    let mut h = MemHost::new();
+    let mut r = demanding(&["git.branch", "system.gitbash"]);
+    let mut data = payload();
+    let mut keys = |r: &mut Registry, data: &Value| {
+        let v = r.collect(&mut h, &mut data.clone(), 101.0).unwrap();
+        v.keys().copied().collect::<Vec<_>>()
+    };
+    r.push(Source::Git, 100.0, 0, 30.0, &json!({ "branch": "b" }));
+    r.push(Source::GitBash, 100.0, 0, 4.0, &json!(3));
+    assert_eq!(keys(&mut r, &data).len(), 2);
+    data["session_id"] = json!("s2");
+    assert_eq!(keys(&mut r, &data).len(), 2);
+    data["cwd"] = json!("/other");
+    assert_eq!(keys(&mut r, &data), ["system.gitbash"]);
 }
 
 #[test]

@@ -1,8 +1,7 @@
 //! Session values from the statusline payload (`build_values`), and the advisor reading from the
 //! session transcript (`advisor_info`, `god_flash`).
 //!
-//! git is not spawned here: the async hook snapshots it into the journal, and `build_values` reads
-//! the folded snapshot from the state's `git`, so the render path stays free of blocking spawns.
+//! git is not asked here: its values are measured for every session of a worktree ([`super::shared`]).
 
 use serde_json::{Map, Value, json};
 
@@ -18,7 +17,7 @@ pub const GOD_FLASH: f64 = 3.0;
 
 /// The most code points a name keeps, so an oversized repo or branch name cannot blow up a box's
 /// width; whatever draws the name fits it to its place.
-const NAME_CLIP: usize = 60;
+pub const NAME_CLIP: usize = 60;
 
 /// A display label clipped to at most `n` code points, ending with … when cut.
 pub fn clip(s: &str, n: usize) -> String {
@@ -127,7 +126,7 @@ pub fn god_flash<H: Host + ?Sized>(
 /// The session's values, raw: numbers, plain text, names that may link, lists without icons.
 /// Durations are in seconds and the cost in dollars: whatever draws them formats them, so a narrow
 /// bar can choose the compact form.
-pub fn build_values<H: Host + ?Sized>(host: &H, data: &Value, git: &Value, now: f64) -> Values {
+pub fn build_values<H: Host + ?Sized>(host: &H, data: &Value, now: f64) -> Values {
     use MetricValue::{Duration, Money, Percent};
     let mut v = Values::new();
     let context = &data["context_window"];
@@ -177,13 +176,11 @@ pub fn build_values<H: Host + ?Sized>(host: &H, data: &Value, git: &Value, now: 
         v.insert("session.id", MetricValue::text(id));
     }
 
-    let workspace = &data["workspace"];
     let cwd = folder(data);
     if !cwd.is_empty() {
         let base = host.paths().basename(cwd.trim_end_matches(['/', '\\']));
         let name = if base.is_empty() { cwd } else { &base };
         v.insert("project.folder", MetricValue::text(clip(name, NAME_CLIP)));
-        git_values(git, &workspace["repo"], &mut v);
     }
     v
 }
@@ -193,47 +190,6 @@ pub fn folder(data: &Value) -> &str {
     match text(&data["cwd"]) {
         "" => text(&data["workspace"]["current_dir"]),
         cwd => cwd,
-    }
-}
-
-/// The git values of the folded snapshot `{ br, lr, st }`, which is probed off the render path;
-/// the branch links to `repo`'s host.
-fn git_values(git: &Value, repo: &Value, v: &mut Values) {
-    use MetricValue::{Count, Counts};
-    let branch = text(&git["br"]);
-    if !branch.is_empty() {
-        let parts = [&repo["host"], &repo["owner"], &repo["name"]].map(text);
-        let known = parts.iter().all(|p| !p.is_empty());
-        let [site, owner, name] = parts;
-        v.insert(
-            "git.branch",
-            MetricValue::Text {
-                text: clip(branch, NAME_CLIP),
-                url: known.then(|| format!("https://{site}/{owner}/{name}/tree/{branch}")),
-            },
-        );
-    }
-    let upstream = text(&git["lr"])
-        .split_once('\t')
-        .and_then(|(behind, ahead)| {
-            let commits = |s: &str| s.trim().parse::<f64>().ok().filter(|n| n.is_finite());
-            Some((commits(behind)?, commits(ahead)?))
-        });
-    if let Some((behind, ahead)) = upstream {
-        v.insert("git.behind", Count(behind));
-        v.insert("git.ahead", Count(ahead));
-    }
-    let lines = git["st"].as_str().map(str::lines);
-    let changed = lines.map(|l| l.filter(|l| !l.trim().is_empty()).count() as f64);
-    put(v, "git.changed", Count, changed);
-    // The changed-file count and pull/push on one line: files first, then pull/push.
-    let mut work = Vec::new();
-    work.extend(changed.map(|n| ("changed", n)));
-    if let Some((behind, ahead)) = upstream {
-        work.extend([("behind", behind), ("ahead", ahead)]);
-    }
-    if !work.is_empty() {
-        v.insert("git.work", Counts(work));
     }
 }
 

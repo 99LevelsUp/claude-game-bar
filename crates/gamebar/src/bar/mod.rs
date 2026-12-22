@@ -15,8 +15,9 @@
 //!   draws on each change and at each whole second, at most once per [`MIN_GAP`], and sends a
 //!   frame only when its bytes or its size differ from the last one sent.
 //!
-//! The mod's hook events ([`events`]) and the git probe's results ([`git`]) become lines of the
-//! session's journal, which the render folds into the session's state.
+//! The mod's hook events ([`events`]) become lines of the session's journal, which the render folds
+//! into the session's state. What sessions measure for each other (git, the pull request, the Git
+//! Bash count) comes from a thread of its own ([`shared`]) while a render demands it.
 //!
 //! Renders go through an [`overlay::Overlay`]: the session's own files live in memory, so the
 //! process leaves none on disk. The account's shared rate file is updated under its lock by a
@@ -29,18 +30,20 @@
 //! is left to the process's end.
 
 pub mod events;
-pub mod git;
+mod gh;
+mod git;
 pub mod lines;
 pub mod overlay;
 pub mod payload;
 mod plain;
 pub mod render;
+pub mod shared;
 pub mod version;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -50,17 +53,19 @@ use std::time::{Duration, Instant};
 use gamebar_core::dirs::{runtime_dir, state_paths};
 use gamebar_core::host::Host;
 use gamebar_core::json::{parse, text};
+use gamebar_core::metrics::catalogue::Source;
 use gamebar_core::metrics::registry::Registry;
 use serde_json::Value;
 
 use crate::host::{FORWARDED_ENV, LiveHost};
 use crate::rates_writer::RatesWriter;
+use crate::tool::ToolCommand;
 
-use git::{GIT_TTL, GitCommand, GitProbe};
 use lines::{BarLine, MAX_LINE, PROTOCOL, ShimLine};
 use overlay::{Overlay, SessionFiles};
 use payload::ModSession;
 use render::{DrawnFrame, frame_text};
+use shared::{SharedSources, Tools, Wants};
 
 /// The stack of the render thread. A skin's tree is walked recursively, and the default 2 MiB of
 /// a spawned thread is not much above what a deep skin takes.
@@ -76,8 +81,9 @@ pub const MIN_GAP: Duration = Duration::from_millis(100);
 /// under a second, so no process outlives its session by more.
 pub const EXIT_GRACE: Duration = Duration::from_millis(800);
 
-/// The default of `GAMEBAR_MSYS_TTL`: how often the bash count is taken.
-pub const MSYS_TTL: Duration = Duration::from_secs(4);
+/// The default of `GAMEBAR_GIT_TTL` and `GAMEBAR_MSYS_TTL`: the least time between two
+/// measurements of git and of the Git Bash count.
+pub const SHARED_TTL: Duration = Duration::from_secs(4);
 
 /// The longest the render thread sleeps between looks at its timers.
 const WAKE: Duration = Duration::from_millis(250);
@@ -102,16 +108,18 @@ pub type RenderFn = fn(&mut dyn Host, RenderInput<'_>) -> Result<Vec<String>, St
 pub struct Config {
     /// The process's environment, which every render's variables go over.
     pub base_env: Arc<HashMap<String, String>>,
-    /// `GAMEBAR_INERT=1`: no bash count.
-    pub inert: bool,
     pub render: RenderFn,
     /// The time renders draw at, in seconds since the epoch.
     pub clock: fn() -> f64,
-    /// Counts the live Git Bash shells (always None off Windows).
-    pub count_bash: fn() -> Option<usize>,
-    /// How git is started, and `GAMEBAR_GIT_TTL`.
-    pub git: GitCommand,
+    /// How git is started.
+    pub git: ToolCommand,
+    /// How gh is started; None when `GAMEBAR_INERT=1`, as it uses the network.
+    pub gh: Option<ToolCommand>,
+    /// Counts the live Git Bash shells; None off Windows and when `GAMEBAR_INERT=1`.
+    pub count_bash: Option<fn() -> Option<usize>>,
+    /// `GAMEBAR_GIT_TTL` and `GAMEBAR_MSYS_TTL`.
     pub git_ttl: Duration,
+    pub msys_ttl: Duration,
     /// This binary's version, the version folder it runs from, and how often a process that is
     /// behind the mod's version looks for that version again.
     pub version: String,
@@ -128,15 +136,18 @@ impl Config {
         let vars = crate::host::process_env();
         let get = |k: &str| vars.get(k).filter(|v| !v.is_empty()).cloned();
         let inert = vars.get("GAMEBAR_INERT").map(String::as_str) == Some("1");
-        let git_ttl = crate::env::env_millis(get("GAMEBAR_GIT_TTL").as_deref(), GIT_TTL);
+        let ttl = |k: &str| crate::env::env_millis(get(k).as_deref(), SHARED_TTL);
+        let (git_ttl, msys_ttl) = (ttl("GAMEBAR_GIT_TTL"), ttl("GAMEBAR_MSYS_TTL"));
+        let count: fn() -> Option<usize> = crate::procs::msys_count;
         Config {
-            inert,
             base_env: Arc::new(vars),
             render: plain::render,
             clock: wall_clock,
-            count_bash: crate::procs::msys_count,
-            git: GitCommand::default(),
+            git: ToolCommand::git(),
+            gh: (!inert).then(ToolCommand::gh),
+            count_bash: (!inert && cfg!(windows)).then_some(count),
             git_ttl,
+            msys_ttl,
             version: crate::VERSION.to_owned(),
             placed: crate::identity::current().placed,
             recheck: version::RECHECK,
@@ -420,14 +431,9 @@ struct Bar {
     behind: Option<(String, Instant)>,
     /// The binary to restart into has been named: the process ends.
     restarting: bool,
-    /// Journal lines not yet in the journal: events and git probes since the last render.
+    /// Journal lines not yet in the journal: the events since the last render.
     pending: VecDeque<Vec<u8>>,
-    git: GitProbe,
-    /// The bash count last put into the journal, when the count was last taken, and how often it is
-    /// taken (`GAMEBAR_MSYS_TTL`).
-    bash: Option<usize>,
-    bash_at: Option<Instant>,
-    msys_ttl: Duration,
+    shared: SharedSources,
     /// The last frame and the last error sent since it.
     last: Option<DrawnFrame>,
     last_error: Option<String>,
@@ -436,20 +442,18 @@ struct Bar {
 
 impl Bar {
     fn new(config: Config, out: Out, rendering: Rendering) -> Bar {
-        let msys_ttl = crate::env::env_millis(
-            config
-                .base_env
-                .get("GAMEBAR_MSYS_TTL")
-                .filter(|v| !v.is_empty())
-                .map(String::as_str),
-            MSYS_TTL,
-        );
         Bar {
-            msys_ttl,
             behind: None,
             restarting: false,
             pending: VecDeque::new(),
-            git: GitProbe::start(config.git.clone(), config.git_ttl),
+            shared: SharedSources::start(Tools {
+                git: config.git.clone(),
+                gh: config.gh.clone(),
+                count_bash: config.count_bash,
+                git_ttl: config.git_ttl,
+                msys_ttl: config.msys_ttl,
+                clock: config.clock,
+            }),
             own_env: config
                 .base_env
                 .iter()
@@ -466,8 +470,6 @@ impl Bar {
             files: SessionFiles::new(),
             metrics: Registry::new(),
             runtime_dirs: HashMap::new(),
-            bash: None,
-            bash_at: None,
             last: None,
             last_error: None,
             warned: Vec::new(),
@@ -489,12 +491,7 @@ impl Bar {
                 self.want_version(&wanted);
                 continue;
             }
-            for snap in self.git.take() {
-                let ts = (self.config.clock)();
-                let ev = serde_json::json!({ "git": snap });
-                self.remember(events::journal_line("git", &ev, ts));
-                dirty = true;
-            }
+            dirty |= self.take_news();
             let now = Instant::now();
             let earliest = last_cycle.map_or(now, |t| t + MIN_GAP);
             let due = if dirty {
@@ -585,23 +582,12 @@ impl Bar {
             (Greeting::Spoken, ShimLine::Event { name, ev }) => {
                 let ts = (self.config.clock)();
                 self.remember(events::journal_line(&name, &events::slim(&ev), ts));
-                if events::wants_git(&name, &ev)
-                    && let Some(cwd) = self.session.cwd.clone()
-                {
-                    self.git.ask(&cwd, name == "SessionStart", Instant::now());
+                if events::may_change_git(&name, &ev) {
+                    self.shared.changed();
                 }
                 true
             }
-            (Greeting::Spoken, line) => {
-                let changed = self.session.apply(&line);
-                // A directory the probe has not seen is probed at once.
-                if let Some(cwd) = self.session.cwd.clone()
-                    && self.git.last_dir() != Some(cwd.as_str())
-                {
-                    self.git.ask(&cwd, true, Instant::now());
-                }
-                changed
-            }
+            (Greeting::Spoken, line) => self.session.apply(&line),
         }
     }
 
@@ -664,6 +650,7 @@ impl Bar {
             return;
         };
         let outcome = if rows == 0 {
+            self.shared.want(Wants::default()); // what is not drawn is not measured
             Ok(DrawnFrame {
                 frame: String::new(),
                 columns,
@@ -700,33 +687,26 @@ impl Bar {
         let data = parse(payload)
             .filter(Value::is_object)
             .ok_or("the payload is not a JSON object")?;
-        let now = Instant::now();
         let env = self.session_env();
-        let count = self.bash_count(now);
         let base = Arc::clone(&self.config.base_env);
         let render = self.config.render;
         let rates = &self.rates;
         let (files, runtime_dirs) = (&mut self.files, &mut self.runtime_dirs);
-        let bash = &mut self.bash;
         let metrics = &mut self.metrics;
         let mut lines_in = std::mem::take(&mut self.pending);
-        let mut hidden_dir = None;
+        let (mut hidden_dir, mut shared_dir) = (None, None);
         let drawn = catch_unwind(AssertUnwindSafe(|| {
             let mut live = LiveHost::new(base, env).with_rates(rates);
             let rt = runtime_dir(&mut live);
             let private = *runtime_dirs
                 .entry(rt.clone())
                 .or_insert_with(|| crate::runtime_dir::ensure_runtime_dir(Path::new(&rt)).is_ok());
-            if !private {
+            if private {
+                shared_dir = Some(PathBuf::from(rt));
+            } else {
                 hidden_dir = Some(rt);
             }
             let sid = text(&data["session_id"]).to_owned();
-            if let Some(n) = count
-                && *bash != Some(n)
-            {
-                lines_in.push_back(msys_line(n, now_s));
-                *bash = Some(n);
-            }
             if !lines_in.is_empty() {
                 let journal = state_paths(&mut live, &sid).journal;
                 for line in lines_in.drain(..) {
@@ -742,10 +722,22 @@ impl Bar {
             };
             render(&mut host, input).map(|lines| frame_text(&lines))
         }));
+        self.shared.want(Wants {
+            dir: shared_dir,
+            cwd: self.session.cwd.clone().unwrap_or_default(),
+            repo: self
+                .session
+                .remote
+                .as_deref()
+                .and_then(payload::parse_remote),
+            git: self.metrics.wants(Source::Git),
+            pr: self.metrics.wants(Source::PullRequest),
+            bash: self.metrics.wants(Source::GitBash),
+        });
         if let Some(rt) = &hidden_dir {
             self.warn_once(format!(
                 "gamebar: the runtime directory {rt} is not a private directory of this user; \
-                 the bar draws without the shared rate limits"
+                 the bar draws without what sessions share there"
             ));
         }
         match drawn {
@@ -759,26 +751,20 @@ impl Bar {
         }
     }
 
-    /// The Git Bash count, taken at most once per [`MSYS_TTL`]; None when inert or off Windows.
-    fn bash_count(&mut self, now: Instant) -> Option<usize> {
-        if self.config.inert {
-            return None;
+    /// Hands the readings that came to the metrics; true when there were any.
+    fn take_news(&mut self) -> bool {
+        let news = self.shared.take();
+        for n in &news {
+            // One of the directory the session has left is no longer the session's.
+            let is_here = self.session.cwd.as_deref().unwrap_or_default() == n.cwd;
+            if is_here || n.source == Source::GitBash {
+                let r = &n.reading;
+                self.metrics
+                    .push(n.source, r.at, r.failures, r.every, &r.value);
+            }
         }
-        if self
-            .bash_at
-            .is_some_and(|t| now.saturating_duration_since(t) < self.msys_ttl)
-        {
-            return self.bash;
-        }
-        self.bash_at = Some(now);
-        (self.config.count_bash)()
+        !news.is_empty()
     }
-}
-
-/// The journal line for a bash count `n`, which the render folds into
-/// `system.gitbash`.
-fn msys_line(n: usize, now_s: f64) -> Vec<u8> {
-    events::journal_line("msys", &serde_json::json!({ "msys": { "n": n } }), now_s)
 }
 
 /// The instant of the clock's next whole second.
@@ -791,15 +777,16 @@ fn next_whole_second(clock: fn() -> f64) -> Instant {
 mod tests {
     use super::*;
 
-    fn config(inert: bool) -> Config {
+    fn config() -> Config {
         Config {
             base_env: Arc::new(HashMap::new()),
-            inert,
             render: plain::render,
             clock: wall_clock,
-            count_bash: || Some(3),
-            git: GitCommand::default(),
-            git_ttl: GIT_TTL,
+            git: ToolCommand::git(),
+            gh: None,
+            count_bash: None,
+            git_ttl: SHARED_TTL,
+            msys_ttl: SHARED_TTL,
             version: "4.0.0".into(),
             placed: None,
             recheck: version::RECHECK,
@@ -813,44 +800,12 @@ mod tests {
 
     #[test]
     fn lines_waiting_for_a_render_are_bounded() {
-        let mut b = bar(config(true));
+        let mut b = bar(config());
         for i in 0..MAX_PENDING + 2 {
             b.remember(i.to_string().into_bytes());
         }
         assert_eq!(b.pending.len(), MAX_PENDING);
         assert_eq!(b.pending[0], b"2");
-    }
-
-    #[test]
-    fn only_a_bar_that_is_not_inert_counts_shells() {
-        assert_eq!(bar(config(false)).bash_count(Instant::now()), Some(3));
-        assert_eq!(bar(config(true)).bash_count(Instant::now()), None);
-    }
-
-    #[test]
-    fn the_shell_count_is_taken_at_most_once_per_its_time_to_live() {
-        let mut b = bar(config(false));
-        let t0 = Instant::now();
-        assert_eq!(b.bash_count(t0), Some(3));
-        b.bash = Some(3);
-        b.config.count_bash = || Some(9);
-        assert_eq!(b.bash_count(t0 + MSYS_TTL / 2), Some(3));
-        assert_eq!(b.bash_count(t0 + MSYS_TTL), Some(9));
-    }
-
-    #[test]
-    fn a_shell_count_is_a_journal_line_the_fold_reads() {
-        let dir = tempfile::tempdir().unwrap();
-        let journal = dir.path().join("gamebar_s.json.jsonl");
-        std::fs::write(journal, msys_line(4, 12.5)).unwrap();
-        let env: HashMap<String, String> = [(
-            "GAMEBAR_RUNTIME_DIR".to_owned(),
-            dir.path().to_string_lossy().into_owned(),
-        )]
-        .into();
-        let mut host = LiveHost::new(Arc::new(HashMap::new()), env);
-        let st = gamebar_core::metrics::tasks::load_state(&mut host, "s").unwrap();
-        assert_eq!(st["msys"]["n"], 4);
     }
 
     #[test]

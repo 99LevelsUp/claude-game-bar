@@ -20,7 +20,7 @@ use crate::json::text;
 use super::catalogue::{CATALOGUE, Metric, Source, metric};
 use super::subagents::Meta;
 use super::value::{Item, MetricValue, Values, put};
-use super::{activity, models, ratelimits, reaction, session, subagents, system, tasks};
+use super::{activity, models, ratelimits, reaction, session, shared, subagents, system, tasks};
 
 /// Who demands a metric.
 pub type Owner = u32;
@@ -38,6 +38,8 @@ struct Slot<T> {
     value: Option<(f64, T)>,
     /// The failed reads since.
     failures: u32,
+    /// The seconds between two reads made elsewhere, 0 for a source read here.
+    every: f64,
 }
 
 impl<T> Default for Slot<T> {
@@ -46,6 +48,7 @@ impl<T> Default for Slot<T> {
             tried: None,
             value: None,
             failures: 0,
+            every: 0.0,
         }
     }
 }
@@ -75,6 +78,7 @@ impl<T> Slot<T> {
     /// The reading while it holds.
     fn fresh(&self, now: f64, every: f64) -> Option<&T> {
         let (at, v) = self.value.as_ref()?;
+        let every = every.max(self.every);
         (self.failures < FAILURES && now - at <= HOLDS * every).then_some(v)
     }
 }
@@ -146,11 +150,16 @@ impl Registry {
         of.filter_map(|m| self.every(m.key)).reduce(f64::min)
     }
 
-    /// Takes in a reading of `source` made elsewhere at `at` (seconds since the epoch), None for a
-    /// failed one.
-    pub fn push(&mut self, source: Source, at: f64, values: Option<Values>) {
-        let slot = self.readings.values.entry(source).or_default();
-        slot.record(at, values);
+    /// Takes in a reading of `source` made elsewhere: the `value` measured at `at` (seconds since
+    /// the epoch), the failed measurements since, and the seconds between two of them.
+    pub fn push(&mut self, source: Source, at: f64, failures: u32, every: f64, value: &Value) {
+        let slot = Slot {
+            tried: Some(at),
+            value: Some((at, shared::values(source, value))),
+            failures,
+            every,
+        };
+        self.readings.values.insert(source, slot);
     }
 
     /// The frequency of `source` when it is to be read now.
@@ -162,7 +171,16 @@ impl Registry {
     fn follow(&mut self, session: &str, folder: &str) {
         // What was pushed before the first render is this session's too.
         if self.session.as_deref().is_some_and(|s| s != session) {
-            self.readings = Readings::default();
+            // What is measured for every session is not of the old one.
+            let shared = |s: &Source, _: &mut Slot<Values>| {
+                matches!(s, Source::Git | Source::PullRequest | Source::GitBash)
+            };
+            let mut values = std::mem::take(&mut self.readings.values);
+            values.retain(shared);
+            self.readings = Readings {
+                values,
+                ..Readings::default()
+            };
         }
         if self.folder.as_deref().is_some_and(|f| f != folder) {
             for source in [Source::Disk, Source::Git, Source::PullRequest] {
@@ -202,7 +220,7 @@ impl Registry {
         let st = tasks::load_state(host, &sid)?;
         let st = self.with_task_files(host, st, &sid, now);
 
-        let mut values = session::build_values(host, data, &st["git"], now);
+        let mut values = session::build_values(host, data, now);
         values.extend(self.activity(host, &st, transcript, now)?);
         self.read_system(host, session::folder(data), now);
         for (source, slot) in &self.readings.values {
@@ -211,6 +229,7 @@ impl Registry {
                 values.extend(read.clone());
             }
         }
+        shared::link_branch(&mut values, &data["workspace"]["repo"]);
         let god_until = self.read_transcript(host, &sid, transcript, &mut values, now);
         let headroom = ratelimits::rate_health_value(host, data, shared_rates)?;
         put(

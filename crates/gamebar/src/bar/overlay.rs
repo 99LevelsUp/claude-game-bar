@@ -88,7 +88,7 @@ impl<'h, 's> Overlay<'h, 's> {
         hidden_dir: Option<&str>,
     ) -> Overlay<'h, 's> {
         let p = session_paths(inner, session_id);
-        let own_paths = [p.checkpoint, p.journal, p.git, p.msys, p.adv, p.cpu];
+        let own_paths = [p.checkpoint, p.journal, p.adv, p.cpu];
         let own = own_paths.iter().map(|f| key_of(inner, f)).collect();
         let hidden = hidden_dir.map(|d| key_of(inner, d));
         Overlay {

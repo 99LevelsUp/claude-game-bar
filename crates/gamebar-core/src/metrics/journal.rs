@@ -2,7 +2,7 @@
 //!
 //! Hooks only append raw events to a per-session journal; the render folds that journal into a
 //! checkpoint (see `tasks::load_state`). This module is the fold, with one state shape (calls,
-//! squad, pending, tasks, tasks_ts, expr, ts, errors, mode, git, msys) every consumer reads.
+//! squad, pending, tasks, tasks_ts, expr, ts, errors, mode) every consumer reads.
 
 use serde_json::{Map, Value, json};
 
@@ -223,7 +223,7 @@ pub fn fold_activity(st: &mut Map<String, Value>, name: &str, ev: &Value, now: f
     });
 }
 
-/// One full event fold: activity, face expression, permission mode, git and MSYS snapshots.
+/// One full event fold: activity, face expression, permission mode.
 pub fn fold_event<H: Host + ?Sized>(
     host: &mut H,
     st: &mut Map<String, Value>,
@@ -238,13 +238,6 @@ pub fn fold_event<H: Host + ?Sized>(
     }
     if is_set(&ev["permission_mode"]) {
         st.insert("mode".into(), ev["permission_mode"].clone());
-    }
-    // git: { br, lr, st, cwd }, or { cwd } outside a repository. msys: { n }, the live bash.exe
-    // count (Windows only).
-    for snapshot in ["git", "msys"] {
-        if name == snapshot && is_set(&ev[snapshot]) {
-            st.insert(snapshot.into(), ev[snapshot].clone());
-        }
     }
     Ok(())
 }

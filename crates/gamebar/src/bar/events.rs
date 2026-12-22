@@ -54,11 +54,11 @@ pub fn journal_line(name: &str, ev: &Value, ts: f64) -> Vec<u8> {
     text.into_bytes()
 }
 
-/// Whether event `name` calls for a git probe: the session's start, the end of a turn, and a
-/// write tool done.
-pub fn wants_git(name: &str, ev: &Value) -> bool {
+/// Whether the working tree may be another one after event `name`: at the end of a turn and after a
+/// write tool.
+pub fn may_change_git(name: &str, ev: &Value) -> bool {
     match name {
-        "SessionStart" | "Stop" => true,
+        "Stop" => true,
         "PostToolUse" => {
             let tool = base(ev["tool_name"].as_str().unwrap_or_default());
             WRITE_TOOLS.contains(&tool.as_str())
@@ -112,13 +112,16 @@ mod tests {
     }
 
     #[test]
-    fn git_is_probed_at_the_start_at_each_turns_end_and_after_a_write() {
+    fn a_turns_end_and_a_write_may_change_the_working_tree() {
         let tool = |t: &str| json!({ "tool_name": t });
-        assert!(wants_git("SessionStart", &json!({})));
-        assert!(wants_git("Stop", &json!({})));
-        assert!(wants_git("PostToolUse", &tool("Edit")));
-        assert!(wants_git("PostToolUse", &tool("mcp__lean-ctx__ctx_shell")));
-        assert!(!wants_git("PostToolUse", &tool("Read")));
-        assert!(!wants_git("PreToolUse", &tool("Edit")));
+        assert!(!may_change_git("SessionStart", &json!({})));
+        assert!(may_change_git("Stop", &json!({})));
+        assert!(may_change_git("PostToolUse", &tool("Edit")));
+        assert!(may_change_git(
+            "PostToolUse",
+            &tool("mcp__lean-ctx__ctx_shell")
+        ));
+        assert!(!may_change_git("PostToolUse", &tool("Read")));
+        assert!(!may_change_git("PreToolUse", &tool("Edit")));
     }
 }

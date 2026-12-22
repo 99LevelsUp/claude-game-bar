@@ -8,8 +8,8 @@
 use std::path::{Path, PathBuf};
 
 use gamebar_core::host::Host;
-use gamebar_core::json::{num, stringify};
-use gamebar_core::metrics::catalogue::CATALOGUE;
+use gamebar_core::json::{num, parse, stringify, text};
+use gamebar_core::metrics::catalogue::{CATALOGUE, Source};
 use gamebar_core::metrics::format::format_value;
 use gamebar_core::metrics::registry::Registry;
 use gamebar_core::metrics::value::{Item, MetricValue, Values};
@@ -83,6 +83,24 @@ fn recorded(key: &str, v: &MetricValue) -> Value {
     }
 }
 
+/// The case's git state as it is measured now: the recorded bar kept git's own output in the
+/// journal.
+fn recorded_git(case: &Case) -> Option<Value> {
+    let journal = case.before.iter().find(|(f, _)| f.ends_with(".jsonl"))?.1;
+    let lines = String::from_utf8_lossy(journal);
+    let last = lines
+        .lines()
+        .filter_map(parse)
+        .rfind(|l| l["name"] == "git")?;
+    let git = &last["ev"]["git"];
+    let (behind, ahead) = text(&git["lr"]).split_once('\t').unzip();
+    let commits = |n: Option<&str>| n.and_then(|n| n.parse::<f64>().ok());
+    let changed = git["st"].as_str().map(|s| s.lines().count());
+    Some(json!({
+        "branch": git["br"], "changed": changed, "behind": commits(behind), "ahead": commits(ahead),
+    }))
+}
+
 fn recorded_item(key: &str, item: &Item) -> Value {
     let field = |name: &str| recorded("", item.get(name).expect("a field"));
     match key {
@@ -122,6 +140,9 @@ fn collected_values_replay_the_corpus_byte_for_byte() {
         let mut registry = Registry::new();
         for m in CATALOGUE {
             registry.demand(1, m.key, None);
+        }
+        if let Some(git) = recorded_git(&case) {
+            registry.push(Source::Git, now, 0, 30.0, &git);
         }
         let collected = registry.collect(&mut host, &mut data, now).expect("values");
         let mut diffs: Vec<String> = host.diverged.clone();

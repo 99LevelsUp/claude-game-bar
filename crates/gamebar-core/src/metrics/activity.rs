@@ -1,5 +1,5 @@
 //! Activity values from the folded session state: permission mode, tool calls, the
-//! subagent and task lists, errors and the Git Bash count. Raw, like every metric value:
+//! subagent and task lists and errors. Raw, like every metric value:
 //! names and counts, no icons or colours.
 
 use std::cmp::Ordering;
@@ -11,7 +11,7 @@ use crate::json::{is_set, text};
 use super::journal::{MAX_TASKS, TASK_LINGER, is_settled};
 use super::session::clip;
 use super::subagents::Meta;
-use super::value::{Item, MetricValue, Values, put};
+use super::value::{Item, MetricValue, Values};
 
 const TEXT_CLIP: usize = 60;
 
@@ -133,13 +133,6 @@ pub fn activity_values(
 
     let errors = st["errors"].as_f64().unwrap_or(0.0);
     v.insert("activity.errors", MetricValue::Count(errors));
-    // The live bash.exe count of the last snapshot (Windows only).
-    put(
-        &mut v,
-        "system.gitbash",
-        MetricValue::Count,
-        st["msys"]["n"].as_f64(),
-    );
     Ok(v)
 }
 
