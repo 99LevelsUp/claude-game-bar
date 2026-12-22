@@ -98,8 +98,7 @@ impl Kept {
     fn take(&mut self, now: f64, value: Option<f64>, aggregate: Aggregate) {
         let second = now.floor() as i64;
         let passed = second - self.newest;
-        if self.seconds.is_empty() || passed > self.span as i64 {
-            self.seconds.clear();
+        if self.seconds.is_empty() {
             self.seconds.push_back(f64::NAN);
             self.newest = second;
         } else if passed > 0 {
@@ -109,8 +108,8 @@ impl Kept {
                 Aggregate::Sum => 0.0,
                 _ => last,
             };
-            self.seconds
-                .extend(std::iter::repeat_n(between, passed as usize - 1));
+            let count = (passed as usize - 1).min(self.span);
+            self.seconds.extend(std::iter::repeat_n(between, count));
             self.seconds.push_back(f64::NAN);
             self.newest = second;
         }
@@ -329,6 +328,9 @@ mod tests {
         // Two that fall into one second, and none into the next.
         let all = fed(&h, &[0.0, 1.0, 1.95, 3.0].map(|at| (at, Some(1.0))));
         assert_eq!(all.columns(&h, 10)[6..], [1.0, 2.0, 0.0, 1.0].map(Some));
+        // What comes after an absence says nothing about it.
+        let all = fed(&h, &[(0.0, None), (2.0, Some(1.0))]);
+        assert_eq!(all.columns(&h, 10)[7..], [None, None, Some(1.0)]);
     }
 
     #[test]
@@ -353,7 +355,7 @@ mod tests {
         let [short, long] = [2, 4].map(|span| history("system.cpu", span, Aggregate::Last));
         let mut all = fed(&short, &[(0.0, Some(0.0))]);
         let kept = |all: &Histories| all.spans("system.cpu").next();
-        all.keep(&[short, long], &cpu(None));
+        all.keep(&[long, short], &cpu(None));
         for second in 1..9 {
             all.take(f64::from(second), &cpu(f64::from(second)));
         }
