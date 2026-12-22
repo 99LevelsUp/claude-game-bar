@@ -63,7 +63,7 @@ stdout (`crates/gamebar/src/bar/lines.rs`, whose header comment shows every line
 `hello`, `frame` (the text, the size it was drawn for and the placements of the session's skin),
 `keepalive`, `notice`, `warning`, `error` and `restart`. A line of a type a side does not know is
 ignored; a change an older peer would misread takes a new protocol version. A process whose first
-line is not `hello`, or whose `hello` names another version, draws no frames: the mod shows one
+line is not `hello`, or whose `hello` names another protocol version, draws no frames: the mod shows one
 notice until it reloads, unless the process hands over to another binary.
 
 The mod (`mod/hooks/index.ts`) holds one such child per session. It starts it at the first status
@@ -93,7 +93,8 @@ reloads.
 - The account's shared rate file is written by a thread of its own
   (`crates/gamebar/src/rates_writer.rs`), which alone takes the file's lock, so no frame waits for
   it. A render hands over its readings and draws them at once; what cannot be written is tried
-  again every second until it lands, with the time each reading changed at.
+  again every second until it lands, with the time each reading changed at. At most 64 updates
+  wait, the oldest going first, and a process that ends tries once more.
 - The mod forwards the session's events as `event` lines named like Claude Code's hook events,
   made from its own events, not from classic hooks, which an organization's required plugin can
   keep from a user's mod. `tool.call` gives PreToolUse, then PostToolUse or PostToolUseFailure (a
@@ -116,8 +117,7 @@ reloads.
   with a warning that it is behind and looks again about once a minute. No version is promoted
   into a folder yet.
 - The process lowers its own priority once its `hello` is out, so the bar yields to the work the
-  machine is for. A process placed in an install directory settles the install record a crashed
-  switch left pending, on a thread of its own, since it may wait for the install lock.
+  machine is for. It reads no Claude Code settings file.
 - The runtime directory is made before the first render that uses it, owner-only. One that is not
   a private directory of this user is hidden from every render, with a warning: the bar then draws
   without the shared rate limits and writes nothing there.
@@ -194,7 +194,7 @@ from. Without a checkout there are no assets, and each node that needs one draws
 bar downloads nothing.
 
 `crates/gamebar/src/assets/` is the package store that skins from added sources will use: it
-downloads an archive over HTTPS, checks the whole file against its SHA-256 before anything is
+downloads an archive, checks the whole file against its SHA-256 before anything is
 unpacked, takes only plain files and folders, and renames the result into the store under the
 store's lock. A failed download is held back for 10 minutes. Nothing calls it yet.
 

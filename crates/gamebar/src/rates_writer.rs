@@ -5,7 +5,8 @@
 //! file's lock ([`FileLock`] on `<path>.lock`, a sibling that is never deleted), reads the file,
 //! applies every pending update in the order they came and writes the result at once. An update
 //! that could not be written stays pending, with the times its readings changed at, and is tried
-//! again every [`RETRY`] until it lands, also when the session stays idle.
+//! again every [`RETRY`] until it lands, also when the session stays idle. Two things end that: more
+//! than [`MAX_PENDING`] updates waiting, and the end of the process, which tries once more.
 //!
 //! What is pending belongs to the file as this process sees it: [`RatesWriter::read`] gives the
 //! file with the pending updates applied. So the next render finds its reading in place, draws it

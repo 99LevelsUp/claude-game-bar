@@ -17,13 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bundled skins, sanitised of paths, names, ids, task titles and subagent descriptions
   (CONTRIBUTING.md, *The conformance corpus*).
 - A Rust workspace (`Cargo.toml`, `crates/`) grows next to the Node code; nothing in it ships yet.
-- The Rust asset store (`crates/gamebar/src/assets/`): installs a game's pinned asset package
-  without Node or npm, fetching the tarball from the npm registry over HTTPS and checking its sha512
-  before unpacking it into 3.x's store layout, with 3.x's lock, retry marker, usage records and
-  30-day cleanup. Not wired into anything that ships yet.
+- A package store (`crates/gamebar/src/assets/`): downloads a package's archive, checks it against
+  its SHA-256 before unpacking it, and holds a failed download back for 10 minutes. Nothing calls it
+  yet; skins from added sources will.
 - The Rust core (`crates/gamebar-core`) renders a session byte for byte as 3.x does: metrics,
   reaction, skins, layout, image raster and the skin script pass. `cargo test` replays every corpus
-  case against it; `corpus/divergences.md` lists the excused cases (none). Nothing in it ships yet.
+  case against it; `corpus/divergences.md` lists the excused cases. Nothing in it ships yet.
 - **Data forms of the game scripts, for 4.0:** DOOM's mugshot, the Minecraft hotbar highlight and
   the Minecraft conversation library each have a TOML data form next to their JavaScript
   (`mugshot.toml`, `hotbar-highlight.toml`, `minecraft.toml`). The Rust 4.0 bar runs these through a
@@ -51,7 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   files in memory, so a session leaves none on disk, updates the account's shared rate file under
   its lock without holding a frame up, sends a keepalive every second that says when a render is
   stuck, and exits when its stdin closes. It folds the hook events the mod forwards and probes git itself, so it needs no hooks.
-  Nothing starts it yet (docs/architecture.md, *The session process*).
+  The mod starts it (docs/architecture.md, *The session process*).
 - **The Claude Code mod (`mod/`, plugin `game-bar`), for 4.0:** a thin TypeScript shim that holds
   one `claude-game-bar bar` child per session and draws its frames under the prompt in Claude
   Code's status line. It starts a new child when the session's id changes, closes and restarts a

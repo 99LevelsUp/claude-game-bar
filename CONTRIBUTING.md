@@ -343,7 +343,7 @@ of the chat with a warning. `packages/minecraft/conversations/minecraft.toml` is
 
 The facts a library reads are every fact the chat can say (model, effort, context, rate limits,
 branch, tasks, CPU and more), as strings and numbers, unknown when the session does not report
-them; a value the bar formats (the cost, the resets, the clock, the task ratio, the savings) is the
+them; a value the bar formats (the cost, the resets, the clock, the task ratio) is the
 same string the bar shows (`"$1.83"`, `"2h13m"`, `"14:23"`, `"2/5"`). `family` lists the Claude
 model family by display name, one model per tier, which the bar learns from the models it sees
 (`crates/gamebar-core/src/metrics/models.rs`) and keeps in `models.json` in the user directory. The

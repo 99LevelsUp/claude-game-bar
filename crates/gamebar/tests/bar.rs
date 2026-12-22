@@ -345,7 +345,10 @@ fn closed_processes_end_within_a_second_and_leave_no_session_file() {
     let names = sb.rt_names();
     let stray: Vec<&String> = names.iter().filter(|n| !shared_by_design(n)).collect();
     assert!(stray.is_empty(), "left in the runtime directory: {stray:?}");
-    assert!(!names.is_empty(), "no rate file was written");
+    assert!(
+        names.iter().any(|n| n.ends_with(".json")),
+        "no rate file was written: {names:?}"
+    );
     assert!(
         names.iter().all(|n| !n.ends_with(".tmp")),
         "a write was left half done: {names:?}"
@@ -890,8 +893,8 @@ fn a_held_rate_lock_stalls_no_frame_and_the_reading_lands_with_its_first_time() 
         last = at;
     }
     assert!(!shared.exists(), "written without the lock");
-    // Every render had an update to hand over, and one wait for the lock is 50 ms: the least of
-    // them shows that none waited, whatever else the machine was doing.
+    // Every render had an update to hand over, and a render that wrote it itself would wait 50 ms
+    // for the lock each time. The least of them is compared, since a busy machine slows some.
     let least = *POOLING.lock().unwrap().iter().min().unwrap();
     assert!(least < Duration::from_millis(40), "{least:?}");
     drop(lock.take());

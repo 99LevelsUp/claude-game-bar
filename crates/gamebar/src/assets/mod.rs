@@ -2,7 +2,7 @@
 //! Nothing calls it yet; skins from added sources will.
 //!
 //! A [`Package`] names its archive's address and the SHA-256 the archive must have. The whole
-//! archive is downloaded over HTTPS ([`fetch`]) and must hash to that before anything is
+//! archive is downloaded ([`fetch`]) and must hash to that before anything is
 //! decompressed. It is unpacked into a temporary folder inside the store ([`unpack`]) that takes
 //! only plain files and folders, then renamed to `<name>@<version>` under the store's lock, never
 //! over one that exists ([`store`]).

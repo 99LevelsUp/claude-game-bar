@@ -28,7 +28,7 @@ Until you choose a game, the bar draws one row with the basics: the model and it
   <img src="assets/images/hud.png" alt="The doom skin: MODEL, USAGE, PROJECT, the DOOM mugshot, ACTIVITY, AGENTS, TASKS and SYSTEM boxes">
 </p>
 
-The Doomguy HUD: a mugshot whose face tracks your health, boxes for usage, model, project and system, and live lists of running agents and tasks. The mugshot's health follows your usage headroom (the 5h and 7d rate-limit room, with context as a fallback), and its face reacts to errors, writes and finished work. The mugshot is the real DOOM (1993) status-face sprite, drawn in the terminal with block glyphs.
+The Doomguy HUD: a mugshot whose face tracks your health, boxes for usage, model, project and system, and live lists of running agents and tasks. The mugshot's health follows your usage headroom (the 5h and 7d rate-limit room, with context as a fallback), and its face reacts to errors, writes and finished work. The face in the picture is the DOOM (1993) status-face sprite; the development version ships without its images and draws the skin without the face.
 
 `doom` holds the tall, balanced, compact and one-row bars in one tree and draws the largest that fits; `doom-minimal` and `doom-compact` start at the balanced and the compact bar, and `doom-line` is always one row.
 
