@@ -207,7 +207,10 @@ impl Script {
         self.budget.begin_frame();
         let is_refresh = frame.values.is_some();
         if let Some(values) = &frame.values {
-            self.shared.context.borrow_mut().take(values.clone());
+            self.shared
+                .context
+                .borrow_mut()
+                .take(values.clone(), frame.now);
         }
         let start = self.times.get().map_or(frame.now, |(start, _)| start);
         self.times.set(Some((start, frame.now)));
@@ -233,6 +236,9 @@ impl Script {
             self.follow_values();
         }
         self.lay_out();
+        if is_refresh {
+            self.keep_histories();
+        }
         self.sample_scales();
         self.move_texts();
     }
@@ -414,6 +420,22 @@ impl Script {
                 b.note(change);
             }
         }
+    }
+
+    /// Lets go of the histories that no surface shows after a refresh.
+    fn keep_histories(&self) {
+        let tree = self.shared.tree.borrow();
+        let built = self.built.borrow();
+        let roots = built.iter().filter_map(|b| Some(b.root.as_ref()?.1));
+        let asked: Vec<_> = roots.flat_map(|root| tree.histories(root)).collect();
+        let mut context = self.shared.context.borrow_mut();
+        let values = context.values.clone();
+        Rc::make_mut(&mut context.histories).keep(&asked, &values);
+    }
+
+    /// The seconds kept of the metric `key`, one number for each way to put them together.
+    pub fn kept(&self, key: &str) -> Vec<usize> {
+        self.shared.context.borrow().histories.spans(key).collect()
     }
 
     /// Takes the samples of the scales that are new on the surfaces.

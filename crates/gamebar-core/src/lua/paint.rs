@@ -38,6 +38,10 @@ pub fn paint(tree: &Tree, placed: &[Placed], time: f64, context: &Context, cells
         match node.kind {
             Kind::Grid => {}
             Kind::Text => spec.text.draw(*rect, own, spec.align, time, context, cells),
+            Kind::Graph => {
+                spec.graph
+                    .draw(*rect, &spec.level, own, spec.spacing, context, cells);
+            }
             Kind::Bar | Kind::Meter => {
                 spec.level
                     .draw(node.kind, *rect, own, spec.spacing, context, cells);

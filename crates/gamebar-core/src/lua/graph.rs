@@ -1,0 +1,420 @@
+//! What the element `graph` shows: a series of numbers as bars, as an area or as a line.
+
+use super::element::{Context, Prop, Source};
+use super::layout::Rect;
+use super::level::{LOWER, Level, within};
+use crate::cells::{Cells, Ink, Link, Rgba};
+use crate::metrics::value::{Kind, MetricValue};
+
+/// Where the numbers come from.
+#[derive(Clone, Debug)]
+enum Series {
+    /// Those written in the skin, the oldest first.
+    Plain(Vec<f64>),
+    /// Those of a metric that is a list, or of a history.
+    Live(Source),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Mode {
+    /// A bar for each number.
+    Bars,
+    /// Filled from the bottom up.
+    #[default]
+    Area,
+    /// Its upper edge alone.
+    Line,
+}
+
+/// What a cell is divided into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Style {
+    /// Eight steps up, one number across.
+    Block,
+    /// Four dots up and two across.
+    Braille,
+    Octant,
+}
+
+impl Style {
+    /// The steps up in one cell.
+    fn steps(self) -> usize {
+        if self == Style::Block { 8 } else { 4 }
+    }
+
+    /// The numbers beside each other in one cell.
+    fn across(self) -> usize {
+        if self == Style::Block { 1 } else { 2 }
+    }
+}
+
+/// The properties of a `graph` that are its own.
+#[derive(Clone, Debug)]
+pub struct Graph {
+    values: Option<Series>,
+    mode: Mode,
+    style: Option<Style>,
+    bar_width: usize,
+}
+
+impl Default for Graph {
+    fn default() -> Graph {
+        Graph {
+            values: None,
+            mode: Mode::default(),
+            style: None,
+            bar_width: 1,
+        }
+    }
+}
+
+/// The width of a history, which has no size of its own, and its least one.
+const WIDTH: (usize, usize) = (15, 4);
+
+/// The numbers as `count` ones: neighbours become their mean.
+fn averaged(values: &[f64], count: usize) -> Vec<f64> {
+    let n = values.len();
+    let part = |i: usize| &values[i * n / count..(i + 1) * n / count];
+    let mean = |part: &[f64]| part.iter().sum::<f64>() / part.len() as f64;
+    (0..count).map(|i| mean(part(i))).collect()
+}
+
+/// The steps that the number at `top` fills in a line, from the one before it on, so that the line
+/// holds together.
+fn stroke(before: Option<usize>, top: usize) -> (usize, usize) {
+    match before {
+        Some(b) if b < top => (b, top),
+        Some(b) if b > top => (top - 1, b - 1),
+        _ => (top - 1, top),
+    }
+}
+
+/// The dots of one column of a cell, counted from the bottom, as bits.
+fn dots((from, to): (usize, usize), row: usize, bits: [u8; 4]) -> u8 {
+    let (from, to) = within((from, to), row, 4);
+    bits[from..to.max(from)].iter().sum()
+}
+
+/// The dots of a braille cell as Unicode numbers them, the left column and the right one from the
+/// bottom.
+const BRAILLE: [[u8; 4]; 2] = [[0x40, 0x04, 0x02, 0x01], [0x80, 0x20, 0x10, 0x08]];
+/// The eighths of an octant cell, which are numbered by rows from the top.
+const OCTANT: [[u8; 4]; 2] = [[0x40, 0x10, 0x04, 0x01], [0x80, 0x20, 0x08, 0x02]];
+
+/// The octant patterns that Unicode has elsewhere, in their order. A single eighth in a corner is
+/// drawn as a quarter: fonts seldom have it.
+const ELSEWHERE: [(u8, char); 26] = [
+    (0, ' '),
+    (1, '▘'),
+    (2, '▝'),
+    (3, '\u{1fb82}'),
+    (5, '▘'),
+    (10, '▝'),
+    (15, '▀'),
+    (20, '\u{1fbe6}'),
+    (40, '\u{1fbe7}'),
+    (63, '\u{1fb85}'),
+    (64, '▖'),
+    (80, '▖'),
+    (85, '▌'),
+    (90, '▞'),
+    (95, '▛'),
+    (128, '▗'),
+    (160, '▗'),
+    (165, '▚'),
+    (170, '▐'),
+    (175, '▜'),
+    (192, '▂'),
+    (240, '▄'),
+    (245, '▙'),
+    (250, '▟'),
+    (252, '▆'),
+    (255, '█'),
+];
+
+fn octant(pattern: u8) -> char {
+    match ELSEWHERE.binary_search_by_key(&pattern, |(p, _)| *p) {
+        Ok(at) => ELSEWHERE[at].1,
+        // The others follow one another without them.
+        Err(before) => char::from_u32(0x1cd00 + u32::from(pattern) - before as u32).unwrap_or(' '),
+    }
+}
+
+fn braille(pattern: u8) -> char {
+    char::from_u32(0x2800 + u32::from(pattern)).unwrap_or(' ')
+}
+
+impl Graph {
+    /// Takes in one property; those of all elements and of all levels are not among them.
+    pub fn set(&mut self, name: &str, prop: &Prop) -> Result<(), String> {
+        match name {
+            "values" => self.values = Some(Graph::series(prop)?),
+            "mode" => {
+                let what = "one of bars, area, line";
+                self.mode = match prop.text(what)?.as_str() {
+                    "bars" => Mode::Bars,
+                    "area" => Mode::Area,
+                    "line" => Mode::Line,
+                    _ => return Err(prop.is_not(what)),
+                };
+            }
+            "style" => {
+                let what = "one of block, braille, octant";
+                self.style = Some(match prop.text(what)?.as_str() {
+                    "block" => Style::Block,
+                    "braille" => Style::Braille,
+                    "octant" => Style::Octant,
+                    _ => return Err(prop.is_not(what)),
+                });
+            }
+            "bar_ch_width" => self.bar_width = prop.tracks()?,
+            _ => return Err("there is no such property".into()),
+        }
+        Ok(())
+    }
+
+    fn series(prop: &Prop) -> Result<Series, String> {
+        let what = "a list of numbers, a metric that is one or a history";
+        if let Prop::Table(_) = prop {
+            let numbers = prop.list(what)?.into_iter();
+            let numbers = numbers.map(|n| n.number("a number"));
+            return Ok(Series::Plain(numbers.collect::<Result<_, _>>()?));
+        }
+        match prop.source() {
+            Ok(Source::History(h)) => Ok(Series::Live(Source::History(h))),
+            Ok(Source::Metric(m)) if matches!(m.kind, Kind::Series | Kind::Counts) => {
+                Ok(Series::Live(Source::Metric(m)))
+            }
+            Ok(Source::Metric(m)) => Err(format!("{} is not a list of numbers", m.key)),
+            _ => Err(prop.is_not(what)),
+        }
+    }
+
+    /// Whether the properties go together.
+    pub fn check(&self) -> Result<(), String> {
+        if self.mode == Mode::Line && self.style == Some(Style::Block) {
+            return Err("style: a line has the style braille or octant".into());
+        }
+        Ok(())
+    }
+
+    pub fn sources(&self) -> impl Iterator<Item = &Source> {
+        self.values.iter().filter_map(|values| match values {
+            Series::Live(source) => Some(source),
+            Series::Plain(_) => None,
+        })
+    }
+
+    fn style(&self) -> Style {
+        self.style.unwrap_or(match self.mode {
+            Mode::Bars => Style::Block,
+            _ => Style::Braille,
+        })
+    }
+
+    /// The numbers of a list; empty for a history, and for a metric that is absent.
+    fn list(&self, context: &Context) -> Vec<f64> {
+        match &self.values {
+            Some(Series::Plain(numbers)) => numbers.clone(),
+            Some(Series::Live(Source::Metric(m))) => match context.values.get(m.key) {
+                Some(MetricValue::Series(numbers)) => numbers.clone(),
+                Some(MetricValue::Counts(counts)) => counts.iter().map(|(_, n)| *n).collect(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
+    }
+
+    /// Its natural and its least size along `axis`; 0 when there is nothing to show.
+    pub fn size(&self, axis: usize, spacing: [usize; 2], context: &Context) -> (usize, usize) {
+        let is_bars = self.mode == Mode::Bars;
+        let width = if let Some(Series::Live(Source::History(_))) = &self.values {
+            (WIDTH.0.max(self.bar_width), WIDTH.1)
+        } else {
+            match self.list(context).len() {
+                0 => (0, 0),
+                n if is_bars => (
+                    n * (self.bar_width + spacing[0]) - spacing[0],
+                    self.bar_width,
+                ),
+                n => (n.div_ceil(self.style().across()), 1),
+            }
+        };
+        if axis == 0 {
+            width
+        } else {
+            (width.0.min(1), width.0.min(1))
+        }
+    }
+
+    /// The numbers to show where there is room for `room` of them; None for a gap.
+    fn samples(&self, room: usize, context: &Context) -> Vec<Option<f64>> {
+        if let Some(Series::Live(Source::History(h))) = &self.values {
+            return context.histories.columns(h, room);
+        }
+        let list = self.list(context);
+        let over = list.len().saturating_sub(room);
+        if self.mode != Mode::Bars {
+            // The newest ones, at the right.
+            let before = std::iter::repeat_n(None, room.saturating_sub(list.len()));
+            return before
+                .chain(list[over..].iter().map(|n| Some(*n)))
+                .collect();
+        }
+        let shown = if over > 0 {
+            averaged(&list, room)
+        } else {
+            list
+        };
+        shown.into_iter().map(Some).collect()
+    }
+
+    /// The range of the numbers when the skin gives none: that of their type, or up to the largest.
+    fn natural(&self, samples: &[Option<f64>]) -> (f64, f64) {
+        match &self.values {
+            Some(Series::Live(Source::Metric(m))) if m.kind == Kind::Series => (0.0, 1.0),
+            Some(Series::Live(Source::History(h))) if h.kind() == Kind::Percent => (0.0, 100.0),
+            _ => samples
+                .iter()
+                .flatten()
+                .fold((0.0, 0.0), |(min, max), n| (n.min(min), n.max(max))),
+        }
+    }
+
+    /// Draws it into the cells `rect`. `color` and `link` are those of the element, `spacing` the
+    /// room between bars.
+    pub fn draw(
+        &self,
+        rect: Rect,
+        level: &Level,
+        (color, link): (Option<Rgba>, Option<&Link>),
+        spacing: [usize; 2],
+        context: &Context,
+        cells: &mut Cells,
+    ) {
+        let (style, is_bars) = (self.style(), self.mode == Mode::Bars);
+        let bar = self.bar_width + spacing[0];
+        let room = if is_bars {
+            (rect.width + spacing[0]) / bar
+        } else {
+            rect.width * style.across()
+        };
+        if room == 0 || rect.height == 0 {
+            return;
+        }
+        let mut samples = self.samples(room, context);
+        for sample in &mut samples {
+            *sample = sample.or(level.fallback);
+        }
+        let Some(range) = level.range(context, self.natural(&samples)) else {
+            return;
+        };
+        let steps = rect.height * style.steps();
+        let mut before = None;
+        let filled: Vec<Option<(usize, usize)>> = samples
+            .iter()
+            .map(|sample| {
+                let at = sample.map(|n| level.curve.at(n, range.0, range.1));
+                // Even the least number is drawn, which tells it from a gap.
+                let top = |at: f64| match self.mode {
+                    Mode::Line => 1 + (at * (steps - 1) as f64).round() as usize,
+                    _ => ((at * steps as f64).round() as usize).max(1),
+                };
+                let before = std::mem::replace(&mut before, at.map(top));
+                at.map(top).map(|top| match self.mode {
+                    Mode::Line => stroke(before, top),
+                    _ => (0, top),
+                })
+            })
+            .collect();
+
+        // The numbers in the left and in the right half of each column of cells.
+        let columns: Vec<(usize, [usize; 2])> = if is_bars {
+            let of = |i: usize| (0..self.bar_width).map(move |j| (i * bar + j, [i, i]));
+            (0..samples.len()).flat_map(of).collect()
+        } else {
+            let across = style.across();
+            let of = |x: usize| (x, [x * across, x * across + across - 1]);
+            (0..rect.width).map(of).collect()
+        };
+        for (x, both) in columns {
+            let highest = both.iter().filter_map(|i| samples[*i]).reduce(f64::max);
+            let Some(highest) = highest else {
+                continue;
+            };
+            let ink = Ink {
+                color: level.colors.at(highest).or(color),
+                link: link.cloned(),
+                ..Ink::default()
+            };
+            for row in 0..rect.height {
+                let pattern = |bits: [[u8; 4]; 2]| -> u8 {
+                    let halves = both.iter().zip(bits);
+                    let of = |(i, bits): (&usize, _)| filled[*i].map_or(0, |f| dots(f, row, bits));
+                    halves.map(of).sum()
+                };
+                let glyph = match style {
+                    Style::Block => {
+                        let to = filled[both[0]].map_or(0, |f| within(f, row, 8).1);
+                        LOWER[to].to_owned()
+                    }
+                    Style::Braille => match pattern(BRAILLE) {
+                        0 => String::new(),
+                        pattern => braille(pattern).into(),
+                    },
+                    Style::Octant => match pattern(OCTANT) {
+                        0 => String::new(),
+                        pattern => octant(pattern).into(),
+                    },
+                };
+                if !glyph.is_empty() {
+                    let y = rect.y + rect.height - 1 - row;
+                    cells.draw(rect.x + x, y, &glyph, &ink);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_pattern_of_octants_has_a_glyph_one_cell_wide() {
+        // Filled from the bottom, the left half to the row and the right one to the column.
+        let filled = [
+            " ▗▗\u{1cd96}▐",
+            "▖▂\u{1cdcb}\u{1cdd3}\u{1cdd5}",
+            "▖\u{1cdbb}▄\u{1cde1}▟",
+            "\u{1cd48}\u{1cdbf}\u{1cdde}▆\u{1cde5}",
+            "▌\u{1cdc0}▙\u{1cde4}█",
+        ];
+        for (left, line) in filled.iter().enumerate() {
+            for (right, want) in line.chars().enumerate() {
+                let pattern = dots((0, left), 0, OCTANT[0]) + dots((0, right), 0, OCTANT[1]);
+                assert_eq!(octant(pattern), want, "{left} {right}");
+            }
+        }
+        assert_eq!((octant(4), octant(254)), ('\u{1cd00}', '\u{1cde5}'));
+        for pattern in 0..=255 {
+            let glyph = octant(pattern).to_string();
+            assert_eq!(crate::text::vlen(&glyph), 1, "{pattern}");
+        }
+    }
+
+    #[test]
+    fn a_line_holds_together() {
+        assert_eq!(stroke(None, 3), (2, 3));
+        assert_eq!(stroke(Some(3), 3), (2, 3));
+        assert_eq!(stroke(Some(3), 7), (3, 7));
+        assert_eq!(stroke(Some(7), 3), (2, 6));
+    }
+
+    #[test]
+    fn neighbours_become_their_mean() {
+        assert_eq!(averaged(&[1.0, 3.0, 5.0, 7.0], 2), [2.0, 6.0]);
+        assert_eq!(averaged(&[1.0, 2.0, 3.0], 2), [1.0, 2.5]);
+        assert_eq!(averaged(&[1.0, 2.0], 2), [1.0, 2.0]);
+    }
+}

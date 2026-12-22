@@ -10,6 +10,7 @@ mod budget;
 mod decor;
 mod element;
 mod error;
+mod graph;
 mod layout;
 mod level;
 mod metrics;
@@ -252,6 +253,7 @@ impl Script {
         globals.raw_set("animate", animate::animate(lua, shared)?)?;
         globals.raw_set("refresh", refresh(lua, shared)?)?;
         globals.raw_set("metrics", metrics::table(lua, shared)?)?;
+        globals.raw_set("history", metrics::history(lua, shared)?)?;
         Ok(sample)
     }
 

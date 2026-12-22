@@ -12,7 +12,7 @@ use mlua::{Function, Value};
 
 use super::element::{Align, Context, Prop, Source};
 use super::layout::Rect;
-use super::level::{self, Thresholds};
+use super::level::Thresholds;
 use crate::cells::{Cells, Ink, Link, Rgba, printable};
 use crate::metrics::catalogue::Metric;
 use crate::metrics::format::{Parts, format_value, part_widths, parts, type_width};
@@ -82,7 +82,7 @@ impl Shown<'_> {
     fn number(&self) -> Option<f64> {
         match self {
             Shown::Number(n) => Some(*n),
-            Shown::Value(v) => level::number(v),
+            Shown::Value(v) => v.amount(),
         }
     }
 
@@ -97,18 +97,6 @@ impl Shown<'_> {
     }
 }
 
-/// A number as a value of the type `kind`; None for a type that is not one number.
-fn of_kind(kind: Kind, n: f64) -> Option<MetricValue> {
-    Some(match kind {
-        Kind::Percent => MetricValue::Percent(n),
-        Kind::Count => MetricValue::Count(n),
-        Kind::Money => MetricValue::Money(n),
-        Kind::Duration => MetricValue::Duration(n),
-        Kind::Time => MetricValue::Time(n),
-        _ => return None,
-    })
-}
-
 const RISING: &str = "▲";
 const FALLING: &str = "▼";
 
@@ -118,7 +106,7 @@ impl Piece {
             "value" => self.value = Some(prop.source()?),
             "fallback" => {
                 let source = prop.source()?;
-                if matches!(source, Source::Metric(_)) {
+                if source.metric().is_some() {
                     return Err("it is a text or a number, not a metric".into());
                 }
                 self.fallback = Some(source);
@@ -143,6 +131,7 @@ impl Piece {
         Ok(())
     }
 
+    /// The metric whose trend it can show.
     fn metric(&self) -> Option<&'static Metric> {
         match self.value {
             Some(Source::Metric(m)) => Some(m),
@@ -151,15 +140,15 @@ impl Piece {
     }
 
     fn shown<'a>(&self, context: &'a Context) -> Option<Shown<'a>> {
-        let metric = match self.value.as_ref()? {
-            Source::Metric(metric) => metric,
-            plain => return Some(plain_value(plain, None)),
+        let source = self.value.as_ref()?;
+        let Some(kind) = source.kind() else {
+            return Some(plain_value(source, None));
         };
-        if let Some(value) = context.values.get(metric.key) {
-            return Some(Shown::Value(Cow::Borrowed(value)));
+        if let Some(value) = source.live(context) {
+            return Some(Shown::Value(value));
         }
         let fallback = self.fallback.as_ref()?;
-        Some(plain_value(fallback, Some(metric.kind)))
+        Some(plain_value(fallback, Some(kind)))
     }
 
     /// Its text as it may be drawn; None when there is nothing to show.
@@ -262,12 +251,12 @@ impl Piece {
 /// A value that is written in the skin, a number as one of the type `kind`.
 fn plain_value(source: &Source, kind: Option<Kind>) -> Shown<'static> {
     match source {
-        Source::Number(n) => match kind.and_then(|kind| of_kind(kind, *n)) {
+        Source::Number(n) => match kind.and_then(|kind| MetricValue::of(kind, *n)) {
             Some(value) => Shown::Value(Cow::Owned(value)),
             None => Shown::Number(*n),
         },
         Source::Text(text) => Shown::Value(Cow::Owned(MetricValue::text(&**text))),
-        Source::Metric(_) => Shown::Value(Cow::Owned(MetricValue::text(""))),
+        Source::Metric(_) | Source::History(_) => Shown::Value(Cow::Owned(MetricValue::text(""))),
     }
 }
 
@@ -543,8 +532,8 @@ impl Text {
         }
     }
 
-    pub fn metrics(&self) -> impl Iterator<Item = &'static Metric> {
-        self.pieces().iter().filter_map(Piece::metric)
+    pub fn sources(&self) -> impl Iterator<Item = &Source> {
+        self.pieces().iter().filter_map(|p| p.value.as_ref())
     }
 
     fn runs(&self, context: &Context, is_compact: bool) -> Vec<Run> {

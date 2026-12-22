@@ -4,10 +4,13 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use mlua::{Lua, Table, UserData, UserDataFields, Value};
+use mlua::{Function, Lua, Table, UserData, UserDataFields, Value};
 
 use super::Shared;
+use super::budget::position;
+use super::element::number;
 use crate::metrics::catalogue::{CATALOGUE, Metric};
+use crate::metrics::history::{Aggregate, History, LONGEST};
 use crate::metrics::value::{Item, MetricValue};
 
 /// One metric in a script.
@@ -81,7 +84,7 @@ fn item_to_lua(lua: &Lua, item: &Item) -> mlua::Result<Table> {
 fn close(lua: &Lua, table: &Table, prefix: String) -> mlua::Result<()> {
     let missing = lua.create_function(move |lua, (_, name): (Value, Value)| {
         let name = name.to_string()?;
-        let at = super::budget::position(lua);
+        let at = position(lua);
         Err::<(), _>(mlua::Error::runtime(format!(
             "{at}there is no metric {prefix}{name}"
         )))
@@ -91,6 +94,45 @@ fn close(lua: &Lua, table: &Table, prefix: String) -> mlua::Result<()> {
     table.set_metatable(Some(meta))?;
     table.set_readonly(true);
     Ok(())
+}
+
+impl UserData for History {}
+
+/// `history(metric, seconds, aggregate)`: what the metric was, for a graph or as one value.
+pub(super) fn history(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function> {
+    let read = |metric: &Value, span: &Value, aggregate: Option<String>| {
+        let handle = metric
+            .as_userdata()
+            .and_then(|data| data.borrow::<Handle>().ok());
+        let metric = handle.ok_or("a history is one of a metric")?.metric;
+        if !metric.kind.is_amount() {
+            return Err(format!("{} is not a number", metric.key));
+        }
+        let span = number(span).filter(|n| n.fract() == 0.0 && (1.0..=LONGEST as f64).contains(n));
+        let aggregate = match aggregate {
+            None => Aggregate::of(metric.kind),
+            Some(name) => Aggregate::named(&name)
+                .ok_or_else(|| format!("a history is a sum, avg, max or last, not {name:?}"))?,
+        };
+        Ok(History {
+            metric,
+            span: span.ok_or_else(|| {
+                format!("a history has a whole number of seconds from 1 to {LONGEST}")
+            })? as usize,
+            aggregate,
+        })
+    };
+    let shared = shared.clone();
+    lua.create_function(
+        move |lua, (metric, span, aggregate): (Value, Value, Option<String>)| {
+            let history = read(&metric, &span, aggregate)
+                .map_err(|e: String| mlua::Error::runtime(format!("{}{e}", position(lua))))?;
+            let mut context = shared.context.borrow_mut();
+            let values = context.values.clone();
+            Rc::make_mut(&mut context.histories).ask(&history, &values);
+            lua.create_userdata(history)
+        },
+    )
 }
 
 /// The table `metrics`.

@@ -13,6 +13,7 @@ use super::element::{Change, Context, Kind, Measured, Prop, Spec, number, type_n
 use super::layout::{self, Placed, Rect, What};
 use super::level::{Curve, Samples, Scales};
 use crate::metrics::catalogue::Metric;
+use crate::metrics::history::History;
 
 /// How deep elements may nest, and how many of them one skin may show.
 pub const DEPTH: usize = 32;
@@ -232,7 +233,7 @@ impl Tree {
             if let Some(scale) = &spec.level.scale {
                 spec.level.curve = self.scales.curve(scale);
             }
-            spec.level.check().map_err(|e| format!("{name}: {e}"))?;
+            spec.level.check(kind).map_err(|e| format!("{name}: {e}"))?;
             node.spec = spec;
             change = change.max(changed(kind, &old, &props));
             node.props = props;
@@ -338,7 +339,7 @@ impl Tree {
         for p in &placed {
             if let What::Element(id) = p.what
                 && let Some(node) = self.nodes.get_mut(&id)
-                && node.spec.text.metrics().next().is_some()
+                && node.spec.text.sources().any(|s| s.metric().is_some())
             {
                 let width = p.rect.width;
                 node.laid = Some((width, node.spec.text.rows(context, width)));
@@ -482,6 +483,13 @@ impl Tree {
             .flat_map(|n| n.spec.metrics())
             .map(|m: &Metric| m.key)
             .collect()
+    }
+
+    /// The histories that the tree under `root` shows.
+    pub fn histories(&self, root: Id) -> Vec<History> {
+        let ids = self.under(root).into_iter();
+        let nodes = ids.filter_map(|id| self.nodes.get(&id));
+        nodes.flat_map(|n| n.spec.histories()).collect()
     }
 
     /// The tree under `root` as indented lines.

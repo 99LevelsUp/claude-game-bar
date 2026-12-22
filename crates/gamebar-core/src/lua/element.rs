@@ -1,11 +1,13 @@
 //! What an element's properties mean: which there are, what a change of one touches, and their
 //! values read once into Rust types.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use mlua::{Function, Value};
 
+use super::graph::Graph;
 use super::level::Level;
 use super::metrics::Handle;
 use super::text::Text;
@@ -13,7 +15,8 @@ use crate::cells::{Gradient, Link, Rgba, printable};
 use crate::layout::{Claim, LineStyle, Track, Wish};
 use crate::metrics::catalogue::Metric;
 use crate::metrics::format::{format_value, type_width};
-use crate::metrics::value::{MetricValue, Values};
+use crate::metrics::history::{Histories, History};
+use crate::metrics::value::{Kind as ValueKind, MetricValue, Values};
 use crate::text::{Ellipsis, JoinedEmoji, vlen};
 
 /// The elements a skin builds with.
@@ -23,6 +26,7 @@ pub enum Kind {
     Text,
     Bar,
     Meter,
+    Graph,
 }
 
 /// What a change means for the surface it is on.
@@ -77,7 +81,7 @@ const LEVEL: &[Property] = &[
 ];
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Grid, Kind::Text, Kind::Bar, Kind::Meter];
+    pub const ALL: [Kind; 5] = [Kind::Grid, Kind::Text, Kind::Bar, Kind::Meter, Kind::Graph];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -85,6 +89,7 @@ impl Kind {
             Kind::Text => "text",
             Kind::Bar => "bar",
             Kind::Meter => "meter",
+            Kind::Graph => "graph",
         }
     }
 
@@ -103,6 +108,18 @@ impl Kind {
                 ("padding", Change::Size),
                 ("row_defs", Change::Size),
                 ("spacing", Change::Size),
+            ],
+            Kind::Graph => &[
+                ("bar_ch_width", Change::Size),
+                ("colors", Change::Look),
+                ("fallback", Change::Look),
+                ("max", Change::Look),
+                ("min", Change::Look),
+                ("mode", Change::Size),
+                ("scale", Change::Look),
+                ("spacing", Change::Size),
+                ("style", Change::Size),
+                ("values", Change::Size),
             ],
             Kind::Bar => &[("track", Change::Look)],
             Kind::Meter => &[
@@ -345,15 +362,11 @@ impl Prop {
 
     /// A number, or a metric whose values are numbers.
     pub fn quantity(&self) -> Result<Source, String> {
-        use crate::metrics::value::Kind;
         match self.source() {
             Ok(Source::Number(n)) => Ok(Source::Number(n)),
-            Ok(Source::Metric(m)) => match m.kind {
-                Kind::Text | Kind::Enum | Kind::Items | Kind::Counts | Kind::Series => {
-                    Err(format!("{} is not a number", m.key))
-                }
-                _ => Ok(Source::Metric(m)),
-            },
+            Ok(Source::History(h)) => Ok(Source::History(h)),
+            Ok(Source::Metric(m)) if m.kind.is_amount() => Ok(Source::Metric(m)),
+            Ok(Source::Metric(m)) => Err(format!("{} is not a number", m.key)),
             _ => Err(self.is_not("a number or a metric that is one")),
         }
     }
@@ -484,10 +497,13 @@ impl Prop {
     pub fn source(&self) -> Result<Source, String> {
         match self {
             Prop::One(Value::String(_)) => Ok(Source::Text(self.text("text")?.into())),
-            Prop::One(Value::UserData(data)) => match data.borrow::<Handle>() {
-                Ok(handle) => Ok(Source::Metric(handle.metric)),
-                Err(_) => Err(self.is_not("a value")),
-            },
+            Prop::One(Value::UserData(data)) => {
+                if let Ok(handle) = data.borrow::<Handle>() {
+                    return Ok(Source::Metric(handle.metric));
+                }
+                let history = data.borrow::<History>().map(|h| Source::History(*h));
+                history.map_err(|_| self.is_not("a value"))
+            }
             _ => Ok(Source::Number(self.number("text, a number or a metric")?)),
         }
     }
@@ -578,6 +594,7 @@ pub enum Source {
     Text(Rc<str>),
     Number(f64),
     Metric(&'static Metric),
+    History(History),
 }
 
 /// What an element is shown with, besides its own properties.
@@ -586,12 +603,14 @@ pub struct Context {
     pub values: Rc<Values>,
     /// Whether a number rose when it last changed; it is not here before it did.
     pub trends: Rc<HashMap<&'static str, bool>>,
+    pub histories: Rc<Histories>,
     pub joined: JoinedEmoji,
 }
 
 impl Context {
-    /// Takes in new values, and which way each number changed.
-    pub fn take(&mut self, values: Rc<Values>) {
+    /// Takes in the values of a refresh at `now`, and which way each number changed.
+    pub fn take(&mut self, values: Rc<Values>, now: f64) {
+        Rc::make_mut(&mut self.histories).take(now, &values);
         let mut trends = self.trends.clone();
         for (key, value) in values.iter() {
             let old = self.values.get(key).and_then(MetricValue::as_num);
@@ -607,6 +626,43 @@ impl Context {
 }
 
 impl Source {
+    /// The metric it follows.
+    pub fn metric(&self) -> Option<&'static Metric> {
+        match self {
+            Source::Metric(m) => Some(m),
+            Source::History(h) => Some(h.metric),
+            Source::Text(_) | Source::Number(_) => None,
+        }
+    }
+
+    /// The type of its values; None for one that is written in the skin.
+    pub fn kind(&self) -> Option<ValueKind> {
+        match self {
+            Source::Metric(m) => Some(m.kind),
+            Source::History(h) => Some(h.kind()),
+            Source::Text(_) | Source::Number(_) => None,
+        }
+    }
+
+    /// What the metric it follows gives now, None when that is absent.
+    pub fn live<'a>(&self, context: &'a Context) -> Option<Cow<'a, MetricValue>> {
+        match self {
+            Source::Metric(m) => context.values.get(m.key).map(Cow::Borrowed),
+            Source::History(h) => {
+                let n = context.histories.whole(h)?;
+                MetricValue::of(h.kind(), n).map(Cow::Owned)
+            }
+            Source::Text(_) | Source::Number(_) => None,
+        }
+    }
+
+    pub fn number(&self, context: &Context) -> Option<f64> {
+        match self {
+            Source::Number(n) => Some(*n),
+            _ => self.live(context)?.amount(),
+        }
+    }
+
     /// The value as it may be drawn; empty when it is absent.
     pub fn text(&self, context: &Context) -> String {
         let text = self.written(context).unwrap_or_default();
@@ -615,10 +671,7 @@ impl Source {
 
     /// Its natural and its least width.
     fn width(&self, context: &Context) -> (usize, usize) {
-        let bounded = match self {
-            Source::Metric(m) => type_width(m.kind),
-            _ => None,
-        };
+        let bounded = self.kind().and_then(type_width);
         match (vlen(&self.text(context)), bounded) {
             (0, _) => (0, 0),
             (_, Some(width)) => (width.natural, width.min),
@@ -631,7 +684,7 @@ impl Source {
         match self {
             Source::Text(text) => Some(text.to_string()),
             Source::Number(n) => Some(n.to_string()),
-            Source::Metric(m) => context.values.get(m.key).map(|v| format_value(v, false)),
+            _ => self.live(context).map(|v| format_value(&v, false)),
         }
     }
 }
@@ -651,6 +704,7 @@ pub struct Spec {
     pub on_click: Option<Function>,
     pub text: Text,
     pub level: Level,
+    pub graph: Graph,
     /// The cell of its grid it asks for.
     pub cell: Wish,
     pub columns: Option<Vec<Track>>,
@@ -683,6 +737,7 @@ impl Spec {
                 .map_err(|e| format!("{name}: {e}"))?;
         }
         spec.text.check()?;
+        spec.graph.check()?;
         Ok(spec)
     }
 
@@ -730,23 +785,36 @@ impl Spec {
             "cell_border" => self.cell_border = Some(prop.line_style("a line style")?),
             "cell_color" => self.cell_color = Some(prop.color()?),
             "cell_fill" => self.cell_fill = Some(prop.gradient()?),
+            "colors" | "fallback" | "max" | "min" | "scale" if kind == Kind::Graph => {
+                self.level.set(name, prop)?;
+            }
+            _ if kind == Kind::Graph => self.graph.set(name, prop)?,
             _ if kind.is_level() => self.level.set(name, prop)?,
             _ => self.text.set(name, prop)?,
         }
         Ok(())
     }
 
+    /// The values it shows.
+    fn sources(&self) -> impl Iterator<Item = &Source> {
+        let titles = [&self.header, &self.footer].into_iter().flatten();
+        self.text
+            .sources()
+            .chain(self.level.sources())
+            .chain(self.graph.sources())
+            .chain(titles)
+    }
+
     /// The metrics it shows.
     pub fn metrics(&self) -> impl Iterator<Item = &'static Metric> {
-        let titles = [&self.header, &self.footer].into_iter().flatten();
-        let titles = titles.filter_map(|source| match source {
-            Source::Metric(m) => Some(*m),
+        self.sources().filter_map(Source::metric)
+    }
+
+    pub fn histories(&self) -> impl Iterator<Item = History> {
+        self.sources().filter_map(|source| match source {
+            Source::History(h) => Some(*h),
             _ => None,
-        });
-        self.text
-            .metrics()
-            .chain(self.level.metrics())
-            .chain(titles)
+        })
     }
 
     /// Its size along `axis`: 0 for the width, 1 for the height.
@@ -798,6 +866,7 @@ impl Spec {
     pub fn content(&self, kind: Kind, axis: usize, width: usize, context: &Context) -> Claim {
         let (nat, min) = match self.text.width(context) {
             _ if kind.is_level() => self.level.size(kind, axis, self.spacing, context),
+            _ if kind == Kind::Graph => self.graph.size(axis, self.spacing, context),
             (0, _) => (0, 0),
             _ if axis == 1 => (self.text.rows(context, width), 1),
             width => width,

@@ -9,17 +9,8 @@ use mlua::{Function, Value};
 use super::element::{Context, Kind, Prop, Source};
 use super::layout::Rect;
 use crate::cells::{Cells, Gradient, Ink, Link, Rgba, printable};
-use crate::metrics::catalogue::Metric;
-use crate::metrics::value::{Kind as ValueKind, MetricValue};
+use crate::metrics::value::Kind as ValueKind;
 use crate::text::vlen;
-
-/// The number to measure `value` by; a ratio counts as its percentage.
-pub fn number(value: &MetricValue) -> Option<f64> {
-    match value {
-        MetricValue::Ratio { done, total } if *total > 0.0 => Some(done / total * 100.0),
-        value => value.as_num(),
-    }
-}
 
 /// From which value on which colour, in ascending order.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -77,7 +68,7 @@ pub enum Curve {
 impl Curve {
     /// Where `x` lies between `min` and `max`, from 0 to 1. The logarithm is computed here and not
     /// by the platform, so that every machine draws the same.
-    fn at(&self, x: f64, min: f64, max: f64) -> f64 {
+    pub fn at(&self, x: f64, min: f64, max: f64) -> f64 {
         if min >= max {
             return 0.0;
         }
@@ -196,7 +187,7 @@ impl Default for Glyphs {
     }
 }
 
-/// The properties of a `bar` or a `meter` that are its own.
+/// The properties of an element that shows numbers in a range.
 #[derive(Clone, Debug)]
 pub struct Level {
     min: Option<Source>,
@@ -204,12 +195,12 @@ pub struct Level {
     value: Option<Source>,
     low: Option<Source>,
     high: Option<Source>,
-    fallback: Option<f64>,
+    pub fallback: Option<f64>,
     direction: Direction,
     pub scale: Option<Function>,
     /// What `scale` stands for.
     pub curve: Curve,
-    colors: Thresholds,
+    pub colors: Thresholds,
     /// Colours along the whole way from `min` to `max`.
     pub gradient: Option<Gradient>,
     track: Option<Rgba>,
@@ -258,13 +249,13 @@ impl Segment {
 }
 
 /// The part of `low..high` that lies in the cell `i` of `size` steps.
-fn within((low, high): (usize, usize), i: usize, size: usize) -> (usize, usize) {
+pub fn within((low, high): (usize, usize), i: usize, size: usize) -> (usize, usize) {
     let of = |end: usize| end.saturating_sub(i * size).min(size);
     (of(low), of(high))
 }
 
 const LEFT: [&str; 9] = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█"];
-const LOWER: [&str; 9] = ["", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+pub const LOWER: [&str; 9] = ["", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
 
 impl Level {
     /// Takes in one property; those of all elements are not among them.
@@ -297,13 +288,13 @@ impl Level {
     }
 
     /// Whether the properties go together.
-    pub fn check(&self) -> Result<(), String> {
+    pub fn check(&self, kind: Kind) -> Result<(), String> {
         if self.value.is_some() && (self.low.is_some() || self.high.is_some()) {
             return Err("value: it has a value, or low and high, not both".into());
         }
         let shown = [&self.value, &self.low, &self.high].into_iter().flatten();
         for source in shown {
-            if let Source::Metric(m) = source
+            if let Some(m) = source.metric()
                 && self.max.is_none()
                 && !matches!(m.kind, ValueKind::Percent | ValueKind::Ratio)
             {
@@ -311,11 +302,15 @@ impl Level {
             }
         }
         let fixed = |source: &Option<Source>, default| match source {
-            None => Some(default),
+            None => default,
             Some(Source::Number(n)) => Some(*n),
             Some(_) => None,
         };
-        let (min, max) = (fixed(&self.min, 0.0), fixed(&self.max, 100.0));
+        let (min, max) = (
+            fixed(&self.min, Some(0.0)),
+            // A graph ends where its numbers do.
+            fixed(&self.max, (kind != Kind::Graph).then_some(100.0)),
+        );
         if matches!(self.curve, Curve::Log) && min.is_some_and(|min| min <= 0.0) {
             return Err("min: the scale log needs one above 0".into());
         }
@@ -325,30 +320,29 @@ impl Level {
         Ok(())
     }
 
-    pub fn metrics(&self) -> impl Iterator<Item = &'static Metric> {
+    pub fn sources(&self) -> impl Iterator<Item = &Source> {
         let sources = [&self.min, &self.max, &self.value, &self.low, &self.high];
-        sources
-            .into_iter()
-            .flatten()
-            .filter_map(|source| match source {
-                Source::Metric(m) => Some(*m),
-                _ => None,
-            })
+        sources.into_iter().flatten()
+    }
+
+    /// Its two ends, `natural` where the skin gives none; None while a metric that is one is
+    /// absent.
+    pub fn range(&self, context: &Context, natural: (f64, f64)) -> Option<(f64, f64)> {
+        let end = |source: &Option<Source>, default| match source {
+            Some(source) => source.number(context),
+            None => Some(default),
+        };
+        Some((end(&self.min, natural.0)?, end(&self.max, natural.1)?))
     }
 
     fn segment(&self, context: &Context) -> Option<Segment> {
-        let number = |source: &Source| match source {
-            Source::Number(n) => Some(*n),
-            Source::Metric(m) => context.values.get(m.key).and_then(number),
-            Source::Text(_) => None,
-        };
+        let (min, max) = self.range(context, (0.0, 100.0))?;
         let end = |source: &Option<Source>, default| match source {
-            Some(source) => number(source),
+            Some(source) => source.number(context),
             None => Some(default),
         };
-        let (min, max) = (end(&self.min, 0.0)?, end(&self.max, 100.0)?);
         let (low, high, level) = if let Some(value) = &self.value {
-            let value = number(value).or(self.fallback)?;
+            let value = value.number(context).or(self.fallback)?;
             match self.direction {
                 Direction::Left | Direction::Up => (min, value, value),
                 Direction::Right | Direction::Down => (value, max, value),
