@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use gamebar_core::dirs::session_paths;
 use gamebar_core::host::{DirEntry, FileStat, FsError, Host, SharedUpdate, update_now};
-use gamebar_core::path::Paths;
+use gamebar_core::paths::Paths;
 use serde_json::Value;
 
 use crate::host::LiveHost;

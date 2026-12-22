@@ -10,8 +10,6 @@ publish = false
 
 [dependencies]
 indexmap = "2"
-# JavaScript's Number.prototype.toString, which every number the bar prints goes through.
-ryu-js = "1"
 serde.workspace = true
 serde_json.workspace = true
 # The zlib stream inside a PNG's IDAT chunks.

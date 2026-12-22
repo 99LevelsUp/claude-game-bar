@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use serde_json::{Value, json};
 
 use crate::host::{DirEntry, FileStat, FsError, Host};
-use crate::path::{Paths, Platform};
+use crate::paths::{Paths, Platform};
 
 pub struct MemHost {
     paths: Paths,

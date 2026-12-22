@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use crate::host::{DirEntry, FileStat, FsError, Host, SharedUpdate, update_now};
-use crate::path::{Paths, Platform};
+use crate::paths::{Paths, Platform};
 
 pub struct MemHost {
     paths: Paths,

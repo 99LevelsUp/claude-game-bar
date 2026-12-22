@@ -24,8 +24,8 @@ use super::png::{Image, MAX_SIDE, alloc, decode_png};
 use crate::ansi::{RESET, sgr_bg, sgr_fg};
 use crate::dirs::{FACES_PREFIX, read_json, runtime_dir, write_atomic};
 use crate::host::{Host, observe};
-use crate::js::{hex_lower, math_round, num_to_string};
-use crate::json::{num, stringify, text};
+use crate::json::{num, num_text, stringify, text};
+use crate::text::hex;
 
 /// One drawn cell: its glyph, foreground and background (None where transparent).
 pub type Cell = (String, Option<[f64; 3]>, Option<[f64; 3]>);
@@ -47,11 +47,7 @@ pub enum Background {
 /// An image's stamp: its size and modification time, or Null when it is not a file.
 fn stamp_of<H: Host + ?Sized>(host: &mut H, file: &str) -> Value {
     match host.stat(file) {
-        Ok(st) if !st.is_dir => json!(format!(
-            "{}@{}",
-            st.size,
-            num_to_string(math_round(st.mtime_ms))
-        )),
+        Ok(st) if !st.is_dir => json!(format!("{}@{}", st.size, num_text(st.mtime_ms.round()))),
         _ => Value::Null,
     }
 }
@@ -69,7 +65,7 @@ fn converter_stamp() -> String {
                 include_str!("png.rs"),
             ];
             let digest = Sha1::digest(parts.join("|").as_bytes());
-            hex_lower(&digest)[..12].to_string()
+            hex(&digest)[..12].to_string()
         })
         .clone()
 }
@@ -262,10 +258,10 @@ pub fn rasterize<H: Host + ?Sized>(
     // The stamp is a recorded read: its time is the checkout's.
     let stamp = observe(host, "image.stamp", |h| Ok(stamp_of(h, file))).ok()?;
     let stamp = stamp.as_str().filter(|s| !s.is_empty())?;
-    let bg: Vec<String> = background.iter().map(|&n| num_to_string(n)).collect();
+    let bg: Vec<String> = background.iter().map(|&n| num_text(n)).collect();
     let mut key = format!("{rows}@{step}@{}", bg.join(","));
     if let Some(c) = canvas {
-        key += &format!("@{}x{}", num_to_string(c.width), num_to_string(c.height));
+        key += &format!("@{}x{}", num_text(c.width), num_text(c.height));
     }
     convert(host, file, stamp, &key, rows, step, background, canvas)
 }
@@ -362,7 +358,7 @@ mod tests {
     use super::super::test_host::MemHost;
     use super::*;
     use crate::json::parse;
-    use crate::path::Platform;
+    use crate::paths::Platform;
     use crate::text::strip_ansi;
 
     const DAY: f64 = 24.0 * 3600.0 * 1000.0;
@@ -831,16 +827,16 @@ mod tests {
                     let on = on_canvas(&img, cv).unwrap();
                     let out = convert_image(&on, rows, step, bg).unwrap();
                     cells.update(stringify(&cells_value(&out.rows)) + "\n");
-                    errors.push(num_to_string(out.error));
+                    errors.push(num_text(out.error));
                 }
             }
         }
         assert_eq!(
-            hex_lower(&cells.finalize()),
+            hex(&cells.finalize()),
             "07346672caa9d273532954b99c8e06cdda231bb2"
         );
         assert_eq!(
-            hex_lower(&Sha1::digest(errors.join("\n").as_bytes())),
+            hex(&Sha1::digest(errors.join("\n").as_bytes())),
             "7b39fc57623df134326ec4c6a897844a1e8ec81e"
         );
     }

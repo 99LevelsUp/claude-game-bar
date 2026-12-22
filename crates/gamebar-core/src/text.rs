@@ -3,8 +3,6 @@
 //! column budget. Widths follow the bar's own table, not Unicode's East Asian Width, because the
 //! terminals the bar was measured on draw it that way.
 
-use crate::js::math_round;
-
 /// Emoji outside the wide ranges that default to emoji presentation (2 columns).
 const WIDE_EMOJI: [u32; 6] = [0x231a, 0x231b, 0x23f0, 0x23f3, 0x2705, 0x274c];
 
@@ -122,6 +120,15 @@ pub const TEXTCAP_MAX: f64 = 24.0;
 /// Lower bound: the readable floor before falling back.
 const TEXTCAP_MIN: f64 = 10.0;
 
+/// Bytes as lowercase hexadecimal.
+pub fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
 /// Does `s` hold an escape character?
 pub fn has_esc(s: &str) -> bool {
     s.contains('\x1b')
@@ -137,7 +144,7 @@ pub fn cap_len(s: &str, text_cap: f64) -> f64 {
 
 /// The coupled text cap for a bar-cell count: 14 cells give 24, 4 give 10, linear between.
 pub fn text_cap_for(cells: f64) -> f64 {
-    math_round(TEXTCAP_MIN + (cells - 4.0) / (14.0 - 4.0) * (TEXTCAP_MAX - TEXTCAP_MIN))
+    (TEXTCAP_MIN + (cells - 4.0) / (14.0 - 4.0) * (TEXTCAP_MAX - TEXTCAP_MIN)).round()
 }
 
 /// The visible window of a list of `n` rows in `h` rows.

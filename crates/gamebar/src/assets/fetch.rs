@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use gamebar_core::js::hex_lower;
+use gamebar_core::text::hex;
 use sha2::{Digest, Sha256};
 
 /// The largest archive fetched.
@@ -60,5 +60,5 @@ fn describe(e: ureq::Error) -> String {
 
 /// The SHA-256 of `bytes` in lowercase hex.
 pub fn sha256_of(bytes: &[u8]) -> String {
-    hex_lower(&Sha256::digest(bytes))
+    hex(&Sha256::digest(bytes))
 }

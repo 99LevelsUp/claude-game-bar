@@ -1,6 +1,6 @@
 //! Shared low-level ANSI primitives.
 
-use crate::js::num_to_string;
+use crate::json::num_text;
 
 pub const RESET: &str = "\x1b[0m";
 pub const BOLD: &str = "\x1b[1m";
@@ -16,9 +16,9 @@ pub const CRIT: [f64; 3] = [224.0, 84.0, 64.0];
 pub fn sgr_fg(c: [f64; 3]) -> String {
     format!(
         "\x1b[38;2;{};{};{}m",
-        num_to_string(c[0]),
-        num_to_string(c[1]),
-        num_to_string(c[2])
+        num_text(c[0]),
+        num_text(c[1]),
+        num_text(c[2])
     )
 }
 
@@ -26,9 +26,9 @@ pub fn sgr_fg(c: [f64; 3]) -> String {
 pub fn sgr_bg(c: [f64; 3]) -> String {
     format!(
         "\x1b[48;2;{};{};{}m",
-        num_to_string(c[0]),
-        num_to_string(c[1]),
-        num_to_string(c[2])
+        num_text(c[0]),
+        num_text(c[1]),
+        num_text(c[2])
     )
 }
 

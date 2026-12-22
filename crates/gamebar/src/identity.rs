@@ -45,7 +45,7 @@ pub struct Placed {
 /// The install id of `root`: its root hash.
 pub fn install_id(root: &Path) -> String {
     let digest = Sha1::digest(normalize(root).as_bytes());
-    let mut hex = gamebar_core::js::hex_lower(&digest);
+    let mut hex = gamebar_core::text::hex(&digest);
     hex.truncate(ID_LEN);
     hex
 }

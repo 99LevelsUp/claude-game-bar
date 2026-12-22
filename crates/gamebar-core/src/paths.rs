@@ -1,10 +1,10 @@
-//! Node's `path` module for the platform a render runs for.
+//! Paths as text, by the rules of the platform a render runs for.
 //!
 //! The core never asks the host operating system how paths look: a render recorded on Windows
 //! must name the same files, with the same separators, when it is replayed on a Linux runner.
-//! The functions follow Node's own `path.win32` and `path.posix` algorithms.
+//! The rules are those of Node's `path.win32` and `path.posix`, which the recorded renders used.
 
-/// The platform a render runs for, as Node's `process.platform` names it.
+/// The platform a render runs for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Win32,
@@ -12,17 +12,12 @@ pub enum Platform {
 }
 
 impl Platform {
+    /// The platform by its recorded name.
     pub fn from_name(name: &str) -> Platform {
         if name == "win32" {
             Platform::Win32
         } else {
             Platform::Linux
-        }
-    }
-    pub fn name(self) -> &'static str {
-        match self {
-            Platform::Win32 => "win32",
-            Platform::Linux => "linux",
         }
     }
     /// The platform this binary runs on.
@@ -35,7 +30,7 @@ impl Platform {
     }
 }
 
-/// Node's `path` for one platform, with the current directory `resolve` starts from.
+/// The path rules of one platform, with the current directory `resolve` starts from.
 #[derive(Clone, Debug)]
 pub struct Paths {
     pub platform: Platform,
@@ -46,7 +41,7 @@ fn is_sep(platform: Platform, c: char) -> bool {
     c == '/' || (platform == Platform::Win32 && c == '\\')
 }
 
-/// Node's normalizeString: resolves `.` and `..` segments of a path without its root.
+/// Resolves `.` and `..` segments of a path without its root.
 fn normalize_string(path: &str, allow_above_root: bool, sep: char, platform: Platform) -> String {
     let p: Vec<char> = path.chars().collect();
     let mut res: Vec<char> = Vec::new();
@@ -127,7 +122,7 @@ impl Paths {
         }
     }
 
-    pub fn sep(&self) -> char {
+    fn sep(&self) -> char {
         match self.platform {
             Platform::Win32 => '\\',
             Platform::Linux => '/',
@@ -163,9 +158,6 @@ impl Paths {
                         j += 1;
                     }
                     let last2 = j;
-                    if j < c.len() && j != last2 {
-                        // unreachable shape kept simple
-                    }
                     while j < c.len() && !sep(c[j]) {
                         j += 1;
                     }
@@ -211,7 +203,7 @@ impl Paths {
         }
     }
 
-    /// `path.normalize`
+    /// The path without `.`, `..` and doubled separators.
     pub fn normalize(&self, path: &str) -> String {
         if path.is_empty() {
             return ".".into();
@@ -252,7 +244,7 @@ impl Paths {
         }
     }
 
-    /// `path.join(...parts)`
+    /// The parts put together and normalized.
     pub fn join(&self, parts: &[&str]) -> String {
         let joined: Vec<&str> = parts.iter().copied().filter(|p| !p.is_empty()).collect();
         if joined.is_empty() {
@@ -266,7 +258,7 @@ impl Paths {
         self.normalize(&joined.join(sep))
     }
 
-    /// `path.resolve(...parts)` from `self.cwd`.
+    /// The absolute path of the parts, from `self.cwd`.
     pub fn resolve(&self, parts: &[&str]) -> String {
         let mut acc = String::new();
         for p in parts.iter().rev() {
@@ -309,7 +301,7 @@ impl Paths {
         s
     }
 
-    /// `path.dirname`
+    /// The path without its last part.
     pub fn dirname(&self, path: &str) -> String {
         let c: Vec<char> = path.chars().collect();
         if c.is_empty() {
@@ -352,7 +344,7 @@ impl Paths {
         }
     }
 
-    /// `path.basename(path)`
+    /// The path's last part.
     pub fn basename(&self, path: &str) -> String {
         let c: Vec<char> = path.chars().collect();
         let start_min = match self.platform {
@@ -370,16 +362,7 @@ impl Paths {
         c[start..end].iter().collect()
     }
 
-    /// `path.extname`
-    pub fn extname(&self, path: &str) -> String {
-        let base = self.basename(path);
-        match base.rfind('.') {
-            Some(0) | None => String::new(),
-            Some(i) => base[i..].to_string(),
-        }
-    }
-
-    /// `path.relative(from, to)`
+    /// The way from `from` to `to`.
     pub fn relative(&self, from: &str, to: &str) -> String {
         let f = self.resolve(&[from]);
         let t = self.resolve(&[to]);
@@ -417,7 +400,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windows_paths_join_like_node() {
+    fn windows_paths() {
         let p = Paths::new(Platform::Win32, "C:\\work");
         assert_eq!(p.join(&["C:\\a\\b", "c.json"]), "C:\\a\\b\\c.json");
         assert_eq!(p.join(&["C:\\a\\b", "..", "c"]), "C:\\a\\c");
@@ -425,7 +408,6 @@ mod tests {
         assert_eq!(p.dirname("C:\\a\\b\\c.json"), "C:\\a\\b");
         assert_eq!(p.dirname("C:\\a"), "C:\\");
         assert_eq!(p.basename("C:\\a\\b\\c.json"), "c.json");
-        assert_eq!(p.extname("C:\\a\\b\\c.json"), ".json");
         assert_eq!(p.resolve(&["x\\y"]), "C:\\work\\x\\y");
         assert_eq!(p.resolve(&["C:\\a\\", "b"]), "C:\\a\\b");
         assert_eq!(p.resolve(&["\\x"]), "C:\\x");
@@ -436,7 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn posix_paths_join_like_node() {
+    fn posix_paths() {
         let p = Paths::new(Platform::Linux, "/work");
         assert_eq!(p.join(&["/a/b", "c.json"]), "/a/b/c.json");
         assert_eq!(p.join(&["/a/b/", "../c"]), "/a/c");
@@ -445,8 +427,7 @@ mod tests {
         assert_eq!(p.basename("/a/b/"), "b");
         assert_eq!(p.resolve(&["x"]), "/work/x");
         assert_eq!(p.relative("/a", "/a/b"), "b");
-        assert_eq!(p.extname("/a/.hidden"), "");
-        // A backslash is part of a name on POSIX, as in Node's path.posix.relative.
+        // A backslash is part of a name on POSIX.
         assert_eq!(p.relative("/r/doom", "/r/doom\\x.png"), "../doom\\x.png");
         assert_eq!(p.relative("/r/doom", "/r/doom/x\\y.png"), "x\\y.png");
     }

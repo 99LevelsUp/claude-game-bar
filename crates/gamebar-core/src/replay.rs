@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::host::{DirEntry, FileStat, FsError, Host};
 use crate::json::{is_set, parse, stringify, text};
-use crate::path::{Paths, Platform};
+use crate::paths::{Paths, Platform};
 
 /// A case as read from its directory.
 #[derive(Clone, Debug)]

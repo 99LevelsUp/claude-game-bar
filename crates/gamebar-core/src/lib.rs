@@ -8,10 +8,9 @@
 pub mod ansi;
 pub mod dirs;
 pub mod host;
-pub mod js;
 pub mod json;
 pub mod metrics;
-pub mod path;
+pub mod paths;
 pub mod raster;
 pub mod replay;
 pub mod text;

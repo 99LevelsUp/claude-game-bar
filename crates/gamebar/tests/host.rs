@@ -83,7 +83,7 @@ fn a_written_file_reads_back() {
         .map(|e| e.name)
         .collect();
     assert_eq!(names, ["a.json"]);
-    // Like Node's writeFileSync, a write does not make the folder it writes into.
+    // A write does not make the folder it writes into.
     let deep = s(&tmp.path().join("no").join("such.json"));
     assert_eq!(h.write(&deep, b"x"), Err(FsError::NotFound));
 }

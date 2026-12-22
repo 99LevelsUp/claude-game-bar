@@ -186,7 +186,7 @@ pub fn decode_png(buf: &[u8]) -> Result<Image, String> {
             }
             _ => {
                 let p = px[s] as usize;
-                let no_palette = || "Cannot read properties of null (reading '0')".to_string();
+                let no_palette = || "an indexed image without a palette".to_string();
                 rgba[t] = pal(p * 3).ok_or_else(no_palette)?;
                 rgba[t + 1] = pal(p * 3 + 1).ok_or_else(no_palette)?;
                 rgba[t + 2] = pal(p * 3 + 2).ok_or_else(no_palette)?;

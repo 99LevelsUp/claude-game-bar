@@ -525,7 +525,7 @@ mod tests {
 
     fn sha1_hex(text: &str) -> String {
         use sha1::{Digest, Sha1};
-        crate::js::hex_lower(&Sha1::digest(text.as_bytes()))
+        crate::text::hex(&Sha1::digest(text.as_bytes()))
     }
 
     /// Pinned digests of the tables (each step's glyphs as `ch` followed by its mask, one per

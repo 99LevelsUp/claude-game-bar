@@ -166,7 +166,6 @@ version = "4.0.0-alpha.0"
 dependencies = [
  "indexmap",
  "miniz_oxide 0.8.9",
- "ryu-js",
  "serde",
  "serde_json",
  "sha1",
@@ -383,12 +382,6 @@ dependencies = [
  "rustls-pki-types",
  "untrusted",
 ]
-
-[[package]]
-name = "ryu-js"
-version = "1.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1f232fd0249f55adbe7f15bee58bbbd3d40708000b84e6482066d2ba599e08a9"
 
 [[package]]
 name = "serde"

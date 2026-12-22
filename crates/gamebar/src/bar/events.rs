@@ -8,6 +8,7 @@
 
 use serde_json::{Map, Value, json};
 
+use gamebar_core::json::is_set;
 use gamebar_core::metrics::journal::{WRITE_TOOLS, base};
 
 /// The fields of an event the fold reads.
@@ -18,7 +19,7 @@ pub fn slim(ev: &Value) -> Value {
         json!({ "taskId": ti["taskId"], "status": ti["status"] })
     } else if tool == "Agent" {
         json!({ "subagent_type": ti["subagent_type"], "description": ti["description"] })
-    } else if truthy(&ti["subject"]) {
+    } else if is_set(&ti["subject"]) {
         json!({ "subject": ti["subject"] })
     } else {
         Value::Null
@@ -44,17 +45,6 @@ pub fn slim(ev: &Value) -> Value {
         keep(k, &ev[k]);
     }
     Value::Object(out)
-}
-
-/// JavaScript's truthiness of a JSON value.
-fn truthy(v: &Value) -> bool {
-    match v {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
 }
 
 /// The journal line of an event `name` with the already slim `ev`, at `ts` seconds since the epoch.

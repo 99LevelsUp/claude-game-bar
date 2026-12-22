@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 /// The folder name for `binary` of `version`.
 pub fn folder_name(version: &str, binary: &[u8]) -> String {
-    let mut hash = gamebar_core::js::hex_lower(&Sha256::digest(binary));
+    let mut hash = gamebar_core::text::hex(&Sha256::digest(binary));
     hash.truncate(10);
     format!("{version}-{hash}")
 }

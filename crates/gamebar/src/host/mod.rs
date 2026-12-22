@@ -5,7 +5,7 @@
 //! - the session's environment: a base (normally this process's environment, [`process_env`])
 //!   with the session's forwarded variables over it. A name in [`FORWARDED_ENV`] the session
 //!   leaves unset is unset for the render, whatever the base says;
-//! - Node's `path` for the platform it runs on, resolving from the process's directory;
+//! - the path rules of the platform it runs on, resolving from the process's directory;
 //! - the writer of the account's shared rate file ([`RatesWriter`]), lent by the caller, which
 //!   keeps it for the life of the process.
 //!
@@ -23,7 +23,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gamebar_core::host::{DirEntry, FileStat, FsError, Host, SharedUpdate};
 use gamebar_core::json::num;
-use gamebar_core::path::{Paths, Platform};
+use gamebar_core::paths::{Paths, Platform};
 use serde_json::{Value, json};
 
 use crate::rates_writer::RatesWriter;
@@ -114,7 +114,7 @@ fn core_times(c: machine::CoreTimes) -> Value {
     json!({ "total": c.total, "idle": c.idle })
 }
 
-/// Node's `os.tmpdir()` drops a trailing separator; the temp directory keeps one on Windows.
+/// The path without a trailing separator, which the temp directory keeps on Windows.
 fn without_trailing_sep(p: PathBuf) -> String {
     let s = p.to_string_lossy().into_owned();
     if s.len() > 1 && (s.ends_with('\\') || s.ends_with('/')) && !s.ends_with(":\\") {
