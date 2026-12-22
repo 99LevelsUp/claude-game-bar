@@ -188,7 +188,7 @@ pub fn fold_activity(st: &mut Map<String, Value>, name: &str, ev: &Value, now: f
         "TaskCompleted" => {
             let id = id_text(&ev["task_id"]).unwrap_or_default();
             match obj_mut(st, "tasks").get_mut(&id) {
-                Some(Value::Object(t)) => {
+                Some(Value::Object(t)) if t.contains_key("title") => {
                     t.insert("status".into(), json!("completed"));
                     t.insert("changed".into(), num(now));
                 }
@@ -336,6 +336,11 @@ mod tests {
         let cleaned =
             json!({ "title": "task", "status": "completed", "ts": 90.0, "cleaned": true });
         assert_eq!(shown(json!({ "7": cleaned })), (0, ratio(1.0, 1.0)));
+        // Its completion brings the title.
+        let completed = json!({ "task_id": "7", "task_subject": "Deploy" });
+        fold_activity(&mut st, "TaskCompleted", &completed, 100.0);
+        assert_eq!(st["tasks"]["7"]["title"], "Deploy");
+        assert_eq!(st["tasks"]["7"]["status"], "completed");
     }
 
     #[test]
