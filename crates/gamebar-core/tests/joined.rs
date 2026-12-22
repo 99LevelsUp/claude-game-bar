@@ -106,6 +106,35 @@ fn no_other_skin_tones_join() {
 }
 
 #[test]
+fn no_other_pair_joins() {
+    let known: BTreeSet<String> = listed()
+        .into_iter()
+        .filter(|(_, version)| *version <= 15.0)
+        .map(|(emoji, _)| emoji)
+        .collect();
+    let firsts: BTreeSet<char> = known.iter().filter_map(|e| e.chars().next()).collect();
+    let symbols = ('\u{2190}'..='\u{2bff}').chain('\u{1f300}'..='\u{1faff}');
+    let seconds: Vec<char> = symbols.filter(|c| !TONES.contains(c)).collect();
+    let mut joined = 0;
+    for first in firsts {
+        for second in &seconds {
+            for (a, b) in [
+                ("", ""),
+                ("", "\u{fe0f}"),
+                ("\u{fe0f}", ""),
+                ("\u{fe0f}", "\u{fe0f}"),
+            ] {
+                let emoji = format!("{first}{a}{JOINER}{second}{b}");
+                let is_known = known.contains(&emoji);
+                assert_eq!(is_joined(&emoji), is_known, "{emoji:?}");
+                joined += usize::from(is_known);
+            }
+        }
+    }
+    assert!(joined > 100, "{joined}");
+}
+
+#[test]
 fn what_is_not_on_the_list_is_drawn_apart_whole() {
     for (text, width) in [
         // Two adults without a child, a child too many, and a third adult.

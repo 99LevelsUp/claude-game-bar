@@ -295,8 +295,8 @@ fn marquee_offset(span: i64, tick: f64) -> i64 {
     (span - t * MARQUEE_STEP).max(0)
 }
 
-/// A `width`-wide window starting `off` columns in, never splitting a 2-column glyph, padded to
-/// exactly `width`.
+/// A `width`-wide window starting `off` columns in, padded to exactly `width`. A 2-column glyph is
+/// never split: where the window starts or ends inside one, there is a space.
 fn slice_cols(text: &str, off: i64, width: usize) -> String {
     let mut col: i64 = 0;
     let mut taken = 0usize;
@@ -304,6 +304,9 @@ fn slice_cols(text: &str, off: i64, width: usize) -> String {
     for (glyph, cw) in glyphs(text) {
         if col < off {
             col += cw as i64;
+            let inside = (col - off).clamp(0, width as i64) as usize;
+            out.push_str(&" ".repeat(inside));
+            taken += inside;
             continue;
         }
         if taken + cw > width {
@@ -385,6 +388,9 @@ mod tests {
         assert_eq!(marquee("abcdef", 4, 0.0, "scroll"), "abcd");
         assert_eq!(marquee("abcdef", 4, 4.0, "scroll"), "bcde");
         assert_eq!(marquee("abcdef", 4, 5.0, "scroll"), "cdef");
+        // A window that starts inside a wide glyph moves the text by one column, not by two.
+        let steps = [3.0, 4.0, 5.0].map(|t| marquee("🤖abc", 3, t, "scroll"));
+        assert_eq!(steps, ["🤖a", " ab", "abc"]);
         let link = wrap_link("abcdef", "u");
         assert_eq!(marquee(&link, 4, 0.0, "clip"), wrap_link("abc…", "u"));
     }
