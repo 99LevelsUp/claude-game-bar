@@ -19,7 +19,7 @@ use super::paint::paint;
 use super::stage::AGAIN;
 use super::tree::{Id, Missing, Tree};
 use super::{Entry, ErrorKind, Script, ScriptError};
-use crate::cells::Cells;
+use crate::cells::{Cells, View};
 use crate::glyph_sets::GlyphSets;
 use crate::metrics::catalogue::Metric;
 use crate::metrics::registry::{Owner, Registry};
@@ -56,7 +56,7 @@ impl Surface {
         ScriptError::new(ErrorKind::Runtime, &format!("{}: {message}", self.name()))
     }
 
-    /// Who demands its metrics. The script's own demands are of owner 0.
+    /// Who demands its metrics, counted from the script's own demands.
     fn owner(self) -> Owner {
         self as Owner + 1
     }
@@ -485,14 +485,18 @@ impl Script {
         self.budget.charge(start.elapsed());
     }
 
+    /// The surfaces that have a tree, with its root.
+    fn roots(&self) -> Vec<(Surface, Id)> {
+        let built = self.built.borrow();
+        let roots = built
+            .iter()
+            .filter_map(|b| Some((b.surface, b.root.as_ref()?.1)));
+        roots.collect()
+    }
+
     /// Brings the lists of all surfaces up to date.
     fn follow_lists(&self) {
-        let roots: Vec<_> = {
-            let built = self.built.borrow();
-            let roots = built.iter().map(|b| Some((b.surface, b.root.as_ref()?.1)));
-            roots.flatten().collect()
-        };
-        for (surface, root) in roots {
+        for (surface, root) in self.roots() {
             if let Err(e) = self.follow_lists_of(surface, root) {
                 self.with_built(surface, |b| b.fail(e));
             }
@@ -600,12 +604,7 @@ impl Script {
 
     /// Takes the samples of the scales that are new on the surfaces.
     fn sample_scales(&self) {
-        let roots: Vec<_> = {
-            let built = self.built.borrow();
-            let roots = built.iter().map(|b| Some((b.surface, b.root.as_ref()?.1)));
-            roots.flatten().collect()
-        };
-        for (surface, root) in roots {
+        for (surface, root) in self.roots() {
             let new = self.shared.tree.borrow().new_scales(root);
             for scale in new {
                 let points = self.enter_as(Some(surface), Entry::Scale, |_| {
@@ -723,10 +722,7 @@ impl Script {
                 let start = out.len();
                 self.lay(surface, root, p.rect, out)?;
                 for below in &mut out[start..] {
-                    below.view = match (below.view.take(), &p.view) {
-                        (Some(own), Some(outer)) => Some(own.inside(outer)),
-                        (own, outer) => own.or_else(|| outer.clone()),
-                    };
+                    below.view = View::nest(below.view.take(), p.view.as_ref());
                 }
             }
         }
@@ -773,7 +769,7 @@ impl Script {
             others = others.max(change);
         }
         if others != Change::None {
-            let cell = format!("{}[{}]", tree.path(grid), number + 1);
+            let cell = tree.cell_path(grid, number);
             return Err(surface.error(format!(
                 "{cell}: the function changed an element other than the one it returned"
             )));
@@ -853,6 +849,12 @@ impl Script {
         change
     }
 
+    /// Whether any surface has an error.
+    pub fn has_error(&self) -> bool {
+        let built = self.built.borrow();
+        built.iter().any(|b| b.error.is_some() || b.late.is_some())
+    }
+
     /// Why `surface` could not be built, or a coroutine of it stopped.
     pub fn error(&self, surface: Surface) -> Option<ScriptError> {
         let built = self.built.borrow();
@@ -912,6 +914,13 @@ impl Script {
     /// Demands of `registry` what the skin uses, when that changed.
     pub fn demand(&self, registry: &mut Registry) {
         self.demand_as(0, registry);
+    }
+
+    /// Ends what [`Script::demand_as`] demanded as `first`.
+    pub(super) fn release_as(first: Owner, registry: &mut Registry) {
+        for owner in 0..=Surface::ALL.len() as Owner {
+            registry.release(first + owner);
+        }
     }
 
     /// The same as the owner `first` and those right after it.

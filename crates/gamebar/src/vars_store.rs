@@ -3,7 +3,8 @@
 //!
 //! The file holds the values and when each was last changed, in milliseconds since the epoch:
 //! `{ values = { … }, changed = { … } }`. A removed variable stays in `changed` for 30 days, so an
-//! older change that another process still holds cannot bring it back. A save reads the file again
+//! older change that another process still holds cannot bring it back; when the file is full, the
+//! oldest ones are forgotten sooner. A save reads the file again
 //! under the lock beside it and puts in only what this process changed, and of that only what is
 //! newer than the file's. A value that moved while its time did not was edited by hand, at the
 //! time the file was written.
@@ -122,22 +123,14 @@ impl VarsStore {
             let at = (clock.unix - (clock.now - edit.at)) * 1000.0;
             self.pending.insert(edit.key, (edit.value, at.round()));
         }
-        match self.exchange((clock.unix * 1000.0).round()) {
-            Ok((taken, None)) => {
-                self.warned = None;
-                Saved {
-                    taken,
-                    warning: None,
-                }
-            }
-            Ok((taken, Some(why))) => Saved {
-                taken,
-                warning: self.warn(why),
-            },
-            Err(why) => Saved {
-                taken: BTreeMap::new(),
-                warning: self.warn(why),
-            },
+        let found = self.exchange((clock.unix * 1000.0).round());
+        let (taken, why) = found.unwrap_or_else(|why| (BTreeMap::new(), Some(why)));
+        if why.is_none() {
+            self.warned = None;
+        }
+        Saved {
+            taken,
+            warning: why.and_then(|why| self.warn(why)),
         }
     }
 

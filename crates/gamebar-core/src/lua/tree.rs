@@ -73,6 +73,14 @@ impl Slot {
 }
 
 impl Child {
+    /// The element it shows.
+    fn root(&self) -> Option<Id> {
+        match self {
+            Child::Element(id) => Some(*id),
+            Child::Function(slot) => slot.root(),
+        }
+    }
+
     fn slot(&self) -> Option<&Slot> {
         match self {
             Child::Function(slot) => Some(slot),
@@ -274,9 +282,9 @@ impl Tree {
         let mut change = if is_new { Change::Size } else { Change::None };
         if let Some(props) = entries.props {
             let old = std::mem::take(&mut node.props);
-            let named: Vec<_> = props.iter().map(|(n, _, p)| (*n, p.clone())).collect();
+            let named = props.iter().map(|(name, _, prop)| (*name, prop));
             // On a failure nothing is kept, so that the next walk reads it all again.
-            let mut spec = Spec::read(kind, &named).map_err(|e| format!("{name}: {e}"))?;
+            let mut spec = Spec::read(kind, named).map_err(|e| format!("{name}: {e}"))?;
             if let Some(scale) = &spec.level.scale {
                 spec.level.curve = self.scales.curve(scale);
             }
@@ -435,12 +443,14 @@ impl Tree {
         let Some((above, parent)) = node.parent.and_then(|p| Some((p, self.nodes.get(&p)?))) else {
             return name.into();
         };
-        let is_it = |child: &Child| match child {
-            Child::Element(at) => *at == id,
-            Child::Function(slot) => slot.root() == Some(id),
-        };
+        let is_it = |child: &Child| child.root() == Some(id);
         let at = parent.children.iter().position(is_it).unwrap_or(0) + 1;
         format!("{}[{at}] {name}", self.path(above))
+    }
+
+    /// The same of a cell of a grid: `grid[2]`.
+    pub fn cell_path(&self, grid: Id, number: usize) -> String {
+        format!("{}[{}]", self.path(grid), number + 1)
     }
 
     pub fn slot(&self, grid: Id, number: usize) -> Option<&Slot> {
@@ -583,7 +593,7 @@ impl Tree {
             }
             let (root, _) = self
                 .visit(&value, Some(grid), depth)
-                .map_err(|e| format!("{}[{}] {e}", self.path(grid), number + 1))?;
+                .map_err(|e| format!("{} {e}", self.cell_path(grid, number)))?;
             slot.root = Some((value, root));
         }
         let root = slot.root();
@@ -621,10 +631,7 @@ impl Tree {
         let mut next = 0;
         while let Some(node) = ids.get(next).and_then(|id| self.nodes.get(id)) {
             next += 1;
-            ids.extend(node.children.iter().filter_map(|c| match c {
-                Child::Element(id) => Some(*id),
-                Child::Function(slot) => slot.root(),
-            }));
+            ids.extend(node.children.iter().filter_map(Child::root));
         }
         ids
     }
@@ -692,14 +699,19 @@ fn read(kind: Kind, table: &Table, old: &[(&'static str, Value, Prop)]) -> Resul
     let _ = table.for_each::<Value, Value>(|key, value| {
         match &key {
             Value::String(name) => {
-                is_same = is_same
-                    && old.get(count).is_some_and(|(_, k, prop)| {
-                        k.to_pointer() == key.to_pointer() && prop.is(&value)
-                    });
+                let before = old.get(count);
+                let before = before.filter(|(_, k, _)| k.to_pointer() == key.to_pointer());
+                is_same = is_same && before.is_some_and(|(_, _, prop)| prop.is(&value));
                 count += 1;
-                let name = name.to_string_lossy();
-                let Some((name, _)) = kind.property(&name) else {
-                    return stop(format!("there is no property {name:?}"));
+                let name = match before {
+                    Some((name, _, _)) => *name,
+                    None => {
+                        let name = name.to_string_lossy();
+                        let Some((name, _)) = kind.property(&name) else {
+                            return stop(format!("there is no property {name:?}"));
+                        };
+                        name
+                    }
                 };
                 found.push((name, key, value));
             }

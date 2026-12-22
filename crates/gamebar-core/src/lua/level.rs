@@ -329,19 +329,12 @@ impl Level {
     /// Its two ends, `natural` where the skin gives none; None while a metric that is one is
     /// absent.
     pub fn range(&self, context: &Context, natural: (f64, f64)) -> Option<(f64, f64)> {
-        let end = |source: &Option<Source>, default| match source {
-            Some(source) => source.number(context),
-            None => Some(default),
-        };
-        Some((end(&self.min, natural.0)?, end(&self.max, natural.1)?))
+        let min = end(self.min.as_ref(), natural.0, context)?;
+        Some((min, end(self.max.as_ref(), natural.1, context)?))
     }
 
     fn segment(&self, context: &Context) -> Option<Segment> {
         let (min, max) = self.range(context, (0.0, 100.0))?;
-        let end = |source: &Option<Source>, default| match source {
-            Some(source) => source.number(context),
-            None => Some(default),
-        };
         let (low, high, level) = if let Some(value) = &self.value {
             let value = value.number(context).or(self.fallback)?;
             match self.direction {
@@ -349,8 +342,8 @@ impl Level {
                 Direction::Right | Direction::Down => (value, max, value),
             }
         } else if self.low.is_some() || self.high.is_some() {
-            let low = end(&self.low, min).or(self.fallback)?;
-            let high = end(&self.high, max).or(self.fallback)?;
+            let low = end(self.low.as_ref(), min, context).or(self.fallback)?;
+            let high = end(self.high.as_ref(), max, context).or(self.fallback)?;
             (low, high, if self.high.is_some() { high } else { low })
         } else {
             return None;
@@ -474,9 +467,9 @@ impl Level {
                 };
                 let swapped = || {
                     // Only a left or lower part of a cell can be drawn: here it is the empty one.
-                    let ([r, g, b], color) = (cells.ground(x, y)?, ink.color?);
+                    let (under, color) = (cells.ground(x, y)?, ink.color?);
                     Some(Ink {
-                        color: Some(Rgba([r, g, b, 255])),
+                        color: Some(Rgba::opaque(under)),
                         background: color,
                         ..ink.clone()
                     })
@@ -542,6 +535,11 @@ impl Level {
             cells.draw(x, y, glyph, &ink(i, self.count));
         }
     }
+}
+
+/// The number at one end, `default` where the skin gives none; None while its metric is absent.
+fn end(source: Option<&Source>, default: f64, context: &Context) -> Option<f64> {
+    source.map_or(Some(default), |source| source.number(context))
 }
 
 #[cfg(test)]

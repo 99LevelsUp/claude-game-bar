@@ -143,6 +143,11 @@ impl Budget {
     }
 }
 
+/// An error of the script's own doing, with the place it called from.
+pub(super) fn fail(lua: &Lua, what: impl std::fmt::Display) -> mlua::Error {
+    mlua::Error::runtime(format!("{}{what}", position(lua)))
+}
+
 /// The file and line that run now, as `file:line: `; empty when no script does.
 pub(super) fn position(lua: &Lua) -> String {
     (0..)

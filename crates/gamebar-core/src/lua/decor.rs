@@ -2,7 +2,7 @@
 //! around highlighted cells, and the colours beneath.
 //!
 //! The layout says where the tracks are ([`Frame`]); what is drawn there is read from the elements
-//! when they are drawn, so a new colour or line style needs no new layout.
+//! when they are drawn, so a new colour needs no new layout.
 
 use std::ops::Range;
 
@@ -226,7 +226,7 @@ fn third(number: usize, count: usize) -> usize {
     }
 }
 
-/// The text in the line `y` of the border, with a space on both sides, and where it starts.
+/// The text in a line of the border, with a space on both sides, and where it starts.
 fn title(source: Option<&Source>, align: Align, rect: Rect, context: &Context) -> (usize, String) {
     let text = source.map(|s| s.text(context)).unwrap_or_default();
     // A corner and a piece of line stay on both sides.
@@ -235,12 +235,7 @@ fn title(source: Option<&Source>, align: Align, rect: Rect, context: &Context) -
         return (rect.x, String::new());
     }
     let text = format!(" {} ", cut(&text, room - 2, Ellipsis::Right));
-    let left = room - vlen(&text);
-    let before = match align {
-        Align::Start | Align::Stretch => 0,
-        Align::Center => left / 2,
-        Align::End => left,
-    };
+    let before = align.offset(room - vlen(&text));
     (rect.x + 2 + before, text)
 }
 

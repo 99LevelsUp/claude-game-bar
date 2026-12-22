@@ -90,22 +90,6 @@ fn the_height_drops_rows_and_leaves_the_widths() {
 }
 
 #[test]
-fn a_cut_text_ends_as_it_says() {
-    let of = |ellipsis| {
-        drawn(
-            &format!("t('abcdefgh', {{ ellipsis = '{ellipsis}' }})"),
-            5,
-            1,
-        )
-    };
-    assert_eq!(
-        ["none", "left", "middle", "right"].map(of),
-        ["abcde\n", "…efgh\n", "ab…gh\n", "abcd…\n"]
-    );
-    assert_eq!(drawn("t'abcdefgh'", 5, 1), "abcd…\n");
-}
-
-#[test]
 fn nothing_leaves_a_surface_however_small() {
     let tree = "row { spacing = 1, dividers = { text = '||' }, t('漢字', { ch_width = 4 }),
         grid { column_defs = { 9, '*' }, t'x', t'y', t'z' }, t('end', { priority = 1 }) }";

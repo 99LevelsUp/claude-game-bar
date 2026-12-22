@@ -6,7 +6,7 @@ use std::rc::Rc;
 use mlua::{Function, Lua, Thread, Value};
 
 use super::Shared;
-use super::budget::position;
+use super::budget::fail;
 use super::scheduler::Surface;
 
 /// The coroutines one skin may have at a time.
@@ -20,22 +20,19 @@ pub(super) struct Animation {
     pub owner: Option<Surface>,
 }
 
-/// `animate(fn)`: starts `fn` as a coroutine that first runs in this frame, or in the next one
-/// when a coroutine starts it.
+/// `animate(fn)`: starts `fn` as a coroutine. One that the skin's files or a surface function start
+/// first runs in the same frame, any other in the next one.
 pub(super) fn animate(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function> {
     let shared = shared.clone();
     lua.create_function(move |lua, function: Value| {
         let Value::Function(function) = function else {
-            return Err(mlua::Error::runtime(format!(
-                "{}animate takes a function",
-                position(lua)
-            )));
+            return Err(fail(lua, "animate takes a function"));
         };
         if shared.live.get() == MOST {
-            return Err(mlua::Error::runtime(format!(
-                "{}there are already {MOST} animations",
-                position(lua)
-            )));
+            return Err(fail(
+                lua,
+                format_args!("there are already {MOST} animations"),
+            ));
         }
         shared.live.set(shared.live.get() + 1);
         shared.animations.borrow_mut().push(Animation {

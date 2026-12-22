@@ -203,16 +203,13 @@ impl Histories {
             return vec![None; count];
         };
         let (n, span) = (count as i64, history.span as i64);
-        let ceil = |a: i64| a.div_euclid(span) + i64::from(a.rem_euclid(span) > 0);
+        let ceil = |a: i64, by: i64| a.div_euclid(by) + i64::from(a.rem_euclid(by) > 0);
         let newest = if n <= span {
             (kept.newest * n).div_euclid(span)
         } else {
-            ceil((kept.newest + 1) * n) - 1
+            ceil((kept.newest + 1) * n, span) - 1
         };
-        let start = |column: i64| {
-            let a = column * span;
-            a.div_euclid(n) + i64::from(a.rem_euclid(n) > 0)
-        };
+        let start = |column: i64| ceil(column * span, n);
         let of = |column: i64| {
             let (from, to) = (start(column), start(column + 1));
             // More columns than seconds: several show the same one.

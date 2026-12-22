@@ -12,6 +12,7 @@ use std::time::Instant;
 use mlua::{Function, Lua, Table, Value};
 
 use super::budget::Budget;
+use super::element;
 use super::literal::{Key, Literal};
 use super::{Script, Surface};
 
@@ -116,10 +117,8 @@ fn entry_size(key: &Key, value: &Literal) -> usize {
 
 fn key_of(value: &Value) -> Option<Key> {
     match value {
-        Value::Integer(n) => Key::number(*n as f64),
-        Value::Number(n) => Key::number(*n),
         Value::String(name) => Some(Key::Name(name.as_bytes().to_vec())),
-        _ => None,
+        other => element::number(other).and_then(Key::number),
     }
 }
 
@@ -144,6 +143,9 @@ fn to_lua(lua: &Lua, literal: &Literal) -> mlua::Result<Value> {
         }
     })
 }
+
+/// The fewest bytes a value takes when written, with what is between two of them.
+const LEAST: usize = 4;
 
 /// Takes the data out of a value.
 struct Taker {
@@ -170,8 +172,7 @@ impl Taker {
     }
 
     fn take(&mut self, value: &Value) -> Result<Option<Literal>, TooLarge> {
-        // The least it takes when written, with what is between two of them.
-        self.pay(4)?;
+        self.pay(LEAST)?;
         Ok(Some(match value {
             Value::Boolean(is) => Literal::Flag(*is),
             Value::Integer(n) => Literal::Number(*n as f64),
@@ -290,11 +291,15 @@ impl State {
         }
     }
 
+    fn tell_kind(&mut self, key: &Key, kind: ParamKind) {
+        self.tell(format!("vars.{key} must be {}", kind.name()));
+    }
+
     /// Whether `value` may be the variable `key`; says so when not.
     fn fits(&mut self, key: &Key, value: &Literal) -> bool {
         match self.param(key).map(|p| p.kind) {
             Some(kind) if !kind.has(value) => {
-                self.tell(format!("vars.{key} must be {}", kind.name()));
+                self.tell_kind(key, kind);
                 false
             }
             _ => true,
@@ -377,9 +382,8 @@ impl State {
         let is_right = match &taken {
             Some(value) => self.fits(key, value),
             None => {
-                if let Some(param) = self.param(key) {
-                    let kind = param.kind.name();
-                    self.tell(format!("vars.{key} must be {kind}"));
+                if let Some(kind) = self.param(key).map(|p| p.kind) {
+                    self.tell_kind(key, kind);
                 }
                 false
             }
@@ -455,7 +459,7 @@ impl Script {
             state.tell("vars cannot be replaced, only its keys".into());
             let _ = globals.raw_set("vars", &state.table);
         }
-        // Only a full memory ends this early; the next time finds the rest.
+        // When this ends early, the next time finds the rest.
         let _ = state.follow(&self.lua, &self.budget, now, is_all);
         self.budget.charge(start.elapsed());
     }

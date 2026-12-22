@@ -31,8 +31,8 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      # The analyzer that editors use, pinned by its hash: the library and a skin that uses all of
-      # it must have no type errors.
+      # The analyzer that editors use, pinned by its hash: the library and the sample skin must have
+      # no type errors.
       - name: Types of the skin library
         env:
           LUAU_LSP_VERSION: 1.71.0

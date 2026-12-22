@@ -8,7 +8,7 @@ use std::rc::Rc;
 use mlua::{Function, Lua, Table, UserData, UserDataFields, Value};
 
 use super::Shared;
-use super::budget::position;
+use super::budget::fail;
 use super::element::number;
 use crate::metrics::catalogue::{CATALOGUE, Metric, fields};
 use crate::metrics::history::{Aggregate, History, LONGEST};
@@ -38,11 +38,10 @@ impl UserData for Handle {
                 return Err(mlua::Error::runtime("every takes a number of seconds"));
             }
             let seconds = seconds.clamp(every.min, every.max);
-            this.shared
-                .every
-                .borrow_mut()
-                .insert(this.metric.key, seconds);
-            this.shared.is_demand_new.set(true);
+            let mut all = this.shared.every.borrow_mut();
+            if all.insert(this.metric.key, seconds) != Some(seconds) {
+                this.shared.is_demand_new.set(true);
+            }
             Ok(())
         });
     }
@@ -163,8 +162,7 @@ fn item_to_lua(lua: &Lua, item: &Item) -> mlua::Result<Table> {
 fn close(lua: &Lua, table: &Table, what: &str, missing: String) -> mlua::Result<()> {
     let missing = lua.create_function(move |lua, (_, name): (Value, Value)| {
         let name = name.to_string()?;
-        let at = position(lua);
-        Err::<(), _>(mlua::Error::runtime(format!("{at}{missing}{name}")))
+        Err::<(), _>(fail(lua, format_args!("{missing}{name}")))
     })?;
     let meta = lua.create_table_from([("__index", missing)])?;
     meta.raw_set("__metatable", what)?;
@@ -202,8 +200,7 @@ pub(super) fn history(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function> 
     let shared = shared.clone();
     lua.create_function(
         move |lua, (metric, span, aggregate): (Value, Value, Option<String>)| {
-            let history = read(&metric, &span, aggregate)
-                .map_err(|e: String| mlua::Error::runtime(format!("{}{e}", position(lua))))?;
+            let history = read(&metric, &span, aggregate).map_err(|e: String| fail(lua, e))?;
             let mut context = shared.context.borrow_mut();
             let values = context.values.clone();
             Rc::make_mut(&mut context.histories).ask(&history, &values);

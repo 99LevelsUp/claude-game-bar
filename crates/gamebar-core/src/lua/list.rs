@@ -1,7 +1,7 @@
 //! The element `list`: a window over a longer series of items.
 //!
 //! The items are the element's children, or the bar builds them: it calls `item` for each entry of
-//! a list metric that is near the window, once for as long as the entry's key exists. Every item
+//! a list metric that is near the window, and again when a field that it read changes. Every item
 //! takes at least one row, so a window of so many rows shows at most so many items, and no more of
 //! them need to be built on either side of the one the window hangs on.
 
@@ -175,11 +175,7 @@ impl List {
             }
             "focus_return" => {
                 let what = "a number of seconds up to 3600";
-                let seconds = prop.number(what)?;
-                if !(0.0..=3600.0).contains(&seconds) {
-                    return Err(prop.is_not(what));
-                }
-                self.returns = Some(seconds);
+                self.returns = Some(prop.number_in(what, 0.0..=3600.0)?);
             }
             _ => return Err("there is no such property".into()),
         }

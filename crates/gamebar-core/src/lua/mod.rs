@@ -43,7 +43,7 @@ pub use vars::{Edit, LEVELS as VARS_LEVELS, MOST as VARS_SIZE, Param, ParamKind,
 use crate::metrics::catalogue::Metric;
 use crate::metrics::value::MetricValue;
 use animate::Animation;
-use budget::{Budget, position};
+use budget::{Budget, fail};
 use element::{Context, Kind};
 use level::Scales;
 use metrics::{Field, Place};
@@ -69,8 +69,8 @@ fn libraries() -> StdLib {
 }
 
 /// What Luau defines besides the libraries and a skin must not have: code from a string, other
-/// functions' environments, the process's output (which carries the bar's protocol), and the one
-/// way to write into a table past its metatable.
+/// functions' environments, values that are no tables but have a metatable, the process's output
+/// (which carries the bar's protocol), and the one way to write into a table past its metatable.
 const REMOVED: &[&str] = &[
     "loadstring",
     "getfenv",
@@ -138,8 +138,7 @@ fn measured(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function> {
     lua.create_function(move |lua, el: Value| {
         let context = shared.context.borrow().clone();
         let read = shared.tree.borrow_mut().measure_now(&el, &context);
-        let (m, change) =
-            read.map_err(|e| mlua::Error::runtime(format!("{}{e}", position(lua))))?;
+        let (m, change) = read.map_err(|e| fail(lua, e))?;
         if change != Change::None {
             // The walk at the end of the frame will find it as it is now, and not as changed.
             shared.missed.set(shared.missed.get().max(change));
@@ -170,10 +169,7 @@ fn refresh(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function> {
             .collect();
         if named.is_empty() {
             let name = name.unwrap_or_default();
-            return Err(mlua::Error::runtime(format!(
-                "{}there is no surface {name:?}",
-                position(lua)
-            )));
+            return Err(fail(lua, format_args!("there is no surface {name:?}")));
         }
         shared.asked.borrow_mut().extend(named);
         Ok(())

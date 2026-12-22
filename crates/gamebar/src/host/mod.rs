@@ -94,7 +94,7 @@ impl<'s> LiveHost<'s> {
     }
 }
 
-fn fs_error(e: std::io::Error) -> FsError {
+pub(crate) fn fs_error(e: std::io::Error) -> FsError {
     match e.kind() {
         std::io::ErrorKind::NotFound => FsError::NotFound,
         _ => FsError::Other(e.to_string()),

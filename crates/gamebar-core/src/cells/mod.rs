@@ -112,6 +112,14 @@ impl View {
             rows: start..end.min(outer.rows.end).max(start),
         }
     }
+
+    /// What shows of something with the window `own`, in what is drawn into `outer`.
+    pub fn nest(own: Option<View>, outer: Option<&View>) -> Option<View> {
+        match (own, outer) {
+            (Some(own), Some(outer)) => Some(own.inside(outer)),
+            (own, outer) => own.or_else(|| outer.cloned()),
+        }
+    }
 }
 
 /// The cells of a surface, `width` by `height`. What is drawn outside them is left out.

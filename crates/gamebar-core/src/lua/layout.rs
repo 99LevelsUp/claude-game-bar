@@ -205,9 +205,8 @@ impl<'a> Pass<'a> {
                     };
                     if is_auto(0) || is_auto(1) {
                         return Err(format!(
-                            "{}[{}]: a function needs a cell whose column and row are not \"auto\"",
-                            tree.path(id),
-                            number + 1
+                            "{}: a function needs a cell whose column and row are not \"auto\"",
+                            tree.cell_path(id, number)
                         ));
                     }
                     What::Function { grid: id, number }
@@ -329,28 +328,23 @@ impl<'a> Pass<'a> {
                 (true, false) => rows.at + rows.size.checked_sub(1)?,
                 (true, true) => rows.at + rows.size,
             };
-            let Some(grid) = grid.filter(|_| is_border[i]) else {
-                let text = cut(&sign, columns.size, Ellipsis::Right);
-                let x = columns.at;
-                return Some(Mark {
-                    x,
-                    y,
-                    text,
-                    is_below,
-                });
-            };
-            // A corner and a piece of line stay beside it.
-            let line = grid.place[0];
-            let from = columns.at.max(line.at + 2);
-            let to = (columns.at + columns.size).min((line.at + line.size).saturating_sub(2));
-            let text = cut(&sign, to.saturating_sub(from), Ellipsis::Right);
-            let title = [
-                (&grid.spec.header, grid.spec.header_align),
-                (&grid.spec.footer, grid.spec.footer_align),
-            ][i];
-            let x = match title {
-                (Some(_), Some(Align::End)) => from,
-                _ => to.saturating_sub(vlen(&text)).max(from),
+            let (x, text) = if let Some(grid) = grid.filter(|_| is_border[i]) {
+                // A corner and a piece of line stay beside it.
+                let line = grid.place[0];
+                let from = columns.at.max(line.at + 2);
+                let to = (columns.at + columns.size).min((line.at + line.size).saturating_sub(2));
+                let text = cut(&sign, to.saturating_sub(from), Ellipsis::Right);
+                let title = [
+                    (&grid.spec.header, grid.spec.header_align),
+                    (&grid.spec.footer, grid.spec.footer_align),
+                ][i];
+                let x = match title {
+                    (Some(_), Some(Align::End)) => from,
+                    _ => to.saturating_sub(vlen(&text)).max(from),
+                };
+                (x, text)
+            } else {
+                (columns.at, cut(&sign, columns.size, Ellipsis::Right))
             };
             Some(Mark {
                 x,
@@ -470,12 +464,7 @@ impl<'a> Pass<'a> {
             _ => cell.size.min(nat),
         };
         let left = cell.size - size;
-        let at = cell.at
-            + match align {
-                Align::Start | Align::Stretch => 0,
-                Align::Center => left / 2,
-                Align::End => left,
-            };
+        let at = cell.at + align.offset(left);
         self.settle(index, axis, Place { at, size }) || has_dropped
     }
 
@@ -525,15 +514,11 @@ impl<'a> Pass<'a> {
                 continue;
             }
             if let Some(parent) = part.parent {
-                let outer = views[parent].clone();
                 let own = self.parts[parent]
                     .window
                     .as_ref()
                     .and_then(|w| w.view.clone());
-                views[next] = match (own, outer) {
-                    (Some(own), Some(outer)) => Some(own.inside(&outer)),
-                    (own, outer) => own.or(outer),
-                };
+                views[next] = View::nest(own, views[parent].as_ref());
             }
             let view = views[next].clone();
             next += 1;

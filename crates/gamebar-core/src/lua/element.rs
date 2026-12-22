@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 use std::rc::Rc;
 
 use mlua::{Function, Value};
@@ -347,6 +348,16 @@ impl Prop {
         }
     }
 
+    /// A number in `range`, which `what` describes.
+    pub fn number_in(&self, what: &str, range: RangeInclusive<f64>) -> Result<f64, String> {
+        let n = self.number(what)?;
+        if range.contains(&n) {
+            Ok(n)
+        } else {
+            Err(self.is_not(what))
+        }
+    }
+
     pub fn bool(&self) -> Result<bool, String> {
         match self {
             Prop::One(Value::Boolean(b)) => Ok(*b),
@@ -364,7 +375,7 @@ impl Prop {
         Rgba::parse(&self.text(what)?).ok_or_else(|| self.is_not(what))
     }
 
-    /// The position of a track, from 1, or a number of them.
+    /// A position from 1, or a number of things, as large as a grid may have tracks.
     pub fn tracks(&self) -> Result<usize, String> {
         let n = self.cells()?;
         if (1..=TRACKS).contains(&n) {
@@ -585,6 +596,17 @@ pub enum Align {
     Stretch,
 }
 
+impl Align {
+    /// Where the child starts when `left` cells are left over.
+    pub fn offset(self, left: usize) -> usize {
+        match self {
+            Align::Start | Align::Stretch => 0,
+            Align::Center => left / 2,
+            Align::End => left,
+        }
+    }
+}
+
 /// What an element says about its size along one axis.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Extent {
@@ -653,16 +675,14 @@ impl Context {
     /// Takes in the values of a refresh at `now`, and which way each number changed.
     pub fn take(&mut self, values: Rc<Values>, now: f64) {
         Rc::make_mut(&mut self.histories).take(now, &values);
-        let mut trends = self.trends.clone();
         for (key, value) in values.iter() {
             let old = self.values.get(key).and_then(MetricValue::as_num);
             if let (Some(old), Some(new)) = (old, value.as_num())
                 && old != new
             {
-                Rc::make_mut(&mut trends).insert(key, new > old);
+                Rc::make_mut(&mut self.trends).insert(key, new > old);
             }
         }
-        self.trends = trends;
         self.values = values;
     }
 }
@@ -778,7 +798,10 @@ pub struct Spec {
 
 impl Spec {
     /// Reads the properties, whose names are already known to be ones of the element.
-    pub fn read(kind: Kind, props: &[(&'static str, Prop)]) -> Result<Spec, String> {
+    pub fn read<'a>(
+        kind: Kind,
+        props: impl Iterator<Item = (&'static str, &'a Prop)>,
+    ) -> Result<Spec, String> {
         let mut spec = Spec::default();
         for (name, prop) in props {
             spec.set(kind, name, prop)

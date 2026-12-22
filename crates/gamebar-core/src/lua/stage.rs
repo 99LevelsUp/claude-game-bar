@@ -3,8 +3,7 @@
 //! A surface that fails shows its error in a row, and the other ones draw on. When the skin cannot
 //! load, or none of the surfaces in use has anything to draw, the minimal skin takes its place
 //! until that is over; when that one fails too, the bar writes the error itself. A script that
-//! filled its memory starts anew with its variables. Whatever failed is tried again at most every
-//! [`AGAIN`] seconds.
+//! filled its memory starts anew with its variables, but not twice within [`AGAIN`] seconds.
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -76,7 +75,7 @@ impl Player {
                 None
             }
             Err(e) => {
-                // A busy machine is over some time; any other error stays until the files change.
+                // It may only have been too slow; anything else would fail in the same way.
                 self.start_at = e.is_passing().then_some(now + AGAIN);
                 Some(e)
             }
@@ -209,7 +208,8 @@ impl Stage {
 
     fn tell(&mut self, notice: &str) {
         let notice = clean(notice);
-        if self.told.len() < MESSAGES && self.told.insert(notice.clone()) {
+        if self.told.len() < MESSAGES && !self.told.contains(&notice) {
+            self.told.insert(notice.clone());
             self.notices.push(notice);
         }
     }
@@ -283,7 +283,7 @@ impl Stage {
         self.hung.is_some()
             || self.failure.is_some()
             || self.last_failure.is_some()
-            || scripts.any(|s| !s.errors().is_empty())
+            || scripts.any(Script::has_error)
     }
 
     /// Draws `surface`, and what is wrong with it.
@@ -334,9 +334,7 @@ impl Stage {
     /// Demands of `registry` what the skins use, when that changed.
     pub fn demand(&mut self, registry: &mut Registry) {
         for first in std::mem::take(&mut self.gone) {
-            for surface in 0..=Surface::ALL.len() as Owner {
-                registry.release(first + surface);
-            }
+            Script::release_as(first, registry);
         }
         for (player, first) in [(&self.chosen, 0), (&self.stand_in, MINIMAL)] {
             if let Some(script) = player.as_ref().and_then(|p| p.script.as_ref()) {

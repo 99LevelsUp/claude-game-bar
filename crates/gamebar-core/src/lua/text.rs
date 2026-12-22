@@ -210,8 +210,8 @@ impl Piece {
         let trend = usize::from(self.shows_trend(&shown));
         let bounded = match &self.format {
             None => type_width(kind).map(|w| (w.natural, w.min)),
-            Some(tokens) => [false, true]
-                .map(|is_compact| {
+            Some(tokens) => {
+                let width = |is_compact| {
                     let widths = part_widths(kind, is_compact)?;
                     let of = |token: &Token| match token {
                         Token::Literal(text) => vlen(&printable(text, context.joined)),
@@ -220,10 +220,9 @@ impl Piece {
                         Token::Max => widths[2],
                     };
                     Some(tokens.iter().map(of).sum::<usize>())
-                })
-                .into_iter()
-                .collect::<Option<Vec<_>>>()
-                .map(|w| (w[0], w[1])),
+                };
+                width(false).zip(width(true))
+            }
         };
         match bounded {
             Some((natural, min)) => (natural + trend, min + trend),
@@ -497,20 +496,10 @@ impl Text {
             "ellipsis" => self.ellipsis = prop.ellipsis()?,
             "scroll" => self.is_scrolling = prop.bool()?,
             "scroll_speed" => {
-                let what = "a number from 0.1 to 100";
-                let speed = prop.number(what)?;
-                if !(0.1..=100.0).contains(&speed) {
-                    return Err(prop.is_not(what));
-                }
-                self.speed = speed;
+                self.speed = prop.number_in("a number from 0.1 to 100", 0.1..=100.0)?;
             }
             "scroll_pause" => {
-                let what = "a number of seconds up to 3600";
-                let pause = prop.number(what)?;
-                if !(0.0..=3600.0).contains(&pause) {
-                    return Err(prop.is_not(what));
-                }
-                self.pause = pause;
+                self.pause = prop.number_in("a number of seconds up to 3600", 0.0..=3600.0)?;
             }
             _ => return self.one.set(name, prop),
         }
@@ -655,13 +644,7 @@ impl Text {
             .enumerate()
         {
             let left = width.saturating_sub(width_of(line));
-            let mut x = rect.x
-                + before
-                + match align {
-                    Some(Align::Center) => left / 2,
-                    Some(Align::End) => left,
-                    _ => 0,
-                };
+            let mut x = rect.x + before + align.map_or(0, |a| a.offset(left));
             for same in line.chunk_by(|a, b| a.run == b.run) {
                 let text: String = same.iter().map(|g| g.text).collect();
                 let run = same[0].run.and_then(|i| runs.get(i));

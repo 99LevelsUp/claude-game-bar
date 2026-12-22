@@ -8,6 +8,7 @@ use gamebar_core::host::FsError;
 use gamebar_core::lua::Package;
 
 use crate::fsx::resolve_inside;
+use crate::host::fs_error;
 
 /// The folder of one skin.
 pub struct SkinPackage {
@@ -38,10 +39,7 @@ impl SkinPackage {
 
 impl Package for SkinPackage {
     fn read(&self, path: &str, most: usize) -> Result<Vec<u8>, FsError> {
-        self.read_file(path, most).map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound => FsError::NotFound,
-            _ => FsError::Other(e.to_string()),
-        })
+        self.read_file(path, most).map_err(fs_error)
     }
 }
 

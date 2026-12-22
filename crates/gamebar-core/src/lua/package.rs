@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use mlua::{Function, Lua, Value, chunk::ChunkMode};
 
-use super::budget::position;
+use super::budget::fail;
 use crate::host::FsError;
 
 /// The most bytes of one file a script gets. Its memory would not hold more.
@@ -16,11 +16,6 @@ pub trait Package {
     /// than `most` bytes, and when anything on the way to it is a link: what is read lies inside
     /// the package at that moment.
     fn read(&self, path: &str, most: usize) -> Result<Vec<u8>, FsError>;
-}
-
-/// An error of the script's own doing, with the place it called from.
-fn fail(lua: &Lua, what: impl std::fmt::Display) -> mlua::Error {
-    mlua::Error::runtime(format!("{}{what}", position(lua)))
 }
 
 /// Whether `path` is made of plain names. What it names on one system it names on all.
