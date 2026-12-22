@@ -105,6 +105,22 @@ fn a_change_is_found_with_its_time_and_told_once() {
 }
 
 #[test]
+fn a_default_that_is_removed_is_no_change() {
+    let skin = skin("{}", "if step == 1 then vars.size = nil end");
+    step(&skin);
+    assert_eq!(edits(&skin), "");
+    assert_eq!(step(&skin), "marks=#2 size=5");
+}
+
+#[test]
+fn a_variable_is_read_as_it_is_now() {
+    let skin = skin("{ a = 1 }", "vars.a = vars.a + 1");
+    for n in 2..5 {
+        assert_eq!(step(&skin), format!("a={n} marks=#2 size=5"));
+    }
+}
+
+#[test]
 fn a_parameter_keeps_its_type() {
     let skin = skin(
         "{ size = 7 }",

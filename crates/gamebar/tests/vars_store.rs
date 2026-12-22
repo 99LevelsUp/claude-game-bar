@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use gamebar::lock::FileLock;
 use gamebar::vars_store::{Clock, Saved, VarsStore};
-use gamebar_core::lua::{Edit, Key, Literal, VARS_SIZE, parse};
+use gamebar_core::lua::{Edit, Key, Literal, VARS_LEVELS, VARS_SIZE, parse};
 
 /// The time of the first frame, in seconds since the epoch.
 const START: f64 = 1_800_000_000.0;
@@ -105,6 +105,18 @@ fn changes_of_two_processes_come_together() {
 
     assert_eq!(b.taken(&[("both", "'b'", 9.0)], 9.0), "");
     assert_eq!(a.taken(&[("both", "'a'", 8.5)], 10.0), "both=\"b\"");
+    // Of two at the same time the later save stays.
+    assert_eq!(b.taken(&[("both", "'c'", 9.0)], 11.0), "");
+    assert_eq!(a.taken(&[], 12.0), "both=\"c\"");
+}
+
+#[test]
+fn the_deepest_value_reads_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut a, _) = Session::start(tmp.path(), 0.0);
+    let deep = "{".repeat(VARS_LEVELS) + &"}".repeat(VARS_LEVELS);
+    a.taken(&[("deep", &deep, 0.0)], 0.0);
+    assert_eq!(found(tmp.path(), 1.0), format!("{{deep = {deep}}}"));
 }
 
 #[test]
@@ -216,6 +228,10 @@ fn a_deleted_folder_takes_the_values_with_it() {
     assert_eq!(a.taken(&[], 1.0), "x=nil y=nil");
     a.taken(&[("y", "2", 2.0)], 2.0);
     assert_eq!(found(dir, 3.0), "{y = 2}");
+    // What changed here meanwhile is not gone.
+    fs::remove_dir_all(dir.join("skin")).unwrap();
+    assert_eq!(a.taken(&[("y", "3", 4.0)], 4.0), "");
+    assert_eq!(found(dir, 5.0), "{y = 3}");
 }
 
 #[test]
@@ -269,7 +285,8 @@ fn removed_variables_never_fill_the_file() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let (mut a, _) = Session::start(dir, 0.0);
-    let long = |n: usize| format!("k{n:02}{}", "x".repeat(50_000));
+    // The oldest one has the last name.
+    let long = |n: usize| format!("k{:02}{}", 99 - n, "x".repeat(50_000));
     let half = VARS_SIZE / 2;
     a.taken(&[("v", &format!("'{}'", "v".repeat(half)), 0.0)], 0.0);
     for n in 0..30 {
