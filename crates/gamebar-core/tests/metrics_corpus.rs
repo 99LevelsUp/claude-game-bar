@@ -50,11 +50,15 @@ fn without_changed(file: &[u8]) -> Vec<u8> {
     let Ok(file) = std::str::from_utf8(file) else {
         return file.to_vec();
     };
-    let mut parts = file.split(",\"changed\":");
-    let mut out = parts.next().unwrap_or_default().to_owned();
+    let start = file.find("\"tasks\":{").unwrap_or(file.len());
+    let (before, rest) = file.split_at(start);
+    let (tasks, after) = rest.split_at(rest.find("\"errors\":").unwrap_or(rest.len()));
+    let mut parts = tasks.split(",\"changed\":");
+    let mut out = [before, parts.next().unwrap_or_default()].concat();
     for part in parts {
         out.push_str(part.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.'));
     }
+    out.push_str(after);
     out.into_bytes()
 }
 

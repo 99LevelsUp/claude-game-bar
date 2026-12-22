@@ -114,8 +114,8 @@ fn write(file: &Path, r: &Reading) -> io::Result<()> {
 
 /// A reading that is not `due`: the one in `file`, or a new one by `measure`, asked for every
 /// `every` seconds. `own` is the last one this process has: it counts where it is the newer one, so
-/// a file that cannot be written loses nothing. Without a `file`, and where its lock cannot be had,
-/// nothing is shared.
+/// a file that cannot be written loses nothing. Without a `file` nothing is shared, and where its
+/// lock cannot be had nothing is written.
 pub fn take(
     file: Option<&Path>,
     own: Option<&Reading>,
@@ -126,7 +126,11 @@ pub fn take(
 ) -> Taken {
     let last = || {
         let shared = file.and_then(read);
-        let is_newer = |own: &&Reading| shared.as_ref().is_none_or(|s| own.tried > s.tried);
+        // One from after now was made before the clock was set back: it is not the newer one.
+        let is_newer = |own: &&Reading| {
+            let newer_than = |s: &Reading| own.tried > s.tried && own.tried <= now();
+            shared.as_ref().is_none_or(newer_than)
+        };
         own.filter(is_newer).cloned().or(shared)
     };
     if let Some(r) = last().filter(|r| !due(r)) {

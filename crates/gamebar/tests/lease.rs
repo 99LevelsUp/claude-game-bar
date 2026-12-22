@@ -202,6 +202,20 @@ fn keeps_its_own(file: &Path, mine: &Reading) {
     assert_eq!(taken, Taken::Reading(failed));
 }
 
+#[test]
+fn a_reading_from_before_the_clock_was_set_back_gives_way_to_the_shared_one() {
+    let dir = temp();
+    let file = lease::file(dir.path(), "x");
+    let Taken::Reading(shared) = take(&file, 4.0, 801.0, value("a")) else {
+        panic!("not measured");
+    };
+    let old = reading(1000.0);
+    let due = |r: &Reading| r.tried > 802.0 + 60.0;
+    let never = || panic!("measured again");
+    let taken = lease::take(Some(&file), Some(&old), 4.0, || 802.0, due, never);
+    assert_eq!(taken, Taken::Reading(shared));
+}
+
 const HOLD: &str = "GAMEBAR_TEST_HOLD_LEASE";
 
 /// Measures for a minute under the lease, as the process the next test kills. Run on its own, it
