@@ -290,9 +290,10 @@ impl Worker {
             })?,
         );
         if let (Some(every), Some(gh)) = (pr, &tools.gh) {
-            // While git ran the session may have left the folder or stopped asking.
+            // While git ran the session may have left the folder, stopped asking or changed the
+            // tree: then all is looked at anew.
             self.hear(inbox.try_iter());
-            if self.wants != wants {
+            if self.wants != wants || self.changed != pace.changed {
                 return Ok(Some(0.0));
             }
             let now = (tools.clock)();

@@ -113,8 +113,9 @@ fn write(file: &Path, r: &Reading) -> io::Result<()> {
 }
 
 /// A reading that is not `due`: the one in `file`, or a new one by `measure`, asked for every
-/// `every` seconds. Without a `file`, when there is no directory to share through, the reading is
-/// this process's own and `own` the last one.
+/// `every` seconds. `own` is the last one this process has: it counts where it is the newer one, so
+/// a file that cannot be written loses nothing. Without a `file`, and where its lock cannot be had,
+/// nothing is shared.
 pub fn take(
     file: Option<&Path>,
     own: Option<&Reading>,
@@ -123,16 +124,19 @@ pub fn take(
     due: impl Fn(&Reading) -> bool,
     measure: impl FnOnce() -> Measured,
 ) -> Taken {
-    let last = || file.map_or_else(|| own.cloned(), read);
+    let last = || {
+        let shared = file.and_then(read);
+        let is_newer = |own: &&Reading| shared.as_ref().is_none_or(|s| own.tried > s.tried);
+        own.filter(is_newer).cloned().or(shared)
+    };
     if let Some(r) = last().filter(|r| !due(r)) {
         return Taken::Reading(r);
     }
-    let _lock = match file {
+    let shared = match file {
         None => None,
         Some(f) => match FileLock::acquire(&lock_of(f), Duration::ZERO) {
-            Ok(lock) => Some(lock),
+            Ok(lock) => Some((f, lock)),
             Err(e) if e.kind() == io::ErrorKind::TimedOut => return Taken::Busy(last()),
-            // Where no lock can be had, each session measures for itself.
             Err(_) => None,
         },
     };
@@ -163,7 +167,7 @@ pub fn take(
             }
         }
     };
-    if let Some(f) = file {
+    if let Some((f, _lock)) = &shared {
         // One that cannot be written is still this session's.
         let _ = write(f, &reading);
     }

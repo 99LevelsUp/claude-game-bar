@@ -1,8 +1,8 @@
 //! The file lock: one holder of a lock file at a time, across processes.
 //!
-//! It is an operating-system lock on a file nobody deletes ([`crate::lease::sweep`] alone removes
-//! the locks of measurements unused for a day), so it ends with the process that holds it and two
-//! holders can never both take it, however long one of them pauses. The
+//! It is an operating-system lock on a file that stays, so it ends with the process that holds it
+//! and two holders can never both take it, however long one of them pauses. Only the locks of
+//! measurements unused for a day are deleted; [`crate::lease::sweep`] says what that can cost. The
 //! lock file is separate from the data it guards, so readers of that data never meet the lock.
 //!
 //! On Unix the lock belongs to the open file, and a child the process spawns while it holds the
