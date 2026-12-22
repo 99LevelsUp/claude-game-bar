@@ -1,12 +1,14 @@
 //! The metrics against the recorded corpus: for every case whose render collected the session's
 //! values, `collect_values` replayed from the case must make the same outside reads and leave the
-//! metrics' own state files byte for byte as recorded. The other state files of a case (the face
+//! metrics' own state files byte for byte as recorded, and give the values in the case's
+//! `values.json`, recorded from this crate when the metrics still used JavaScript values. The other state files of a case (the face
 //! cache) are not checked here.
 
 use std::path::{Path, PathBuf};
 
 use gamebar_core::host::Host;
-use gamebar_core::metrics::collect_values;
+use gamebar_core::js::{Value, json_stringify};
+use gamebar_core::metrics::{Collected, collect_values};
 use gamebar_core::replay::{Case, CaseHost};
 
 fn corpus_dir() -> PathBuf {
@@ -36,6 +38,34 @@ fn metrics_file(alias: &str) -> bool {
     !name.starts_with("gamebar_faces_")
 }
 
+/// The collected values as `values.json` holds them: one metric a line.
+fn values_json(c: &Collected) -> String {
+    let mut lines: Vec<String> = c
+        .values
+        .entries()
+        .into_iter()
+        .map(|(k, v)| format!("  \"{k}\": {}", json(v)))
+        .collect();
+    lines.push(format!("  \"god_until\": {}", json(&c.god_until)));
+    format!("{{\n{}\n}}\n", lines.join(",\n"))
+}
+
+fn json(v: &Value) -> String {
+    all_finite(v);
+    json_stringify(v, "").expect("a value")
+}
+
+/// JSON would write a number that is not finite as null.
+fn all_finite(v: &Value) {
+    match v {
+        Value::Num(n) => assert!(n.is_finite(), "{n}"),
+        Value::Undefined => panic!("undefined"),
+        Value::Arr(a) => a.iter().for_each(all_finite),
+        Value::Obj(o) => o.values().into_iter().for_each(all_finite),
+        _ => {}
+    }
+}
+
 #[test]
 fn collected_values_replay_the_corpus_byte_for_byte() {
     let dir = corpus_dir();
@@ -60,8 +90,18 @@ fn collected_values_replay_the_corpus_byte_for_byte() {
         let mut host = CaseHost::new(&case);
         let mut data = host.expand_value(case.record.get("payload"));
         let now = case.record.get("now").as_num().unwrap_or(0.0);
-        let _ = collect_values(&mut host, &mut data, now);
+        let collected = collect_values(&mut host, &mut data, now);
         let mut diffs: Vec<String> = host.diverged.clone();
+        let got = values_json(&collected);
+        let file = case_dir.join("values.json");
+        if std::env::var("RECORD_VALUES").is_ok() {
+            std::fs::write(&file, &got).unwrap();
+        }
+        match std::fs::read_to_string(&file) {
+            Ok(want) if want == got => {}
+            Ok(want) => diffs.push(format!("values: want {want} got {got}")),
+            Err(e) => diffs.push(format!("values.json: {e}")),
+        }
         // The recorded bar looked the account up for its own file of the rate health; this one
         // keeps the health in the rate file, and needs no account when the case names that file.
         let names_rate_file = host

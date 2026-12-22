@@ -67,6 +67,27 @@ fn health_is_the_distance_to_the_nearer_wall() {
     assert!((sa.0 - sb.0).abs() <= 0.5);
 }
 
+#[test]
+fn one_known_window_gives_the_headroom_of_what_it_can_tell() {
+    let only = |prev: Value, p5: Value, p7: Value| rate_headroom(&prev, &p5, &p7).0;
+    // The 5h window missing counts as unused: the week binds through a trusted ratio (k = 5)...
+    assert_eq!(
+        only(acc(25.0, 82.0, 50.0, 10.0), Value::Null, n(82.0)),
+        90.0
+    );
+    // ...and tells nothing without one, until it is used up.
+    assert_eq!(only(acc(20.0, 80.0, 0.4, 0.2), Value::Null, n(80.0)), 100.0);
+    assert_eq!(only(Value::Null, Value::Null, n(80.0)), 100.0);
+    assert_eq!(only(Value::Null, Value::Null, n(100.0)), 0.0);
+    // The 7d window missing: the 5h clip alone.
+    assert_eq!(
+        only(acc(25.0, 82.0, 50.0, 10.0), n(25.0), Value::Null),
+        75.0
+    );
+    assert_eq!(only(Value::Null, n(30.0), Value::Null), 70.0);
+    assert_eq!(only(Value::Null, n(100.0), Value::Null), 0.0);
+}
+
 /// The account's shared rate file when the account is not known.
 const SHARED: &str = "/rt/claude-game-bar-ratelimits-global.json";
 /// The two files 3.x kept for an account that is not known.
