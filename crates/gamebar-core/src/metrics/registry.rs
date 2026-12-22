@@ -172,20 +172,16 @@ impl Registry {
         // What was pushed before the first render is this session's too.
         if self.session.as_deref().is_some_and(|s| s != session) {
             // What is measured for every session is not of the old one.
-            let shared = |s: &Source, _: &mut Slot<Values>| {
-                matches!(s, Source::Git | Source::PullRequest | Source::GitBash)
-            };
             let mut values = std::mem::take(&mut self.readings.values);
-            values.retain(shared);
+            values.retain(|source, _| source.is_shared());
             self.readings = Readings {
                 values,
                 ..Readings::default()
             };
         }
         if self.folder.as_deref().is_some_and(|f| f != folder) {
-            for source in [Source::Disk, Source::Git, Source::PullRequest] {
-                self.readings.values.remove(&source);
-            }
+            let values = &mut self.readings.values;
+            values.retain(|source, _| !source.is_of_folder());
         }
         self.session = Some(session.to_owned());
         self.folder = Some(folder.to_owned());

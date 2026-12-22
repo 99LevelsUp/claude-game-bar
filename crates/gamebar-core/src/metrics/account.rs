@@ -19,14 +19,13 @@ use sha2::{Digest, Sha256};
 
 use crate::dirs::read_json;
 use crate::host::{Host, observe};
+use crate::text::hex;
 
-const KEY_LEN: usize = 12;
+const KEY_BYTES: usize = 6;
 
 /// The start of the text's SHA-256: names an account or a session without saying which it is.
 pub fn short_hash(text: &str) -> String {
-    let mut out = format!("{:x}", Sha256::digest(text.as_bytes()));
-    out.truncate(KEY_LEN);
-    out
+    hex(&Sha256::digest(text.as_bytes())[..KEY_BYTES])
 }
 
 /// Claude Code's config file.

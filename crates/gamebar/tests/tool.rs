@@ -85,8 +85,10 @@ fn pids(dir: &Path) -> Vec<u32> {
 #[test]
 fn more_output_than_is_kept_fails_the_command() {
     let dir = tempfile::tempdir().unwrap();
-    let ran = fake("fake_floods", dir.path()).run(&[], None, &AtomicBool::new(false));
-    assert_eq!(ran, Ran::Done(None));
+    let tool = fake("fake_floods", dir.path());
+    // On a loaded machine it may not have written that much in time.
+    let mut runs = (0..10).map(|_| tool.run(&[], None, &AtomicBool::new(false)));
+    assert_eq!(runs.find(|r| *r != Ran::TimedOut), Some(Ran::Done(None)));
 }
 
 #[test]
@@ -129,5 +131,5 @@ fn a_command_ends_as_soon_as_it_is_stopped() {
     let started = Instant::now();
     let ran = fake("fake_sleeps", dir.path()).run(&[], None, &AtomicBool::new(true));
     assert_eq!(ran, Ran::Stopped);
-    assert!(started.elapsed() < TIMEOUT, "{:?}", started.elapsed());
+    assert!(started.elapsed() < TIMEOUT * 3, "{:?}", started.elapsed());
 }

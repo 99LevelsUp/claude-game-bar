@@ -1,4 +1,4 @@
-//! The render core of claude-game-bar.
+//! The core of claude-game-bar.
 //!
 //! The core turns what a render reads from outside (payload, environment, clock, journal, state
 //! files) into the session's metric values and state writes, and images into glyphs. It performs

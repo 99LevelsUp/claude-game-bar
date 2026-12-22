@@ -67,8 +67,8 @@ use payload::ModSession;
 use render::{DrawnFrame, frame_text};
 use shared::{SharedSources, Tools, Wants};
 
-/// The stack of the render thread. A skin's tree is walked recursively, and the default 2 MiB of
-/// a spawned thread is not much above what a deep skin takes.
+/// The stack of the render thread. A skin nests its elements, and the default 2 MiB of a spawned
+/// thread leaves little room for walking them.
 pub const RENDER_STACK: usize = 8 << 20;
 
 /// How often the shim gets a keepalive line.
@@ -757,7 +757,7 @@ impl Bar {
         for n in &news {
             // One of the directory the session has left is no longer the session's.
             let is_here = self.session.cwd.as_deref().unwrap_or_default() == n.cwd;
-            if is_here || n.source == Source::GitBash {
+            if is_here || !n.source.is_of_folder() {
                 let r = &n.reading;
                 self.metrics
                     .push(n.source, r.at, r.failures, r.every, &r.value);

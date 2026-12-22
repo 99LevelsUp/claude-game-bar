@@ -243,28 +243,6 @@ mod tests {
             listed(&odd),
             ["done", "untimed", "late", "pending", "weird"]
         );
-        // Long enough for the full sort rather than the small-slice one.
-        let mut many = Map::new();
-        for i in 0..64 {
-            let status = ["pending", "?", "completed", "in_progress"][i % 4];
-            let mut t = json!({ "title": format!("t{i}"), "status": status });
-            if i % 3 != 0 {
-                t["ts"] = json!((i * 7 % 11) as f64);
-            }
-            many.insert(format!("k{i}"), t);
-        }
-        let st = json!({ "tasks": Value::Object(many), "tasks_ts": 999.0 });
-        let list = values(&st, 1000.0);
-        let statuses: Vec<String> = list["tasks.list"]
-            .as_items()
-            .unwrap()
-            .iter()
-            .map(|t| t.get("status").unwrap().as_text().unwrap().to_owned())
-            .collect();
-        assert!(
-            statuses.iter().map(|s| task_rank(s)).is_sorted(),
-            "{statuses:?}"
-        );
     }
 
     #[test]

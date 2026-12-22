@@ -78,8 +78,8 @@ fn read_disk<H: Host + ?Sized>(host: &mut H, file: &str) -> Map<String, Value> {
     }
 }
 
-/// Converted images are kept on disk so a one-shot status line (a new process every tick)
-/// converts each image once instead of on every tick. The file name carries the converter's
+/// Converted images are kept on disk so each one is converted once, not by every session's
+/// process. The file name carries the converter's
 /// stamp, a recorded read, so a replay in another checkout names the same file. It is only a
 /// cache: a missing, unreadable or lost-in-a-race file just means converting again.
 fn face_cache<H: Host + ?Sized>(host: &mut H) -> Option<(String, Map<String, Value>)> {

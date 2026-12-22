@@ -281,7 +281,7 @@ impl Worker {
             let (name, site) = match &wants.repo {
                 Some((site, owner, repo)) if !branch.is_empty() => {
                     let of = [site.as_str(), owner, repo, &branch].join("\n");
-                    (format!("pr-{}", short_hash(&of)), site.as_str())
+                    (format!("pr-{}", name_hash(&of)), site.as_str())
                 }
                 _ => (String::new(), ""),
             };
@@ -383,10 +383,10 @@ impl Worker {
 /// The name of a worktree's measurement: the same for every way to write its path.
 fn key(root: &Path) -> String {
     let real = root.canonicalize();
-    short_hash(&real.as_deref().unwrap_or(root).to_string_lossy())
+    name_hash(&real.as_deref().unwrap_or(root).to_string_lossy())
 }
 
-fn short_hash(of: &str) -> String {
+fn name_hash(of: &str) -> String {
     hex(&Sha256::digest(of.as_bytes())[..8])
 }
 

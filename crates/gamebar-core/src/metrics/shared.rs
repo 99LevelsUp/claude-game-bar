@@ -44,7 +44,6 @@ fn git_values(git: &Value, v: &mut Values) {
     if !branch.is_empty() {
         v.insert("git.branch", MetricValue::text(branch));
     }
-    // The changed-file count and pull/push on one line: files first, then pull/push.
     let mut work = Vec::new();
     for (name, key) in [
         ("changed", "git.changed"),

@@ -1,6 +1,6 @@
-//! The reducer of the HUD's session state: the fold of the hook journal. No spawns, no files.
+//! The reducer of the HUD's session state: the fold of the event journal. No spawns, no files.
 //!
-//! Hooks only append raw events to a per-session journal; the render folds that journal into a
+//! The bar appends raw events to a per-session journal; the render folds that journal into a
 //! checkpoint (see `tasks::load_state`). This module is the fold, with one state shape (calls,
 //! squad, pending, tasks, tasks_ts, expr, ts, errors, mode) every consumer reads.
 
@@ -48,7 +48,7 @@ pub const WRITE_TOOLS: [&str; 7] = [
     "ctx_edit",
 ];
 
-/// Every expression `expression` can return. The reaction and the games read this list.
+/// Every expression `expression` can return.
 pub const EXPRESSIONS: [&str; 5] = ["ouch", "kill", "evl", "tl", "tr"];
 
 /// The tool's own name: an MCP tool's last `__` part.

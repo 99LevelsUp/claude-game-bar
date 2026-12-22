@@ -44,7 +44,7 @@ pub fn user_dir<H: Host + ?Sized>(host: &mut H) -> String {
     }
 }
 
-/// A session's checkpoint (the folded state) and journal (the events hooks append): next to
+/// A session's checkpoint (the folded state) and journal (the events since): next to
 /// each other, so every process derives the same pair from the session id.
 pub struct StatePaths {
     pub checkpoint: String,
@@ -67,7 +67,7 @@ pub fn cpu_sample_path<H: Host + ?Sized>(host: &mut H) -> String {
     host.paths().join(&[&rt, &format!("{FILE_PREFIX}cpu.json")])
 }
 
-/// Every per-session file the render and the hooks name, next to the checkpoint.
+/// Every per-session file, next to the checkpoint.
 pub struct SessionPaths {
     pub checkpoint: String,
     pub journal: String,

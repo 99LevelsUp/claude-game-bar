@@ -9,6 +9,7 @@ use std::sync::atomic::AtomicBool;
 use serde_json::{Value, json};
 
 use gamebar_core::json::{parse, text};
+use gamebar_core::metrics::shared::PR_STATES;
 
 use crate::lease::Measured;
 use crate::tool::{Ran, ToolCommand};
@@ -62,11 +63,12 @@ fn state(answer: &Value) -> Option<&'static str> {
         r["isCrossRepository"] == false
             || (!user.is_empty() && text(&r["headRepositoryOwner"]["login"]) == user)
     })?;
+    let [draft, open, merged, closed] = PR_STATES;
     match (text(&own["state"]), own["isDraft"] == true) {
-        ("OPEN", true) => Some("draft"),
-        ("OPEN", false) => Some("open"),
-        ("MERGED", _) => Some("merged"),
-        ("CLOSED", _) => Some("closed"),
+        ("OPEN", true) => Some(draft),
+        ("OPEN", false) => Some(open),
+        ("MERGED", _) => Some(merged),
+        ("CLOSED", _) => Some(closed),
         _ => None,
     }
 }

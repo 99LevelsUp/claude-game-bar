@@ -3,14 +3,6 @@
 use crate::json::num_text;
 
 pub const RESET: &str = "\x1b[0m";
-pub const BOLD: &str = "\x1b[1m";
-/// The assumed terminal background, for blends.
-pub const TERM_RGB: [f64; 3] = [0.0, 0.0, 0.0];
-
-/// Shared text and status colours.
-pub const TEXT: [f64; 3] = [182.0, 186.0, 200.0];
-pub const OK: [f64; 3] = [96.0, 200.0, 104.0];
-pub const CRIT: [f64; 3] = [224.0, 84.0, 64.0];
 
 /// Truecolor foreground SGR from an [r, g, b] colour.
 pub fn sgr_fg(c: [f64; 3]) -> String {

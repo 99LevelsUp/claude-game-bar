@@ -1,6 +1,5 @@
-//! Text primitives for the bar: display width, OSC 8 hyperlinks, the text cap that shrinks with
-//! the bar cells, the scroll window for long lists, and the marquee that fits long text into its
-//! column budget. The widths of symbols and emoji follow the bar's own table, because the terminals
+//! Text primitives for the bar: display width, OSC 8 hyperlinks, the scroll window for long lists,
+//! and the marquee that fits long text into its column budget. The widths of symbols and emoji follow the bar's own table, because the terminals
 //! the bar was measured on draw them that way; East Asian writing is wide, as everywhere.
 
 /// Emoji outside the wide ranges that default to emoji presentation (2 columns).
@@ -162,11 +161,6 @@ pub fn split_link(s: &str) -> Option<(String, String)> {
     None
 }
 
-/// Is `s` a whole-string OSC 8 hyperlink?
-pub fn is_link(s: &str) -> bool {
-    split_link(s).is_some()
-}
-
 pub fn wrap_link(text: &str, url: &str) -> String {
     format!("\x1b]8;;{url}\x1b\\{text}\x1b]8;;\x1b\\")
 }
@@ -185,11 +179,6 @@ fn head_cols(text: &str, width: usize) -> String {
     out
 }
 
-/// Upper bound for a text box's cap.
-pub const TEXTCAP_MAX: f64 = 24.0;
-/// Lower bound: the readable floor before falling back.
-const TEXTCAP_MIN: f64 = 10.0;
-
 /// Bytes as lowercase hexadecimal.
 pub fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
@@ -202,19 +191,6 @@ pub fn hex(bytes: &[u8]) -> String {
 /// Does `s` hold an escape character?
 pub fn has_esc(s: &str) -> bool {
     s.contains('\x1b')
-}
-
-/// The display width of a plain text run, capped at `text_cap` columns when it can be sliced by
-/// columns (plain text and hyperlinks); other escapes keep their full width.
-pub fn cap_len(s: &str, text_cap: f64) -> f64 {
-    let w = vlen(s) as f64;
-    let sliceable = !has_esc(s) || is_link(s);
-    if sliceable { w.min(text_cap) } else { w }
-}
-
-/// The coupled text cap for a bar-cell count: 14 cells give 24, 4 give 10, linear between.
-pub fn text_cap_for(cells: f64) -> f64 {
-    (TEXTCAP_MIN + (cells - 4.0) / (14.0 - 4.0) * (TEXTCAP_MAX - TEXTCAP_MIN)).round()
 }
 
 /// The visible window of a list of `n` rows in `h` rows.
@@ -358,13 +334,6 @@ mod tests {
         assert_eq!(marquee("abcdef", 4, 5.0, "scroll"), "cdef");
         let link = wrap_link("abcdef", "u");
         assert_eq!(marquee(&link, 4, 0.0, "clip"), wrap_link("abc…", "u"));
-    }
-
-    #[test]
-    fn text_cap_scales_with_cells() {
-        assert_eq!(text_cap_for(14.0), 24.0);
-        assert_eq!(text_cap_for(4.0), 10.0);
-        assert_eq!(text_cap_for(9.0), 17.0);
     }
 
     #[test]

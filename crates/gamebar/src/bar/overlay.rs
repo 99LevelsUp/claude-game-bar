@@ -1,7 +1,7 @@
 //! The session process's host: the live host with the session's own files kept in memory.
 //!
 //! Every file `session_paths` names for the session (the checkpoint, the journal, the advisor
-//! cache, the CPU sample and the git and bash-count markers) lives in [`SessionFiles`], which the process keeps for
+//! cache and the CPU sample) lives in [`SessionFiles`], which the process keeps for
 //! its life, so a session leaves none of them on disk and starts empty after a restart. Every other
 //! path goes to the live host as it is, and a shared file's update goes to the live host's writer,
 //! which holds the file lock: the trait's unlocked default is never used for it.

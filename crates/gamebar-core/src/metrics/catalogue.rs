@@ -28,6 +28,18 @@ pub enum Source {
     GitBash,
 }
 
+impl Source {
+    /// Whether one session measures it for all of them.
+    pub fn is_shared(self) -> bool {
+        matches!(self, Source::Git | Source::PullRequest | Source::GitBash)
+    }
+
+    /// Whether it is read of the session's working directory.
+    pub fn is_of_folder(self) -> bool {
+        matches!(self, Source::Disk | Source::Git | Source::PullRequest)
+    }
+}
+
 /// Seconds between two readings of a metric: its own, and the bounds of what a skin may ask for.
 /// They matter only to a metric with a source.
 #[derive(Clone, Copy, Debug)]
@@ -71,6 +83,10 @@ const fn read(
         sources,
         every,
     }
+}
+
+const fn git(key: &'static str, name: &'static str, kind: Kind) -> Metric {
+    read(key, name, kind, &[Source::Git], 30.0, 4.0)
 }
 
 /// Every metric, in the catalogue's order.
@@ -118,61 +134,20 @@ pub const CATALOGUE: &[Metric] = &[
     m("session.id", "Session id", Kind::Text),
     m("session.duration", "Session duration", Kind::Duration),
     m("project.folder", "Project folder", Kind::Text),
-    read(
-        "git.branch",
-        "Git branch",
-        Kind::Text,
-        &[Source::Git],
-        30.0,
-        4.0,
-    ),
-    read(
-        "git.changed",
-        "Changed files",
-        Kind::Count,
-        &[Source::Git],
-        30.0,
-        4.0,
-    ),
-    read(
-        "git.ahead",
-        "Commits ahead of upstream",
-        Kind::Count,
-        &[Source::Git],
-        30.0,
-        4.0,
-    ),
-    read(
-        "git.behind",
-        "Commits behind upstream",
-        Kind::Count,
-        &[Source::Git],
-        30.0,
-        4.0,
-    ),
-    read(
+    git("git.branch", "Git branch", Kind::Text),
+    git("git.changed", "Changed files", Kind::Count),
+    git("git.ahead", "Commits ahead of upstream", Kind::Count),
+    git("git.behind", "Commits behind upstream", Kind::Count),
+    git(
         "git.work",
         "Changed files and commits to pull or push",
         Kind::Counts,
-        &[Source::Git],
-        30.0,
-        4.0,
     ),
-    read(
-        "git.added",
-        "Lines added in the working tree",
-        Kind::Count,
-        &[Source::Git],
-        30.0,
-        4.0,
-    ),
-    read(
+    git("git.added", "Lines added in the working tree", Kind::Count),
+    git(
         "git.removed",
         "Lines removed in the working tree",
         Kind::Count,
-        &[Source::Git],
-        30.0,
-        4.0,
     ),
     read(
         "git.pr",

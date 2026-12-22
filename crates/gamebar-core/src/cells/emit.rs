@@ -40,11 +40,11 @@ impl<'c> Pen<'c> {
     }
 }
 
-/// The colour for `ground`, 38 for the text and 48 for the background, or the terminal's own.
-fn sgr(out: &mut String, ground: u8, color: Option<Rgb>) {
+/// The colour for `code`, 38 for the text and 48 for the background, or the terminal's own.
+fn sgr(out: &mut String, code: u8, color: Option<Rgb>) {
     let _ = match color {
-        Some([r, g, b]) => write!(out, "\x1b[{ground};2;{r};{g};{b}m"),
-        None => write!(out, "\x1b[{}m", ground + 1),
+        Some([r, g, b]) => write!(out, "\x1b[{code};2;{r};{g};{b}m"),
+        None => write!(out, "\x1b[{}m", code + 1),
     };
 }
 

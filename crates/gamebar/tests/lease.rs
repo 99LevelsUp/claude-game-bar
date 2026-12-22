@@ -21,6 +21,9 @@ use gamebar_core::metrics::catalogue::Source;
 /// The least time between two measurements here.
 const WINDOW: Duration = Duration::from_millis(400);
 
+/// Long enough for a command that ran out of its second on a loaded machine to be tried again.
+const PATIENCE: Duration = Duration::from_secs(25);
+
 fn tools() -> Tools {
     Tools {
         git: ToolCommand::git(),
@@ -37,17 +40,21 @@ fn temp() -> tempfile::TempDir {
     b.prefix("gamebar-lease-test-").tempdir().unwrap()
 }
 
-/// The next reading of `source` for which `pred` holds.
+/// The next reading of `source` that did not fail and for which `pred` holds.
 fn next(s: &SharedSources, source: Source, pred: impl Fn(&Reading) -> bool) -> Option<Reading> {
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + PATIENCE;
     while Instant::now() < end {
-        let of = |n: &News| n.source == source && n.reading.tried > 0.0 && pred(&n.reading);
+        let of = |n: &News| is_measured(n, source) && n.reading.failures == 0 && pred(&n.reading);
         if let Some(n) = s.take().into_iter().find(of) {
             return Some(n.reading);
         }
         std::thread::sleep(Duration::from_millis(10));
     }
     None
+}
+
+fn is_measured(n: &News, source: Source) -> bool {
+    n.source == source && n.reading.tried > 0.0
 }
 
 fn reading(tried: f64) -> Reading {
@@ -270,8 +277,8 @@ fn three_sessions_count_the_shells_once_per_window() {
         s.want(wants(Some(0.1))); // more often than the window allows
     }
     std::thread::sleep(WINDOW * 5);
-    let most = started.elapsed().as_millis() / WINDOW.as_millis() + 1;
     let counted = COUNTS.load(Ordering::SeqCst);
+    let most = started.elapsed().as_millis() / WINDOW.as_millis() + 1;
     assert!(
         counted >= 2 && counted as u128 <= most,
         "{counted} of {most}"
@@ -284,7 +291,7 @@ fn three_sessions_count_the_shells_once_per_window() {
     for s in &mut sessions {
         s.want(wants(None));
     }
-    std::thread::sleep(Duration::from_millis(100));
+    std::thread::sleep(WINDOW);
     let ended = COUNTS.load(Ordering::SeqCst);
     std::thread::sleep(WINDOW * 2);
     assert_eq!(COUNTS.load(Ordering::SeqCst), ended, "counted for nobody");
@@ -458,17 +465,17 @@ fn no_gh_and_a_hanging_one_leave_git_as_it_is() {
         s.want(pr_wants(dir.path(), repo.path()));
         // The two can come at once.
         let mut news = Vec::new();
-        let of = |news: &[News], source| {
-            let measured = |n: &&News| n.source == source && n.reading.tried > 0.0;
-            news.iter().find(measured).map(|n| n.reading.clone())
-        };
-        while of(&news, Source::PullRequest).is_none() {
-            assert!(started.elapsed() < Duration::from_secs(8), "no reading");
+        let (pr, git) = loop {
+            let pr = news.iter().find(|n| is_measured(n, Source::PullRequest));
+            let git = |n: &&News| is_measured(n, Source::Git) && n.reading.failures == 0;
+            if let (Some(pr), Some(git)) = (pr, news.iter().find(git)) {
+                break (&pr.reading, &git.reading);
+            }
+            assert!(started.elapsed() < PATIENCE, "no reading");
             std::thread::sleep(Duration::from_millis(10));
             news.extend(s.take());
-        }
-        assert_eq!(of(&news, Source::Git).unwrap().value["branch"], "trunk");
-        let pr = of(&news, Source::PullRequest).unwrap();
+        };
+        assert_eq!(git.value["branch"], "trunk");
         assert_eq!((&pr.value, pr.failures), (&Value::Null, failures));
     }
 }

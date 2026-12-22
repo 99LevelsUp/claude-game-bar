@@ -639,7 +639,6 @@ fn a_percentage_alone_is_pooled_until_a_window_is_known() {
 fn the_account_key() {
     let k = key_of_account("acc-a").unwrap();
     assert!(k.len() == 12 && k.bytes().all(|b| b.is_ascii_hexdigit()));
-    // createHash("sha256").update("abc").digest("hex").slice(0, 12)
     assert_eq!(key_of_account("abc").as_deref(), Some("ba7816bf8f01"));
     assert_eq!(key_of_account(" acc-a ").as_ref(), Some(&k));
     assert_ne!(key_of_account("acc-b").as_ref(), Some(&k));

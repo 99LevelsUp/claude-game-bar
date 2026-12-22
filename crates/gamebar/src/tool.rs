@@ -99,33 +99,31 @@ impl ToolCommand {
         let end = Instant::now() + TIMEOUT;
         // The command's leader is not reaped before its tree is done with, so the tree's id is still
         // its own whenever it is ended.
-        let exited = loop {
+        loop {
             if stop.load(Ordering::SeqCst) {
                 end_child(&mut child, &tree);
                 return Ran::Stopped;
             }
             match tree::has_exited(&mut child) {
-                Ok(true) => break true,
+                Ok(true) => break,
                 Ok(false) if Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
                 Ok(false) => {
                     end_child(&mut child, &tree);
                     return Ran::TimedOut;
                 }
-                Err(_) => break false,
+                Err(_) => {
+                    end_child(&mut child, &tree);
+                    return Ran::Done(None);
+                }
             }
-        };
-        let text = output.recv_timeout(end.saturating_duration_since(Instant::now()));
-        if !exited || text.is_err() {
-            end_child(&mut child, &tree);
-            return if exited {
-                Ran::TimedOut
-            } else {
-                Ran::Done(None)
-            };
         }
-        let status = child.wait();
-        Ran::Done(match (status, text) {
-            (Ok(s), Ok(Some(text))) if s.success() => Some(text.trim().to_owned()),
+        let left = end.saturating_duration_since(Instant::now());
+        let Ok(text) = output.recv_timeout(left) else {
+            end_child(&mut child, &tree);
+            return Ran::TimedOut;
+        };
+        Ran::Done(match (child.wait(), text) {
+            (Ok(s), Some(text)) if s.success() => Some(text.trim().to_owned()),
             _ => None,
         })
     }
