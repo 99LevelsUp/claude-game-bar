@@ -8,7 +8,8 @@
 //! - Node's `path` for the platform it runs on, with the package root (the folder holding
 //!   `games/`) as the directory paths resolve from;
 //! - the script host its scripts run in ([`ScriptHost`]), lent by the caller, which keeps it for
-//!   the life of the process, and the pass the scripts' time comes from.
+//!   the life of the process, and the pass the scripts' time comes from;
+//! - the writer of the account's shared rate file ([`RatesWriter`]), lent the same way.
 //!
 //! Files are read and written with `std::fs`; a write goes through a temporary file, so a reader
 //! never sees it half written. The live reads are answered from the operating system
@@ -22,13 +23,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gamebar_core::host::{DirEntry, FileStat, FsError, Host, SharedUpdate, read_update_write};
+use gamebar_core::host::{DirEntry, FileStat, FsError, Host, SharedUpdate};
 use gamebar_core::js::Value;
 use gamebar_core::path::{Paths, Platform};
 use gamebar_core::script::batch::ScriptRunner;
 use gamebar_core::skin::scripts::PASS_BUDGET_MS;
 
-use crate::lock::FileLock;
+use crate::rates_writer::RatesWriter;
 
 /// The per-session settings: the variables the mod forwards from the session's environment. Every
 /// other setting is the process's own.
@@ -104,6 +105,7 @@ pub struct LiveHost<'s> {
     base: Arc<HashMap<String, String>>,
     session: HashMap<String, String>,
     scripts: Option<&'s mut ScriptHost>,
+    rates: Option<&'s RatesWriter>,
     /// The UTC offset, read once per host so one render sees one offset.
     utc_offset: Cell<Option<i64>>,
 }
@@ -122,6 +124,7 @@ impl<'s> LiveHost<'s> {
             base,
             session,
             scripts: None,
+            rates: None,
             utc_offset: Cell::new(None),
         }
     }
@@ -129,6 +132,13 @@ impl<'s> LiveHost<'s> {
     /// The host with its scripts run in `scripts`.
     pub fn with_scripts(mut self, scripts: &'s mut ScriptHost) -> LiveHost<'s> {
         self.scripts = Some(scripts);
+        self
+    }
+
+    /// The host with its shared rate file written by `rates`; without one, every update of the file
+    /// is dropped.
+    pub fn with_rates(mut self, rates: &'s RatesWriter) -> LiveHost<'s> {
+        self.rates = Some(rates);
         self
     }
 
@@ -145,11 +155,6 @@ impl<'s> LiveHost<'s> {
         results
     }
 }
-
-/// How long an update of a shared file waits for another process's lock before it skips its write.
-/// The write it waits for is one small file, so the lock is held for a few milliseconds; one held
-/// longer belongs to a process that is stuck, and a frame does not wait for it.
-pub const SHARED_LOCK_WAIT: Duration = Duration::from_millis(50);
 
 fn fs_error(e: std::io::Error) -> FsError {
     match e.kind() {
@@ -300,13 +305,19 @@ impl Host for LiveHost<'_> {
         std::fs::create_dir_all(path).map_err(fs_error)
     }
 
-    /// The update under the file lock of `<path>.lock`, a sibling that is never deleted, so the
-    /// readers of the shared file never meet it. A lock still held after [`SHARED_LOCK_WAIT`]
-    /// skips the update: a frame never waits longer for another process's write.
-    fn update_shared(&mut self, path: &str, update: &mut SharedUpdate<'_>) -> Result<(), FsError> {
-        let _lock = FileLock::acquire(Path::new(&format!("{path}.lock")), SHARED_LOCK_WAIT)
-            .map_err(fs_error)?;
-        read_update_write(self, path, update)
+    fn read_shared(&mut self, path: &str) -> Result<Vec<u8>, FsError> {
+        match self.rates {
+            Some(rates) => rates.read(path).map_err(fs_error),
+            None => self.read(path),
+        }
+    }
+
+    /// Hands the update over to the writer's thread, which alone takes the file's lock.
+    fn update_shared(&mut self, path: &str, update: Arc<dyn SharedUpdate>) -> Result<(), FsError> {
+        let rates = self
+            .rates
+            .ok_or_else(|| FsError::Other("the host has no rate writer".to_owned()))?;
+        rates.update(path, update).map_err(fs_error)
     }
 }
 

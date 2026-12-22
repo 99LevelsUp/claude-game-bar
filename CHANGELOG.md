@@ -49,13 +49,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **One bar process per session, for 4.0:** `claude-game-bar bar` draws one session's whole bar as
   the child of the Claude Code mod, over lines on its stdin and stdout. It keeps the session's own
   files in memory, so a session leaves none on disk, updates the account's shared rate file under
-  its lock, sends a keepalive every second whatever its render is doing, and exits when its stdin
-  closes. It folds the hook events the mod forwards and probes git itself, so it needs no hooks.
+  its lock without holding a frame up, sends a keepalive every second that says when a render is
+  stuck, and exits when its stdin closes. It folds the hook events the mod forwards and probes git itself, so it needs no hooks.
   Nothing starts it yet (docs/architecture.md, *The session process*).
 - **The Claude Code mod (`mod/`, plugin `game-bar`), for 4.0:** a thin TypeScript shim that holds
   one `claude-game-bar bar` child per session and draws its frames under the prompt in Claude
   Code's status line. It starts a new child when the session's id changes, closes and restarts a
-  child that is silent for 5 s, hands over to the binary of the version it wants when the child
+  child that is silent or stuck in one render for 5 s, hands over to the binary of the version it wants when the child
   names one, and draws the last frame faint after 5 s without a line and a notice after 30 s. It
   renders nothing itself. It forwards the session's events from its own events (tool calls,
   subagents, turn ends), not from hooks. Not wired by `install` yet.

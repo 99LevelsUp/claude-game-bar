@@ -18,6 +18,7 @@ test('the output style comes from the settings, once per change, and again to a 
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())
   await settle(host)
+  host.child().hello()
   const keepAlive = () => host.child().say({ type: 'keepalive' })
   host.settings.outputStyle = 'Explanatory'
   // The settings are read again with the usage, every 15 s.

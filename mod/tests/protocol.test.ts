@@ -43,16 +43,50 @@ test('a child of another protocol that names the wanted binary hands over to it'
   await ui.unmount()
 })
 
-test('a frame before the hello is not drawn', async ($, on) => {
+for (const [what, first] of [
+  ['a frame', { type: 'frame', text: 'too early', columns: 116, rows: 1 }],
+  ['a notice', { type: 'notice', text: 'gamebar: not drawn' }],
+  ['no JSON', undefined],
+] as const) {
+  test(`a child whose first line is ${what} draws one notice line, also after a hello`, async ($, on) => {
+    const host = fakeHost(on)
+    const ui = await $.ui.mount(statusLine())
+    await settle(host)
+    const child = host.child()
+    if (first) child.say(first)
+    else child.write('Usage: other-program [options]\n')
+    await settle(host)
+    const notice = "claude-game-bar: the bar's binary does not speak the protocol of the bar's mod; update both"
+    expect(await answer(host, ui)).toEqual({ text: notice })
+    child.hello()
+    child.frame('bar', 116, 1)
+    await settle(host)
+    expect(await answer(host, ui)).toEqual({ text: notice })
+
+    // Latched: it is not started again until the mod reloads.
+    child.exit()
+    await settle(host)
+    await host.clock.advance(60_000)
+    expect(host.children).toHaveLength(1)
+    expect(await answer(host, ui)).toEqual({ text: notice })
+    await ui.unmount()
+  })
+}
+
+test('a child whose first line names the wanted binary hands over to it', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())
   await settle(host)
-  const child = host.child()
-  child.frame('too early', 116, 1)
+  const wanted = '/opt/gamebar/bin/4.0.0-alpha.0-0123456789/claude-game-bar'
+  host.child().say({ type: 'restart', path: wanted })
+  host.child().exit(0)
   await settle(host)
-  expect(await answer(host, ui)).toEqual({ empty: true })
-  child.hello()
-  child.frame('bar', 116, 1)
+  await host.clock.advance(1_000)
+  await settle(host)
+  expect(host.children).toHaveLength(2)
+  expect(host.child().argv).toEqual([wanted, 'bar'])
+  host.child().hello()
+  host.child().frame('bar', 116, 1)
   await settle(host)
   expect(await answer(host, ui)).toEqual({ text: 'bar' })
   await ui.unmount()

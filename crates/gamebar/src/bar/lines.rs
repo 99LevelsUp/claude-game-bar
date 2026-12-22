@@ -31,14 +31,15 @@
 //! ```json
 //! {"type": "hello", "protocol": 1, "version": "4.0.0"}
 //! {"type": "frame", "text": "<lines>", "columns": 116, "rows": 5, "placements": [...]}
-//! {"type": "keepalive"}
+//! {"type": "keepalive", "stuck_ms": 0}
 //! {"type": "notice", "text": "<why the bar cannot be drawn>"}
 //! {"type": "warning", "text": "<something the user should know>"}
 //! {"type": "error", "text": "<what went wrong>"}
 //! {"type": "restart", "path": "<the binary of the version the mod wants>"}
 //! ```
 //!
-//! A frame carries the size it was drawn for and the surfaces of the session's skin (null when
+//! A keepalive says for how long the render in progress has been running, 0 when none is: a mod
+//! takes a process whose render does not end for a silent one. A frame carries the size it was drawn for and the surfaces of the session's skin (null when
 //! none can be drawn). `restart` names the binary to start in this process's place; the process
 //! ends right after it. The shim's `hello` names the plugin's version, the version it wants.
 
@@ -212,7 +213,10 @@ fn decode_env(v: Option<&Value>) -> Result<HashMap<String, Option<String>>, Stri
 pub enum BarLine<'a> {
     Hello,
     Frame(&'a DrawnFrame),
-    Keepalive,
+    /// For how long the render in progress has been running, in milliseconds; 0 when none is.
+    Keepalive {
+        stuck_ms: u64,
+    },
     Notice(&'a str),
     Warning(&'a str),
     Error(&'a str),
@@ -235,7 +239,9 @@ impl BarLine<'_> {
                 "rows": f.rows,
                 "placements": f.placements.as_deref().map(placements_json),
             }),
-            BarLine::Keepalive => json!({ "type": "keepalive" }),
+            BarLine::Keepalive { stuck_ms } => {
+                json!({ "type": "keepalive", "stuck_ms": stuck_ms })
+            }
             BarLine::Notice(t) => json!({ "type": "notice", "text": t }),
             BarLine::Warning(t) => json!({ "type": "warning", "text": t }),
             BarLine::Error(t) => json!({ "type": "error", "text": t }),

@@ -4,6 +4,8 @@
 //! supplies one over a recorded case, so the same render runs on recorded inputs exactly as it
 //! ran live.
 
+use std::sync::Arc;
+
 use crate::js::Value;
 use crate::path::{Paths, Platform};
 
@@ -41,9 +43,24 @@ pub struct DirEntry {
     pub is_dir: bool,
 }
 
-/// How a shared file changes: its bytes as read (None when it does not exist) to the bytes to write
-/// (None: nothing to write). See [`Host::update_shared`].
-pub type SharedUpdate<'a> = dyn FnMut(Option<&[u8]>) -> Option<Vec<u8>> + 'a;
+/// What a [`SharedUpdate`] makes of a shared file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Updated {
+    /// The file's new bytes.
+    Write(Vec<u8>),
+    /// The file needs no change, or must not be written.
+    Same,
+    /// The file cannot be judged now: apply the update again later.
+    Later,
+}
+
+/// How one render changes a shared file. See [`Host::update_shared`].
+pub trait SharedUpdate: Send + Sync {
+    /// The change to the file's bytes as read (None when it does not exist). `may_replace`: a file
+    /// that does not parse has been so for long enough to be replaced. Applying a run of updates
+    /// again, in their order, to the file they made changes nothing.
+    fn apply(&self, current: Option<&[u8]>, may_replace: bool) -> Updated;
+}
 
 /// The outside world of one render.
 pub trait Host {
@@ -99,32 +116,36 @@ pub trait Host {
         self.stat(path).is_ok()
     }
 
-    /// Updates a file that other processes update too: reads it, calls `update` with its bytes
-    /// (None when it does not exist) and writes what `update` returns (None: nothing to write).
-    /// A host whose files other processes share holds one cross-process lock across the three,
-    /// so no other process's update is lost in between; this default, for a host no other process
-    /// writes to, takes none. `update` runs on a fresh read, or not at all when the host gives up
-    /// (the lock was held too long): an error means nothing was written.
-    fn update_shared(&mut self, path: &str, update: &mut SharedUpdate<'_>) -> Result<(), FsError> {
-        read_update_write(self, path, update)
+    /// A shared file as this process sees it: its bytes with the updates applied that the host has
+    /// taken over ([`Host::update_shared`]) and not written yet.
+    fn read_shared(&mut self, path: &str) -> Result<Vec<u8>, FsError> {
+        self.read(path)
+    }
+
+    /// Updates a file that other processes update too. A host whose files other processes share
+    /// takes the update over and applies it later, to a fresh read under one cross-process lock,
+    /// so no other process's update is lost and the render waits for neither the lock nor the
+    /// disk; this default, for a host no other process writes to, applies it at once. An error
+    /// means the update is dropped.
+    fn update_shared(&mut self, path: &str, update: Arc<dyn SharedUpdate>) -> Result<(), FsError> {
+        update_now(self, path, update.as_ref())
     }
 }
 
-/// The read, update and write of [`Host::update_shared`], without a lock; a host that locks calls
-/// it while it holds the lock.
-pub fn read_update_write<H: Host + ?Sized>(
+/// Applies `update` to the file at `path` at once, without a lock.
+pub fn update_now<H: Host + ?Sized>(
     host: &mut H,
     path: &str,
-    update: &mut SharedUpdate<'_>,
+    update: &dyn SharedUpdate,
 ) -> Result<(), FsError> {
     let current = match host.read(path) {
         Ok(bytes) => Some(bytes),
         Err(FsError::NotFound) => None,
         Err(e) => return Err(e),
     };
-    match update(current.as_deref()) {
-        Some(bytes) => host.write(path, &bytes),
-        None => Ok(()),
+    match update.apply(current.as_deref(), false) {
+        Updated::Write(bytes) => host.write(path, &bytes),
+        Updated::Same | Updated::Later => Ok(()),
     }
 }
 

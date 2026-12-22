@@ -378,6 +378,64 @@ fn fields_this_version_does_not_know_are_kept() {
 }
 
 #[test]
+fn fields_this_version_does_not_know_are_kept_at_every_level() {
+    let mut h = pool_host();
+    let wn = soon(&h);
+    let r5 = wn - 3600.0;
+    frame(&mut h, "A", &rl(w(20.0, r5), w(10.0, wn)));
+    // A newer version adds a field to each record.
+    let add = |v: &Value, name: &str| {
+        let mut o = v.as_obj().unwrap().clone();
+        o.set(name, Value::str("kept"));
+        Value::Obj(o)
+    };
+    let with = |v: &Value, k: &str, inner: Value| {
+        let mut o = v.as_obj().unwrap().clone();
+        o.set(k, inner);
+        Value::Obj(o)
+    };
+    let doc = read(&h, POOL);
+    let pool = doc.get("pool");
+    let sessions = pool.get("sessions");
+    let key = sessions.as_obj().unwrap().keys()[0].clone();
+    let record = sessions.get(&key);
+    let record = add(
+        &with(
+            record,
+            "five_hour",
+            add(record.get("five_hour"), "window_new"),
+        ),
+        "record_new",
+    );
+    let pool = with(pool, "sessions", with(sessions, &key, record));
+    let pool = with(&pool, "five_hour", add(pool.get("five_hour"), "pooled_new"));
+    let doc = with(&doc, "pool", pool);
+    let doc = with(&doc, "health", add(doc.get("health"), "health_new"));
+    h.put(POOL, &json_stringify(&doc, "").unwrap());
+    // Nothing changed: nothing is written.
+    let writes = h.writes;
+    h.clock_ms += 5000.0;
+    frame(&mut h, "A", &rl(w(20.0, r5), w(10.0, wn)));
+    assert_eq!(h.writes, writes);
+    // The session's reading changes, so each of those records is written anew.
+    frame(&mut h, "A", &rl(w(30.0, r5), w(11.0, wn)));
+    let doc = read(&h, POOL);
+    let pool = doc.get("pool");
+    assert_eq!(pct(pool, "five_hour"), Some(30.0));
+    let record = pool.get("sessions").get(&key);
+    for (at, field) in [
+        (pool.get("five_hour"), "pooled_new"),
+        (record, "record_new"),
+        (record.get("five_hour"), "window_new"),
+        (doc.get("health"), "health_new"),
+    ] {
+        assert_eq!(at.get(field).as_str(), Some("kept"), "{field}");
+    }
+    assert_eq!(pct(record, "five_hour"), Some(30.0));
+    assert_eq!(doc.get("health").get("sum5").as_num(), Some(10.0));
+}
+
+#[test]
 fn a_file_of_a_newer_version_is_read_and_never_written() {
     let mut h = pool_host();
     let wn = soon(&h);

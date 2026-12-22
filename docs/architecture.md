@@ -37,7 +37,8 @@ crates/gamebar-core/  the render core: metrics, reaction, games registry, skin s
                       loader, variables and expressions, nodes, fit and draw, image raster, chat
                       library, script data engine, replay of recorded cases
 crates/gamebar/       the claude-game-bar binary: the bar process (bar/), the live host (host/),
-                      the package store (assets/), the file lock, the runtime directory, install
+                      the package store (assets/), the shared rate file's writer
+                      (rates_writer.rs), the file lock, the runtime directory, install
                       records (install/, identity.rs)
 crates/xtask/         developer tooling: `cargo xtask measure`
 mod/                  the Claude Code mod, plugin game-bar (see mod/README.md)
@@ -61,7 +62,9 @@ stdout (`crates/gamebar/src/bar/lines.rs`, whose header comment shows every line
 `usage`, the settings it sees (`env`, `effort`, `outputStyle`) and `event` lines; the process sends
 `hello`, `frame` (the text, the size it was drawn for and the placements of the session's skin),
 `keepalive`, `notice`, `warning`, `error` and `restart`. A line of a type a side does not know is
-ignored; a change an older peer would misread takes a new protocol version.
+ignored; a change an older peer would misread takes a new protocol version. A process whose first
+line is not `hello`, or whose `hello` names another version, draws no frames: the mod shows one
+notice until it reloads, unless the process hands over to another binary.
 
 The mod (`mod/hooks/index.ts`) holds one such child per session. It starts it at the first status
 line ask on a terminal, as `<binary> bar`, with the binary's path from its `bridgePath` option, and
@@ -76,8 +79,9 @@ reloads.
 - From the mod's data the process composes the payload the render reads
   (`crates/gamebar/src/bar/payload.rs`, whose header lists each field and its source). A field the
   mod has no source for is left out, never set to null or zero.
-- A keepalive goes out once a second from a thread of its own, whatever the render is doing, so the
-  mod can tell a live process from a stuck one.
+- A keepalive goes out once a second from a thread of its own, whatever the render is doing. It
+  says for how long the render in progress has been running (`stuck_ms`); above 5 s the mod counts
+  the process as silent and restarts it.
 - One render thread with an 8 MiB stack owns the script host and every core call. It draws on each
   change and at each whole second, at most ten times a second, and sends a frame only when its
   bytes or its size differ from the last one sent. The width is the status line's columns; the row
@@ -85,8 +89,11 @@ reloads.
 - Renders go through an overlay host (`crates/gamebar/src/bar/overlay.rs`): every file the core
   names for the session (checkpoint, journal, advisor cache, CPU sample, git and bash-count markers)
   lives in memory for the life of the process, so a session leaves none on disk and starts empty
-  after a restart. Every other path goes to the live host, and the account's shared rate file is
-  updated under its file lock.
+  after a restart. Every other path goes to the live host.
+- The account's shared rate file is written by a thread of its own
+  (`crates/gamebar/src/rates_writer.rs`), which alone takes the file's lock, so no frame waits for
+  it. A render hands over its readings and draws them at once; what cannot be written is tried
+  again every second until it lands, with the time each reading changed at.
 - The mod forwards the session's events as `event` lines named like Claude Code's hook events,
   made from its own events, not from classic hooks, which an organization's required plugin can
   keep from a user's mod. `tool.call` gives PreToolUse, then PostToolUse or PostToolUseFailure (a

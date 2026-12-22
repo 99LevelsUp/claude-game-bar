@@ -25,7 +25,8 @@ const FAINT_MS = 5_000
 const LOST_MS = 30_000
 /**
  * No line from one child for this long closes it and starts another: a child sends a keepalive
- * every second from its own thread, whatever its rendering or a lock wait is doing.
+ * every second from its own thread, whatever its rendering is doing. A keepalive that says a render
+ * has been running for longer than this counts as no line: the child draws nothing any more.
  */
 const SILENT_MS = 5_000
 /** A liveness tick this long after the last one, instead of a second, came late. */
@@ -47,6 +48,8 @@ const MAX_LINE = 1 << 22
 
 const NO_PATH = 'claude-game-bar: no bar binary is set up; run `claude-game-bar install`'
 const LOST = 'claude-game-bar: the bar has not answered for 30 s'
+const NO_HELLO =
+  "claude-game-bar: the bar's binary does not speak the protocol of the bar's mod; update both"
 const HANDED_OVER_TWICE =
   'claude-game-bar: the bar binary the mod was handed over to names another one; run `claude-game-bar install`'
 const HANDOVER_FAILED =
@@ -549,29 +552,44 @@ async function onExit($: EngineInterface, b: Bar) {
 
 type Line = { type?: unknown; [k: string]: unknown }
 
-async function onLine($: EngineInterface, b: Bar, text: string) {
-  if (bar !== b) return
-  let line: Line
+/** The line's object; an empty one for a line that holds none. */
+function parseLine(text: string): Line {
   try {
-    line = JSON.parse(text) as Line
+    const line: unknown = JSON.parse(text)
+    return typeof line === 'object' && line !== null ? (line as Line) : {}
   } catch {
+    return {}
+  }
+}
+
+/** Takes no frame from this child, and holds the notice until the module reloads. */
+async function refuse($: EngineInterface, b: Bar, notice: string) {
+  b.greeting = 'refused'
+  latched = notice
+  await patchView($, () => ({ notice, link: 'live' }))
+}
+
+async function onLine($: EngineInterface, b: Bar, text: string) {
+  if (bar !== b || text.trim() === '') return
+  const line = parseLine(text)
+  const now = await $.clock.now()
+  if (line.type === 'keepalive' && typeof line.stuck_ms === 'number' && line.stuck_ms > SILENT_MS) {
+    // As silent as if its last line had come when the render began.
+    lastLineAt = b.heardAt = now - line.stuck_ms
     return
   }
-  if (typeof line !== 'object' || line === null) return
-  const now = await $.clock.now()
   lastLineAt = now
   b.heardAt = now
+  // A binary of another protocol may still name the one to hand over to, whatever it says first.
+  if (b.greeting === 'waiting' && line.type !== 'hello') await refuse($, b, NO_HELLO)
   switch (line.type) {
     case 'hello':
-      if (line.protocol === PROTOCOL) {
-        b.greeting = 'spoken'
-      } else {
-        b.greeting = 'refused'
-        const notice = `claude-game-bar: the bar's mod speaks protocol ${PROTOCOL} and its binary ${String(line.protocol)}; update both`
-        latched = notice
-        await patchView($, () => ({ notice, link: 'live' }))
+      if (b.greeting !== 'waiting') break
+      if (line.protocol !== PROTOCOL) {
+        await refuse($, b, `claude-game-bar: the bar's mod speaks protocol ${PROTOCOL} and its binary ${String(line.protocol)}; update both`)
         return
       }
+      b.greeting = 'spoken'
       break
     case 'frame':
       if (b.greeting === 'spoken') await onFrame($, b, line)

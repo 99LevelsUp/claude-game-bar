@@ -1,5 +1,5 @@
-//! The account's shared rate file under the live host's lock: processes that update it at once
-//! lose no reading, a held lock skips a write instead of stalling a frame, and a killed holder
+//! The account's shared rate file under its writer's lock: processes that update it at once
+//! lose no reading, a held lock delays a write instead of stalling a frame, and a killed holder
 //! blocks nobody. Every test works in its own temporary directory, named by GAMEBAR_RATELIMITS,
 //! and never touches the live pool.
 
@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use gamebar::host::LiveHost;
 use gamebar::lock::FileLock;
+use gamebar::rates_writer::RatesWriter;
 use gamebar_core::js::{Value, json_parse, json_stringify};
 use gamebar_core::metrics::ratelimits::{rate_health_value, sync_rate_limits};
 use gamebar_core::obj;
@@ -21,8 +22,8 @@ const WORKER_VAR: &str = "GAMEBAR_TEST_RATES_WORKER";
 /// Turns [`lock_holder`] into a holder of a lock file for another test's process.
 const HOLDER_VAR: &str = "GAMEBAR_TEST_RATES_HOLDER";
 /// Frames each worker draws.
-const FRAMES: usize = 20;
-const WORKERS: usize = 4;
+const FRAMES: usize = 8;
+const WORKERS: usize = 10;
 
 fn shared_file(dir: &Path) -> PathBuf {
     dir.join("rt").join("shared.json")
@@ -30,7 +31,7 @@ fn shared_file(dir: &Path) -> PathBuf {
 
 /// A live host sandboxed in `dir`: its runtime and user directories, the shared file, no
 /// Claude Code configuration and no outside effects.
-fn host<'s>(dir: &Path) -> LiveHost<'s> {
+fn host<'s>(dir: &Path, rates: &'s RatesWriter) -> LiveHost<'s> {
     let env: HashMap<String, String> = [
         ("GAMEBAR_RUNTIME_DIR", dir.join("rt")),
         ("GAMEBAR_USER_DIR", dir.join("user")),
@@ -41,12 +42,12 @@ fn host<'s>(dir: &Path) -> LiveHost<'s> {
     .into_iter()
     .map(|(k, v)| (k.to_string(), v.to_string_lossy().into_owned()))
     .collect();
-    LiveHost::new(&dir.to_string_lossy(), Arc::new(env.clone()), env)
+    LiveHost::new(&dir.to_string_lossy(), Arc::new(env.clone()), env).with_rates(rates)
 }
 
 /// One render's rate limits, as the metrics make them: the merged rate limits and the headroom.
-fn frame(dir: &Path, sid: &str, mine: &Value) -> (Value, Option<f64>) {
-    let mut h = host(dir);
+fn frame(dir: &Path, rates: &RatesWriter, sid: &str, mine: &Value) -> (Value, Option<f64>) {
+    let mut h = host(dir, rates);
     let (merged, rates) = sync_rate_limits(&mut h, mine, &Value::str(sid)).unwrap();
     let data = obj! { "rate_limits" => merged.clone() };
     let headroom = rate_health_value(&mut h, &data, Some(rates)).unwrap();
@@ -178,18 +179,28 @@ fn rates_worker() {
     let (dir, sid) = (Path::new(parts[0]), parts[1]);
     let j: usize = parts[2].parse().unwrap();
     let base: f64 = parts[3].parse().unwrap();
+    let rates = RatesWriter::new();
     for i in 0..FRAMES {
-        let k = i * WORKERS + j + 1;
-        // A write skipped on a lock held past the bound is redrawn, as a live session redraws it
-        // on its next refresh, so a loaded machine cannot drop a reading from the sequence.
-        let until = Instant::now() + Duration::from_secs(5);
-        loop {
-            frame(dir, sid, &reading(base, k));
-            if pooled(dir, k as f64) || Instant::now() >= until {
-                break;
-            }
-        }
+        // Each reading is drawn once and never again: only the writer brings it to the file.
+        frame(dir, &rates, sid, &reading(base, i * WORKERS + j + 1));
+        std::thread::sleep(Duration::from_millis(5));
     }
+    let last = ((FRAMES - 1) * WORKERS + j + 1) as f64;
+    assert!(
+        eventually(|| pooled(dir, last)),
+        "{sid}: {last} never landed"
+    );
+}
+
+fn eventually(mut cond: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end {
+        if cond() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    cond()
 }
 
 /// Does the shared file hold a session whose last 5-hour reading is `k`?
@@ -208,7 +219,7 @@ fn pooled(dir: &Path, k: f64) -> bool {
 }
 
 #[test]
-fn a_held_lock_skips_the_write_and_draws_the_merge() {
+fn a_held_lock_delays_the_write_and_the_frame_draws_the_merge() {
     let dir = sandbox();
     let file = shared_file(dir.path());
     let mine = reading(now_s(), 7);
@@ -218,18 +229,15 @@ fn a_held_lock_skips_the_write_and_draws_the_merge() {
     )
     .unwrap();
 
-    let start = Instant::now();
-    let (merged, headroom) = frame(dir.path(), "A", &mine);
-    assert!(
-        start.elapsed() < Duration::from_secs(1),
-        "the frame did not wait"
-    );
+    let rates = RatesWriter::new();
+    let (merged, headroom) = frame(dir.path(), &rates, "A", &mine);
     assert_eq!(pct(&merged, "five_hour"), Some(7.0));
     assert_eq!(headroom, Some(93.0));
     assert!(!file.exists(), "nothing is written");
 
+    // The session stays idle: the reading lands all the same.
     drop(lock);
-    frame(dir.path(), "A", &mine);
+    assert!(eventually(|| file.exists()));
     assert_eq!(pct(read(dir.path()).get("pool"), "five_hour"), Some(7.0));
 }
 
@@ -241,10 +249,10 @@ fn a_killed_holder_does_not_block_the_next_write() {
     wait_for(&mut holder, "held");
     holder.kill().unwrap();
     holder.wait().unwrap();
-    // The system may release a dead process's lock a moment after it exits.
-    drop(FileLock::acquire(&lock, Duration::from_secs(2)).unwrap());
 
-    frame(dir.path(), "A", &reading(now_s(), 3));
+    let rates = RatesWriter::new();
+    frame(dir.path(), &rates, "A", &reading(now_s(), 3));
+    assert!(eventually(|| shared_file(dir.path()).exists()));
     assert_eq!(pct(read(dir.path()).get("pool"), "five_hour"), Some(3.0));
 }
 

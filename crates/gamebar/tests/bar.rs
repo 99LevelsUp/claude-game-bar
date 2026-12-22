@@ -10,9 +10,9 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -22,10 +22,11 @@ use gamebar::bar::lines::PROTOCOL;
 use gamebar::bar::{Config, EXIT_GRACE, KEEPALIVE, Out, events, serve, version, wall_clock};
 use gamebar::identity::{BIN_DIR, Placed};
 use gamebar::install;
+use gamebar::lock::FileLock;
 use gamebar_core::dirs::{runtime_dir, session_paths, state_paths};
 use gamebar_core::host::Host;
 use gamebar_core::js::json_stringify;
-use gamebar_core::metrics::{system, tasks};
+use gamebar_core::metrics::{ratelimits, system, tasks};
 use gamebar_core::render::RenderOptions;
 
 const BIN: &str = env!("CARGO_BIN_EXE_claude-game-bar");
@@ -353,27 +354,32 @@ fn closed_processes_end_within_a_second_and_leave_no_session_file() {
 
 #[test]
 fn a_missing_runtime_directory_is_made_and_holds_the_account_file_and_its_lock() {
-    let sb = Sandbox::new();
-    assert!(!sb.rt().exists());
-    let mut b = sb.bar();
-    b.greet("s", 100, 3);
-    b.frame(Duration::from_secs(10));
-    assert!(
-        eventually(Duration::from_secs(5), || {
-            let names = sb.rt_names();
-            names
-                .iter()
-                .any(|n| n.starts_with("claude-game-bar-ratelimits-") && n.ends_with(".json"))
-                && names.iter().any(|n| n.ends_with(".json.lock"))
-        }),
-        "{:?}",
-        sb.rt_names()
-    );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(sb.rt()).unwrap().permissions().mode();
-        assert_eq!(mode & 0o077, 0, "{mode:o}");
+    // An inert bar, and one that acts on the machine as an installed one does.
+    for inert in ["1", ""] {
+        let sb = Sandbox::new();
+        assert!(!sb.rt().exists());
+        let mut b = sb.bar_with(&[("GAMEBAR_INERT", inert)]);
+        b.greet("s", 100, 3);
+        b.frame(Duration::from_secs(10));
+        assert!(
+            eventually(Duration::from_secs(5), || {
+                let names = sb.rt_names();
+                names
+                    .iter()
+                    .any(|n| n.starts_with("claude-game-bar-ratelimits-") && n.ends_with(".json"))
+                    && names.iter().any(|n| n.ends_with(".json.lock"))
+            }),
+            "{:?}",
+            sb.rt_names()
+        );
+        let names = sb.rt_names();
+        assert!(names.iter().all(|n| shared_by_design(n)), "{names:?}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(sb.rt()).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "{mode:o}");
+        }
     }
 }
 
@@ -768,7 +774,6 @@ fn a_render_still_running_when_stdout_breaks_ends_within_the_grace() {
     );
 }
 
-/// The installs every in-process bar was asked for, by store key.
 static STILL: AtomicUsize = AtomicUsize::new(0);
 
 fn still(_host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, String> {
@@ -817,19 +822,91 @@ fn keepalives_go_on_while_a_render_is_blocked() {
     assert!(eventually(Duration::from_secs(5), || BLOCKED_STARTED
         .load(Ordering::SeqCst)));
     let start = Instant::now();
-    let mut keepalives = 0;
-    while start.elapsed() < Duration::from_secs(5) {
-        let left = Duration::from_secs(5).saturating_sub(start.elapsed());
-        match line_where(&p.lines, left, |_| true) {
-            Some((_, v)) if v["type"] == "keepalive" => keepalives += 1,
-            Some((_, v)) => assert_ne!(v["type"], "frame", "the blocked render drew: {v}"),
-            None => break,
+    let blocked_for = Duration::from_millis(6500);
+    let mut stuck = Vec::new();
+    while let Some((_, v)) = line_where(
+        &p.lines,
+        blocked_for.saturating_sub(start.elapsed()),
+        |_| true,
+    ) {
+        assert_ne!(v["type"], "frame", "the blocked render drew: {v}");
+        if v["type"] == "keepalive" {
+            stuck.push(v["stuck_ms"].as_u64().unwrap());
         }
     }
     BLOCKED.store(true, Ordering::SeqCst);
+    assert!(stuck.len() >= 5, "{stuck:?} in {blocked_for:?}");
+    assert!(stuck.is_sorted(), "{stuck:?}");
+    assert!(*stuck.last().unwrap() > 5000, "{stuck:?}");
+    // The render ended: the process says it is well again.
+    line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "frame").expect("no frame");
+    line_where(&p.lines, Duration::from_secs(5), |v| {
+        v["type"] == "keepalive" && v["stuck_ms"].as_u64().unwrap() < 1000
+    })
+    .expect("still stuck");
+}
+
+/// How long each render of [`pools_a_reading`] took.
+static POOLING: Mutex<Vec<Duration>> = Mutex::new(Vec::new());
+
+/// A render that pools a 5-hour reading that climbs with every render, so each one hands an update
+/// over, and a 7-day one that never changes.
+fn pools_a_reading(host: &mut dyn Host, o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+    let started = Instant::now();
+    let before = POOLING.lock().unwrap().len();
+    let mine = gamebar_core::obj! {
+        "five_hour" => gamebar_core::obj! { "used_percentage" => 10.0 + before as f64 },
+        "seven_day" => gamebar_core::obj! { "used_percentage" => 30.0 },
+    };
+    let (merged, rates) = ratelimits::sync_rate_limits(host, &mine, o.data.get("session_id"))?;
+    let data = gamebar_core::obj! { "rate_limits" => merged };
+    ratelimits::rate_health_value(host, &data, Some(rates))?;
+    let mut took = POOLING.lock().unwrap();
+    took.push(started.elapsed());
+    Ok(vec![format!("render {}", took.len())])
+}
+
+#[test]
+fn a_held_rate_lock_stalls_no_frame_and_the_reading_lands_with_its_first_time() {
+    let mut shared = PathBuf::new();
+    let mut lock = None;
+    let p = InProcess::start_with(pools_a_reading, |root, c| {
+        shared = root.join("shared.json");
+        lock = Some(FileLock::acquire(&root.join("shared.json.lock"), Duration::ZERO).unwrap());
+        let mut env = (*c.base_env).clone();
+        env.insert(
+            "GAMEBAR_RATELIMITS".to_owned(),
+            shared.to_string_lossy().into_owned(),
+        );
+        c.base_env = Arc::new(env);
+    });
+    let frame = |within| line_where(&p.lines, within, |v| v["type"] == "frame");
+    let (first, _) = frame(Duration::from_secs(5)).expect("no frame");
+    let first_drawn = wall_clock();
+    // Frames go on at their pace of one a second while the lock is held.
+    let mut last = first;
+    while last - first < Duration::from_secs(2) {
+        let (at, _) = frame(Duration::from_millis(1500)).expect("a frame was held up");
+        last = at;
+    }
+    assert!(!shared.exists(), "written without the lock");
+    // Every render had an update to hand over, and one wait for the lock is 50 ms: the least of
+    // them shows that none waited, whatever else the machine was doing.
+    let least = *POOLING.lock().unwrap().iter().min().unwrap();
+    assert!(least < Duration::from_millis(40), "{least:?}");
+    drop(lock.take());
+    assert!(eventually(Duration::from_secs(5), || shared.exists()));
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&shared).unwrap()).unwrap();
+    let pool = &file["pool"];
     assert!(
-        keepalives >= 4,
-        "{keepalives} keepalives in 5 s of a blocked render"
+        pool["five_hour"]["used_percentage"].as_f64().unwrap() >= 12.0,
+        "{pool}"
+    );
+    assert_eq!(pool["seven_day"]["used_percentage"], 30);
+    let at = pool["seven_day"]["at"].as_f64().unwrap();
+    assert!(
+        at <= first_drawn,
+        "changed at {at}, first drawn {first_drawn}"
     );
 }
 
