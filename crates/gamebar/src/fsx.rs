@@ -1,0 +1,148 @@
+//! Links and containment: what a path really names, checked at the moment it is used.
+//!
+//! A folder others can plant files in (a downloaded skin, a version folder) is read only through
+//! these checks, so a link inside it never leads out of it.
+
+use std::fs::{self, Metadata};
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+/// Whether `meta`, taken without following links, is a link: a symbolic link, or on Windows any
+/// reparse point (a junction too).
+pub fn is_link(meta: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        meta.file_type().is_symlink() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+/// The metadata of `dir` itself when it is a real directory; None when it is a link or no
+/// directory.
+pub fn real_dir(dir: &Path) -> io::Result<Option<Metadata>> {
+    let meta = fs::symlink_metadata(dir)?;
+    Ok((meta.is_dir() && !is_link(&meta)).then_some(meta))
+}
+
+/// The real path of `relative` inside `root`, resolved now. Refuses a `relative` that is not made
+/// of plain names alone (absolute, with a drive, with `.` or `..`, or naming a stream of a file)
+/// and any link between `root` and the file, wherever it leads. `root` itself may be reached
+/// through a link.
+pub fn resolve_inside(root: &Path, relative: &Path) -> io::Result<PathBuf> {
+    let root = root.canonicalize()?;
+    let mut path = root.clone();
+    for part in relative.components() {
+        let Component::Normal(name) = part else {
+            return Err(outside());
+        };
+        if cfg!(windows) && name.to_string_lossy().contains(':') {
+            return Err(outside());
+        }
+        path.push(name);
+        if is_link(&fs::symlink_metadata(&path)?) {
+            return Err(outside());
+        }
+    }
+    let path = path.canonicalize()?;
+    if path == root || !path.starts_with(&root) {
+        return Err(outside());
+    }
+    Ok(path)
+}
+
+fn outside() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "the path leads outside its folder",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Makes `link` a directory link to `target`: a symbolic link on Unix, a junction on Windows
+    /// (which needs no privilege).
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+    }
+
+    /// A folder `root` with the file `a/b.luau`, beside a file `x`.
+    fn package() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        fs::create_dir_all(root.join("a")).unwrap();
+        fs::write(root.join("a").join("b.luau"), "return 1").unwrap();
+        fs::write(tmp.path().join("x"), "outside").unwrap();
+        (tmp, root)
+    }
+
+    fn refused(root: &Path, relative: &str) {
+        let err = resolve_inside(root, Path::new(relative)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{relative}");
+    }
+
+    #[test]
+    fn a_plain_path_inside_the_root_resolves() {
+        let (_tmp, root) = package();
+        let found = resolve_inside(&root, Path::new("a/b.luau")).unwrap();
+        assert_eq!(fs::read_to_string(found).unwrap(), "return 1");
+        let missing = resolve_inside(&root, Path::new("a/none.luau")).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_path_that_is_not_plain_names_is_refused() {
+        let (tmp, root) = package();
+        refused(&root, "a/../../x");
+        refused(&root, "a/../a/b.luau");
+        refused(&root, "./a/b.luau");
+        refused(&root, "");
+        refused(&root, &tmp.path().join("x").to_string_lossy());
+        #[cfg(windows)]
+        for path in [
+            r"C:\Windows\win.ini",
+            "C:a",
+            r"\a\b.luau",
+            "a/b.luau:stream",
+        ] {
+            refused(&root, path);
+        }
+    }
+
+    #[test]
+    fn a_path_through_a_link_is_refused_even_when_it_stays_inside() {
+        let (tmp, root) = package();
+        link_dir(tmp.path(), &root.join("out"));
+        link_dir(&root.join("a"), &root.join("in"));
+        refused(&root, "out/x");
+        refused(&root, "in/b.luau");
+        assert!(real_dir(&root.join("in")).unwrap().is_none());
+        assert!(real_dir(&root.join("a")).unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_is_refused() {
+        let (tmp, root) = package();
+        std::os::unix::fs::symlink(tmp.path().join("x"), root.join("a").join("l.luau")).unwrap();
+        refused(&root, "a/l.luau");
+    }
+}

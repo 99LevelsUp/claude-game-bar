@@ -1,9 +1,12 @@
 //! Private folders: created so that only this user can change them, and checked before a version
 //! switch trusts what is inside.
 
+#[cfg(unix)]
 use std::fs;
 use std::io;
 use std::path::Path;
+
+use crate::fsx::real_dir;
 
 /// Creates `dir` owner-only when it is missing (its parent must exist), then checks it with
 /// [`check_owner_only`].
@@ -27,10 +30,10 @@ fn create_owner_only(dir: &Path) -> io::Result<()> {
 #[cfg(unix)]
 pub fn check_owner_only(dir: &Path) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
-    let meta = fs::symlink_metadata(dir)?;
+    let meta = real_dir(dir)?.ok_or_else(not_owner_only)?;
     // SAFETY: geteuid cannot fail.
     let euid = unsafe { libc::geteuid() };
-    if !meta.file_type().is_dir() || meta.uid() != euid || meta.mode() & 0o022 != 0 {
+    if meta.uid() != euid || meta.mode() & 0o022 != 0 {
         return Err(not_owner_only());
     }
     Ok(())
@@ -92,10 +95,7 @@ pub fn check_owner_only(dir: &Path) -> io::Result<()> {
         | GENERIC_WRITE
         | GENERIC_ALL;
 
-    let meta = fs::symlink_metadata(dir)?;
-    if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
-        return Err(not_owner_only());
-    }
+    real_dir(dir)?.ok_or_else(not_owner_only)?;
     let wide = wide(dir);
     let mut owner: PSID = null_mut();
     let mut dacl: *mut ACL = null_mut();

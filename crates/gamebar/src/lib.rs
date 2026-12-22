@@ -4,6 +4,7 @@
 pub mod assets;
 pub mod bar;
 pub mod env;
+pub mod fsx;
 pub mod host;
 pub mod identity;
 pub mod install;
@@ -11,7 +12,6 @@ pub mod lock;
 #[cfg(windows)]
 pub mod owner;
 pub mod procs;
-pub mod retire;
 pub mod runtime_dir;
 #[cfg(windows)]
 mod win;
