@@ -13,6 +13,7 @@ use mlua::Value;
 
 use super::element::{Change, Context, Measured, number};
 use super::layout::{Placed, Rect, What};
+use super::level::{SAMPLES, Samples};
 use super::paint::paint;
 use super::tree::{Id, Tree};
 use super::{Entry, ErrorKind, Script, ScriptError};
@@ -232,6 +233,7 @@ impl Script {
             self.follow_values();
         }
         self.lay_out();
+        self.sample_scales();
         self.move_texts();
     }
 
@@ -410,6 +412,33 @@ impl Script {
             if let Some((_, id)) = &b.root {
                 let change = tree.follow_values(*id, &context);
                 b.note(change);
+            }
+        }
+    }
+
+    /// Takes the samples of the scales that are new on the surfaces.
+    fn sample_scales(&self) {
+        let roots: Vec<_> = {
+            let built = self.built.borrow();
+            let roots = built.iter().map(|b| Some((b.surface, b.root.as_ref()?.1)));
+            roots.flatten().collect()
+        };
+        for (surface, root) in roots {
+            let new = self.shared.tree.borrow().new_scales(root);
+            for scale in new {
+                let points = self.enter_as(Some(surface), Entry::Scale, |_| {
+                    self.sample.call::<Vec<f64>>((&scale, SAMPLES))
+                });
+                match points.map(Samples::new) {
+                    Ok(Some(samples)) => {
+                        self.shared.tree.borrow_mut().set_samples(&scale, samples);
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        self.with_built(surface, |b| b.fail(e));
+                        break;
+                    }
+                }
             }
         }
     }

@@ -230,6 +230,13 @@ fn an_arrow_shows_the_last_change() {
     assert_eq!(on(42.0), "42%▲\n");
     assert_eq!(on(42.0), "42%▲\n");
     assert_eq!(on(40.0), "40%▼\n");
+    // Its room is there from the start.
+    let tree = "grid { row_defs = { 'auto' }, text { value = metrics.context.used, trend = true },
+        text { value = '|' } }";
+    let wide = Skin::showing(tree);
+    wide.refresh(&[("context.used", Percent(99.0))]);
+    wide.refresh(&[("context.used", Percent(100.0))]);
+    assert_eq!(wide.drawn(9, 1), "100%▲|\n");
     // It outlives a new tree.
     on(40.0);
     assert_eq!(on(40.0), "40%▼\n");

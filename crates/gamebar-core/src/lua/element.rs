@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use mlua::{Function, Value};
 
+use super::level::Level;
 use super::metrics::Handle;
 use super::text::Text;
 use crate::cells::{Gradient, Link, Rgba, printable};
@@ -20,6 +21,8 @@ use crate::text::{Ellipsis, JoinedEmoji, vlen};
 pub enum Kind {
     Grid,
     Text,
+    Bar,
+    Meter,
 }
 
 /// What a change means for the surface it is on.
@@ -60,13 +63,28 @@ const COMMON: &[Property] = &[
     ("valign", Change::Size),
 ];
 
+/// The properties of every element that shows a value in a range.
+const LEVEL: &[Property] = &[
+    ("colors", Change::Look),
+    ("direction", Change::Size),
+    ("fallback", Change::Size),
+    ("high", Change::Size),
+    ("low", Change::Size),
+    ("max", Change::Size),
+    ("min", Change::Size),
+    ("scale", Change::Look),
+    ("value", Change::Size),
+];
+
 impl Kind {
-    pub const ALL: [Kind; 2] = [Kind::Grid, Kind::Text];
+    pub const ALL: [Kind; 4] = [Kind::Grid, Kind::Text, Kind::Bar, Kind::Meter];
 
     pub fn name(self) -> &'static str {
         match self {
             Kind::Grid => "grid",
             Kind::Text => "text",
+            Kind::Bar => "bar",
+            Kind::Meter => "meter",
         }
     }
 
@@ -86,6 +104,12 @@ impl Kind {
                 ("row_defs", Change::Size),
                 ("spacing", Change::Size),
             ],
+            Kind::Bar => &[("track", Change::Look)],
+            Kind::Meter => &[
+                ("count", Change::Size),
+                ("glyphs", Change::Size),
+                ("spacing", Change::Size),
+            ],
             Kind::Text => &[
                 ("colors", Change::Look),
                 ("ellipsis", Change::Look),
@@ -103,13 +127,19 @@ impl Kind {
         }
     }
 
+    /// What a bar and a meter have in common.
+    fn is_level(self) -> bool {
+        matches!(self, Kind::Bar | Kind::Meter)
+    }
+
     pub fn has_children(self) -> bool {
         self == Kind::Grid
     }
 
     /// The property `name` and what a change of it touches.
     pub fn property(self, name: &str) -> Option<Property> {
-        let mut all = COMMON.iter().chain(self.own());
+        let level = if self.is_level() { LEVEL } else { &[] };
+        let mut all = COMMON.iter().chain(self.own()).chain(level);
         all.find(|(n, _)| *n == name).copied()
     }
 }
@@ -284,7 +314,7 @@ impl Prop {
     }
 
     /// The position of a track, from 1, or a number of them.
-    fn tracks(&self) -> Result<usize, String> {
+    pub fn tracks(&self) -> Result<usize, String> {
         let n = self.cells()?;
         if (1..=TRACKS).contains(&n) {
             Ok(n)
@@ -311,6 +341,21 @@ impl Prop {
         }
         list.sort_by(|a, b| a.0.total_cmp(&b.0));
         Ok(list.into_iter().map(|(_, value)| value).collect())
+    }
+
+    /// A number, or a metric whose values are numbers.
+    pub fn quantity(&self) -> Result<Source, String> {
+        use crate::metrics::value::Kind;
+        match self.source() {
+            Ok(Source::Number(n)) => Ok(Source::Number(n)),
+            Ok(Source::Metric(m)) => match m.kind {
+                Kind::Text | Kind::Enum | Kind::Items | Kind::Counts | Kind::Series => {
+                    Err(format!("{} is not a number", m.key))
+                }
+                _ => Ok(Source::Metric(m)),
+            },
+            _ => Err(self.is_not("a number or a metric that is one")),
+        }
     }
 
     /// The entry `name` of a table.
@@ -605,6 +650,7 @@ pub struct Spec {
     pub link: Option<Link>,
     pub on_click: Option<Function>,
     pub text: Text,
+    pub level: Level,
     /// The cell of its grid it asks for.
     pub cell: Wish,
     pub columns: Option<Vec<Track>>,
@@ -630,16 +676,17 @@ pub struct Spec {
 
 impl Spec {
     /// Reads the properties, whose names are already known to be ones of the element.
-    pub fn read(props: &[(&'static str, Prop)]) -> Result<Spec, String> {
+    pub fn read(kind: Kind, props: &[(&'static str, Prop)]) -> Result<Spec, String> {
         let mut spec = Spec::default();
         for (name, prop) in props {
-            spec.set(name, prop).map_err(|e| format!("{name}: {e}"))?;
+            spec.set(kind, name, prop)
+                .map_err(|e| format!("{name}: {e}"))?;
         }
         spec.text.check()?;
         Ok(spec)
     }
 
-    fn set(&mut self, name: &str, prop: &Prop) -> Result<(), String> {
+    fn set(&mut self, kind: Kind, name: &str, prop: &Prop) -> Result<(), String> {
         match name {
             "ch_width" => self.width.fixed = Some(prop.cells()?),
             "min_ch_width" => self.width.min = Some(prop.cells()?),
@@ -657,6 +704,9 @@ impl Spec {
             "priority" => self.priority = Some(prop.number("a number")?),
             "align" => self.align = Some(prop.align()?),
             "valign" => self.valign = Some(prop.align()?),
+            "color" if kind.is_level() && matches!(prop, Prop::Table(_)) => {
+                self.level.gradient = Some(prop.gradient()?);
+            }
             "color" => self.color = Some(prop.color()?),
             "background" => self.background = Some(prop.color()?),
             "link" => self.link = Some(prop.link()?),
@@ -680,6 +730,7 @@ impl Spec {
             "cell_border" => self.cell_border = Some(prop.line_style("a line style")?),
             "cell_color" => self.cell_color = Some(prop.color()?),
             "cell_fill" => self.cell_fill = Some(prop.gradient()?),
+            _ if kind.is_level() => self.level.set(name, prop)?,
             _ => self.text.set(name, prop)?,
         }
         Ok(())
@@ -692,7 +743,10 @@ impl Spec {
             Source::Metric(m) => Some(*m),
             _ => None,
         });
-        self.text.metrics().chain(titles)
+        self.text
+            .metrics()
+            .chain(self.level.metrics())
+            .chain(titles)
     }
 
     /// Its size along `axis`: 0 for the width, 1 for the height.
@@ -741,8 +795,9 @@ impl Spec {
 
     /// What the content of an element without children needs along `axis`, its height in `width`
     /// cells.
-    pub fn content(&self, axis: usize, width: usize, context: &Context) -> Claim {
+    pub fn content(&self, kind: Kind, axis: usize, width: usize, context: &Context) -> Claim {
         let (nat, min) = match self.text.width(context) {
+            _ if kind.is_level() => self.level.size(kind, axis, self.spacing, context),
             (0, _) => (0, 0),
             _ if axis == 1 => (self.text.rows(context, width), 1),
             width => width,

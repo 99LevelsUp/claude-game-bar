@@ -12,6 +12,7 @@ use mlua::{Function, Value};
 
 use super::element::{Align, Context, Prop, Source};
 use super::layout::Rect;
+use super::level::{self, Thresholds};
 use crate::cells::{Cells, Ink, Link, Rgba, printable};
 use crate::metrics::catalogue::Metric;
 use crate::metrics::format::{Parts, format_value, part_widths, parts, type_width};
@@ -62,8 +63,7 @@ struct Piece {
     /// What is shown while the metric is absent.
     fallback: Option<Source>,
     format: Option<Vec<Token>>,
-    /// From which value on which colour, in ascending order.
-    colors: Vec<(f64, Rgba)>,
+    colors: Thresholds,
     map: Vec<(String, String)>,
     has_trend: bool,
     color: Option<Rgba>,
@@ -82,10 +82,7 @@ impl Shown<'_> {
     fn number(&self) -> Option<f64> {
         match self {
             Shown::Number(n) => Some(*n),
-            Shown::Value(v) => match **v {
-                MetricValue::Ratio { done, total } if total > 0.0 => Some(done / total * 100.0),
-                ref v => v.as_num(),
-            },
+            Shown::Value(v) => level::number(v),
         }
     }
 
@@ -127,14 +124,7 @@ impl Piece {
                 self.fallback = Some(source);
             }
             "format" => self.format = Some(tokens(&prop.text("a text")?)?),
-            "colors" => {
-                let what = "a table of colours by the value they start at";
-                for (key, color) in prop.entries(what)? {
-                    let from = super::element::number(key).ok_or_else(|| prop.is_not(what))?;
-                    self.colors.push((from, color.color()?));
-                }
-                self.colors.sort_by(|a, b| a.0.total_cmp(&b.0));
-            }
+            "colors" => self.colors = Thresholds::read(prop)?,
             "map" => {
                 let what = "a table of texts by the value they stand for";
                 for (key, text) in prop.entries(what)? {
@@ -253,13 +243,8 @@ impl Piece {
     }
 
     fn color(&self, shown: &Shown) -> Option<Rgba> {
-        let n = shown.number();
-        let reached = self
-            .colors
-            .iter()
-            .rev()
-            .find(|(from, _)| n.is_some_and(|n| n >= *from));
-        reached.map(|(_, color)| *color).or(self.color)
+        let reached = shown.number().and_then(|n| self.colors.at(n));
+        reached.or(self.color)
     }
 
     fn link(&self, shown: &Shown) -> Option<Link> {
@@ -775,6 +760,7 @@ mod tests {
         assert_eq!(of("a漢b", 1), ["a", "b"]);
         assert_eq!(of("", 3), [""; 0]);
         assert_eq!(of("ab ", 2), ["ab "]);
+        assert_eq!(of(" abc", 3), [" ab", "c"]);
     }
 
     #[test]

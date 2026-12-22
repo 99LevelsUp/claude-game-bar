@@ -11,6 +11,7 @@ mod decor;
 mod element;
 mod error;
 mod layout;
+mod level;
 mod metrics;
 mod package;
 mod paint;
@@ -36,6 +37,7 @@ use crate::metrics::value::MetricValue;
 use animate::Animation;
 use budget::{Budget, position};
 use element::{Context, Kind};
+use level::Scales;
 use scheduler::{Built, Reads};
 use tree::Tree;
 
@@ -157,6 +159,8 @@ fn refresh(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function> {
 pub struct Script {
     lua: Lua,
     budget: Rc<Budget>,
+    /// Calls a scale for all its samples.
+    sample: Function,
     surfaces: Table,
     shared: Rc<Shared>,
     built: RefCell<Vec<Built>>,
@@ -196,7 +200,7 @@ impl Script {
         lua.set_compiler(compiler.set_disabled_builtins(REMOVED.iter().copied()));
         let shared = Rc::new(Shared::default());
         let globals = lua.globals();
-        Self::add_interface(&lua, &shared)?;
+        let sample = Self::add_interface(&lua, &shared)?;
         for name in REMOVED {
             globals.raw_set(*name, Value::Nil)?;
         }
@@ -215,6 +219,7 @@ impl Script {
         Ok(Self {
             lua,
             budget,
+            sample,
             surfaces,
             shared,
             built: RefCell::default(),
@@ -223,13 +228,13 @@ impl Script {
         })
     }
 
-    /// Puts what a skin builds with among the globals.
-    fn add_interface(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<()> {
+    /// Puts what a skin builds with among the globals. Returns the function that samples a scale.
+    fn add_interface(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function> {
         let globals = lua.globals();
         let prelude = lua.load(include_str!("prelude.luau")).set_name("=bar");
         let names = lua.create_sequence_from(Kind::ALL.map(Kind::name))?;
         let rawset: Function = globals.raw_get("rawset")?;
-        let (made, wait): (Table, Function) =
+        let (made, functions, sample): (Table, Table, Function) =
             prelude.call((names, measured(lua, shared)?, rawset))?;
         let mut kinds = HashMap::new();
         for kind in Kind::ALL {
@@ -238,11 +243,16 @@ impl Script {
             let meta: Table = made.raw_get("mt")?;
             kinds.insert(meta.to_pointer() as usize, kind);
         }
-        *shared.tree.borrow_mut() = Tree::new(Rc::new(kinds));
-        globals.raw_set("wait", wait)?;
+        for pair in functions.pairs::<String, Function>() {
+            let (name, function) = pair?;
+            globals.raw_set(name, function)?;
+        }
+        let scales = Scales::new(&functions.raw_get("linear")?, &functions.raw_get("log")?);
+        *shared.tree.borrow_mut() = Tree::new(Rc::new(kinds), scales);
         globals.raw_set("animate", animate::animate(lua, shared)?)?;
         globals.raw_set("refresh", refresh(lua, shared)?)?;
-        globals.raw_set("metrics", metrics::table(lua, shared)?)
+        globals.raw_set("metrics", metrics::table(lua, shared)?)?;
+        Ok(sample)
     }
 
     /// The skin's function for the surface `name`; None when it does not draw there.

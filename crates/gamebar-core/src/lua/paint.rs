@@ -34,9 +34,14 @@ pub fn paint(tree: &Tree, placed: &[Placed], time: f64, context: &Context, cells
         if let Some(frame) = frame {
             decor::draw(tree, &node.spec, frame, *rect, color, context, cells);
         }
-        if node.kind == Kind::Text {
-            let (spec, own) = (&node.spec, (color, node.spec.link.as_ref()));
-            spec.text.draw(*rect, own, spec.align, time, context, cells);
+        let (spec, own) = (&node.spec, (color, node.spec.link.as_ref()));
+        match node.kind {
+            Kind::Grid => {}
+            Kind::Text => spec.text.draw(*rect, own, spec.align, time, context, cells),
+            Kind::Bar | Kind::Meter => {
+                spec.level
+                    .draw(node.kind, *rect, own, spec.spacing, context, cells);
+            }
         }
     }
 }

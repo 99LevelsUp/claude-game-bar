@@ -248,8 +248,9 @@ impl<'a> Pass<'a> {
                 grow: 0.0,
             };
             self.parts[index].spec.framed(axis, tracks, self.context)
-        } else if part.node.is_some() {
-            part.spec.content(axis, part.place[0].size, self.context)
+        } else if let Some(node) = part.node {
+            part.spec
+                .content(node.kind, axis, part.place[0].size, self.context)
         } else {
             Claim::default()
         };

@@ -11,6 +11,7 @@ use mlua::{Function, Table, Value};
 
 use super::element::{Change, Context, Kind, Measured, Prop, Spec, number, type_name};
 use super::layout::{self, Placed, Rect, What};
+use super::level::{Curve, Samples, Scales};
 use crate::metrics::catalogue::Metric;
 
 /// How deep elements may nest, and how many of them one skin may show.
@@ -92,6 +93,7 @@ pub struct Node {
 #[derive(Default)]
 pub struct Tree {
     kinds: Kinds,
+    scales: Scales,
     nodes: HashMap<Id, Node>,
     walk: u64,
     /// The elements this walk has seen.
@@ -109,9 +111,10 @@ struct Entries {
 }
 
 impl Tree {
-    pub fn new(kinds: Kinds) -> Tree {
+    pub fn new(kinds: Kinds, scales: Scales) -> Tree {
         Tree {
             kinds,
+            scales,
             ..Tree::default()
         }
     }
@@ -140,6 +143,35 @@ impl Tree {
     pub fn end_walk(&mut self) {
         let walk = self.walk;
         self.nodes.retain(|_, node| node.walk == walk);
+        let levels = self.nodes.values().map(|node| &node.spec.level);
+        self.scales.keep_those_of(levels);
+    }
+
+    /// The scales in the tree under `root` that have no samples yet, each once.
+    pub fn new_scales(&self, root: Id) -> Vec<Function> {
+        if !self.scales.has_new() {
+            return Vec::new();
+        }
+        let ids = self.under(root).into_iter();
+        let levels = ids.filter_map(|id| Some(&self.nodes.get(&id)?.spec.level));
+        let new = levels.filter(|l| matches!(l.curve, Curve::Own(None)));
+        let mut scales: Vec<Function> = Vec::new();
+        for scale in new.filter_map(|l| l.scale.as_ref()) {
+            if !scales.iter().any(|s| s.to_pointer() == scale.to_pointer()) {
+                scales.push(scale.clone());
+            }
+        }
+        scales
+    }
+
+    pub fn set_samples(&mut self, scale: &Function, samples: Samples) {
+        self.scales.set(scale, Rc::new(samples));
+        for node in self.nodes.values_mut() {
+            let level = &mut node.spec.level;
+            if let Some(own) = &level.scale {
+                level.curve = self.scales.curve(own);
+            }
+        }
     }
 
     /// Reads the tree under `root` and says what changed in it. Fails with a message that names
@@ -196,7 +228,12 @@ impl Tree {
             let old = std::mem::take(&mut node.props);
             let named: Vec<_> = props.iter().map(|(n, _, p)| (*n, p.clone())).collect();
             // On a failure nothing is kept, so that the next walk reads it all again.
-            node.spec = Spec::read(&named).map_err(|e| format!("{name}: {e}"))?;
+            let mut spec = Spec::read(kind, &named).map_err(|e| format!("{name}: {e}"))?;
+            if let Some(scale) = &spec.level.scale {
+                spec.level.curve = self.scales.curve(scale);
+            }
+            spec.level.check().map_err(|e| format!("{name}: {e}"))?;
+            node.spec = spec;
             change = change.max(changed(kind, &old, &props));
             node.props = props;
         }
@@ -258,7 +295,7 @@ impl Tree {
             }
             return Ok((self.measure(id, context)?, change));
         }
-        let mut alone = Tree::new(self.kinds.clone());
+        let mut alone = Tree::new(self.kinds.clone(), self.scales.clone());
         alone.start_walk();
         let (id, _) = alone.compare(value)?;
         let measured = alone.measure(id, context)?;
