@@ -11,9 +11,12 @@ use std::time::Instant;
 
 use mlua::Value;
 
-use super::element::{Change, Measured, number};
-use super::tree::Id;
+use super::element::{Change, Context, Measured, number};
+use super::layout::{Placed, Rect, What};
+use super::paint::paint;
+use super::tree::{Id, Tree};
 use super::{Entry, ErrorKind, Script, ScriptError};
+use crate::cells::Cells;
 use crate::metrics::catalogue::Metric;
 use crate::metrics::registry::{Owner, Registry};
 use crate::metrics::value::{MetricValue, Values};
@@ -41,6 +44,13 @@ impl Surface {
             Surface::Above => "above",
             Surface::Pane => "pane",
             Surface::Underlay => "underlay",
+        }
+    }
+
+    fn error(self, message: String) -> ScriptError {
+        ScriptError {
+            kind: ErrorKind::Runtime,
+            message: format!("{}: {message}", self.name()),
         }
     }
 
@@ -138,6 +148,41 @@ pub(super) struct Built {
     change: Change,
     error: Option<ScriptError>,
     must_build: bool,
+    /// Where its elements are; None until it is laid out again.
+    placed: Option<Vec<Placed>>,
+}
+
+impl Built {
+    fn note(&mut self, change: Change) {
+        self.change = self.change.max(change);
+        if change == Change::Size {
+            self.placed = None;
+        }
+    }
+
+    /// Leaves the surface without a tree.
+    fn fail(&mut self, error: ScriptError) {
+        self.root = None;
+        self.shows.clear();
+        self.note(Change::Size);
+        self.error = Some(error);
+    }
+
+    /// Notes which metrics the tree shows, and says whether there is a new one.
+    fn follow_shown(&mut self, tree: &Tree, context: &Context) -> bool {
+        let Some((_, root)) = &self.root else {
+            return false;
+        };
+        let shown = tree.metrics(*root);
+        self.shows.retain(|d| shown.contains(d.key));
+        let count = self.shows.len();
+        for key in shown {
+            if !self.shows.iter().any(|d| d.key == key) {
+                self.shows.push(Dependency::shown(key, &context.values));
+            }
+        }
+        self.shows.len() > count
+    }
 }
 
 /// What a frame brings.
@@ -181,6 +226,7 @@ impl Script {
         if is_refresh {
             self.follow_values();
         }
+        self.lay_out();
     }
 
     fn follow_surfaces(&self, frame: &Frame) {
@@ -207,6 +253,7 @@ impl Script {
                     change: Change::None,
                     error: None,
                     must_build: true,
+                    placed: None,
                 }),
             }
         }
@@ -253,7 +300,7 @@ impl Script {
             b.must_build = false;
             b.reads = reads;
             b.shows.clear();
-            b.change = Change::Size;
+            b.note(Change::Size);
             (b.root, b.error) = match result {
                 Ok(Value::Nil) => (None, None),
                 Ok(root) => (Some((root, 0)), None),
@@ -307,7 +354,7 @@ impl Script {
         for b in self.built.borrow_mut().iter_mut() {
             if owner.is_none_or(|o| o == b.surface) {
                 b.error = Some(error.clone());
-                b.change = b.change.max(Change::Look);
+                b.note(Change::Look);
             }
         }
     }
@@ -331,28 +378,12 @@ impl Script {
                 Ok((now, change)) => {
                     let change = change.max(missed);
                     *id = now;
-                    b.change = b.change.max(change);
-                    if change == Change::None {
-                        continue;
-                    }
-                    let shown = tree.metrics(now);
-                    b.shows.retain(|d| shown.contains(d.key));
-                    for key in shown {
-                        if !b.shows.iter().any(|d| d.key == key) {
-                            b.shows.push(Dependency::shown(key, &context.values));
-                            self.shared.is_demand_new.set(true);
-                        }
+                    b.note(change);
+                    if change != Change::None && b.follow_shown(&tree, &context) {
+                        self.shared.is_demand_new.set(true);
                     }
                 }
-                Err(message) => {
-                    b.root = None;
-                    b.shows.clear();
-                    b.change = Change::Size;
-                    b.error = Some(ScriptError {
-                        kind: ErrorKind::Runtime,
-                        message: format!("{}: {message}", b.surface.name()),
-                    });
-                }
+                Err(message) => b.fail(b.surface.error(message)),
             }
         }
         tree.end_walk();
@@ -364,9 +395,159 @@ impl Script {
         let context = self.shared.context.borrow();
         for b in self.built.borrow_mut().iter_mut() {
             if let Some((_, id)) = &b.root {
-                b.change = b.change.max(tree.follow_values(*id, &context));
+                let change = tree.follow_values(*id, &context);
+                b.note(change);
             }
         }
+    }
+
+    /// Lays out the surfaces whose layout is no longer right.
+    fn lay_out(&self) {
+        let due: Vec<_> = {
+            let built = self.built.borrow();
+            let due = built.iter().filter(|b| b.placed.is_none());
+            due.filter_map(|b| Some((b.surface, b.size, b.root.as_ref()?.1)))
+                .collect()
+        };
+        for (surface, (width, height), root) in due {
+            let rect = Rect {
+                width,
+                height,
+                ..Rect::default()
+            };
+            let mut placed = Vec::new();
+            let result = self.lay(surface, root, rect, &mut placed);
+            self.with_built(surface, |b| match result {
+                Ok(()) => {
+                    b.placed = Some(placed);
+                    let tree = self.shared.tree.borrow();
+                    if b.follow_shown(&tree, &self.shared.context.borrow()) {
+                        self.shared.is_demand_new.set(true);
+                    }
+                }
+                Err(e) => b.fail(e),
+            });
+        }
+    }
+
+    /// Puts the tree under `root` into `rect`, and what the functions in its cells return into
+    /// those.
+    fn lay(
+        &self,
+        surface: Surface,
+        root: Id,
+        rect: Rect,
+        out: &mut Vec<Placed>,
+    ) -> Result<(), ScriptError> {
+        let placed = {
+            let context = self.shared.context.borrow();
+            let mut tree = self.shared.tree.borrow_mut();
+            tree.lay(root, rect, &context)
+        };
+        for p in placed.map_err(|e| surface.error(e))? {
+            let What::Function { grid, number } = p.what else {
+                out.push(p);
+                continue;
+            };
+            let size = (p.rect.width, p.rect.height);
+            if let Some(root) = self.fill_cell(surface, grid, number, size)? {
+                self.lay(surface, root, p.rect, out)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The element that the function in a cell of the size `size` returns. It is called only when
+    /// that size is another one than before.
+    fn fill_cell(
+        &self,
+        surface: Surface,
+        grid: Id,
+        number: usize,
+        size: (usize, usize),
+    ) -> Result<Option<Id>, ScriptError> {
+        let shared = &self.shared;
+        let slot = shared.tree.borrow().slot(grid, number).cloned();
+        let Some(slot) = slot else {
+            return Ok(None);
+        };
+        if slot.size == Some(size) {
+            return Ok(slot.root());
+        }
+        shared.tree.borrow_mut().empty_slot(grid, number);
+        shared.reads.take();
+        let result = self.enter_as(Some(surface), Entry::Surface, |lua| {
+            let about = lua.create_table_from([("ch_width", size.0), ("ch_height", size.1)])?;
+            slot.function.call::<Value>(about)
+        });
+        let reads = shared.reads.take().0;
+        self.with_built(surface, |b| {
+            for read in reads {
+                if !b.reads.iter().any(|d| d.key == read.key) {
+                    b.reads.push(read);
+                    shared.is_demand_new.set(true);
+                }
+            }
+        });
+        let returned = result?;
+
+        // It may have reached any element there is, but may change only the one it returns.
+        let start = Instant::now();
+        self.walks.set(self.walks.get() + 1);
+        let mut tree = shared.tree.borrow_mut();
+        let mut others = shared.missed.take();
+        tree.start_walk();
+        for b in self.built.borrow_mut().iter_mut() {
+            let Some((root, _)) = &b.root else {
+                continue;
+            };
+            let (_, change) = tree.compare(root).map_err(|e| surface.error(e))?;
+            b.note(change);
+            others = others.max(change);
+        }
+        if others != Change::None {
+            let cell = format!("{}[{}]", tree.path(grid), number + 1);
+            return Err(surface.error(format!(
+                "{cell}: the function changed an element other than the one it returned"
+            )));
+        }
+        let filled = tree.fill_slot(grid, number, returned, size);
+        tree.end_walk();
+        shared.is_touched.set(false);
+        self.budget.charge(start.elapsed());
+        filled.map_err(|e| surface.error(e))
+    }
+
+    /// Draws `surface` as it was last laid out.
+    pub fn draw(&self, surface: Surface, cells: &mut Cells) {
+        let built = self.built.borrow();
+        let placed = built.iter().find(|b| b.surface == surface);
+        if let Some(placed) = placed.and_then(|b| b.placed.as_ref()) {
+            let context = self.shared.context.borrow();
+            paint(&self.shared.tree.borrow(), placed, &context, cells);
+        }
+    }
+
+    /// The places on `surface`, one line for each: what it is, where, and how large.
+    pub fn places(&self, surface: Surface) -> Option<String> {
+        let built = self.built.borrow();
+        let b = built.iter().find(|b| b.surface == surface)?;
+        let tree = self.shared.tree.borrow();
+        let lines = b.placed.as_ref()?.iter().map(|p| {
+            let what = match p.what {
+                What::Element(id) => tree.path(id),
+                What::Divider(id) => format!("{} divider", tree.path(id)),
+                What::Function { .. } => "function".into(),
+            };
+            let Rect {
+                x,
+                y,
+                width,
+                height,
+            } = p.rect;
+            format!("{what} {x},{y} {width}x{height}\n")
+        });
+        Some(lines.collect())
     }
 
     /// What changed on `surface` since this was last asked.
@@ -398,7 +579,8 @@ impl Script {
     pub fn measured(&self, surface: Surface) -> Option<Measured> {
         let root = self.root(surface)?;
         let context = self.shared.context.borrow();
-        Some(self.shared.tree.borrow_mut().measure(root, &context))
+        let measured = self.shared.tree.borrow_mut().measure(root, &context);
+        measured.ok()
     }
 
     /// The tree of `surface` as indented lines.

@@ -9,8 +9,10 @@ mod animate;
 mod budget;
 mod element;
 mod error;
+mod layout;
 mod metrics;
 mod package;
+mod paint;
 mod scheduler;
 mod tree;
 
@@ -113,12 +115,16 @@ fn measured(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function> {
             // The walk at the end of the frame will find it as it is now, and not as changed.
             shared.missed.set(shared.missed.get().max(change));
         }
+        let max = match m.max_ch_width {
+            usize::MAX => f64::INFINITY,
+            max => max as f64,
+        };
         let table = lua.create_table_from([
-            ("ch_width", m.ch_width),
-            ("min_ch_width", m.min_ch_width),
-            ("max_ch_width", m.max_ch_width),
-            ("ch_height", m.ch_height),
-            ("min_ch_height", m.min_ch_height),
+            ("ch_width", m.ch_width as f64),
+            ("min_ch_width", m.min_ch_width as f64),
+            ("max_ch_width", max),
+            ("ch_height", m.ch_height as f64),
+            ("min_ch_height", m.min_ch_height as f64),
         ])?;
         table.set_readonly(true);
         Ok(table)

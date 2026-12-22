@@ -1,11 +1,16 @@
 //! A skin in memory, driven frame by frame.
 
+// Every test file uses another part of it.
+#![allow(dead_code)]
+
 use std::cell::Cell;
 use std::rc::Rc;
 
+use gamebar_core::cells::Cells;
 use gamebar_core::host::FsError;
 use gamebar_core::lua::{Change, Frame, Package, Script, Surface};
 use gamebar_core::metrics::value::{MetricValue, Values};
+use gamebar_core::text::strip_ansi;
 
 struct OneFile(String);
 
@@ -63,6 +68,15 @@ impl Skin {
 
     pub fn outline(&self) -> String {
         self.script.outline(Surface::Under).unwrap_or_default()
+    }
+
+    /// The text on the first cells of the surface, without the spaces at the end of its lines.
+    pub fn drawn(&self, width: usize, height: usize) -> String {
+        let mut cells = Cells::new(width, height);
+        self.script.draw(Surface::Under, &mut cells);
+        let lines = cells.lines();
+        let plain = lines.iter().map(|l| strip_ansi(l));
+        plain.map(|l| format!("{}\n", l.trim_end())).collect()
     }
 
     pub fn error(&self) -> String {

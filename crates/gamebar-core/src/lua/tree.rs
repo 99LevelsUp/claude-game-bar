@@ -10,6 +10,7 @@ use std::rc::Rc;
 use mlua::{Function, Table, Value};
 
 use super::element::{Change, Context, Kind, Measured, Prop, Spec, number, type_name};
+use super::layout::{self, Placed, Rect};
 use crate::metrics::catalogue::Metric;
 
 /// How deep elements may nest, and how many of them one skin may show.
@@ -31,14 +32,42 @@ pub type Kinds = Rc<HashMap<usize, Kind>>;
 #[derive(Clone, Debug)]
 pub enum Child {
     Element(Id),
-    Function(Function),
+    Function(Slot),
+}
+
+/// A function in a cell, with what it last returned.
+#[derive(Clone, Debug)]
+pub struct Slot {
+    pub function: Function,
+    /// The width and height of the cell it was called with; None while it was not.
+    pub size: Option<(usize, usize)>,
+    /// What it returned; None when that was nothing.
+    root: Option<(Value, Id)>,
+}
+
+impl Slot {
+    /// The element it returned.
+    pub fn root(&self) -> Option<Id> {
+        self.root.as_ref().map(|(_, id)| *id)
+    }
+}
+
+impl Child {
+    fn slot(&self) -> Option<&Slot> {
+        match self {
+            Child::Function(slot) => Some(slot),
+            Child::Element(_) => None,
+        }
+    }
 }
 
 impl PartialEq for Child {
     fn eq(&self, other: &Child) -> bool {
         match (self, other) {
             (Child::Element(a), Child::Element(b)) => a == b,
-            (Child::Function(a), Child::Function(b)) => a.to_pointer() == b.to_pointer(),
+            (Child::Function(a), Child::Function(b)) => {
+                a.function.to_pointer() == b.function.to_pointer()
+            }
             _ => false,
         }
     }
@@ -48,7 +77,7 @@ pub struct Node {
     /// Keeps the table alive, and with it its address.
     _table: Table,
     pub kind: Kind,
-    parent: Option<Id>,
+    pub parent: Option<Id>,
     /// The properties as last read, in the table's order.
     props: Vec<(&'static str, Value, Prop)>,
     pub spec: Spec,
@@ -81,6 +110,10 @@ impl Tree {
             kinds,
             ..Tree::default()
         }
+    }
+
+    pub fn node(&self, id: Id) -> Option<&Node> {
+        self.nodes.get(&id)
     }
 
     /// How many elements were measured so far.
@@ -157,10 +190,27 @@ impl Tree {
             change = change.max(changed(kind, &old, &props));
             node.props = props;
         }
+        let old = node.children.iter().filter_map(Child::slot);
+        let mut slots: Vec<Slot> = old.cloned().collect();
         let mut children = Vec::with_capacity(entries.children.len());
         for (i, child) in entries.children.into_iter().enumerate() {
             children.push(match child {
-                Value::Function(f) => Child::Function(f),
+                Value::Function(function) => {
+                    let is_it = |s: &Slot| s.function.to_pointer() == function.to_pointer();
+                    let known = slots.iter().position(is_it);
+                    let slot = known.map(|at| slots.remove(at)).unwrap_or(Slot {
+                        function,
+                        size: None,
+                        root: None,
+                    });
+                    if let Some((root, _)) = &slot.root {
+                        let (_, below) = self
+                            .visit(root, Some(id), depth + 1)
+                            .map_err(|e| format!("{name}[{}] {e}", i + 1))?;
+                        change = change.max(below);
+                    }
+                    Child::Function(slot)
+                }
                 child => {
                     let (child, below) = self
                         .visit(&child, Some(id), depth + 1)
@@ -196,12 +246,12 @@ impl Tree {
             if change == Change::Size {
                 self.forget_above(parent);
             }
-            return Ok((self.measure(id, context), change));
+            return Ok((self.measure(id, context)?, change));
         }
         let mut alone = Tree::new(self.kinds.clone());
         alone.start_walk();
         let (id, _) = alone.compare(value)?;
-        let measured = alone.measure(id, context);
+        let measured = alone.measure(id, context)?;
         self.measures += alone.measures;
         Ok((measured, Change::None))
     }
@@ -217,32 +267,97 @@ impl Tree {
         }
     }
 
-    pub fn measure(&mut self, id: Id, context: &Context) -> Measured {
-        let node = &self.nodes[&id];
-        if let Some(measured) = node.measured {
-            return measured;
+    pub fn measure(&mut self, id: Id, context: &Context) -> Result<Measured, String> {
+        if let Some(measured) = self.nodes[&id].measured {
+            return Ok(measured);
         }
-        let measured = if node.kind.has_children() {
-            let mut content = Measured::default();
-            for child in node.children.clone() {
-                if let Child::Element(child) = child {
-                    let m = self.measure(child, context);
-                    content = Measured {
-                        ch_width: content.ch_width.max(m.ch_width),
-                        min_ch_width: content.min_ch_width.max(m.min_ch_width),
-                        max_ch_width: content.max_ch_width.max(m.max_ch_width),
-                        ch_height: content.ch_height.max(m.ch_height),
-                        min_ch_height: content.min_ch_height.max(m.min_ch_height),
-                    };
-                }
-            }
-            self.nodes[&id].spec.measure(content)
-        } else {
-            node.spec.measure_own(context)
-        };
+        let measured = layout::measure(self, id, context)?;
         self.measures += 1;
         self.nodes.get_mut(&id).expect("measured").measured = Some(measured);
-        measured
+        Ok(measured)
+    }
+
+    /// The places of the tree under `root` in the cell `rect`.
+    pub fn lay(&mut self, root: Id, rect: Rect, context: &Context) -> Result<Vec<Placed>, String> {
+        let placed = layout::lay(self, root, rect, context)?;
+        // What a later value is compared with.
+        for id in self.under(root) {
+            if self.nodes[&id].spec.metrics().next().is_some() {
+                self.measure(id, context)?;
+            }
+        }
+        Ok(placed)
+    }
+
+    /// Where the element is, from the root of its tree on: `grid[2] text`.
+    pub fn path(&self, id: Id) -> String {
+        let Some(node) = self.nodes.get(&id) else {
+            return String::new();
+        };
+        let name = node.kind.name();
+        let Some((above, parent)) = node.parent.and_then(|p| Some((p, self.nodes.get(&p)?))) else {
+            return name.into();
+        };
+        let is_it = |child: &Child| match child {
+            Child::Element(at) => *at == id,
+            Child::Function(slot) => slot.root() == Some(id),
+        };
+        let at = parent.children.iter().position(is_it).unwrap_or(0) + 1;
+        format!("{}[{at}] {name}", self.path(above))
+    }
+
+    pub fn slot(&self, grid: Id, number: usize) -> Option<&Slot> {
+        self.nodes.get(&grid)?.children.get(number)?.slot()
+    }
+
+    fn set_slot(&mut self, grid: Id, number: usize, slot: Slot) {
+        let node = self.nodes.get_mut(&grid);
+        if let Some(child) = node.and_then(|n| n.children.get_mut(number)) {
+            *child = Child::Function(slot);
+        }
+    }
+
+    /// Lets go of what the function last returned: it may change that, for it is no longer shown.
+    pub fn empty_slot(&mut self, grid: Id, number: usize) {
+        let Some(mut slot) = self.slot(grid, number).cloned() else {
+            return;
+        };
+        for id in slot.root().map(|root| self.under(root)).unwrap_or_default() {
+            self.nodes.remove(&id);
+        }
+        (slot.root, slot.size) = (None, None);
+        self.set_slot(grid, number, slot);
+    }
+
+    /// Takes in what the function returned for a cell of the size `size`. It is part of the walk
+    /// that runs.
+    pub fn fill_slot(
+        &mut self,
+        grid: Id,
+        number: usize,
+        value: Value,
+        size: (usize, usize),
+    ) -> Result<Option<Id>, String> {
+        let Some(mut slot) = self.slot(grid, number).cloned() else {
+            return Ok(None);
+        };
+        slot.size = Some(size);
+        if !value.is_nil() {
+            let mut depth = 1;
+            let mut above = self.nodes[&grid].parent;
+            while let Some(node) = above.and_then(|id| self.nodes.get(&id)) {
+                depth += 1;
+                above = node.parent;
+            }
+            let (root, _) = self
+                .visit(&value, Some(grid), depth)
+                .map_err(|e| format!("{}[{}] {e}", self.path(grid), number + 1))?;
+            slot.root = Some((value, root));
+        }
+        let root = slot.root();
+        self.set_slot(grid, number, slot);
+        self.forget_above(Some(grid));
+        Ok(root)
     }
 
     /// Takes in new values: what they change in the tree under `root`.
@@ -254,7 +369,7 @@ impl Tree {
                 continue;
             }
             let (old, parent) = (node.measured, node.parent);
-            let new = node.spec.measure_own(context);
+            let new = layout::measure(self, id, context).unwrap_or_default();
             change = change.max(Change::Look);
             if old != Some(new) {
                 change = Change::Size;
@@ -273,7 +388,7 @@ impl Tree {
             next += 1;
             ids.extend(node.children.iter().filter_map(|c| match c {
                 Child::Element(id) => Some(*id),
-                Child::Function(_) => None,
+                Child::Function(slot) => slot.root(),
             }));
         }
         ids
@@ -309,9 +424,12 @@ impl Tree {
         for child in &node.children {
             match child {
                 Child::Element(id) => self.outline_into(out, *id, depth + 1, context),
-                Child::Function(_) => {
+                Child::Function(slot) => {
                     out.push_str(&"  ".repeat(depth + 1));
                     out.push_str("function\n");
+                    if let Some(id) = slot.root() {
+                        self.outline_into(out, id, depth + 2, context);
+                    }
                 }
             }
         }

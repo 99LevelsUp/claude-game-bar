@@ -225,6 +225,51 @@ fn head_cols(text: &str, width: usize) -> String {
     out
 }
 
+/// The last `width` visible columns of `text`, never splitting a 2-column glyph.
+fn tail_cols(text: &str, width: usize) -> &str {
+    let mut left = vlen(text);
+    let mut start = 0;
+    for (glyph, cw) in glyphs(text) {
+        if left <= width {
+            break;
+        }
+        left -= cw;
+        start += glyph.len();
+    }
+    &text[start..]
+}
+
+/// Where a text that is too long says that something is missing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Ellipsis {
+    /// It does not: it is only cut.
+    None,
+    Left,
+    Middle,
+    #[default]
+    Right,
+}
+
+/// `text` in at most `width` columns.
+pub fn cut(text: &str, width: usize, ellipsis: Ellipsis) -> String {
+    if vlen(text) <= width {
+        return text.into();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let room = width - 1;
+    match ellipsis {
+        Ellipsis::None => head_cols(text, width),
+        Ellipsis::Right => format!("{}…", head_cols(text, room)),
+        Ellipsis::Left => format!("…{}", tail_cols(text, room)),
+        Ellipsis::Middle => {
+            let head = head_cols(text, room.div_ceil(2));
+            format!("{head}…{}", tail_cols(text, room / 2))
+        }
+    }
+}
+
 /// Bytes as lowercase hexadecimal.
 pub fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
@@ -379,6 +424,18 @@ mod tests {
         assert_eq!(of("漢字"), [("漢", 2), ("字", 2)]);
         assert_eq!(of(""), []);
         assert_eq!(marquee("👍🏽👍🏽", 3, 0.0, "clip"), "👍🏽…");
+    }
+
+    #[test]
+    fn a_cut_text_says_where_it_was_cut() {
+        use Ellipsis::*;
+        let all = |text, width| [None, Left, Middle, Right].map(|e| cut(text, width, e));
+        assert_eq!(all("abcdef", 6), ["abcdef"; 4]);
+        assert_eq!(all("abcdef", 4), ["abcd", "…def", "ab…f", "abc…"]);
+        assert_eq!(all("abcdef", 1), ["a", "…", "…", "…"]);
+        assert_eq!(all("abcdef", 0), [""; 4]);
+        // Half of a wide glyph is not drawn.
+        assert_eq!(all("漢字漢", 4), ["漢字", "…漢", "漢…", "漢…"]);
     }
 
     #[test]

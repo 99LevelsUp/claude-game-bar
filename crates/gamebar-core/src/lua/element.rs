@@ -7,10 +7,11 @@ use mlua::{Function, Value};
 
 use super::metrics::Handle;
 use crate::cells::{Link, Rgba, printable};
+use crate::layout::{Claim, Track, Wish};
 use crate::metrics::catalogue::Metric;
 use crate::metrics::format::{format_value, type_width};
 use crate::metrics::value::Values;
-use crate::text::{JoinedEmoji, vlen};
+use crate::text::{Ellipsis, JoinedEmoji, vlen};
 
 /// The elements a skin builds with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +39,8 @@ const COMMON: &[Property] = &[
     ("background", Change::Look),
     ("ch_height", Change::Size),
     ("ch_width", Change::Size),
+    ("col", Change::Size),
+    ("col_span", Change::Size),
     ("color", Change::Look),
     ("grow", Change::Size),
     ("link", Change::Look),
@@ -47,6 +50,8 @@ const COMMON: &[Property] = &[
     ("min_ch_width", Change::Size),
     ("on_click", Change::Look),
     ("priority", Change::Size),
+    ("row", Change::Size),
+    ("row_span", Change::Size),
     ("valign", Change::Size),
 ];
 
@@ -62,8 +67,13 @@ impl Kind {
 
     fn own(self) -> &'static [Property] {
         match self {
-            Kind::Grid => &[],
-            Kind::Text => &[("value", Change::Size)],
+            Kind::Grid => &[
+                ("column_defs", Change::Size),
+                ("dividers", Change::Size),
+                ("row_defs", Change::Size),
+                ("spacing", Change::Size),
+            ],
+            Kind::Text => &[("ellipsis", Change::Look), ("value", Change::Size)],
         }
     }
 
@@ -235,6 +245,96 @@ impl Prop {
         Rgba::parse(&self.text(what)?).ok_or_else(|| self.is_not(what))
     }
 
+    /// The position of a track, from 1, or a number of them.
+    fn tracks(&self) -> Result<usize, String> {
+        let n = self.cells()?;
+        if (1..=TRACKS).contains(&n) {
+            Ok(n)
+        } else {
+            Err(self.is_not(&format!("a number from 1 to {TRACKS}")))
+        }
+    }
+
+    /// The entries of a list, in order.
+    fn list(&self, what: &str) -> Result<Vec<&Prop>, String> {
+        let Prop::Table(entries) = self else {
+            return Err(self.is_not(what));
+        };
+        let mut list = Vec::with_capacity(entries.len());
+        for (key, value) in entries {
+            let at = number(key).ok_or_else(|| self.is_not(what))?;
+            list.push((at, value));
+        }
+        list.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Ok(list.into_iter().map(|(_, value)| value).collect())
+    }
+
+    /// The entry `name` of a table.
+    fn entry(&self, name: &str) -> Option<&Prop> {
+        let Prop::Table(entries) = self else {
+            return None;
+        };
+        let is_it = |key: &Value| matches!(key, Value::String(s) if s.to_string_lossy() == name);
+        entries.iter().find(|(key, _)| is_it(key)).map(|(_, v)| v)
+    }
+
+    fn track(&self) -> Result<Track, String> {
+        const WEIGHTS: std::ops::RangeInclusive<f64> = 0.001..=1000.0;
+        let what = "\"auto\", a number of cells or a share like \"2*\"";
+        if number_of(self).is_some() {
+            return Ok(Track::Fixed(self.cells()?));
+        }
+        let text = self.text(what)?;
+        if text == "auto" {
+            return Ok(Track::Auto);
+        }
+        let weight = match text.strip_suffix('*') {
+            Some("") => Some(1.0),
+            Some(n) if n.bytes().all(|b| b.is_ascii_digit() || b == b'.') => n.parse().ok(),
+            _ => None,
+        };
+        let weight = weight.filter(|w| WEIGHTS.contains(w));
+        weight.map(Track::Star).ok_or_else(|| self.is_not(what))
+    }
+
+    fn track_defs(&self) -> Result<Vec<Track>, String> {
+        let list = self.list("a list of tracks")?;
+        if list.len() > TRACKS {
+            return Err(format!("there are more than {TRACKS} tracks"));
+        }
+        list.into_iter().map(Prop::track).collect()
+    }
+
+    /// One number for both axes, or a table with one for each.
+    fn spacing(&self) -> Result<[usize; 2], String> {
+        if let Prop::One(_) = self {
+            return Ok([self.cells()?; 2]);
+        }
+        let of = |name| self.entry(name).map_or(Ok(0), Prop::cells);
+        Ok([of("ch_width")?, of("ch_height")?])
+    }
+
+    fn dividers(&self) -> Result<Dividers, String> {
+        let what = "a line style or a table with a text";
+        if let Some(text) = self.entry("text") {
+            return Ok(Dividers::Text(text.text("text")?));
+        }
+        let name = self.text(what)?;
+        let style = LineStyle::ALL.into_iter().find(|s| s.name() == name);
+        style.map(Dividers::Line).ok_or_else(|| self.is_not(what))
+    }
+
+    fn ellipsis(&self) -> Result<Ellipsis, String> {
+        let what = "one of none, left, middle, right";
+        match self.text(what)?.as_str() {
+            "none" => Ok(Ellipsis::None),
+            "left" => Ok(Ellipsis::Left),
+            "middle" => Ok(Ellipsis::Middle),
+            "right" => Ok(Ellipsis::Right),
+            _ => Err(self.is_not(what)),
+        }
+    }
+
     fn align(&self) -> Result<Align, String> {
         let what = "one of start, center, end, stretch";
         match self.text(what)?.as_str() {
@@ -265,6 +365,55 @@ impl Prop {
     }
 }
 
+fn number_of(prop: &Prop) -> Option<f64> {
+    match prop {
+        Prop::One(value) => number(value),
+        Prop::Table(_) => None,
+    }
+}
+
+/// How many tracks a grid may have along one axis, not counting those its children add.
+const TRACKS: usize = 1000;
+
+/// The styles of a drawn line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineStyle {
+    Single,
+    Double,
+    Heavy,
+    Rounded,
+    Ascii,
+}
+
+impl LineStyle {
+    pub const ALL: [LineStyle; 5] = [
+        LineStyle::Single,
+        LineStyle::Double,
+        LineStyle::Heavy,
+        LineStyle::Rounded,
+        LineStyle::Ascii,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            LineStyle::Single => "single",
+            LineStyle::Double => "double",
+            LineStyle::Heavy => "heavy",
+            LineStyle::Rounded => "rounded",
+            LineStyle::Ascii => "ascii",
+        }
+    }
+}
+
+/// What lies between the cells of a grid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Dividers {
+    /// A line between the columns and between the rows.
+    Line(LineStyle),
+    /// A text between the columns.
+    Text(String),
+}
+
 /// Where a child sits in the room it is given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Align {
@@ -283,15 +432,36 @@ pub struct Extent {
 }
 
 impl Extent {
-    /// The natural and the smallest size of an element that needs `natural` and at least `min`.
-    fn apply(self, natural: usize, min: usize) -> (usize, usize) {
+    /// What an element needs whose content needs `content`.
+    pub fn apply(self, content: Claim) -> Claim {
         if let Some(fixed) = self.fixed {
-            return (fixed, fixed);
+            return Claim {
+                min: fixed,
+                nat: fixed,
+                max: fixed,
+                grow: 0.0,
+            };
         }
         let least = self.min.unwrap_or(0);
         let most = self.max.unwrap_or(usize::MAX).max(least);
-        let min = self.min.unwrap_or(min).min(most);
-        (natural.clamp(min, most), min)
+        let min = self.min.unwrap_or(content.min).min(most);
+        let nat = content.nat.clamp(min, most);
+        let max = match self.max {
+            Some(_) => most,
+            None if content.grow > 0.0 => usize::MAX,
+            None => content.max.max(nat),
+        };
+        Claim {
+            min,
+            nat,
+            max,
+            grow: content.grow,
+        }
+    }
+
+    /// The size it must not be made larger than.
+    pub fn limit(self) -> usize {
+        self.fixed.or(self.max).unwrap_or(usize::MAX)
     }
 }
 
@@ -335,6 +505,14 @@ pub struct Spec {
     pub link: Option<Link>,
     pub on_click: Option<Function>,
     pub value: Option<Source>,
+    pub ellipsis: Ellipsis,
+    /// The cell of its grid it asks for.
+    pub cell: Wish,
+    pub columns: Option<Vec<Track>>,
+    pub rows: Option<Vec<Track>>,
+    /// The empty room between columns and between rows.
+    pub spacing: [usize; 2],
+    pub dividers: Option<Dividers>,
 }
 
 impl Spec {
@@ -374,6 +552,15 @@ impl Spec {
             }
             "on_click" => self.on_click = Some(prop.function()?),
             "value" => self.value = Some(prop.source()?),
+            "ellipsis" => self.ellipsis = prop.ellipsis()?,
+            "col" => self.cell.col = Some(prop.tracks()? - 1),
+            "row" => self.cell.row = Some(prop.tracks()? - 1),
+            "col_span" => self.cell.col_span = prop.tracks()?,
+            "row_span" => self.cell.row_span = prop.tracks()?,
+            "column_defs" => self.columns = Some(prop.track_defs()?),
+            "row_defs" => self.rows = Some(prop.track_defs()?),
+            "spacing" => self.spacing = prop.spacing()?,
+            "dividers" => self.dividers = Some(prop.dividers()?),
             _ => return Err("no such property".into()),
         }
         Ok(())
@@ -393,36 +580,36 @@ impl Spec {
         printable(&text.unwrap_or_default(), context.joined).into_owned()
     }
 
-    /// The size of an element without children.
-    pub fn measure_own(&self, context: &Context) -> Measured {
-        let bounded = self.metrics().next().and_then(|m| type_width(m.kind));
+    /// Its size along `axis`: 0 for the width, 1 for the height.
+    pub fn extent(&self, axis: usize) -> Extent {
+        [self.width, self.height][axis]
+    }
+
+    /// The room between two tracks of a grid along `axis`.
+    pub fn gap(&self, axis: usize, context: &Context) -> usize {
+        let divider = match &self.dividers {
+            Some(Dividers::Line(_)) => 1,
+            Some(Dividers::Text(text)) if axis == 0 => vlen(&printable(text, context.joined)),
+            _ => 0,
+        };
+        divider + self.spacing[axis]
+    }
+
+    /// What the content of an element without children needs along `axis`.
+    pub fn content(&self, axis: usize, context: &Context) -> Claim {
         let text = self.text(context);
-        let (natural, min) = match bounded {
+        let bounded = self.metrics().next().and_then(|m| type_width(m.kind));
+        let (nat, min) = match bounded {
             _ if text.is_empty() => (0, 0),
+            _ if axis == 1 => (1, 1),
             Some(width) => (width.natural, width.min),
             None => (vlen(&text), 1),
         };
-        self.measure(Measured {
-            ch_width: natural,
-            min_ch_width: min,
-            max_ch_width: natural,
-            ch_height: usize::from(natural > 0),
-            min_ch_height: usize::from(natural > 0),
-        })
-    }
-
-    /// The size of an element whose content has the size `content`.
-    pub fn measure(&self, content: Measured) -> Measured {
-        let (ch_width, min_ch_width) = self.width.apply(content.ch_width, content.min_ch_width);
-        let (ch_height, min_ch_height) =
-            self.height.apply(content.ch_height, content.min_ch_height);
-        let max = self.width.fixed.or(self.width.max);
-        Measured {
-            ch_width,
-            min_ch_width,
-            max_ch_width: max.unwrap_or(content.max_ch_width).max(ch_width),
-            ch_height,
-            min_ch_height,
+        Claim {
+            min,
+            nat,
+            max: nat,
+            grow: 0.0,
         }
     }
 }
