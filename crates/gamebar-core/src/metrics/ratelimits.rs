@@ -3,23 +3,15 @@
 
 use std::cmp::Ordering;
 
-use crate::dirs::{FILE_PREFIX, read_learned, runtime_dir};
-use crate::host::{FsError, Host, env_get, observe};
+use crate::dirs::runtime_dir;
+use crate::host::{Host, env_get, observe};
 use crate::js::{Obj, Value, json_parse, json_stringify};
 
 use super::account::account_key;
 use super::ops::{js_add, js_max, js_min, or_empty, sha256_hex, spread};
 use super::wall_clock;
 
-/// The older account-wide files, one per Claude account: `<name>_<key>.json`, or
-/// `<name>_global.json`, the one file every account shared before accounts were told apart, when
-/// the account is not known. They are read only as seeds of the shared file
-/// (`shared_rates_file_name`).
-pub fn account_file_name(name: &str, key: &Value) -> String {
-    format!("{FILE_PREFIX}{name}_{}.json", account_label(key))
-}
-
-/// How an account's files name it: its key, or `global` when the account is not known.
+/// How an account's file names it: its key, or `global` when the account is not known.
 fn account_label(key: &Value) -> String {
     if key.truthy() {
         key.to_js_string()
@@ -175,53 +167,17 @@ pub fn rate_health_value<H: Host + ?Sized>(
     };
     let mut step = Step {
         pool: rates.pool.take(),
-        seed_pool: std::mem::take(&mut rates.seed_pool),
-        health: None,
-        keep: false,
-    };
-    if let Some(key) = &key {
-        // A file without an accumulator starts from the older one: the account's, else the one
-        // learned before accounts were told apart.
-        let rt = runtime_dir(host);
-        let seed_file = host
-            .paths()
-            .join(&[&rt, &account_file_name("ratehealth", key)]);
-        let (seed, old) = if parse_shared(rates.text.as_deref()).has_health() {
-            (None, false)
-        } else {
-            let global = host
-                .paths()
-                .join(&[&rt, &account_file_name("ratehealth", &Value::Null)]);
-            match host.read_text(&seed_file) {
-                Ok(t) => (Some(t), false),
-                Err(FsError::NotFound) if key.truthy() && host.exists(&global) => {
-                    match host.read_text(&global) {
-                        Ok(t) => (Some(t), true),
-                        Err(_) => (None, false),
-                    }
-                }
-                Err(_) => (None, false),
-            }
-        };
-        step.health = Some(HealthInput {
+        health: health.then_some(HealthInput {
             now5,
             now7,
             own: rl,
-            seed,
-            seed_file,
-            old,
-        });
-    }
+        }),
+        keep: false,
+    };
     let mut out = step.run(rates.text.as_deref());
-    if let Some(of) = out.unread {
-        let file = match (of, &step.health) {
-            (Unread::Seed, Some(input)) => input.seed_file.clone(),
-            _ => rates.file.clone(),
-        };
-        if keep_unread(host, &file)? {
-            step.keep = true;
-            out = step.run(rates.text.as_deref());
-        }
+    if out.unread && keep_unread(host, &rates.file)? {
+        step.keep = true;
+        out = step.run(rates.text.as_deref());
     }
     let mut headroom = out.headroom;
     if out.write.is_some() {
@@ -232,7 +188,7 @@ pub fn rate_health_value<H: Host + ?Sized>(
         let written = host.update_shared(&rates.file, &mut |current| {
             let current = current.map(|b| String::from_utf8_lossy(b).into_owned());
             let o = step.run(current.as_deref());
-            if o.unread.is_some() && o.unread != asked {
+            if o.unread && !asked {
                 return None;
             }
             let bytes = o.write.clone().map(String::into_bytes);
@@ -497,14 +453,14 @@ pub fn merge_rate_limits(mine: &Value, shared: &Value, now: f64) -> Obj {
 // merge and the accumulator's update are one step, run on the file as read and again on the file
 // under the lock.
 //
-// A missing file starts from the two older files, read once as seeds. A file with a higher version
-// is read but never written, and fields this version does not know are kept.
+// A file with a higher version is read but never written, and fields this version does not know
+// are kept.
 
 /// The shared file's format version this build writes.
 const SHARED_V: f64 = 1.0;
 
-/// The start of the shared rate file's name, distinct from the older files' names.
-pub const SHARED_RATES_PREFIX: &str = "claude-game-bar-ratelimits-";
+/// The start of the shared rate file's name.
+const SHARED_RATES_PREFIX: &str = "claude-game-bar-ratelimits-";
 
 /// The account's shared rate file: `claude-game-bar-ratelimits-<key>.json`, or `-global.json` when
 /// the account is not known.
@@ -522,8 +478,6 @@ pub struct SharedRates {
     file: String,
     /// The file's text as read; None when it is missing or cannot be read.
     text: Option<String>,
-    /// The older pool file, read when the file holds no pool.
-    seed_pool: Value,
     /// This session's readings for the pool; None when the pool is not shared.
     pool: Option<PoolInput>,
 }
@@ -539,11 +493,10 @@ impl SharedRates {
                 host.paths().join(&[&rt, &name])
             }
         };
-        let text = read_learned(host, &file);
+        let text = host.read_text(&file).ok();
         SharedRates {
             file,
             text,
-            seed_pool: Value::Null,
             pool: None,
         }
     }
@@ -556,56 +509,33 @@ struct PoolInput {
     now: f64,
 }
 
-/// What the accumulator's update needs: the times its two readings were taken at, the session's
-/// own rate limits (used when the pool is not shared), and the older accumulator as a seed (its
-/// text, and whether it is the one from before accounts were told apart).
+/// What the accumulator's update needs: the times its two readings were taken at, and the session's
+/// own rate limits (used when the pool is not shared).
 struct HealthInput {
     now5: f64,
     now7: f64,
     own: Value,
-    seed: Option<String>,
-    /// The older accumulator file of the account, the seed's own path.
-    seed_file: String,
-    old: bool,
-}
-
-/// Which file a keep-or-replace question is about.
-#[derive(Clone, Copy, PartialEq)]
-enum Unread {
-    /// The shared file is there but does not parse.
-    Shared,
-    /// The older accumulator seeds the file but does not parse.
-    Seed,
 }
 
 /// The shared file as parsed.
 struct Parsed {
     /// False for a file of a newer version: read, never written.
     writable: bool,
-    /// The file is there but does not parse.
+    /// The file is there but is not one of this format: it does not parse, or names no version.
     unreadable: bool,
+    /// An object, or null when the file holds none.
     pool: Value,
+    /// An object, or null when the file holds none.
     health: Value,
     /// Top-level fields this version does not know, kept as they are.
     rest: Vec<(String, Value)>,
 }
 
-impl Parsed {
-    fn has_health(&self) -> bool {
-        matches!(self.health, Value::Obj(_))
-    }
-
-    /// The pool as read, or `seed` when the file holds none.
-    fn pool_or(&self, seed: &Value) -> Value {
-        if matches!(self.pool, Value::Obj(_)) {
-            self.pool.clone()
-        } else {
-            seed.clone()
-        }
-    }
-}
-
 fn parse_shared(text: Option<&str>) -> Parsed {
+    let part = |v: &Value| match v {
+        Value::Obj(_) => v.clone(),
+        _ => Value::Null,
+    };
     let mut p = Parsed {
         writable: true,
         unreadable: false,
@@ -619,16 +549,14 @@ fn parse_shared(text: Option<&str>) -> Parsed {
     match json_parse(text) {
         Ok(Value::Obj(o)) if o.has("v") => {
             p.writable = !o.at("v").as_num().is_some_and(|v| v > SHARED_V);
-            p.pool = o.at("pool").clone();
-            p.health = o.at("health").clone();
+            p.pool = part(o.at("pool"));
+            p.health = part(o.at("health"));
             for (k, v) in o.entries() {
                 if !matches!(k.as_str(), "v" | "pool" | "health") {
                     p.rest.push((k.clone(), v.clone()));
                 }
             }
         }
-        // A bare pool in the older format at the path GAMEBAR_RATELIMITS names.
-        Ok(pool @ Value::Obj(_)) => p.pool = pool,
         _ => p.unreadable = true,
     }
     p
@@ -695,7 +623,6 @@ fn merge_pool(as_read: &Value, input: &PoolInput) -> (Value, Option<Obj>) {
 /// One render's update of the shared file, pure so it runs again on the file read under the lock.
 struct Step {
     pool: Option<PoolInput>,
-    seed_pool: Value,
     health: Option<HealthInput>,
     /// The answer to the keep-or-replace question `Outcome::unread` asked: keep the file that does
     /// not parse.
@@ -707,16 +634,15 @@ struct Outcome {
     /// The file's new text; None when nothing changed or it must not be written.
     write: Option<String>,
     /// A file that does not parse would be replaced: ask whether to keep it for now.
-    unread: Option<Unread>,
+    unread: bool,
 }
 
 impl Step {
     fn run(&self, text: Option<&str>) -> Outcome {
         let doc = parse_shared(text);
-        let pool_read = doc.pool_or(&self.seed_pool);
         let (merged, new_pool) = match &self.pool {
             Some(input) => {
-                let (m, p) = merge_pool(&pool_read, input);
+                let (m, p) = merge_pool(&doc.pool, input);
                 (Some(m), p)
             }
             None => (None, None),
@@ -724,12 +650,7 @@ impl Step {
         let mut out = Outcome {
             headroom: None,
             write: None,
-            unread: None,
-        };
-        let mut health_kept = if doc.has_health() {
-            doc.health.clone()
-        } else {
-            Value::Null
+            unread: doc.unreadable,
         };
         let mut new_health = None;
         if let Some(input) = &self.health {
@@ -741,19 +662,8 @@ impl Step {
             let p5 = reading_pct("five_hour", &rl, input.now5);
             let p7 = reading_pct("seven_day", &rl, input.now7);
             if !(p5.is_nullish() && p7.is_nullish()) {
-                let (raw, old) = if doc.has_health() {
-                    (Some(json(&doc.health)), false)
-                } else {
-                    (input.seed.clone(), input.old)
-                };
-                let prev = match raw.as_deref().map(json_parse) {
-                    Some(Ok(v @ Value::Obj(_))) => v,
-                    _ => Value::Null,
-                };
-                if !doc.has_health() {
-                    health_kept = prev.clone(); // a seed moves into the file with it
-                }
-                let (headroom, mut state) = rate_headroom(&prev, &p5, &p7);
+                let prev = &doc.health;
+                let (headroom, mut state) = rate_headroom(prev, &p5, &p7);
                 // A window whose reading was dropped keeps the last real one, so the next real
                 // reading's climb is still counted.
                 for (p, k, cur) in [("p5", "five_hour", &p5), ("p7", "seven_day", &p7)] {
@@ -765,38 +675,26 @@ impl Step {
                         state.set(p, prev.get(p).clone());
                     }
                 }
-                // An accumulator that is there but cannot be parsed right now is left alone for a
-                // while, since writing over it would restart the learned sums.
                 let state = Value::Obj(state);
-                let changed = old || raw.as_deref() != Some(json(&state).as_str());
-                let unparsed = matches!(prev, Value::Null);
-                if changed && unparsed {
-                    out.unread = Some(Unread::Seed);
-                }
-                if changed && (!unparsed || !self.keep) {
+                if json(&state) != json(prev) {
                     new_health = Some(state);
                 }
                 out.headroom = Some(headroom);
             }
         }
-        if doc.unreadable {
-            out.unread = Some(Unread::Shared);
-        }
+        // A file that does not parse right now is left alone for a while, since writing over it
+        // would restart the learned sums.
         let blocked = !doc.writable || (doc.unreadable && self.keep);
-        // A part the file lacks and a seed supplies is written even when nothing else changed,
-        // so the older files are read once.
-        let seeded = (!matches!(doc.pool, Value::Obj(_)) && matches!(pool_read, Value::Obj(_)))
-            || (!doc.has_health() && matches!(health_kept, Value::Obj(_)));
-        if blocked || (new_pool.is_none() && new_health.is_none() && !seeded) {
+        if blocked || (new_pool.is_none() && new_health.is_none()) {
             return out;
         }
         let mut file = Obj::new();
         file.set("v", Value::Num(SHARED_V));
-        let pool = new_pool.map(Value::Obj).unwrap_or(pool_read);
+        let pool = new_pool.map(Value::Obj).unwrap_or(doc.pool);
         if matches!(pool, Value::Obj(_)) {
             file.set("pool", pool);
         }
-        let health = new_health.unwrap_or(health_kept);
+        let health = new_health.unwrap_or(doc.health);
         if matches!(health, Value::Obj(_)) {
             file.set("health", health);
         }
@@ -825,23 +723,12 @@ pub fn sync_rate_limits<H: Host + ?Sized>(
     };
     let mut rates = SharedRates::open(host, key.as_ref());
     let doc = parse_shared(rates.text.as_deref());
-    if !matches!(doc.pool, Value::Obj(_))
-        && let Some(key) = &key
-    {
-        let rt = runtime_dir(host);
-        let seed = host
-            .paths()
-            .join(&[&rt, &account_file_name("ratelimits", key)]);
-        if let Some(Ok(v @ Value::Obj(_))) = read_learned(host, &seed).as_deref().map(json_parse) {
-            rates.seed_pool = v;
-        }
-    }
     let input = PoolInput {
         mine: mine.clone(),
         sid: sid.clone(),
         now,
     };
-    let (merged, _) = merge_pool(&doc.pool_or(&rates.seed_pool), &input);
+    let (merged, _) = merge_pool(&doc.pool, &input);
     rates.pool = Some(input);
     Ok((merged, rates))
 }

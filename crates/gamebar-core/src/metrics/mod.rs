@@ -164,7 +164,8 @@ mod tests {
             "five_hour" => window(40.0, soon - 3600.0),
             "seven_day" => window(16.0, soon),
         };
-        h.put(POOL, &json_stringify(&pool, "").unwrap());
+        let file = obj! { "v" => 1.0, "pool" => pool };
+        h.put(POOL, &json_stringify(&file, "").unwrap());
         let now = h.clock_ms / 1000.0;
         let mut data = obj! { "session_id" => "new", "cwd" => "/work/p" };
         let c = try_collect_values(&mut h, &mut data, now).unwrap();

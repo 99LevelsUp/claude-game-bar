@@ -24,7 +24,8 @@ edited to make a case pass, with two exceptions, and nothing else in the cases c
 - when 4.0 stopped making a read or keeping a state file altogether, its recording was removed from
   the cases that had it (from 22.12.2026): the read of the saved theme (`theme`), and the
   token-savings reads (`savings.leanctx`, `savings.lingua`) with their accumulator file
-  (`savings_<session>.json`).
+  (`savings_<session>.json`), and the question whether to keep a rate-health file that is not
+  there (`ratehealth.unread`).
 
 ## Excused cases
 
@@ -33,12 +34,11 @@ edited to make a case pass, with two exceptions, and nothing else in the cases c
 
 ## Changed state files
 
-4.0 keeps 3.x's two account-wide rate files, the pool (`gamebar_ratelimits_<key>.json`, or the
-file `GAMEBAR_RATELIMITS` names) and the rate-health accumulator (`gamebar_ratehealth_<key>.json`),
-as the `pool` and `health` parts of one file, `claude-game-bar-ratelimits-<key>.json` (or the
-file `GAMEBAR_RATELIMITS` names), shaped `{ "v": 1, "pool": ..., "health": ... }`, so that one
-cross-process lock covers both. A missing file starts from 3.x's two, read as seeds. The replay
-reads each 3.x file back from its part of that file (`CaseHost::after` in
+What 3.x kept in two account-wide rate files, the pool (the file `GAMEBAR_RATELIMITS` names in
+every case) and the rate-health accumulator (`gamebar_ratehealth_<key>.json`), 4.0 keeps as the
+`pool` and `health` parts of one file, shaped `{ "v": 1, "pool": ..., "health": ... }`, so that one
+cross-process lock covers both. 4.0 does not read 3.x's files. The replay puts the two recorded
+files into that one before the render and reads each back from its part after it (`CaseHost` in
 `crates/gamebar-core/src/replay.rs`), so every case still compares both byte for byte, with the
 outside reads in 3.x's order; no case is excused for it.
 
