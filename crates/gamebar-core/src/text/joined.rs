@@ -82,7 +82,7 @@ pub(crate) fn chain_len(text: &str) -> usize {
         .map_or(text.len(), |(i, _)| i)
 }
 
-fn is_tone(c: char) -> bool {
+pub(super) fn is_tone(c: char) -> bool {
     matches!(c, '\u{1f3fb}'..='\u{1f3ff}')
 }
 
