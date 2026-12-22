@@ -12,6 +12,7 @@ mod color;
 mod compose;
 mod emit;
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 pub use color::{Rgb, Rgba};
@@ -21,15 +22,16 @@ pub use color::{Rgb, Rgba};
 pub struct Link(Rc<str>);
 
 impl Link {
-    /// The link to `url`; None unless it is an `https:` or `http:` address without control
-    /// characters and spaces.
+    /// The link to `url`; None unless it is an `https:` or `http:` address with a host and without
+    /// control characters and spaces.
     pub fn new(url: &str) -> Option<Link> {
-        let (scheme, _) = url.split_once(':')?;
+        let (scheme, rest) = url.split_once("://")?;
         let is_web = ["https", "http"]
             .iter()
             .any(|s| scheme.eq_ignore_ascii_case(s));
         let is_plain = !url.chars().any(|c| is_unsafe(c) || c.is_whitespace());
-        (is_web && is_plain).then(|| Link(url.into()))
+        let has_host = !rest.is_empty() && !rest.starts_with(['/', '?', '#']);
+        (is_web && is_plain && has_host).then(|| Link(url.into()))
     }
 
     pub fn url(&self) -> &str {
@@ -111,8 +113,26 @@ impl Cells {
     }
 }
 
+/// Stands for a character that must not reach the terminal.
+const REPLACED: &str = "\u{fffd}";
+
 /// A character that could steer the terminal: a control character (C0, DEL and C1), or one that
 /// breaks the line or turns the direction of the text around it.
 fn is_unsafe(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    c.is_control()
+        || matches!(c,
+            '\u{61c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}')
+}
+
+/// `text` with every character that could steer the terminal replaced.
+pub fn printable(text: &str) -> Cow<'_, str> {
+    if text.contains(is_unsafe) {
+        text.replace(is_unsafe, REPLACED).into()
+    } else {
+        text.into()
+    }
 }

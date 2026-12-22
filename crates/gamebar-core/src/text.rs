@@ -1,6 +1,7 @@
 //! Text primitives for the bar: display width, OSC 8 hyperlinks, the scroll window for long lists,
-//! and the marquee that fits long text into its column budget. The widths of symbols and emoji follow the bar's own table, because the terminals
-//! the bar was measured on draw them that way; East Asian writing is wide, as everywhere.
+//! and the marquee that fits long text into its column budget. The widths of symbols and emoji follow
+//! the bar's own table, because the terminals the bar was measured on draw them that way; East Asian
+//! writing is wide, as everywhere.
 
 /// Emoji outside the wide ranges that default to emoji presentation (2 columns).
 const WIDE_EMOJI: [u32; 6] = [0x231a, 0x231b, 0x23f0, 0x23f3, 0x2705, 0x274c];
@@ -97,6 +98,11 @@ pub(crate) fn rides(c: char) -> bool {
         | 0xe0020..=0xe007f)
 }
 
+/// Whether `c` can be a part of a joined emoji: an emoji, or a sign such as a heart or an arrow.
+fn is_symbol(c: char) -> bool {
+    matches!(u32::from(c), 0x2190..=0x2bff | 0x1f000..=0x1faff)
+}
+
 fn is_flag_half(c: char) -> bool {
     matches!(u32::from(c), 0x1f1e6..=0x1f1ff)
 }
@@ -113,7 +119,9 @@ pub fn glyphs(text: &str) -> impl Iterator<Item = (&str, usize)> {
         if is_flag_half(first) && chars.next_if(|(_, c)| is_flag_half(*c)).is_some() {
             width = 2;
         }
-        while let Some((_, c)) = chars.next_if(|(_, c)| rides(*c) || last == JOINER) {
+        while let Some((_, c)) = chars
+            .next_if(|(_, c)| rides(*c) || (last == JOINER && is_symbol(first) && is_symbol(*c)))
+        {
             if c == EMOJI_FORM {
                 width = 2;
             }
@@ -320,7 +328,12 @@ mod tests {
         assert_eq!(of("👨\u{200d}👩a"), [("👨\u{200d}👩", 2), ("a", 1)]);
         assert_eq!(of("🇨🇿🇸🇰"), [("🇨🇿", 2), ("🇸🇰", 2)]);
         assert_eq!(of("漢字"), [("漢", 2), ("字", 2)]);
-        assert_eq!(of("a\u{200d}"), [("a\u{200d}", 1)]);
+        let flag = "🏳\u{fe0f}\u{200d}🌈";
+        assert_eq!(of(flag), [(flag, 2)]);
+        assert_eq!(of("👩\u{200d}❤\u{fe0f}\u{200d}👨").len(), 1);
+        // Only emoji join; any other character keeps its own columns.
+        assert_eq!(of("a\u{200d}漢"), [("a\u{200d}", 1), ("漢", 2)]);
+        assert_eq!(of("👨\u{200d}ab").len(), 3);
         assert_eq!(of(""), []);
         assert_eq!(marquee("👍🏽👍🏽", 3, 0.0, "clip"), "👍🏽…");
     }

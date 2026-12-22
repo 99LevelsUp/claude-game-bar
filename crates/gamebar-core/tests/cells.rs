@@ -76,6 +76,12 @@ fn a_half_transparent_colour_mixes_only_with_a_known_one() {
         c.draw(0, 0, "b", &ink(Rgba::TRANSPARENT));
     });
     assert_eq!(hidden, "a");
+    let hidden_over_a_known_one = line(2, |c| {
+        c.fill(0, 0, 2, 1, RED);
+        c.draw(0, 0, "a", &Ink::default());
+        c.draw(0, 0, "🖤", &ink(Rgba::TRANSPARENT));
+    });
+    assert_eq!(hidden_over_a_known_one, "\x1b[48;2;255;0;0ma \x1b[0m");
 }
 
 #[test]
@@ -151,6 +157,10 @@ fn a_mark_with_nothing_to_ride_on_does_not_join_the_cell_before() {
         c.draw(1, 0, "\u{301}", &Ink::default());
     });
     assert_eq!(l, "e\u{fffd}");
+    let skin_tone = line(3, |c| {
+        assert_eq!(c.draw(0, 0, "\u{1f3fd}", &Ink::default()), 1);
+    });
+    assert_eq!(skin_tone, "\u{fffd}  ");
 }
 
 #[test]
@@ -216,6 +226,10 @@ fn only_a_plain_web_address_is_a_link() {
         "https://example.com/\u{9c}",
         "https://example.com/\n",
         "https://example.com/\u{202e}",
+        "https://example.com/\u{200f}",
+        "https:example.com",
+        "https://",
+        "http:///a",
     ] {
         assert_eq!(Link::new(url), None, "{url:?}");
     }
@@ -223,9 +237,9 @@ fn only_a_plain_web_address_is_a_link() {
 
 #[test]
 fn no_control_character_reaches_the_terminal() {
-    let clipboard = "a\x1b]52;c;aGk=\x07b\u{9b}2J\u{9d}\x7f\t\r\n\0\u{202e}";
+    let clipboard = "a\x1b]52;c;aGk=\x07b\u{9b}2J\u{9d}\x7f\t\r\n\0\u{202e}\u{61c}\u{200e}\u{200f}";
     let l = line(40, |c| _ = c.draw(0, 0, clipboard, &Ink::default()));
-    let want = "a�]52;c;aGk=�b�2J�������";
+    let want = "a�]52;c;aGk=�b�2J����������";
     assert_eq!(l.trim_end(), want);
     // One that rides on another character is replaced too, and nothing but colours and links is
     // left of a coloured line.
@@ -240,6 +254,7 @@ fn what_lies_outside_is_left_out() {
     c.draw(1, 0, "abc", &Ink::default());
     c.draw(0, 1, "x", &Ink::default());
     c.draw(5, 0, "x", &Ink::default());
+    assert_eq!(c.draw(usize::MAX, 0, "🖤x", &Ink::default()), 3);
     c.fill(1, 0, usize::MAX, usize::MAX, RED);
     assert_eq!(c.lines(), [" a"]);
     assert_eq!(Cells::new(0, 2).lines(), ["", ""]);

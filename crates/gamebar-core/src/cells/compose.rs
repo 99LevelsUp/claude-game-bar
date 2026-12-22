@@ -5,11 +5,8 @@
 //! glyph as it is. A colour that is partly transparent mixes with the known colour beneath, and
 //! over an unknown one it counts as transparent; a glyph in a transparent colour is not there.
 
-use super::{Cell, Cells, Glyph, Ink, Rgb, Rgba, is_unsafe};
+use super::{Cell, Cells, Glyph, Ink, REPLACED, Rgb, Rgba, printable};
 use crate::text::{glyphs, rides};
-
-/// Stands for a character that must not reach the terminal.
-const REPLACED: &str = "\u{fffd}";
 
 impl Rgba {
     /// This colour laid over `beneath`; None when what results is not known.
@@ -53,29 +50,23 @@ impl Cells {
     /// character that could steer the terminal is replaced; a wide glyph that only half fits is
     /// left out.
     pub fn draw(&mut self, x: usize, y: usize, text: &str, ink: &Ink) -> usize {
-        let safe;
-        let text = if text.contains(is_unsafe) {
-            safe = text.replace(is_unsafe, REPLACED);
-            &safe
-        } else {
-            text
-        };
-        let mut at = x;
-        for (glyph, width) in glyphs(text) {
+        let mut drawn = 0;
+        for (glyph, width) in glyphs(&printable(text)) {
             // With nothing to ride on here it would join the cell before.
-            let glyph = if glyph.starts_with(rides) {
-                REPLACED
+            let (glyph, width) = if glyph.starts_with(rides) {
+                (REPLACED, 1)
             } else {
-                glyph
+                (glyph, width)
             };
-            self.draw_glyph(at, y, glyph, width, ink);
-            at += width;
+            self.draw_glyph(x.saturating_add(drawn), y, glyph, width, ink);
+            drawn += width;
         }
-        at - x
+        drawn
     }
 
     fn draw_glyph(&mut self, x: usize, y: usize, glyph: &str, width: usize, ink: &Ink) {
-        for x in x..x + width {
+        let end = x.saturating_add(width);
+        for x in x..end {
             if let Some(i) = self.index(x, y) {
                 self.cells[i].lay(ink.background);
             }
@@ -85,8 +76,8 @@ impl Cells {
         };
         let background = self.cells[i].ground;
         let color = ink.color.map(|c| c.over(background));
-        let fits = x + width <= self.width;
-        if glyph.trim().is_empty() || color == Some(None) || !fits {
+        let is_clear = color == Some(None) || ink.color.is_some_and(|Rgba([.., a])| a == 0);
+        if glyph.trim().is_empty() || is_clear || end > self.width {
             if self.cells[i].glyph == Glyph::None {
                 self.cells[i].link.clone_from(&ink.link);
             }

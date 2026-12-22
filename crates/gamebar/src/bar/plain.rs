@@ -1,11 +1,12 @@
 //! The bar until it draws skins: one line of plain text with the model, the context's use and the
 //! two rate limits, cut to the status line's width.
 
+use gamebar_core::cells::printable;
 use gamebar_core::host::Host;
 use gamebar_core::metrics::format::format_value;
 use gamebar_core::metrics::registry::Owner;
 use gamebar_core::metrics::value::Values;
-use gamebar_core::text::marquee;
+use gamebar_core::text::{marquee, vlen};
 
 use super::RenderInput;
 
@@ -42,15 +43,17 @@ fn line(values: &Values, columns: u32) -> Option<String> {
     if parts.is_empty() {
         return None;
     }
-    let fitted = marquee(&parts.join(" · "), i64::from(columns), 0.0, "clip");
-    Some(fitted.trim_end().to_owned())
+    let text = parts.join(" · ");
+    let text = printable(&text);
+    // Never padded, however wide the line may be.
+    let width = i64::from(columns).min(vlen(&text) as i64);
+    Some(marquee(&text, width, 0.0, "clip"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use gamebar_core::metrics::value::MetricValue;
-    use gamebar_core::text::vlen;
 
     #[test]
     fn the_line_holds_every_value_and_is_cut_to_the_width() {
@@ -68,6 +71,14 @@ mod tests {
         assert_eq!(cut, "Opus 5.5 · context 40% · 5h limit 30% ·…");
         assert_eq!(vlen(&cut), 40);
         assert_eq!(line(&all, 0).unwrap(), "");
+        assert_eq!(line(&all, u32::MAX), line(&all, 80));
+    }
+
+    #[test]
+    fn a_name_cannot_steer_the_terminal() {
+        let name = MetricValue::text("a\x1b]0;x\x07\nb");
+        let odd = Values::from_iter([("model.name", name)]);
+        assert_eq!(line(&odd, 80).unwrap(), "a\u{fffd}]0;x\u{fffd}\u{fffd}b");
     }
 
     #[test]
