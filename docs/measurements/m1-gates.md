@@ -28,59 +28,63 @@ running. A question without an answer names the fallback the platform is built o
 
 ## Luau
 
-mlua with vendored Luau, a release build. Median and 99th percentile, in microseconds.
+mlua with vendored Luau, a release build. Median and 99th percentile, in microseconds; on the
+Raspberry Pi the middle one of three runs.
 
 | Measurement | Windows x64 | Linux x64 (WSL) | Linux arm64 (Raspberry Pi 5) |
 |---|---:|---:|---:|
-| State, prelude, sandbox and a small skin | 778 / 911 | 686 / 1 075 | not measured |
-| Compile and run 20 100 lines (507 KiB) | 85 588 / 98 085 | 75 827 / 84 336 | not measured |
-| Empty call | 0.10 / 0.20 | 0.09 / 0.12 | not measured |
-| Build a tree of 200 elements | 150 / 265 | 94 / 184 | not measured |
-| Build a tree of 500 elements | 394 / 647 | 261 / 623 | not measured |
-| Resume one coroutine | 0.20 / 0.60 | 0.15 / 0.40 | not measured |
-| 50 resumes that write 20 properties | 14.6 / 42.9 | 9.5 / 38.9 | not measured |
-| Compare 500 elements, safe mlua calls | 404 / 799 | 281 / 556 | not measured |
-| Compare 500 elements, raw Luau C API | 113 / 256 | 79 / 181 | not measured |
-| Compare 500 elements, in Luau | 637 / 1 089 | 394 / 779 | not measured |
-| A write, then `measured` of the root in the same resume | 106 / 208 | 75 / 150 | not measured |
+| State, prelude, sandbox and a small skin | 778 / 911 | 686 / 1 075 | 527 / 638 |
+| Compile and run 20 100 lines (507 KiB) | 85 588 / 98 085 | 75 827 / 84 336 | 76 704 / 77 523 |
+| Empty call | 0.10 / 0.20 | 0.09 / 0.12 | 0.57 / 0.57 |
+| Build a tree of 200 elements | 150 / 265 | 94 / 184 | 310 / 351 |
+| Build a tree of 500 elements | 394 / 647 | 261 / 623 | 798 / 856 |
+| Resume one coroutine | 0.20 / 0.60 | 0.15 / 0.40 | 0.87 / 1.04 |
+| 50 resumes that write 20 properties | 14.6 / 42.9 | 9.5 / 38.9 | 35.1 / 37.7 |
+| Compare 500 elements, safe mlua calls | 404 / 799 | 281 / 556 | 428 / 448 |
+| Compare 500 elements, raw Luau C API | 113 / 256 | 79 / 181 | 122 / 127 |
+| Compare 500 elements, in Luau | 637 / 1 089 | 394 / 779 | 2 119 / 2 223 |
+| A write, then `measured` of the root in the same resume | 106 / 208 | 75 / 150 | 123 / 126 |
 
 `measured` sees the write made before it in the same resume.
 
 **Elements as plain tables.** The bar compares the live tree once per frame, and may spend 1 ms on
-500 elements with 20 changed properties on the Raspberry Pi. Both x64 machines are well under that,
-with the raw C API by about nine times. The decision itself is still open: it needs the arm64
-measurement, and until then nothing is built on the element model. If the Pi misses it, elements
-become userdata.
+500 elements with 20 changed properties on the Raspberry Pi. It takes 0.12 ms there through the raw
+C API, and the slowest of 6 000 comparisons took 0.53 ms. So elements are plain tables, and userdata
+is not needed. The safe mlua calls hold the limit too, at 0.43 ms and 0.59 ms at most; a comparison
+written in Luau does not. The runs kept the processor busy at its full 2.4 GHz. A bar mostly waits,
+and at the idle clock of 1.5 GHz the same work should take up to 1.6 times as long, which was not
+measured.
 
-**Script budgets.** On x64 the planned values hold: 200 ms to load a skin, 20 ms for a surface
-function, 5 ms for a resume, 20 ms for a click, 50 ms to sample a scale, 30 ms for all scripts of a
-frame, 256 coroutines and 32 MiB per skin. A skin of 507 KiB, far larger than any planned, loads in
-under half of its budget. The arm64 confirmation is open as well.
+**Script budgets.** The planned values hold on all three machines: 200 ms to load a skin, 20 ms for
+a surface function, 5 ms for a resume, 20 ms for a click, 50 ms to sample a scale, 30 ms for all
+scripts of a frame, 256 coroutines and 32 MiB per skin. A skin of 507 KiB, far larger than any
+planned, loads in under half of its budget.
 
 ### How far the interrupt reaches
 
 Each script ran under a 20 ms deadline and the 32 MiB cap. The numbers say how long after the
 deadline it returned.
 
-| Script | Windows x64 | Linux x64 (WSL) |
-|---|---:|---:|
-| `while` loop, `pcall` around a loop, loop in a coroutine | 0.1 ms | up to 3.3 ms |
-| `string.find` and `string.gsub` with patterns | 0 ms | 0 ms |
-| `table.sort` with a Luau comparator | 0 ms | 0 ms |
-| `table.insert` at the front, `buffer.fill`, in a loop | 1.9 ms | 2.1 ms |
-| `string.rep` and concatenation in a loop | ends at the memory cap | 6.2 ms |
-| `string.upper` of 12 MB | 11 ms | 13 ms |
-| `string.split` of 1 MB of commas | 34 ms | 21 ms |
-| A host function that takes 50 ms | 31 ms | 30 ms |
-| `table.concat` of 1 M numbers | 81 ms | 77 ms |
-| `table.sort` of 60 000 long strings | 23 ms | 129 ms |
-| `table.sort` of 1 M numbers | 121 ms | 100 ms |
-| Plain `string.find` in 12 MB, short needle | 100 ms | 129 ms |
-| Plain `string.find` in 12 MB, 1 KB needle | 217 ms | 4 141 ms |
-| Plain `string.find` in 12 MB, 4 KB needle | 841 ms | 16 763 ms |
+| Script | Windows x64 | Linux x64 (WSL) | Linux arm64 (Raspberry Pi 5) |
+|---|---:|---:|---:|
+| `while` loop, `pcall` around a loop, loop in a coroutine | 0.1 ms | up to 3.3 ms | 0.1 ms |
+| `string.find` and `string.gsub` with patterns | 0 ms | 0 ms | 0.1 ms |
+| `table.sort` with a Luau comparator | 0 ms | 0 ms | 0 ms |
+| `table.insert` at the front, `buffer.fill`, in a loop | 1.9 ms | 2.1 ms | 0.8 ms |
+| `string.rep` and concatenation in a loop | ends at the memory cap | 6.2 ms | 3.7 ms |
+| `string.upper` of 12 MB | 11 ms | 13 ms | 17 ms |
+| `string.split` of 1 MB of commas | 34 ms | 21 ms | 19 ms |
+| A host function that takes 50 ms | 31 ms | 30 ms | 30 ms |
+| `table.concat` of 1 M numbers | 81 ms | 77 ms | 93 ms |
+| `table.sort` of 60 000 long strings | 23 ms | 129 ms | 202 ms |
+| `table.sort` of 1 M numbers | 121 ms | 100 ms | 136 ms |
+| Plain `string.find` in 12 MB, short needle | 100 ms | 129 ms | 326 ms |
+| Plain `string.find` in 12 MB, 1 KB needle | 217 ms | 4 141 ms | 10 118 ms |
+| Plain `string.find` in 12 MB, 4 KB needle | 841 ms | 16 763 ms | 40 121 ms |
 
 `utf8.len`, `table.find`, `table.move`, `table.create`, `table.clone` and a single `buffer.fill` on
-the largest inputs the memory cap allows finished within the deadline.
+the largest inputs the memory cap allows finished within the deadline, but for `utf8.len` on the
+Raspberry Pi, which ran 2 ms past it.
 
 **What the interrupt cannot stop.** Among the builtins only the pattern matcher and a comparator
 written in Luau give the interrupt a chance to run. These run to their end whatever the deadline
