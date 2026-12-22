@@ -56,7 +56,11 @@ fn without_changed(file: &[u8]) -> Vec<u8> {
     let mut parts = tasks.split(",\"changed\":");
     let mut out = [before, parts.next().unwrap_or_default()].concat();
     for part in parts {
-        out.push_str(part.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.'));
+        let after = part.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+        // It is the last member of its task; one anywhere else is a difference.
+        let is_a_tasks = after.starts_with('}');
+        out.push_str(if is_a_tasks { "" } else { ",\"changed\":" });
+        out.push_str(if is_a_tasks { after } else { part });
     }
     out.push_str(after);
     out.into_bytes()
