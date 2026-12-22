@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 
 use gamebar_core::json::{num, text};
 use gamebar_core::metrics::catalogue::Source;
+use gamebar_core::metrics::registry::holds;
 use gamebar_core::text::hex;
 
 use super::{gh, git};
@@ -66,7 +67,8 @@ pub struct Wants {
     pub bash: Option<f64>,
 }
 
-/// A reading of `source`, for a session in `cwd`.
+/// A reading of `source`, for a session in `cwd`; its `every` is how often this session has it
+/// measured.
 #[derive(Debug)]
 pub struct News {
     pub source: Source,
@@ -232,14 +234,8 @@ impl Worker {
             if matches!(first, Err(RecvTimeoutError::Disconnected)) {
                 return;
             }
-            // Only the newest of what waits counts.
-            for ask in first.into_iter().chain(inbox.try_iter()) {
-                match ask {
-                    Ask::Wants(w) => self.wants = w,
-                    Ask::Changed(at) => self.changed = at,
-                }
-            }
-            match self.measure() {
+            self.hear(first.into_iter().chain(inbox.try_iter()));
+            match self.measure(inbox) {
                 Ok(at) => next = at,
                 Err(Stopped) => return,
             }
@@ -247,8 +243,26 @@ impl Worker {
         }
     }
 
+    /// Takes in what the render thread says; only the newest counts.
+    fn hear(&mut self, asks: impl Iterator<Item = Ask>) {
+        for ask in asks {
+            match ask {
+                Ask::Wants(w) => {
+                    if w.cwd != self.wants.cwd {
+                        // The render thread dropped what it had of the old folder, so even one it
+                        // comes back to is told again.
+                        self.git.told.clear();
+                        self.pr.told.clear();
+                    }
+                    self.wants = w;
+                }
+                Ask::Changed(at) => self.changed = at,
+            }
+        }
+    }
+
     /// Looks at every demanded source; when the next one is due, None when none is demanded.
-    fn measure(&mut self) -> Result<Option<f64>, Stopped> {
+    fn measure(&mut self, inbox: &Receiver<Ask>) -> Result<Option<f64>, Stopped> {
         let mut next = Vec::new();
         let tools = self.tools.clone();
         let stop = Arc::clone(&self.stop);
@@ -256,7 +270,7 @@ impl Worker {
         if let (Some(every), Some(count)) = (wants.bash, tools.count_bash) {
             let pace = Pace::new(every, tools.msys_ttl.as_secs_f64());
             next.push(self.look(Source::GitBash, "gitbash", pace, || {
-                Measured::Value(count().map_or(serde_json::Value::Null, |n| num(n as f64)))
+                count().map_or(Measured::Failed, |n| Measured::Value(num(n as f64)))
             })?);
         }
         // A pull request is found by its branch, which git knows.
@@ -276,8 +290,15 @@ impl Worker {
             })?,
         );
         if let (Some(every), Some(gh)) = (pr, &tools.gh) {
-            let git = self.git.last.as_ref().map(|r| &r.value["branch"]);
-            let branch = git.map_or("", text).to_owned();
+            // While git ran the session may have left the folder or stopped asking.
+            self.hear(inbox.try_iter());
+            if self.wants != wants {
+                return Ok(Some(0.0));
+            }
+            let now = (tools.clock)();
+            let git = self.git.last.as_ref();
+            let git = git.filter(|r| holds(now, r.at, r.failures, pace.every));
+            let branch = git.map_or("", |r| text(&r.value["branch"])).to_owned();
             let (name, site) = match &wants.repo {
                 Some((site, owner, repo)) if !branch.is_empty() => {
                     let of = [site.as_str(), owner, repo, &branch].join("\n");
@@ -312,7 +333,10 @@ impl Worker {
             let _ = self.news.send(News {
                 source,
                 cwd: self.wants.cwd.clone(),
-                reading: reading.clone(),
+                reading: Reading {
+                    every: pace.every,
+                    ..reading.clone()
+                },
             });
         };
         if slot.name != name {

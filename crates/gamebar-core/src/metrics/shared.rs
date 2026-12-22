@@ -35,7 +35,7 @@ pub fn values(source: Source, v: &Value) -> Values {
 }
 
 fn count(v: &Value) -> Option<f64> {
-    v.as_f64().filter(|n| *n >= 0.0)
+    v.as_f64().filter(|n| *n >= 0.0 && n.fract() == 0.0)
 }
 
 fn git_values(git: &Value, v: &mut Values) {
@@ -62,6 +62,19 @@ fn git_values(git: &Value, v: &mut Values) {
     put(v, "git.removed", Count, count(&git["removed"]));
 }
 
+/// `s` as a part of an address's path: a branch may have a `#` or a `%` in its name.
+fn in_path(s: &str) -> String {
+    use std::fmt::Write;
+    s.bytes().fold(String::new(), |mut out, b| {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+        out
+    })
+}
+
 /// Links the branch to its page at the session's own remote, and cuts its name.
 pub fn link_branch(v: &mut Values, repo: &Value) {
     let Some(MetricValue::Text { text: name, url }) = v.get_mut("git.branch") else {
@@ -70,7 +83,8 @@ pub fn link_branch(v: &mut Values, repo: &Value) {
     let parts = [&repo["host"], &repo["owner"], &repo["name"]].map(text);
     if parts.iter().all(|p| !p.is_empty()) {
         let [site, owner, repo] = parts;
-        *url = Some(format!("https://{site}/{owner}/{repo}/tree/{name}"));
+        let path = [owner, repo, "tree", name].map(in_path).join("/");
+        *url = Some(format!("https://{site}/{path}"));
     }
     *name = clip(name, NAME_CLIP);
 }
@@ -82,7 +96,7 @@ mod tests {
 
     #[test]
     fn a_part_that_is_not_what_it_should_be_is_absent() {
-        let odd = json!({ "branch": 5, "changed": "3", "ahead": -1, "added": 4, "removed": null });
+        let odd = json!({ "branch": 5, "changed": "3", "ahead": -1, "behind": 1.5, "added": 4, "removed": null });
         let v = values(Source::Git, &odd);
         assert_eq!(v.len(), 1);
         assert_eq!(v["git.added"], MetricValue::Count(4.0));
@@ -104,6 +118,16 @@ mod tests {
             panic!("no text");
         };
         assert!(text.chars().count() <= NAME_CLIP, "{text}");
+        let mut odd = values(Source::Git, &json!({ "branch": "fix/a#1 50%é" }));
+        link_branch(
+            &mut odd,
+            &json!({ "host": "h", "owner": "g/s", "name": "n" }),
+        );
+        let MetricValue::Text { url: odd, .. } = &odd["git.branch"] else {
+            panic!("no text");
+        };
+        let want = "https://h/g/s/n/tree/fix/a%231%2050%25%C3%A9";
+        assert_eq!(odd.as_deref(), Some(want));
         assert_eq!(
             url.as_deref(),
             Some(format!("https://git.example/o/n/tree/{branch}").as_str())

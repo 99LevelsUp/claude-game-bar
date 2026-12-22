@@ -106,7 +106,7 @@ fn a_reading_serves_until_it_is_due_for_whoever_asks() {
 fn whoever_finds_the_lock_held_goes_on_with_the_last_reading() {
     let dir = temp();
     let file = lease::file(dir.path(), "x");
-    let lock = dir.path().join("gamebar_shared_x.json.lock");
+    let lock = dir.path().join("gamebar_shared_x.v1.json.lock");
     let held = FileLock::acquire(&lock, Duration::ZERO).unwrap();
     let never = || panic!("measured under another's lock");
     assert_eq!(take(&file, 4.0, 100.0, never), Taken::Busy(None));
@@ -175,6 +175,18 @@ fn a_damaged_file_and_a_missing_directory_count_as_no_reading() {
     assert_eq!(measured.get(), 1);
 }
 
+#[test]
+fn where_no_lock_can_be_had_a_session_measures_for_itself() {
+    let dir = temp();
+    let file = lease::file(dir.path(), "x");
+    std::fs::create_dir(dir.path().join("gamebar_shared_x.v1.json.lock")).unwrap();
+    let taken = take(&file, 4.0, 100.0, value("a"));
+    assert!(
+        matches!(&taken, Taken::Reading(r) if r.value == "a"),
+        "{taken:?}"
+    );
+}
+
 const HOLD: &str = "GAMEBAR_TEST_HOLD_LEASE";
 
 /// Measures for a minute under the lease, as the process the next test kills. Run on its own, it
@@ -233,7 +245,11 @@ fn a_file_nobody_wrote_for_a_day_goes_with_its_lock() {
     put("gamebar_shared_used.json.lock", hours(100));
     put("gamebar_shared_left.json.7.tmp", hours(25));
     put("gamebar_shared_alone.json.lock", hours(25));
+    put("gamebar_shared_busy.json", hours(25));
     put("another.json", hours(100));
+    // One being measured right now stays.
+    let busy = dir.path().join("gamebar_shared_busy.json.lock");
+    let _busy = FileLock::acquire(&busy, Duration::ZERO).unwrap();
     lease::sweep(dir.path());
     let names = std::fs::read_dir(dir.path()).unwrap();
     let mut left: Vec<_> = names
@@ -242,6 +258,8 @@ fn a_file_nobody_wrote_for_a_day_goes_with_its_lock() {
     left.sort();
     let want = [
         "another.json",
+        "gamebar_shared_busy.json",
+        "gamebar_shared_busy.json.lock",
         "gamebar_shared_used.json",
         "gamebar_shared_used.json.lock",
     ];
@@ -364,7 +382,82 @@ fn one_measurement_of_git_serves_every_session_in_the_worktree() {
     let after = next(&first, Source::Git, |r| r.value != clean).expect("the change was not seen");
     let changed = json!({ "branch": "trunk", "changed": 2, "added": 3, "removed": 1 });
     assert_eq!(after.value, changed);
-    assert!(after.at - measured.at >= WINDOW.as_secs_f64(), "too early");
+    assert!(after.at >= measured.at + WINDOW.as_secs_f64(), "too early");
+}
+
+/// The next reading of `source` with failures.
+fn next_failed(s: &SharedSources, source: Source) -> Reading {
+    let end = Instant::now() + PATIENCE;
+    while Instant::now() < end {
+        let of = |n: &News| is_measured(n, source) && n.reading.failures > 0;
+        if let Some(n) = s.take().into_iter().find(of) {
+            return n.reading;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("it did not fail");
+}
+
+#[test]
+fn a_git_that_fails_keeps_the_last_reading() {
+    let (dir, repo) = (temp(), repo());
+    let mut s = SharedSources::start(tools());
+    s.want(git_wants(dir.path(), repo.path()));
+    let good = next(&s, Source::Git, |_| true).expect("no reading");
+    std::fs::write(repo.path().join(".git").join("index"), "damaged").unwrap();
+    s.changed();
+    let failed = next_failed(&s, Source::Git);
+    assert_eq!((failed.value, failed.at), (good.value, good.at));
+}
+
+#[test]
+fn a_folder_left_and_come_back_to_has_its_reading_again() {
+    let (dir, repo, other) = (temp(), repo(), temp());
+    let mut s = SharedSources::start(tools());
+    let here = git_wants(dir.path(), repo.path());
+    s.want(here.clone());
+    let first = next(&s, Source::Git, |_| true).expect("no reading");
+    s.want(git_wants(dir.path(), other.path()));
+    s.want(here);
+    assert_eq!(
+        next(&s, Source::Git, |r| r.value == first.value),
+        Some(first)
+    );
+}
+
+#[test]
+fn commits_ahead_and_behind_are_counted_each_way() {
+    let (dir, repo) = (temp(), repo());
+    let commit = |name: &str| git(repo.path(), &["commit", "-q", "--allow-empty", "-m", name]);
+    git(repo.path(), &["branch", "upstream"]);
+    commit("mine");
+    commit("mine too");
+    git(repo.path(), &["checkout", "-q", "upstream"]);
+    commit("theirs");
+    git(repo.path(), &["checkout", "-q", "trunk"]);
+    git(repo.path(), &["branch", "-q", "--set-upstream-to=upstream"]);
+    let mut s = SharedSources::start(tools());
+    s.want(git_wants(dir.path(), repo.path()));
+    let r = next(&s, Source::Git, |_| true).expect("no reading");
+    assert_eq!(
+        (&r.value["ahead"], &r.value["behind"]),
+        (&json!(2), &json!(1))
+    );
+}
+
+#[test]
+fn a_program_the_repository_names_is_not_run() {
+    let (dir, repo) = (temp(), repo());
+    let mark = dir.path().join("ran");
+    let program = format!("touch '{}' #", mark.to_string_lossy().replace('\\', "/"));
+    git(repo.path(), &["config", "core.fsmonitor", &program]);
+    git(repo.path(), &["status"]);
+    assert!(mark.exists(), "git itself does not run it");
+    std::fs::remove_file(&mark).unwrap();
+    let mut s = SharedSources::start(tools());
+    s.want(git_wants(dir.path(), repo.path()));
+    next(&s, Source::Git, |_| true).expect("no reading");
+    assert!(!mark.exists(), "it ran");
 }
 
 #[test]
@@ -440,6 +533,62 @@ fn the_pull_request_is_asked_for_only_while_it_is_demanded() {
     s.want(pr_wants(dir.path(), repo.path()));
     let r = next(&s, Source::PullRequest, |_| true).expect("no reading");
     assert_eq!(r.value, "draft");
+}
+
+#[test]
+fn a_gh_that_fails_is_a_failure_and_not_a_branch_without_a_pull_request() {
+    let (repo, bin) = (repo(), temp());
+    let fail = if cfg!(windows) { "exit /b 1" } else { "exit 1" };
+    for then in [fail, "echo no answer"] {
+        let dir = temp();
+        let mut s = SharedSources::start(Tools {
+            gh: Some(fake_gh(bin.path(), then)),
+            ..tools()
+        });
+        s.want(pr_wants(dir.path(), repo.path()));
+        assert_eq!(next_failed(&s, Source::PullRequest).at, 0.0, "{then}");
+    }
+}
+
+#[test]
+fn a_pull_request_goes_with_the_branch_git_no_longer_gives() {
+    let (dir, repo, bin) = (temp(), repo(), temp());
+    let answer = r#"{"data":{"repository":{"pullRequests":{"nodes":[]}}}}"#;
+    let mut s = SharedSources::start(Tools {
+        gh: Some(fake_gh(bin.path(), &format!("echo {answer}"))),
+        ..tools()
+    });
+    s.want(pr_wants(dir.path(), repo.path()));
+    next(&s, Source::PullRequest, |_| true).expect("no reading");
+    std::fs::write(repo.path().join(".git").join("index"), "damaged").unwrap();
+    // Two failures in a row end what git said; what was asked by its branch is told gone.
+    s.changed();
+    let end = Instant::now() + PATIENCE;
+    let is_gone = |n: &News| n.source == Source::PullRequest && n.reading.tried == 0.0;
+    while !s.take().iter().any(is_gone) {
+        assert!(Instant::now() < end, "still there");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+static FAILING: AtomicUsize = AtomicUsize::new(0);
+
+#[test]
+fn a_count_that_fails_keeps_the_last_one() {
+    let dir = temp();
+    let mut s = SharedSources::start(Tools {
+        count_bash: Some(|| (FAILING.fetch_add(1, Ordering::SeqCst) == 0).then_some(3)),
+        ..tools()
+    });
+    s.want(Wants {
+        dir: Some(dir.path().to_path_buf()),
+        bash: Some(0.1),
+        ..Wants::default()
+    });
+    let failed = next_failed(&s, Source::GitBash);
+    assert_eq!(failed.value, 3);
+    // Held by how often this session has it measured, not by what it asked for.
+    assert_eq!(failed.every, WINDOW.as_secs_f64());
 }
 
 #[test]

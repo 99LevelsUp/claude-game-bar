@@ -30,6 +30,12 @@ const HOLDS: f64 = 3.0;
 /// So many failed reads in a row end a reading.
 const FAILURES: u32 = 2;
 
+/// Whether a value measured at `at` every `every` seconds, with `failures` failed reads since, still
+/// stands at `now`.
+pub fn holds(now: f64, at: f64, failures: u32, every: f64) -> bool {
+    failures < FAILURES && now - at <= HOLDS * every
+}
+
 /// What was last read of one source.
 struct Slot<T> {
     /// When it was last read, successfully or not.
@@ -79,7 +85,7 @@ impl<T> Slot<T> {
     fn fresh(&self, now: f64, every: f64) -> Option<&T> {
         let (at, v) = self.value.as_ref()?;
         let every = every.max(self.every);
-        (self.failures < FAILURES && now - at <= HOLDS * every).then_some(v)
+        holds(now, *at, self.failures, every).then_some(v)
     }
 }
 
@@ -87,7 +93,7 @@ impl<T> Slot<T> {
 #[derive(Default)]
 struct Readings {
     /// The sources whose reading is the metrics' values themselves.
-    values: HashMap<Source, Slot<Values>>,
+    values: BTreeMap<Source, Slot<Values>>,
     transcript: Slot<session::Advisor>,
     /// Claude Code's task files.
     tasks: Slot<Value>,

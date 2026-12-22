@@ -1,12 +1,11 @@
 //! The metric catalogue: every key the metric producers emit, with a human name and the type of
-//! value it carries. A skin binds metrics by these ids, and a visual says which value types it can
-//! draw. A key a session does not report is absent from its values, never empty.
+//! value it carries. A skin binds metrics by these ids. A key a session does not report is absent from its values, never empty.
 
 use super::value::Kind;
 
 /// Where a metric's value is read from when reading it costs something. A metric with no source here
 /// comes with the session's payload and events at every render.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Source {
     /// The end of the session's transcript.
     Transcript,

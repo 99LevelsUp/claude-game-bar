@@ -10,6 +10,9 @@
 //!
 //! A file is written anew at least once in the longest frequency there is, an hour, while any
 //! session wants it. So one not written for a day is read by nobody, and [`sweep`] removes it.
+//!
+//! The name holds the version of the layout, so bars of two versions measure apart and neither
+//! overwrites what it cannot read.
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -44,7 +47,7 @@ pub struct Reading {
     pub tried: f64,
     /// The failed measurements since the value.
     pub failures: u32,
-    /// The seconds between two measurements the last measurer asked for.
+    /// The seconds between two measurements: in the file those the last measurer asked for.
     pub every: f64,
 }
 
@@ -70,7 +73,7 @@ pub enum Taken {
 
 /// The file of the measurement `name` in the runtime directory `dir`.
 pub fn file(dir: &Path, name: &str) -> PathBuf {
-    dir.join(format!("{PREFIX}{name}.json"))
+    dir.join(format!("{PREFIX}{name}.v{VERSION}.json"))
 }
 
 /// The reading in `file`, None when there is none.
@@ -89,6 +92,12 @@ pub fn read(file: &Path) -> Option<Reading> {
         failures: u32::try_from(v["failures"].as_u64()?).ok()?,
         every: v["every"].as_f64()?,
     })
+}
+
+fn lock_of(file: &Path) -> PathBuf {
+    let mut lock = file.as_os_str().to_owned();
+    lock.push(".lock");
+    lock.into()
 }
 
 fn write(file: &Path, r: &Reading) -> io::Result<()> {
@@ -120,14 +129,12 @@ pub fn take(
     }
     let _lock = match file {
         None => None,
-        Some(f) => {
-            let mut lock = f.as_os_str().to_owned();
-            lock.push(".lock");
-            match FileLock::acquire(Path::new(&lock), Duration::ZERO) {
-                Ok(lock) => Some(lock),
-                Err(_) => return Taken::Busy(last()),
-            }
-        }
+        Some(f) => match FileLock::acquire(&lock_of(f), Duration::ZERO) {
+            Ok(lock) => Some(lock),
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => return Taken::Busy(last()),
+            // Where no lock can be had, each session measures for itself.
+            Err(_) => None,
+        },
     };
     // Another session may have measured between the read and the lock.
     let last = last();
@@ -164,31 +171,42 @@ pub fn take(
 }
 
 /// Removes the measurements in `dir` nobody has written for a day, with their locks and what a
-/// killed writer left. A lock removed while a session takes it costs at most one measurement made
-/// twice.
+/// killed writer left. A measurement goes under its own lock, so never one being made or just
+/// written. A session that had opened the lock before it went and takes it after holds a lock
+/// nobody else sees: that costs at most one measurement made twice.
 pub fn sweep(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let is_old = |path: &Path| {
-        let written = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
-        Some(
-            SystemTime::now()
-                .duration_since(written)
-                .is_ok_and(|age| age > KEPT),
-        )
-    };
-    let old: Vec<PathBuf> = entries
-        .filter_map(|e| {
-            let name = e.ok()?.file_name().into_string().ok()?;
-            let path = name.starts_with(PREFIX).then(|| dir.join(&name))?;
-            // A lock is as old as the measurement it guards.
-            let guarded = name.strip_suffix(".lock").map(|n| dir.join(n));
-            let age_of = guarded.filter(|g| g.exists());
-            is_old(age_of.as_ref().unwrap_or(&path))?.then_some(path)
-        })
-        .collect();
-    for path in old {
-        let _ = std::fs::remove_file(path);
+    for name in entries.filter_map(|e| e.ok()?.file_name().into_string().ok()) {
+        let path = dir.join(&name);
+        if !name.starts_with(PREFIX) || !is_old(&path) {
+            continue;
+        }
+        let file = match name.strip_suffix(".lock") {
+            // Opened, never written: a lock goes with its measurement.
+            Some(guarded) if dir.join(guarded).exists() => continue,
+            Some(guarded) => dir.join(guarded),
+            None => path.clone(),
+        };
+        let lock = lock_of(&file);
+        let Ok(_held) = FileLock::acquire(&lock, Duration::ZERO) else {
+            continue;
+        };
+        if is_old(&path) {
+            let _ = std::fs::remove_file(&path);
+        }
+        if !file.exists() {
+            let _ = std::fs::remove_file(&lock);
+        }
     }
+}
+
+fn is_old(path: &Path) -> bool {
+    let written = std::fs::metadata(path).and_then(|m| m.modified());
+    written.is_ok_and(|at| {
+        SystemTime::now()
+            .duration_since(at)
+            .is_ok_and(|age| age > KEPT)
+    })
 }
