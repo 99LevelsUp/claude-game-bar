@@ -199,6 +199,6 @@ fn fetch_into(package: &Package, dest: &Path) -> Result<(), Failure> {
 }
 
 /// The JSON value in the file at `path`, when it reads and parses.
-pub(super) fn read_json(path: &Path) -> Option<Value> {
+pub(crate) fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
 }

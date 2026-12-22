@@ -1,5 +1,5 @@
 //! The writer of the account's shared rate file: a thread of its own, so no frame waits for the
-//! file's lock or for the disk.
+//! file's lock or for a write.
 //!
 //! A render hands its update over ([`RatesWriter::update`]) and goes on. The thread takes the
 //! file's lock ([`FileLock`] on `<path>.lock`, a sibling that is never deleted), reads the file,
@@ -15,7 +15,7 @@ use std::io;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use gamebar_core::host::{SharedUpdate, Updated};
 use gamebar_core::metrics::ratelimits::UNREAD_KEEP;
@@ -92,11 +92,11 @@ impl RatesWriter {
 
     /// The file at `path` with this process's pending updates applied.
     pub fn read(&self, path: &str) -> io::Result<Vec<u8>> {
-        // Taken before the file is read: an update that lands in between is then in both, and
-        // applying it twice changes nothing. The other way round it could be in neither.
+        // Taken before the file is read: an update that lands in between is then in both,
+        // which at most counts a climb twice in this one frame while sharing is off. The other way
+        // round it could be in neither, and the reading would be handed over again.
         let pending = of_path(&self.shared.lock().pending, path);
-        let on_disk = read_file(path)?;
-        let mut bytes = on_disk;
+        let mut bytes = read_file(path)?;
         for update in &pending {
             if let Updated::Write(b) = update.apply(bytes.as_deref(), false) {
                 bytes = Some(b);
@@ -201,16 +201,13 @@ fn read_file(path: &str) -> io::Result<Option<Vec<u8>>> {
 fn is_old(path: &str) -> bool {
     std::fs::metadata(path)
         .and_then(|m| m.modified())
-        .is_ok_and(|t| {
-            SystemTime::now()
-                .duration_since(t)
-                .is_ok_and(|age| age >= UNREAD_KEEP)
-        })
+        .is_ok_and(|t| t.elapsed().is_ok_and(|age| age >= UNREAD_KEEP))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::SystemTime;
 
     /// Appends its letter to a file that does not hold it yet; a file holding `!` is broken.
     struct Letter(u8);

@@ -127,6 +127,10 @@ fn a_record_is_read_back_and_one_that_does_not_parse_names_nothing() {
     };
     record.write(&dir).unwrap();
     assert_eq!(Record::read(&dir), record);
+    // The stored form, with a field this version does not know.
+    let stored = r#"{ "current": "v2", "previous": "v1", "pending": "v3" }"#;
+    fs::write(dir.join(install::record::RECORD_FILE), stored).unwrap();
+    assert_eq!(Record::read(&dir), record);
     fs::write(dir.join(install::record::RECORD_FILE), b"{ not json").unwrap();
     assert_eq!(Record::read(&dir), Record::default());
 }

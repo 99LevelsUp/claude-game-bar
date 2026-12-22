@@ -15,6 +15,7 @@ pub mod unpack;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) use lock::{write_atomic, write_atomic_bytes};
+pub(crate) use store::read_json;
 pub use store::{Failure, FailureKind, Install, Retry, Store};
 
 /// One version of a package, as the store takes it.
@@ -88,6 +89,7 @@ mod tests {
     #[test]
     fn a_package_needs_a_plain_name_a_version_and_a_sha256() {
         let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(fetch::sha256_of(b"abc"), sha);
         let new = |name, version, sha| Package::new(name, version, "https://example.com/x", sha);
         assert_eq!(new("doom", "1.0.0", sha).unwrap().key(), "doom@1.0.0");
         assert!(new("a_b-c", "1.2.3-rc.1+b.5", sha).is_some());

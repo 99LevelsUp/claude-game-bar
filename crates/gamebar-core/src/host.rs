@@ -57,8 +57,7 @@ pub enum Updated {
 /// How one render changes a shared file. See [`Host::update_shared`].
 pub trait SharedUpdate: Send + Sync {
     /// The change to the file's bytes as read (None when it does not exist). `may_replace`: a file
-    /// that does not parse has been so for long enough to be replaced. Applying a run of updates
-    /// again, in their order, to the file they made changes nothing.
+    /// that does not parse has been so for long enough to be replaced.
     fn apply(&self, current: Option<&[u8]>, may_replace: bool) -> Updated;
 }
 

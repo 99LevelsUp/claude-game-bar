@@ -1,7 +1,6 @@
 //! Links and containment: what a path really names, checked at the moment it is used.
 //!
-//! A folder others can plant files in (a downloaded skin, a version folder) is read only through
-//! these checks, so a link inside it never leads out of it.
+//! For folders others can plant files in: a link there must not lead out of the folder.
 
 use std::fs::{self, Metadata};
 use std::io;
