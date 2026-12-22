@@ -624,7 +624,8 @@ fn a_change_while_git_runs_has_it_measured_again() {
     };
     let mut s = SharedSources::start(Tools {
         git,
-        gh: Some(fake_gh(folder.path(), "echo no answer")),
+        // One that fails would be asked again soon and take git along.
+        gh: Some(answering_gh(folder.path(), "OPEN", false)),
         ..tools()
     });
     s.want(pr_wants(dir.path(), folder.path()));
