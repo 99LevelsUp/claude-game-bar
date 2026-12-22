@@ -40,7 +40,7 @@ fn libraries() -> StdLib {
 /// What Luau defines besides the libraries and a skin must not have: code from a string, other
 /// functions' environments, the process's output (which carries the bar's protocol), and the one
 /// way to write into a table past its metatable.
-const REMOVED: [&str; 6] = [
+const REMOVED: &[&str] = &[
     "loadstring",
     "getfenv",
     "setfenv",
@@ -71,7 +71,7 @@ impl Script {
         lua.set_compiler(Compiler::new().set_optimization_level(2));
         let globals = lua.globals();
         for name in REMOVED {
-            globals.raw_set(name, Value::Nil)?;
+            globals.raw_set(*name, Value::Nil)?;
         }
         globals.raw_set("require", package::require(&lua, package.clone())?)?;
         globals.raw_set("read", package::read(&lua, package.clone())?)?;

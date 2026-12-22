@@ -38,6 +38,7 @@ impl Entry {
 
 /// The deadline of the running call and what is left of the frame.
 pub(super) struct Budget {
+    /// None while no call runs; a script that runs all the same is stopped.
     deadline: Cell<Option<Instant>>,
     left: Cell<Duration>,
     /// Where the script was when it was first stopped, as `file:line: `.
@@ -61,7 +62,10 @@ impl Budget {
 
     /// Luau's question whether to go on.
     pub fn check(&self, lua: &Lua) -> mlua::Result<VmState> {
-        if self.deadline.get().is_none_or(|at| Instant::now() < at) {
+        let Some(deadline) = self.deadline.get() else {
+            return Err(mlua::Error::runtime("a script runs outside a call"));
+        };
+        if Instant::now() < deadline {
             return Ok(VmState::Continue);
         }
         self.stopped_at
@@ -70,41 +74,55 @@ impl Budget {
         Err(mlua::Error::runtime("ran past its time"))
     }
 
+    /// Runs `call` until the deadline of `entry`, of the frame or of the call around it, whichever
+    /// comes first. What runs inside another call is part of that call's time.
     pub fn run<T>(
         &self,
         entry: Entry,
         call: impl FnOnce() -> mlua::Result<T>,
     ) -> Result<T, ScriptError> {
+        let start = Instant::now();
+        let outer = self.deadline.get();
         let limit = entry.limit();
-        let allowed = if entry == Entry::Load {
-            limit
-        } else {
-            limit.min(self.left.get())
+        let rest = match outer {
+            Some(at) => at.saturating_duration_since(start),
+            None if entry == Entry::Load => limit,
+            None => self.left.get(),
         };
-        let over = |at: &str| ScriptError {
-            kind: ErrorKind::Budget,
-            message: if allowed < limit {
-                format!("{at}ran past the frame's {} ms", FRAME.as_millis())
-            } else {
-                format!("{at}ran past its {} ms", limit.as_millis())
-            },
+        let allowed = limit.min(rest);
+        let over = |at: &str| {
+            let whose = match outer {
+                _ if allowed == limit => format!("its {} ms", limit.as_millis()),
+                Some(_) => "the time of the call around it".to_string(),
+                None => format!("the frame's {} ms", FRAME.as_millis()),
+            };
+            ScriptError {
+                kind: ErrorKind::Budget,
+                message: format!("{at}ran past {whose}"),
+            }
         };
         if allowed.is_zero() {
             return Err(over(""));
         }
         self.stopped_at.take();
-        let start = Instant::now();
         self.deadline.set(Some(start + allowed));
-        let result = call();
-        self.deadline.set(None);
+        let result = call().map_err(|e| ScriptError::from_lua(&e));
+        self.deadline.set(outer);
         let took = start.elapsed();
-        if entry != Entry::Load {
-            self.left.set(self.left.get().saturating_sub(took));
+        if outer.is_none() && entry != Entry::Load {
+            self.charge(took);
         }
-        if took >= allowed {
+        // A full memory needs more than a stop, however long the call took.
+        let is_out_of_memory = matches!(&result, Err(e) if e.kind == ErrorKind::Memory);
+        if took >= allowed && !is_out_of_memory {
             return Err(over(&self.stopped_at.take().unwrap_or_default()));
         }
-        result.map_err(|e| ScriptError::from_lua(&e))
+        result
+    }
+
+    /// Takes `time` from what is left of the frame.
+    pub fn charge(&self, time: Duration) {
+        self.left.set(self.left.get().saturating_sub(time));
     }
 }
 

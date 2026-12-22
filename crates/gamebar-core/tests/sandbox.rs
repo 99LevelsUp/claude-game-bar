@@ -107,6 +107,13 @@ fn a_script_sees_exactly_these_globals() {
         "xpcall",
     ];
     assert_eq!(names, expected.map(String::from).into());
+    // And its own table in front of them, which it may write to.
+    let own = script.enter(Entry::Load, |lua| {
+        let own = lua.globals();
+        let own = own.pairs::<String, Value>();
+        own.map(|p| Ok(p?.0)).collect::<mlua::Result<Vec<_>>>()
+    });
+    assert_eq!(own.unwrap(), ["surfaces"]);
 }
 
 #[test]
@@ -342,6 +349,55 @@ fn a_call_that_ended_too_late_by_itself_failed_too() {
     // One that swallows the stop does not get away with it either.
     let caught = skin("pcall(function() while true do end end) return 1");
     assert_eq!(draw(&caught).unwrap_err().kind, ErrorKind::Budget);
+}
+
+#[test]
+fn a_script_runs_only_inside_a_call() {
+    let script = skin("while true do end");
+    let under = script.surface("under").unwrap();
+    let error = under.call::<()>(()).unwrap_err().to_string();
+    assert!(error.contains("outside a call"), "{error}");
+}
+
+#[test]
+fn a_call_inside_a_call_does_not_lengthen_or_end_it() {
+    let script = skin("while true do end");
+    let under = script.surface("under").unwrap();
+    let start = Instant::now();
+    let outer = script.enter(Entry::Surface, |_| {
+        // The inner one has the shorter time of the two, and then the rest of the outer one.
+        let inner = script.enter(Entry::Resume, |_| under.call::<()>(()));
+        assert!(inner.unwrap_err().message.ends_with("ran past its 5 ms"));
+        let inner = script.enter(Entry::Load, |_| under.call::<()>(()));
+        let error = inner.unwrap_err().message;
+        assert!(error.ends_with("the time of the call around it"), "{error}");
+        under.call::<()>(())
+    });
+    assert_eq!(outer.unwrap_err().kind, ErrorKind::Budget);
+    assert!(start.elapsed() < Duration::from_millis(150));
+    // The frame paid for it once: of its 30 ms something is left.
+    script.begin_frame();
+    let nap = |ms| std::thread::sleep(Duration::from_millis(ms));
+    let _ = script.enter(Entry::Surface, |_| {
+        let _ = script.enter(Entry::Surface, |_| {
+            nap(16);
+            Ok(())
+        });
+        Ok(())
+    });
+    let error = script
+        .enter(Entry::Surface, |_| under.call::<()>(()))
+        .unwrap_err();
+    assert!(!error.message.starts_with("ran past the frame"), "{error}");
+}
+
+#[test]
+fn a_full_memory_is_reported_however_late_it_came() {
+    let result = skin("").enter(Entry::Surface, |_| {
+        std::thread::sleep(Duration::from_millis(30));
+        Err::<(), _>(mlua::Error::MemoryError("full".into()))
+    });
+    assert_eq!(result.unwrap_err().kind, ErrorKind::Memory);
 }
 
 #[test]
