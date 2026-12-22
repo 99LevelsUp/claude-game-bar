@@ -72,7 +72,7 @@ fn recorded(key: &str, v: &MetricValue) -> Value {
         | MetricValue::Time(n) => finite(*n),
         MetricValue::Ratio { done, total } => json!([finite(*done), finite(*total)]),
         MetricValue::Text { text, url } => match key {
-            "loc.cwd" | "git.branch" | "pr.state" => json!({ "text": text, "url": url }),
+            "project.folder" | "git.branch" | "git.pr" => json!({ "text": text, "url": url }),
             _ => json!(text),
         },
         MetricValue::Enum(name) => json!(name),
@@ -86,11 +86,11 @@ fn recorded_item(key: &str, item: &Item) -> Value {
     let field = |name: &str| recorded("", item.get(name).expect("a field"));
     match key {
         "model.mode" => json!([item.key, field("state")]),
-        "act.subagents" => {
+        "agents.list" => {
             let elapsed = item.get("elapsed").expect("a start");
             json!([field("label"), format_value(elapsed, false)])
         }
-        "act.tasklist" => json!({ "status": field("status"), "text": field("text") }),
+        "tasks.list" => json!({ "status": field("status"), "text": field("text") }),
         "model.family" => field("name"),
         _ => panic!("{key} holds no items"),
     }

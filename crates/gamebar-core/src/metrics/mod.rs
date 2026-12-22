@@ -79,19 +79,19 @@ pub fn collect_values<H: Host + ?Sized>(
     let advisor = session::advisor_info(host, transcript)?;
     let god_until = session::god_flash(host, &sid, advisor.consulted.as_deref(), now);
     if let Some(model) = advisor.model {
-        values.insert("advisor.model", MetricValue::text(model));
+        values.insert("model.advisor", MetricValue::text(model));
     }
     // The rate-based mugshot health: when present, the health row prefers it over the snapshot
     // headroom.
     let headroom = ratelimits::rate_health_value(host, data, shared_rates)?;
     put(
         &mut values,
-        "health.headroom",
+        "limits.headroom",
         MetricValue::Percent,
         headroom,
     );
     // The model family the chat casts from, learned from the models this session runs.
-    let seen: Vec<String> = ["model.name", "advisor.model"]
+    let seen: Vec<String> = ["model.name", "model.advisor"]
         .into_iter()
         .filter_map(|key| values.get(key)?.as_text().map(str::to_owned))
         .collect();
@@ -135,8 +135,8 @@ mod tests {
         let now = h.clock_ms / 1000.0;
         let mut data = json!({ "session_id": "new", "cwd": "/work/p" });
         let c = collect_values(&mut h, &mut data, now).unwrap();
-        assert_eq!(c.values["ratelimit.7d"].as_num(), Some(16.0));
-        assert_eq!(c.values["ratelimit.5h"].as_num(), Some(40.0));
+        assert_eq!(c.values["limits.per7d"].as_num(), Some(16.0));
+        assert_eq!(c.values["limits.per5h"].as_num(), Some(40.0));
         assert_eq!(
             data["rate_limits"]["seven_day"]["used_percentage"].as_f64(),
             Some(16.0),
@@ -155,9 +155,9 @@ mod tests {
             json!({ "five_hour": window(30.0, soon - 3600.0), "seven_day": window(12.0, soon) });
         let mut data = json!({ "session_id": "idle", "rate_limits": own });
         let c = collect_values(&mut h, &mut data, now).unwrap();
-        assert_eq!(c.values["ratelimit.7d"].as_num(), Some(12.0));
+        assert_eq!(c.values["limits.per7d"].as_num(), Some(12.0));
         let mut data = json!({ "session_id": "new" });
         let c = collect_values(&mut h, &mut data, now).unwrap();
-        assert!(!c.values.contains_key("ratelimit.7d"));
+        assert!(!c.values.contains_key("limits.per7d"));
     }
 }

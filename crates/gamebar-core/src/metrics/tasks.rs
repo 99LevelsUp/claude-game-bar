@@ -213,7 +213,7 @@ mod tests {
     }
 
     fn counts(st: &Value, now: f64) -> (f64, f64) {
-        match activity_values(st, now, |_| Ok(None)).unwrap()["act.tasks"] {
+        match activity_values(st, now, |_| Ok(None)).unwrap()["tasks.progress"] {
             MetricValue::Ratio { done, total } => (done, total),
             ref v => panic!("{v:?}"),
         }
@@ -235,8 +235,8 @@ mod tests {
         };
         load(&mut h);
         let kept = load(&mut h); // nothing new: the checkpoint as written
-        assert_eq!(keys(&kept, "act.tasklist"), ["10", "2"]);
-        assert_eq!(keys(&kept, "act.subagents"), ["a10", "a2"]);
+        assert_eq!(keys(&kept, "tasks.list"), ["10", "2"]);
+        assert_eq!(keys(&kept, "agents.list"), ["a10", "a2"]);
     }
 
     #[test]
@@ -481,9 +481,9 @@ mod tests {
         );
         let late = activity_values(&all, now, |_| Ok(None)).unwrap();
         assert_eq!(counts(&all, now), (1.0, 1.0));
-        assert!(late["act.tasklist"].as_items().unwrap().is_empty());
+        assert!(late["tasks.list"].as_items().unwrap().is_empty());
         let soon = activity_values(&all, now - 95.0, |_| Ok(None)).unwrap();
-        assert_eq!(soon["act.tasklist"].as_items().unwrap().len(), 1);
+        assert_eq!(soon["tasks.list"].as_items().unwrap().len(), 1);
 
         let same = merge_disk_tasks(json!({ "a": 1.0 }), &Value::Null);
         assert_eq!(
@@ -515,7 +515,7 @@ mod tests {
         let merged = merge_disk_tasks(json!({ "offset": 0.0 }), &cleaned);
         let after = activity_values(&merged, now, |_| Ok(None)).unwrap();
         assert_eq!(counts(&merged, now), (2.0, 3.0));
-        let list = after["act.tasklist"].as_items().unwrap();
+        let list = after["tasks.list"].as_items().unwrap();
         assert_eq!(list.len(), 1, "cleaned-up tasks stay out of the list");
         assert_eq!(list[0].get("text").unwrap().as_text(), Some("new"));
         // The journal still knows a cleaned-up task: its title comes back and it shows again.

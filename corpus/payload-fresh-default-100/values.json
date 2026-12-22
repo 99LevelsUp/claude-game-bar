@@ -1,12 +1,12 @@
 {
-  "session.name": "session-1",
-  "act.agents": 0,
-  "act.subagents": [],
-  "act.tasks": [0,0],
-  "act.tasklist": [],
-  "sys.ram": 42,
-  "sys.disk": 61,
-  "sys.clock": 8800,
+  "session.id": "session-1",
+  "agents.running": 0,
+  "agents.list": [],
+  "tasks.progress": [0,0],
+  "tasks.list": [],
+  "system.memory": 42,
+  "system.disk": 61,
+  "system.clock": 8800,
   "model.family": ["Fable 5.2","Opus 5.5","Sonnet 5.5","Haiku 5.5"],
   "god_until": 0
 }

@@ -119,7 +119,7 @@ mod tests {
         fold_batch(h, st, lines.iter().map(String::as_str)).unwrap();
     }
     fn labels(v: &Values) -> Vec<String> {
-        v["act.subagents"]
+        v["agents.list"]
             .as_items()
             .unwrap()
             .iter()
@@ -180,14 +180,14 @@ mod tests {
         meta(&mut h, "b2", "Simplify review: comments", false);
         let v = with_meta(&mut h, &st, 110.0);
         let got = labels(&v);
-        assert_eq!(v["act.agents"].as_num(), Some(2.0));
+        assert_eq!(v["agents.running"].as_num(), Some(2.0));
         assert!(got.contains(&"Simplify review: test value".to_string()));
         assert!(got.contains(&"Simplify review: comments".to_string()));
         assert_ne!(got[0], got[1]);
 
         // Without a record the launches matched by type still label them.
         let v = without_meta(&st, 110.0);
-        assert_eq!(v["act.agents"].as_num(), Some(2.0));
+        assert_eq!(v["agents.running"].as_num(), Some(2.0));
         assert!(labels(&v).iter().all(|l| l.starts_with("Simplify review")));
 
         // A launch that names no type matches a general-purpose start.
@@ -218,12 +218,12 @@ mod tests {
             &[line("PreToolUse", json!({ "tool_name": "Read" }), 1531.0)],
         );
         assert_eq!(
-            without_meta(&long, 1531.0)["act.agents"].as_num(),
+            without_meta(&long, 1531.0)["agents.running"].as_num(),
             Some(1.0)
         );
         fold(&mut h, &mut long, &[stop("d1", 1600.0)]);
         assert_eq!(
-            without_meta(&long, 1600.0)["act.agents"].as_num(),
+            without_meta(&long, 1600.0)["agents.running"].as_num(),
             Some(0.0)
         );
         // One Claude Code marks finished is gone without its SubagentStop.
@@ -235,7 +235,7 @@ mod tests {
         fold(&mut h, &mut lost, &lines);
         meta(&mut h, "e1", "Lost stop", true);
         assert_eq!(
-            with_meta(&mut h, &lost, 2100.0)["act.agents"].as_num(),
+            with_meta(&mut h, &lost, 2100.0)["agents.running"].as_num(),
             Some(0.0)
         );
     }

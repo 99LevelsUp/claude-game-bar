@@ -29,14 +29,14 @@ pub fn hp_row(values: &Values) -> usize {
     let num = |key: &str| values.get(key).and_then(MetricValue::as_num);
     // The rate-limit health (see `ratelimits`) is the distance to the first wall in 5h-budget
     // units, already in 0..100. Without it the tightest remaining budget counts, then the context.
-    let headroom = num("health.headroom").unwrap_or_else(|| {
-        let limits = [num("ratelimit.5h"), num("ratelimit.7d")];
+    let headroom = num("limits.headroom").unwrap_or_else(|| {
+        let limits = [num("limits.per5h"), num("limits.per7d")];
         limits
             .into_iter()
             .flatten()
             .map(|used| 100.0 - used)
             .reduce(f64::min)
-            .unwrap_or(100.0 - num("context.hp").unwrap_or(0.0))
+            .unwrap_or(100.0 - num("context.used").unwrap_or(0.0))
     });
     HP_THRESHOLDS.iter().filter(|t| headroom < **t).count()
 }
@@ -101,21 +101,21 @@ mod tests {
             Some(e) => json!({ "expr": e, "ts": NOW - age }),
             None => json!({}),
         };
-        let values = values(&[("context.hp", 30.0)]);
+        let values = values(&[("context.used", 30.0)]);
         build_reaction(&st, &values, god_until, exhausted, NOW)
     }
 
     #[test]
     fn the_health_row_counts_thresholds_below_the_headroom() {
-        assert_eq!(hp_row(&values(&[("context.hp", 5.0)])), 0);
-        assert_eq!(hp_row(&values(&[("context.hp", 30.0)])), 1);
-        assert_eq!(hp_row(&values(&[("context.hp", 95.0)])), 4);
+        assert_eq!(hp_row(&values(&[("context.used", 5.0)])), 0);
+        assert_eq!(hp_row(&values(&[("context.used", 30.0)])), 1);
+        assert_eq!(hp_row(&values(&[("context.used", 95.0)])), 4);
         assert_eq!(
-            hp_row(&values(&[("health.headroom", 50.0), ("context.hp", 5.0)])),
+            hp_row(&values(&[("limits.headroom", 50.0), ("context.used", 5.0)])),
             2
         );
         assert_eq!(
-            hp_row(&values(&[("ratelimit.5h", 70.0), ("ratelimit.7d", 10.0)])),
+            hp_row(&values(&[("limits.per5h", 70.0), ("limits.per7d", 10.0)])),
             3
         );
         assert_eq!(hp_row(&Values::new()), 0);

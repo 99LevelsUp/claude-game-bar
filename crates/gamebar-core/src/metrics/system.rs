@@ -52,8 +52,8 @@ fn cpu_util(prev: &Value, cur: &Value) -> Option<f64> {
     (dt > 0.0).then(|| (1.0 - di / dt).clamp(0.0, 1.0))
 }
 
-/// Two cumulative CPU snapshots as the aggregate percent (`sys.cpu`, 0..100) and the per-core
-/// use (`sys.cores`, 0..1 each): `{ cpu, cores }`. A cold start (`prev` null) or a different core
+/// Two cumulative CPU snapshots as the aggregate percent (`system.cpu`, 0..100) and the per-core
+/// use (`system.cores`, 0..1 each): `{ cpu, cores }`. A cold start (`prev` null) or a different core
 /// count gives null for that field. A core with no elapsed time reads 0.
 pub fn cpu_deltas(prev: &Value, cur: &Value) -> Value {
     let cpu = cpu_util(prev, cur).map(|c| num(pyround(c * 100.0)));
@@ -110,12 +110,17 @@ pub fn sys_values<H: Host + ?Sized>(host: &mut H, cwd: &str, now: f64) -> Result
     let ram = observe(host, "sys.ram", |h| {
         Ok(ram_percent(h).map_or(Value::Null, num))
     })?;
-    put(&mut v, "sys.ram", MetricValue::Percent, ram.as_f64());
+    put(&mut v, "system.memory", MetricValue::Percent, ram.as_f64());
     let cpu = cpu_metrics(host)?;
-    put(&mut v, "sys.cpu", MetricValue::Percent, cpu["cpu"].as_f64());
+    put(
+        &mut v,
+        "system.cpu",
+        MetricValue::Percent,
+        cpu["cpu"].as_f64(),
+    );
     if let Some(cores) = cpu["cores"].as_array() {
         let used = cores.iter().filter_map(Value::as_f64).collect();
-        v.insert("sys.cores", MetricValue::Series(used));
+        v.insert("system.cores", MetricValue::Series(used));
     }
     let dir = if cwd.is_empty() {
         Value::Null
@@ -127,10 +132,10 @@ pub fn sys_values<H: Host + ?Sized>(host: &mut H, cwd: &str, now: f64) -> Result
     })?;
     if let (Some(blocks), Some(bfree)) = (disk["blocks"].as_f64(), disk["bfree"].as_f64()) {
         let used = pyround(((blocks - bfree) / blocks) * 100.0);
-        put(&mut v, "sys.disk", MetricValue::Percent, used);
+        put(&mut v, "system.disk", MetricValue::Percent, used);
     }
     let clock = observe(host, "sys.clock", |h| h.live("sys.clock", &num(now)))?;
-    put(&mut v, "sys.clock", MetricValue::Time, clock.as_f64());
+    put(&mut v, "system.clock", MetricValue::Time, clock.as_f64());
     Ok(v)
 }
 
@@ -242,22 +247,22 @@ mod tests {
         );
         live(&mut h, "sys.clock", json!(9000.0));
         let v = sys_values(&mut h, "/work", 1.0).unwrap();
-        assert_eq!(v["sys.ram"].as_num(), Some(75.0));
+        assert_eq!(v["system.memory"].as_num(), Some(75.0));
         assert!(
-            !v.contains_key("sys.cpu"),
+            !v.contains_key("system.cpu"),
             "the first sample has nothing to compare with"
         );
-        assert_eq!(v["sys.disk"].as_num(), Some(61.0));
-        assert_eq!(v["sys.clock"].as_num(), Some(9000.0));
+        assert_eq!(v["system.disk"].as_num(), Some(61.0));
+        assert_eq!(v["system.clock"].as_num(), Some(9000.0));
         // A second sample a second later gives the use in between.
         h.clock_ms += 1000.0;
         live(&mut h, "sys.cpu", Value::Array(vec![core(2000.0, 750.0)]));
         let v = sys_values(&mut h, "", 2.0).unwrap();
         assert!(
-            !v.contains_key("sys.ram") && !v.contains_key("sys.disk"),
+            !v.contains_key("system.memory") && !v.contains_key("system.disk"),
             "no reading, no value"
         );
-        assert_eq!(v["sys.cpu"].as_num(), Some(75.0));
-        assert_eq!(v["sys.cores"], MetricValue::Series(vec![0.75]));
+        assert_eq!(v["system.cpu"].as_num(), Some(75.0));
+        assert_eq!(v["system.cores"], MetricValue::Series(vec![0.75]));
     }
 }

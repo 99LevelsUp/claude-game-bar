@@ -78,7 +78,7 @@ pub fn activity_values(
         v.insert("model.permission", MetricValue::Enum(mode.to_owned()));
     }
     if let Some(spans) = st["spans"].as_array() {
-        v.insert("act.geiger", MetricValue::Series(geiger(spans, now)));
+        v.insert("activity.tools", MetricValue::Series(geiger(spans, now)));
     }
     // The subagents and the tasks (and their counts) are always there, even empty. A subagent
     // Claude Code marks finished is left out, even if its SubagentStop was lost; its label is the
@@ -91,7 +91,7 @@ pub fn activity_values(
         }
     }
     agents.sort_by(|(_, a, _), (_, b, _)| by_time(a, b, "start"));
-    v.insert("act.agents", MetricValue::Count(agents.len() as f64));
+    v.insert("agents.running", MetricValue::Count(agents.len() as f64));
     let subagents = agents
         .into_iter()
         .map(|(id, a, m)| {
@@ -110,7 +110,7 @@ pub fn activity_values(
             }
         })
         .collect();
-    v.insert("act.subagents", MetricValue::Items(subagents));
+    v.insert("agents.list", MetricValue::Items(subagents));
 
     // done/total: done = completed, total = done + open (pending, in_progress); deleted tasks
     // count in neither.
@@ -122,7 +122,7 @@ pub fn activity_values(
     let open = having(&["pending", "in_progress"]);
     let done = having(&["completed"]);
     v.insert(
-        "act.tasks",
+        "tasks.progress",
         MetricValue::Ratio {
             done: done as f64,
             total: (done + open) as f64,
@@ -152,18 +152,18 @@ pub fn activity_values(
             ],
         })
         .collect();
-    v.insert("act.tasklist", MetricValue::Items(list));
+    v.insert("tasks.list", MetricValue::Items(list));
 
     put(
         &mut v,
-        "act.errors",
+        "activity.errors",
         MetricValue::Count,
         st["errors"].as_f64(),
     );
     // The live bash.exe count of the last snapshot (Windows only).
     put(
         &mut v,
-        "sys.zombies",
+        "system.gitbash",
         MetricValue::Count,
         st["msys"]["n"].as_f64(),
     );
@@ -200,8 +200,8 @@ mod tests {
         });
         let v = values(&st, 1000.0);
         // done/total (total = done + pending + in_progress), deleted excluded
-        assert_eq!(v["act.tasks"], ratio(1.0, 3.0));
-        let list = v["act.tasklist"].as_items().unwrap();
+        assert_eq!(v["tasks.progress"], ratio(1.0, 3.0));
+        let list = v["tasks.list"].as_items().unwrap();
         let statuses: Vec<&str> = list
             .iter()
             .map(|t| t.get("status").unwrap().as_text().unwrap())
@@ -215,14 +215,14 @@ mod tests {
 
         // The list key is always there (the box is always visible).
         let settled = json!({ "tasks": { "a": task("x", "completed", 1.0) }, "tasks_ts": 5.0 });
-        assert!(values(&settled, 5.0 + 999.0).contains_key("act.tasklist"));
+        assert!(values(&settled, 5.0 + 999.0).contains_key("tasks.list"));
 
         // Empty state: the keys are there, with empty lists and zero counts.
         let empty = values(&json!({}), 1000.0);
-        assert!(empty["act.tasklist"].as_items().unwrap().is_empty());
-        assert_eq!(empty["act.tasks"], ratio(0.0, 0.0));
-        assert!(empty["act.subagents"].as_items().unwrap().is_empty());
-        assert_eq!(empty["act.agents"].as_num(), Some(0.0));
+        assert!(empty["tasks.list"].as_items().unwrap().is_empty());
+        assert_eq!(empty["tasks.progress"], ratio(0.0, 0.0));
+        assert!(empty["agents.list"].as_items().unwrap().is_empty());
+        assert_eq!(empty["agents.running"].as_num(), Some(0.0));
 
         // The whole agent list, not capped (the render caps it by height).
         let mut squad = Map::new();
@@ -233,12 +233,12 @@ mod tests {
             );
         }
         let v = values(&json!({ "squad": Value::Object(squad) }), 1000.0);
-        assert_eq!(v["act.subagents"].as_items().unwrap().len(), 7);
+        assert_eq!(v["agents.list"].as_items().unwrap().len(), 7);
     }
 
     /// The task list's statuses, titles in order.
     fn listed(st: &Value) -> Vec<String> {
-        values(st, 1000.0)["act.tasklist"]
+        values(st, 1000.0)["tasks.list"]
             .as_items()
             .unwrap()
             .iter()
@@ -287,7 +287,7 @@ mod tests {
         }
         let st = json!({ "tasks": Value::Object(many), "tasks_ts": 999.0 });
         let list = values(&st, 1000.0);
-        let statuses: Vec<String> = list["act.tasklist"]
+        let statuses: Vec<String> = list["tasks.list"]
             .as_items()
             .unwrap()
             .iter()
@@ -308,7 +308,7 @@ mod tests {
             "d": { "desc": "zero", "start": 0.0 },
         });
         let v = values(&json!({ "squad": squad }), 1000.0);
-        let labels: Vec<String> = v["act.subagents"]
+        let labels: Vec<String> = v["agents.list"]
             .as_items()
             .unwrap()
             .iter()
@@ -331,6 +331,6 @@ mod tests {
         let mut want = vec![0.0; GEIGER_BINS];
         want[2..5].copy_from_slice(&[two, full, two]);
         want[11..].copy_from_slice(&[0.3333333333333106, full, full]);
-        assert_eq!(v["act.geiger"], MetricValue::Series(want));
+        assert_eq!(v["activity.tools"], MetricValue::Series(want));
     }
 }

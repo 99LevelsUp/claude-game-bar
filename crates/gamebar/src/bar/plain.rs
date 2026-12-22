@@ -12,9 +12,9 @@ use super::RenderInput;
 /// The metrics drawn, in order: the text before the value and its key.
 const PARTS: [(&str, &str); 4] = [
     ("", "model.name"),
-    ("context ", "context.hp"),
-    ("5h limit ", "ratelimit.5h"),
-    ("7d limit ", "ratelimit.7d"),
+    ("context ", "context.used"),
+    ("5h limit ", "limits.per5h"),
+    ("7d limit ", "limits.per7d"),
 ];
 
 /// Collects the session's values and draws them.
@@ -50,9 +50,9 @@ mod tests {
     fn the_line_holds_every_value_and_is_cut_to_the_width() {
         let all = Values::from_iter([
             ("model.name", MetricValue::text("Opus 5.5")),
-            ("context.hp", MetricValue::Percent(40.0)),
-            ("ratelimit.5h", MetricValue::Percent(30.0)),
-            ("ratelimit.7d", MetricValue::Percent(16.0)),
+            ("context.used", MetricValue::Percent(40.0)),
+            ("limits.per5h", MetricValue::Percent(30.0)),
+            ("limits.per7d", MetricValue::Percent(16.0)),
         ]);
         assert_eq!(
             line(&all, 80).unwrap(),
@@ -66,7 +66,7 @@ mod tests {
 
     #[test]
     fn a_missing_value_leaves_its_part_out() {
-        let some = Values::from_iter([("context.hp", MetricValue::Percent(7.0))]);
+        let some = Values::from_iter([("context.used", MetricValue::Percent(7.0))]);
         assert_eq!(line(&some, 80).unwrap(), "context 7%");
         assert_eq!(line(&Values::new(), 80), None);
     }

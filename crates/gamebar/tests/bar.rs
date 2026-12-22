@@ -653,7 +653,7 @@ fn a_sessions_own_files_stay_in_memory_and_shared_ones_reach_the_disk() {
 /// A render that draws the CPU use alone, or a dash before there is one.
 fn cpu_use(host: &mut dyn Host, o: RenderInput) -> Result<Vec<String>, String> {
     let v = system::sys_values(host, text(&o.data["cwd"]), o.now)?;
-    Ok(vec![match v.get("sys.cpu").and_then(|v| v.as_num()) {
+    Ok(vec![match v.get("system.cpu").and_then(|v| v.as_num()) {
         Some(p) => format!("cpu {p}"),
         None => "-".to_owned(),
     }])

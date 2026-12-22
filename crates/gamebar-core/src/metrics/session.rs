@@ -207,29 +207,29 @@ pub fn build_values<H: Host + ?Sized>(host: &H, data: &Value, git: &Value, now: 
     let mut v = Values::new();
     let context = &data["context_window"];
     let used = |w: &Value| w["used_percentage"].as_f64().map(pyround);
-    put(&mut v, "context.hp", Percent, used(context));
+    put(&mut v, "context.used", Percent, used(context));
     let limits = &data["rate_limits"];
     let (five, seven) = (&limits["five_hour"], &limits["seven_day"]);
-    put(&mut v, "ratelimit.5h", Percent, used(five));
-    put(&mut v, "ratelimit.7d", Percent, used(seven));
+    put(&mut v, "limits.per5h", Percent, used(five));
+    put(&mut v, "limits.per7d", Percent, used(seven));
     let reset = |w: &Value| {
         let at = w["resets_at"].as_f64().filter(|at| *at != 0.0)?;
         Some((at - now).round().max(0.0))
     };
-    put(&mut v, "usage.reset5h", Duration, reset(five));
-    put(&mut v, "usage.reset7d", Duration, reset(seven));
+    put(&mut v, "limits.reset5h", Duration, reset(five));
+    put(&mut v, "limits.reset7d", Duration, reset(seven));
     let cost = &data["cost"];
     let spent = cost["total_cost_usd"].as_f64().map(|usd| usd.max(0.0));
-    put(&mut v, "cost.total", Money, spent);
+    put(&mut v, "session.cost", Money, spent);
     let ms = cost["total_duration_ms"].as_f64();
     let secs = ms.map(|ms| (ms / 1000.0).round().max(0.0));
-    put(&mut v, "sys.session", Duration, secs);
+    put(&mut v, "session.duration", Duration, secs);
     let (added, removed) = (&cost["total_lines_added"], &cost["total_lines_removed"]);
     if added.is_number() || removed.is_number() {
-        put(&mut v, "loc.added", Count, added.as_f64().unwrap_or(0.0));
+        put(&mut v, "git.added", Count, added.as_f64().unwrap_or(0.0));
         put(
             &mut v,
-            "loc.removed",
+            "git.removed",
             Count,
             removed.as_f64().unwrap_or(0.0),
         );
@@ -250,7 +250,7 @@ pub fn build_values<H: Host + ?Sized>(host: &H, data: &Value, git: &Value, now: 
         } else {
             format!("{}K", num_text((n / 1000.0).floor()))
         };
-        v.insert("model.window", MetricValue::text(window));
+        v.insert("context.size", MetricValue::text(window));
     }
     let modes: Vec<Item> = [
         ("thinking", data["thinking"].get("enabled")),
@@ -277,10 +277,10 @@ pub fn build_values<H: Host + ?Sized>(host: &H, data: &Value, git: &Value, now: 
     let (name, id) = (text(&data["session_name"]), text(&data["session_id"]));
     if !name.is_empty() {
         let name = MetricValue::text(clip(name, NAME_CLIP));
-        v.insert("session.name", name.clone());
+        v.insert("session.id", name.clone());
         v.insert("session.title", name);
     } else if !id.is_empty() {
-        v.insert("session.name", MetricValue::text(clip(id, NAME_CLIP)));
+        v.insert("session.id", MetricValue::text(clip(id, NAME_CLIP)));
     }
 
     let workspace = &data["workspace"];
@@ -289,7 +289,7 @@ pub fn build_values<H: Host + ?Sized>(host: &H, data: &Value, git: &Value, now: 
         let base = host.paths().basename(cwd.trim_end_matches(['/', '\\']));
         let name = if base.is_empty() { cwd } else { &base };
         v.insert(
-            "loc.cwd",
+            "project.folder",
             MetricValue::Text {
                 text: clip(name, NAME_CLIP),
                 url: file_url(host, cwd),
@@ -308,7 +308,7 @@ pub fn build_values<H: Host + ?Sized>(host: &H, data: &Value, git: &Value, now: 
             None => state.unwrap_or("PR").to_owned(),
         };
         v.insert(
-            "pr.state",
+            "git.pr",
             MetricValue::Text {
                 text: label,
                 url: url.map(str::to_owned),
@@ -355,7 +355,7 @@ fn git_values(git: &Value, repo: &Value, v: &mut Values) {
     }
     let lines = git["st"].as_str().map(str::lines);
     let changed = lines.map(|l| l.filter(|l| !l.trim().is_empty()).count() as f64);
-    put(v, "git.status", Count, changed);
+    put(v, "git.changed", Count, changed);
     // The changed-file count and pull/push on one line: files first, then pull/push.
     let mut work = Vec::new();
     work.extend(changed.map(|n| ("changed", n)));
