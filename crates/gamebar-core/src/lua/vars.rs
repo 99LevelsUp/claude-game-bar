@@ -273,7 +273,6 @@ impl State {
     pub fn go_on_from(&mut self, old: &State) {
         self.edits.clone_from(&old.edits);
         self.notices.clone_from(&old.notices);
-        self.told.clone_from(&old.told);
     }
 
     fn param(&self, key: &Key) -> Option<&Param> {

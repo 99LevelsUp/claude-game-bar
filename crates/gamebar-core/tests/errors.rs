@@ -8,7 +8,9 @@ use std::rc::Rc;
 use common::{OneFile, values};
 use gamebar_core::cells::Cells;
 use gamebar_core::glyph_sets::GlyphSets;
-use gamebar_core::lua::{Change, Frame, Key, Literal, Skin, Stage, Surface, Vars};
+use gamebar_core::lua::{
+    Change, Frame, Key, Literal, Param, ParamKind, Skin, Stage, Surface, Vars,
+};
 use gamebar_core::metrics::registry::Registry;
 use gamebar_core::metrics::value::{MetricValue, Values};
 use gamebar_core::text::strip_ansi;
@@ -276,6 +278,82 @@ fn stored_variables_and_edits_survive_a_full_memory() {
 }
 
 #[test]
+fn a_default_is_no_stored_variable_after_a_full_memory() {
+    let mut doom = skin(
+        "doom",
+        "if vars.again then vars.size = nil end
+        surfaces.under = function() return text { value = tostring(vars.size) } end
+        animate(function() vars.again = true wait(1) string.rep('x', 64 * 1024 * 1024) end)",
+    );
+    doom.vars.params = vec![Param {
+        name: "size".into(),
+        kind: ParamKind::Number,
+        default: Some(Literal::Number(3.0)),
+    }];
+    let mut s = Session::of(Some(doom), MINIMAL, 0);
+    s.frame(None);
+    s.frame(None);
+    assert_eq!(s.stage.take_notices(), ["doom: ran out of memory"]);
+    s.frame(None);
+    let edits = s.stage.chosen().unwrap().take_edits();
+    let keys: Vec<_> = edits.into_iter().map(|e| e.key).collect();
+    assert_eq!(keys, [Key::from("again")], "nothing was removed");
+}
+
+#[test]
+fn a_skin_that_starts_again_demands_only_what_it_uses_now() {
+    let mut s = Session::new(
+        "local cpu = not vars.again and metrics.system.cpu.value
+        surfaces.under = function() return text { value = 'x' } end
+        animate(function() vars.again = true wait(1) string.rep('x', 64 * 1024 * 1024) end)",
+    );
+    let mut registry = Registry::default();
+    s.frame(None);
+    s.stage.demand(&mut registry);
+    assert!(registry.every("system.cpu").is_some());
+    s.frame(None);
+    assert_eq!(s.stage.take_notices(), ["doom: ran out of memory"]);
+    s.stage.demand(&mut registry);
+    assert_eq!(registry.every("system.cpu"), None);
+}
+
+/// A skin whose surface fails when it is built the second time, in the third frame.
+const FAILS_LATER: &str = "
+local n = 0
+surfaces.under = function()
+    n += 1
+    if n == 2 then error('second') end
+    return text { value = 'doom' }
+end
+animate(function() wait(1) refresh('under') wait(10) refresh('under') end)";
+
+#[test]
+fn the_minimal_skin_starts_with_the_values_there_are() {
+    let minimal = "surfaces.under = function() return text { value = metrics.context.used } end";
+    let mut s = Session::of(Some(skin("doom", FAILS_LATER)), minimal, 0);
+    s.frame(values(&[("context.used", MetricValue::Count(7.0))]));
+    s.frame(None);
+    assert_eq!(s.shown(), clean("doom"));
+    s.frame(None);
+    assert_eq!(s.shown(), marked("7"));
+}
+
+#[test]
+fn the_demands_of_the_minimal_skin_end_with_it() {
+    let minimal = "surfaces.under = function() return text { value = metrics.system.cpu } end";
+    let mut s = Session::of(Some(skin("doom", FAILS_LATER)), minimal, 0);
+    let mut registry = Registry::default();
+    let mut seen = Vec::new();
+    while s.now < 13.0 {
+        s.frame(None);
+        s.stage.demand(&mut registry);
+        seen.push(registry.every("system.cpu").is_some());
+    }
+    assert_eq!(s.shown(), clean("doom"));
+    assert!(!seen[1] && seen[2] && !seen[12], "{seen:?}");
+}
+
+#[test]
 fn the_minimal_skin_draws_while_nothing_of_the_chosen_one_does() {
     let mut s = Session::new(
         "surfaces.under = function()
@@ -357,6 +435,13 @@ fn without_any_skin_the_bar_says_why() {
     let mut s = Session::of(None, broken, 0);
     s.frame(None);
     assert_eq!(s.shown(), marked("minimal: skin.luau:1: worse"));
+    let mut s = Session::of(Some(skin("doom", MINIMAL)), broken, 2);
+    s.frame(None);
+    let (text, _) = s.shown();
+    assert!(
+        text.starts_with("minimal: skin.luau:1: worse doom: the skin hung"),
+        "{text}"
+    );
 }
 
 #[test]

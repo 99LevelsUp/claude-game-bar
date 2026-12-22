@@ -299,7 +299,6 @@ impl Stage {
         // The minimal skin has all of a single row.
         if let Some(hung) = self.hung.as_ref().filter(|_| cells.height() > 1)
             && surface == Surface::Under
-            && self.last_failure.is_none()
         {
             cells.add_error(hung);
         }
