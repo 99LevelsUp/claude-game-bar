@@ -1068,6 +1068,50 @@ fn the_branch_and_the_shells_show_once_measured() {
     assert_eq!(st["bash"], 3);
 }
 
+#[test]
+fn the_end_of_a_turn_has_git_measured_again() {
+    let repo = tempfile::Builder::new()
+        .prefix("gamebar-bar-test-")
+        .tempdir()
+        .unwrap();
+    let on = |branch: &str| {
+        let head = repo.path().join(".git").join("HEAD");
+        std::fs::write(head, format!("ref: refs/heads/{branch}\n")).unwrap();
+    };
+    git(repo.path(), &["init", "-q"]);
+    on("first");
+    let window = Duration::from_millis(200);
+    let mut p = InProcess::start_with(state_and_branch, |_, c| c.git_ttl = window);
+    p.send(json!({ "type": "session", "cwd": repo.path().to_string_lossy() }));
+    p.state_where(Duration::from_secs(10), |st| st["branch"] == "first")
+        .expect("no branch");
+    on("second");
+    p.event("Stop", json!({}));
+    // By itself it would be measured half a minute later.
+    p.state_where(Duration::from_secs(10), |st| st["branch"] == "second")
+        .expect("not measured again");
+}
+
+static COUNTED_IN_SIGHT: AtomicUsize = AtomicUsize::new(0);
+
+#[test]
+fn a_bar_with_no_rows_measures_nothing() {
+    let window = Duration::from_millis(50);
+    let mut p = InProcess::start_with(state_and_branch, |_, c| {
+        c.count_bash = Some(|| Some(COUNTED_IN_SIGHT.fetch_add(1, Ordering::SeqCst)));
+        c.msys_ttl = window;
+    });
+    let counted = || COUNTED_IN_SIGHT.load(Ordering::SeqCst);
+    assert!(eventually(Duration::from_secs(20), || counted() > 1));
+    p.send(json!({ "type": "site", "columns": 40, "maxRows": 0 }));
+    line_where(&p.lines, Duration::from_secs(5), |v| v["rows"] == 0).expect("no empty frame");
+    std::thread::sleep(window * 4);
+    let ended = counted();
+    // Longer than its frequency while it was demanded.
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(counted(), ended);
+}
+
 /// Stands in for git when the bar runs this test binary: notes its pid in the directory
 /// `GAMEBAR_TEST_FAKE_GIT` names, then sleeps far past the timeout. Run on its own, it
 /// does nothing.

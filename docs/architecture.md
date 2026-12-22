@@ -60,7 +60,7 @@ Code mod holds. The mod and the process speak one JSON object per line on the pr
 stdout (`crates/gamebar/src/bar/lines.rs`, whose header comment shows every line): the mod sends
 `hello` with the protocol version, the status line's `site` (columns and rows), the `session`, its
 `usage`, the settings it sees (`env`, `effort`, `outputStyle`) and `event` lines; the process sends
-`hello`, `frame` (the text, the size it was drawn for and the placements of the session's skin),
+`hello`, `frame` (the text and the size it was drawn for),
 `keepalive`, `notice`, `warning`, `error` and `restart`. A line of a type a side does not know is
 ignored; a change an older peer would misread takes a new protocol version. A process whose first
 line is not `hello`, or whose `hello` names another protocol version, draws no frames: the mod shows one
@@ -82,10 +82,11 @@ reloads.
 - A keepalive goes out once a second from a thread of its own, whatever the render is doing. It
   says for how long the render in progress has been running (`stuck_ms`); above 5 s the mod counts
   the process as silent and restarts it.
-- One render thread with an 8 MiB stack owns the script host and every core call. It draws on each
+- One render thread with an 8 MiB stack makes every core call. It draws on each
   change and at each whole second, at most ten times a second, and sends a frame only when its
-  bytes or its size differ from the last one sent. The width is the status line's columns; the row
-  budget is its rows, or `GAMEBAR_MAX_ROWS` when that is lower (`sized_env` in `bar/render.rs`).
+  bytes or its size differ from the last one sent. Until skins return it
+  draws one line of plain text (`crates/gamebar/src/bar/plain.rs`), cut to the status line's
+  columns, and nothing in a status line without rows.
 - Renders go through an overlay host (`crates/gamebar/src/bar/overlay.rs`): every file the core
   names for the session (checkpoint, journal, advisor cache, CPU sample) lives in memory for the life of the process, so a session leaves none on disk and starts empty
   after a restart. Every other path goes to the live host.
@@ -112,9 +113,10 @@ reloads.
   that finds it due and gets its lock measures, the others read the file, and a held lock is never
   waited for. Git is measured every 30 s, and sooner after a turn's end or a write tool, but at most
   once per `GAMEBAR_GIT_TTL` (default 4 s); the shells once per `GAMEBAR_MSYS_TTL` (default 4 s).
-- A command has one second and 1 MiB of output (`crates/gamebar/src/tool.rs`) and is ended with
-  every process it started. After one that ran out of time the last value stays; it goes after a
-  second failure in a row or three times its frequency.
+- A command has one second and 1 MiB of output (`crates/gamebar/src/tool.rs`), and however it ends,
+  every process it started ends with it. After one that failed or ran out of time the last value
+  stays; it goes after a second failure in a row or three times its frequency. Git is run without
+  the file-system monitor a repository's configuration may name.
 - The mod's `hello` names the plugin's version (`crates/gamebar/src/bar/version.rs`). A process of
   another version looks for that version among its install's owner-only version folders and, when
   it is there, answers `restart` with its binary and ends. When it is not, the process draws anyway
@@ -224,7 +226,5 @@ wedge, octant) comes from `GAMEBAR_GLYPHS` or the terminal's identity in the ses
 - `docs/plans/`: the plans of the larger changes, newest last; each starts with its status.
 - `docs/ideation/`: the explorations behind them; `2026-06-06-doom-statusbar-ideation.md` is the
   original idea of the bar, `2026-11-20-skin-component-system.md` the design of the skin engine.
-- `docs/4.0-drop-ledger.md`: a historical record of what the Node.js and bash bar did that 4.0
-  does not carry, and why.
 - Open proposals and bugs: [GitHub Issues](https://github.com/99LevelsUp/claude-game-bar/issues).
   `docs/BACKLOG.md` maps the IDs of the old backlog (D-18, G-5, …) to issues.

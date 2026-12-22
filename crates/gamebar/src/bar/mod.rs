@@ -133,7 +133,10 @@ pub struct Config {
 impl Config {
     /// The settings from this process's environment.
     pub fn from_process() -> Config {
-        let vars = crate::host::process_env();
+        Config::from_vars(crate::host::process_env())
+    }
+
+    fn from_vars(vars: HashMap<String, String>) -> Config {
         let get = |k: &str| vars.get(k).filter(|v| !v.is_empty()).cloned();
         let inert = vars.get("GAMEBAR_INERT").map(String::as_str) == Some("1");
         let ttl = |k: &str| crate::env::env_millis(get(k).as_deref(), SHARED_TTL);
@@ -793,6 +796,20 @@ mod tests {
 
     fn bar(config: Config) -> Bar {
         Bar::new(config, Out::new(Box::new(io::sink())), Rendering::default())
+    }
+
+    #[test]
+    fn an_inert_bar_asks_no_network_and_counts_no_processes() {
+        let of = |vars: &[(&str, &str)]| {
+            let vars = vars.iter().map(|(k, v)| ((*k).into(), (*v).into()));
+            Config::from_vars(vars.collect())
+        };
+        let inert = of(&[("GAMEBAR_INERT", "1"), ("GAMEBAR_GIT_TTL", "7000")]);
+        assert!(inert.gh.is_none() && inert.count_bash.is_none());
+        assert_eq!(inert.git_ttl, Duration::from_secs(7));
+        let live = of(&[]);
+        assert!(live.gh.is_some());
+        assert_eq!(live.count_bash.is_some(), cfg!(windows));
     }
 
     #[test]

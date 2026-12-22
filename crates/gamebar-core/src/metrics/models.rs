@@ -1,6 +1,6 @@
 //! The Claude model family the bar knows: one model per tier (Fable, Opus, Sonnet, Haiku, ...),
-//! the newest version of each that it has seen. The chat casts its other players from it, so a new
-//! model generation reaches the chat without anyone editing a list.
+//! the newest version of each that it has seen, so a new model generation reaches a skin without
+//! anyone editing a list.
 //!
 //! The bar cannot ask Anthropic which models exist. It sees the running model's name and the
 //! advisor's in every session and learns from those: a name of a known tier with a higher version
