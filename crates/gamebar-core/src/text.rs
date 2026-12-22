@@ -108,15 +108,21 @@ fn is_flag_half(c: char) -> bool {
 /// drawn on it, a flag, or a listed joined emoji, is one glyph.
 pub fn glyphs(text: &str) -> impl Iterator<Item = (&str, usize)> {
     let mut rest = text;
+    // What is joined to the glyph before is part of an unlisted emoji, so it is not one itself.
+    let mut is_joined = false;
     std::iter::from_fn(move || {
-        if let Some(end) = joined_len(rest) {
+        if !is_joined && let Some(end) = joined_len(rest) {
             let (glyph, after) = rest.split_at(end);
             rest = after;
             return Some((glyph, 2));
         }
         let mut chars = rest.char_indices().peekable();
         let (_, first) = chars.next()?;
-        let mut width = char_width(first);
+        let mut width = if first == JOINER {
+            0
+        } else {
+            char_width(first)
+        };
         if is_flag_half(first) && chars.next_if(|(_, c)| is_flag_half(*c)).is_some() {
             width = 2;
         }
@@ -128,6 +134,7 @@ pub fn glyphs(text: &str) -> impl Iterator<Item = (&str, usize)> {
         let end = chars.peek().map_or(rest.len(), |(i, _)| *i);
         let (glyph, after) = rest.split_at(end);
         rest = after;
+        is_joined = glyph.ends_with(JOINER);
         Some((glyph, width))
     })
 }
