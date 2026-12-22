@@ -45,21 +45,17 @@ fn metrics_file(alias: &str) -> bool {
 }
 
 /// A state file without the times events set its tasks' statuses at.
+/// The rest of its bytes stays as written.
 fn without_changed(file: &[u8]) -> Vec<u8> {
-    let read = std::str::from_utf8(file).ok().and_then(parse);
-    let Some(mut state) = read.filter(|s| s["tasks"].is_object()) else {
+    let Ok(file) = std::str::from_utf8(file) else {
         return file.to_vec();
     };
-    for task in state["tasks"]
-        .as_object_mut()
-        .into_iter()
-        .flat_map(|t| t.values_mut())
-    {
-        if let Some(task) = task.as_object_mut() {
-            task.shift_remove("changed");
-        }
+    let mut parts = file.split(",\"changed\":");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        out.push_str(part.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.'));
     }
-    stringify(&state).into_bytes()
+    out.into_bytes()
 }
 
 /// The collected values as `values.json` holds them: one metric a line, in the catalogue's order.

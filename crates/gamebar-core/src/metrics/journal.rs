@@ -193,7 +193,9 @@ pub fn fold_activity(st: &mut Map<String, Value>, name: &str, ev: &Value, now: f
                     t.insert("changed".into(), num(now));
                 }
                 _ => {
-                    obj_mut(st, "tasks").insert(id, task("completed"));
+                    let mut made = task("completed");
+                    made["changed"] = num(now);
+                    obj_mut(st, "tasks").insert(id, made);
                 }
             }
             st.insert("tasks_ts".into(), num(now));
@@ -201,11 +203,12 @@ pub fn fold_activity(st: &mut Map<String, Value>, name: &str, ev: &Value, now: f
         "PostToolUse" if ev["tool_name"] == "TaskUpdate" => {
             let id = id_text(&input["taskId"]).unwrap_or_default();
             let status = text(&input["status"]);
-            if ["pending", "in_progress", "completed", "deleted"].contains(&status)
-                && let Some(Value::Object(t)) = obj_mut(st, "tasks").get_mut(&id)
-            {
-                t.insert("status".into(), json!(status));
-                t.insert("changed".into(), num(now));
+            if ["pending", "in_progress", "completed", "deleted"].contains(&status) {
+                // One made before this process started is known from its file alone.
+                let tasks = obj_mut(st, "tasks");
+                let t = tasks.entry(id).or_insert_with(|| task(status));
+                t["status"] = json!(status);
+                t["changed"] = num(now);
                 st.insert("tasks_ts".into(), num(now));
             }
         }
@@ -285,6 +288,30 @@ mod tests {
         let calls = st["calls"].as_array().unwrap();
         assert_eq!(calls.len(), 1000);
         assert_eq!(calls[999], json!(110.9999), "the newest are kept");
+    }
+
+    #[test]
+    fn an_event_of_a_task_known_from_its_file_alone_is_kept() {
+        let mut st = Map::new();
+        fold_activity(&mut st, "TaskCompleted", &json!({ "task_id": 1 }), 100.0);
+        let update = json!({
+            "tool_name": "TaskUpdate",
+            "tool_input": { "taskId": "2", "status": "completed" },
+        });
+        fold_activity(&mut st, "PostToolUse", &update, 100.0);
+        let file = |ts: f64| json!({ "title": "made before", "status": "in_progress", "ts": ts });
+        for (written, want) in [(90.0, "completed"), (110.0, "in_progress")] {
+            let disk = json!({ "1": file(written), "2": file(written) });
+            let st = Value::Object(st.clone());
+            let merged = crate::metrics::tasks::merge_disk_tasks(st, &disk);
+            for id in ["1", "2"] {
+                let task = &merged["tasks"][id];
+                assert_eq!(
+                    (&task["status"], &task["title"]),
+                    (&json!(want), &json!("made before"))
+                );
+            }
+        }
     }
 
     #[test]

@@ -1,6 +1,8 @@
 //! The session state: the hook journal folded into the checkpoint (`load_state`), and Claude
 //! Code's on-disk task list laid over it (`tasks_dir`, `read_disk_tasks`, `merge_disk_tasks`).
 
+use std::collections::HashSet;
+
 use serde_json::{Map, Value, json};
 
 use crate::dirs::{StatePaths, state_paths, write_atomic};
@@ -41,7 +43,7 @@ const MAX_MARK: u64 = 10_000;
 fn read_task_files<H: Host + ?Sized>(host: &mut H, dir: &str) -> Option<Map<String, Value>> {
     let names = host.read_dir(dir).ok()?;
     let mut out = Map::new();
-    let mut unread = Vec::new();
+    let mut unread = HashSet::new();
     for entry in names {
         let Some(stem) = entry.name.strip_suffix(".json") else {
             continue;
@@ -53,7 +55,7 @@ fn read_task_files<H: Host + ?Sized>(host: &mut H, dir: &str) -> Option<Map<Stri
         // A half-written or foreign file is skipped.
         let read = host.read_text(&f).ok().and_then(|t| parse(&t));
         let (Some(t), Ok(stat)) = (read.filter(Value::is_object), host.stat(&f)) else {
-            unread.push(stem.to_owned());
+            unread.insert(stem.to_owned());
             continue;
         };
         let first = |of: &[&str], dflt: &str| {
@@ -102,10 +104,10 @@ fn in_id_order(tasks: Map<String, Value>) -> Map<String, Value> {
 }
 
 /// Lays the on-disk task list over the folded state (a copy; the checkpoint is untouched). The newer
-/// status wins: the task file's, or the one an event set after the file was written. A task the journal saw deleted stays deleted. A cleaned-up task takes its
-/// title from the journal when the journal still has it, and shows in the list again. Journal
-/// tasks with no file are kept as the journal last saw them. From the journal the creation time is
-/// kept too, for a stable order.
+/// status wins: the task file's, or the one an event set after the file was written. A task the
+/// journal saw deleted stays deleted. A cleaned-up task takes its title from the journal when the
+/// journal still has it, and shows in the list again. Journal tasks with no file are kept as the
+/// journal last saw them. From the journal the creation time is kept too, for a stable order.
 pub fn merge_disk_tasks(mut st: Value, disk: &Value) -> Value {
     let Some(disk) = disk.as_object() else {
         return st;
