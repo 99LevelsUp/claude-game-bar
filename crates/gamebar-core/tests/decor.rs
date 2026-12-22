@@ -101,8 +101,8 @@ fn a_child_over_two_columns_has_no_line_through_it() {
         └──┴──┘";
     assert_eq!(drawn(tree, 7, 5), lines(want));
     let tree = "grid { dividers = { text = '|' }, column_defs = { 2, 2 },
-        t('a b', { col_span = 2 }), t'c', t'd' }";
-    assert_eq!(drawn(tree, 7, 5), "a b\nc |d\n\n\n\n");
+        t('a', { col_span = 2 }), t'c', t'd' }";
+    assert_eq!(drawn(tree, 7, 5), "a\nc |d\n\n\n\n");
 }
 
 #[test]
@@ -111,6 +111,13 @@ fn a_dropped_child_takes_its_lines_with_it() {
         t('bbb', { min_ch_width = 3, priority = 1, cell_border = 'heavy' }), t'c' }";
     assert_eq!(drawn(tree, 9, 3), lines("┌─┲━━━┱─┐\n│a┃bbb┃c│\n└─┺━━━┹─┘"));
     assert_eq!(drawn(tree, 8, 3), lines("┌─┬────┐\n│a│c   │\n└─┴────┘"));
+}
+
+#[test]
+fn a_dropped_child_is_not_highlighted_in_the_share_it_leaves() {
+    let tree = "grid { border = 'single', dividers = 'single', column_defs = { '*', '*' }, t'a',
+        t('bbbbb', { min_ch_width = 5, priority = 1, cell_border = 'heavy' }) }";
+    assert_eq!(drawn(tree, 9, 3), lines("┌───┬───┐\n│a  │   │\n└───┴───┘"));
 }
 
 #[test]
@@ -150,6 +157,17 @@ fn a_frame_of_own_characters() {
         "grid {{ border = {own}, dividers = 'single', column_defs = {{ 1, 1 }}, t'a', t'b', t'c', t'd' }}"
     );
     assert_eq!(drawn(&tree, 5, 5), "12223\n4a│b5\n4─┼─5\n4c│d5\n67778\n");
+    let tree = tree.replace("t'a'", "t('a', { cell_border = 'single' })");
+    assert_eq!(drawn(&tree, 5, 5), "┌─┐23\n│a│b5\n└─┼─5\n4c│d5\n67778\n");
+}
+
+#[test]
+fn a_colour_alone_leaves_own_characters() {
+    let tree = "grid { border = { '1', '2', '3', '4', '5', '6', '7', '8' }, column_defs = { 1 },
+        t('a', { cell_color = '#0a0b0c' }) }";
+    let skin = shown(tree, 3, 3);
+    assert_eq!(skin.drawn(3, 3), "123\n4a5\n678\n");
+    assert!(skin.ansi(3, 3)[0].contains("38;2;10;11;12m123"));
 }
 
 #[test]
@@ -209,6 +227,10 @@ fn a_border_without_room_is_cut() {
         }
     }
     assert_eq!(drawn(tree, 1, 1), "┌\n");
+    assert_eq!(
+        drawn("grid { border = 'single', footer = 'f', t'a' }", 9, 1),
+        "┌───────┐\n"
+    );
     assert_eq!(drawn(tree, 3, 2), "┌─┐\n└─┘\n");
 }
 

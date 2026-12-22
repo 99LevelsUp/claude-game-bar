@@ -125,20 +125,21 @@ fn measured_is_worked_out_once() {
 
 #[test]
 fn a_size_is_what_the_properties_say_of_the_content() {
-    for (props, natural, min, max) in [
-        ("value = 'abcde'", 5, 1, 5),
-        ("value = 'abcde', ch_width = 3", 3, 3, 3),
-        ("value = 'abcde', max_ch_width = 3", 3, 1, 3),
-        ("value = 'abcde', min_ch_width = 8", 8, 8, 8),
+    for (props, natural, min, max, rows) in [
+        ("value = 'abcde'", 5, 1, 5, 1),
+        ("value = 'abcde', ch_width = 3", 3, 3, 3, 2),
+        ("value = 'abcde', max_ch_width = 3", 3, 1, 3, 2),
+        ("value = 'abcde', min_ch_width = 8", 8, 8, 8, 1),
         (
             "value = 'abcde', min_ch_width = 4, max_ch_width = 9",
             5,
             4,
             9,
+            1,
         ),
-        ("value = metrics.context.used", 4, 3, 4),
-        ("value = metrics.session.cost", 0, 0, 0),
-        ("value = '👩‍🚀'", 2, 1, 2),
+        ("value = metrics.context.used", 4, 3, 4, 1),
+        ("value = metrics.session.cost", 0, 0, 0, 0),
+        ("value = '👩‍🚀'", 2, 1, 2, 1),
     ] {
         let skin = Skin::showing(&format!("text {{ {props} }}"));
         skin.refresh(&[("context.used", Percent(7.0))]);
@@ -148,7 +149,7 @@ fn a_size_is_what_the_properties_say_of_the_content() {
             (natural, min, max),
             "{props}"
         );
-        assert_eq!(m.ch_height, usize::from(natural > 0), "{props}");
+        assert_eq!(m.ch_height, rows, "{props}");
     }
 }
 

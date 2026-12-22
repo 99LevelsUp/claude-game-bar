@@ -83,6 +83,8 @@ pub struct Node {
     pub spec: Spec,
     pub children: Vec<Child>,
     measured: Option<Measured>,
+    /// The width a text with a metric was laid out in, and the rows it took there.
+    laid: Option<(usize, usize)>,
     /// The walk that last came by.
     walk: u64,
 }
@@ -180,6 +182,7 @@ impl Tree {
             spec: Spec::default(),
             children: Vec::new(),
             measured: None,
+            laid: None,
             walk: 0,
         });
         if node.walk == walk {
@@ -292,6 +295,16 @@ impl Tree {
         for id in self.under(root) {
             if self.nodes[&id].spec.metrics().next().is_some() {
                 self.measure(id, context)?;
+                self.nodes.get_mut(&id).expect("under the root").laid = None;
+            }
+        }
+        for p in &placed {
+            if let What::Element(id) = p.what
+                && let Some(node) = self.nodes.get_mut(&id)
+                && node.spec.text.metrics().next().is_some()
+            {
+                let width = p.rect.width;
+                node.laid = Some((width, node.spec.text.rows(context, width)));
             }
         }
         Ok(placed)
@@ -396,9 +409,12 @@ impl Tree {
                 continue;
             }
             let (old, parent) = (node.measured, node.parent);
+            // Another text of the same length may wrap into more rows, or fewer.
+            let rows = |(width, rows)| node.spec.text.rows(context, width) != rows;
+            let is_wrapped = node.laid.is_some_and(rows);
             let new = layout::measure(self, id, context).unwrap_or_default();
             change = change.max(Change::Look);
-            if old != Some(new) {
+            if old != Some(new) || is_wrapped {
                 change = Change::Size;
                 self.nodes.get_mut(&id).expect("under the root").measured = Some(new);
                 self.forget_above(parent);
@@ -445,7 +461,7 @@ impl Tree {
         out.push_str(&"  ".repeat(depth));
         out.push_str(node.kind.name());
         if node.kind == Kind::Text {
-            out.push_str(&format!(" {:?}", node.spec.text(context)));
+            out.push_str(&format!(" {:?}", node.spec.text.plain(context)));
         }
         out.push('\n');
         for child in &node.children {

@@ -1,16 +1,18 @@
 //! What an element's properties mean: which there are, what a change of one touches, and their
 //! values read once into Rust types.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use mlua::{Function, Value};
 
 use super::metrics::Handle;
+use super::text::Text;
 use crate::cells::{Gradient, Link, Rgba, printable};
 use crate::layout::{Claim, LineStyle, Track, Wish};
 use crate::metrics::catalogue::Metric;
 use crate::metrics::format::{format_value, type_width};
-use crate::metrics::value::Values;
+use crate::metrics::value::{MetricValue, Values};
 use crate::text::{Ellipsis, JoinedEmoji, vlen};
 
 /// The elements a skin builds with.
@@ -84,7 +86,20 @@ impl Kind {
                 ("row_defs", Change::Size),
                 ("spacing", Change::Size),
             ],
-            Kind::Text => &[("ellipsis", Change::Look), ("value", Change::Size)],
+            Kind::Text => &[
+                ("colors", Change::Look),
+                ("ellipsis", Change::Look),
+                ("fallback", Change::Size),
+                ("format", Change::Size),
+                ("icon", Change::Size),
+                ("map", Change::Size),
+                ("scroll", Change::Look),
+                ("scroll_pause", Change::Look),
+                ("scroll_speed", Change::Look),
+                ("spans", Change::Size),
+                ("trend", Change::Size),
+                ("value", Change::Size),
+            ],
         }
     }
 
@@ -219,11 +234,11 @@ impl Prop {
         }
     }
 
-    fn is_not(&self, what: &str) -> String {
+    pub fn is_not(&self, what: &str) -> String {
         format!("{} is not {what}", self.describe())
     }
 
-    fn text(&self, what: &str) -> Result<String, String> {
+    pub fn text(&self, what: &str) -> Result<String, String> {
         match self {
             Prop::One(Value::String(s)) => s.to_str().map(|s| s.to_string()).ok(),
             _ => None,
@@ -231,7 +246,7 @@ impl Prop {
         .ok_or_else(|| self.is_not(what))
     }
 
-    fn number(&self, what: &str) -> Result<f64, String> {
+    pub fn number(&self, what: &str) -> Result<f64, String> {
         match self {
             Prop::One(v) => number(v).filter(|n| n.is_finite()),
             Prop::Table(_) => None,
@@ -251,7 +266,19 @@ impl Prop {
         }
     }
 
-    fn color(&self) -> Result<Rgba, String> {
+    pub fn bool(&self) -> Result<bool, String> {
+        match self {
+            Prop::One(Value::Boolean(b)) => Ok(*b),
+            _ => Err(self.is_not("true or false")),
+        }
+    }
+
+    pub fn link(&self) -> Result<Link, String> {
+        let what = "an https: or http: address";
+        Link::new(&self.text(what)?).ok_or_else(|| self.is_not(what))
+    }
+
+    pub fn color(&self) -> Result<Rgba, String> {
         let what = "a colour";
         Rgba::parse(&self.text(what)?).ok_or_else(|| self.is_not(what))
     }
@@ -266,11 +293,17 @@ impl Prop {
         }
     }
 
+    /// What a table holds.
+    pub fn entries(&self, what: &str) -> Result<&[(Value, Prop)], String> {
+        match self {
+            Prop::Table(entries) => Ok(entries),
+            Prop::One(_) => Err(self.is_not(what)),
+        }
+    }
+
     /// The entries of a list, in order.
-    fn list(&self, what: &str) -> Result<Vec<&Prop>, String> {
-        let Prop::Table(entries) = self else {
-            return Err(self.is_not(what));
-        };
+    pub fn list(&self, what: &str) -> Result<Vec<&Prop>, String> {
+        let entries = self.entries(what)?;
         let mut list = Vec::with_capacity(entries.len());
         for (key, value) in entries {
             let at = number(key).ok_or_else(|| self.is_not(what))?;
@@ -374,7 +407,7 @@ impl Prop {
         Gradient::new(colors).ok_or_else(|| self.is_not(what))
     }
 
-    fn ellipsis(&self) -> Result<Ellipsis, String> {
+    pub fn ellipsis(&self) -> Result<Ellipsis, String> {
         let what = "one of none, left, middle, right";
         match self.text(what)?.as_str() {
             "none" => Ok(Ellipsis::None),
@@ -396,14 +429,14 @@ impl Prop {
         }
     }
 
-    fn function(&self) -> Result<Function, String> {
+    pub fn function(&self) -> Result<Function, String> {
         match self {
             Prop::One(Value::Function(f)) => Ok(f.clone()),
             _ => Err(self.is_not("a function")),
         }
     }
 
-    fn source(&self) -> Result<Source, String> {
+    pub fn source(&self) -> Result<Source, String> {
         match self {
             Prop::One(Value::String(_)) => Ok(Source::Text(self.text("text")?.into())),
             Prop::One(Value::UserData(data)) => match data.borrow::<Handle>() {
@@ -506,7 +539,26 @@ pub enum Source {
 #[derive(Clone, Debug, Default)]
 pub struct Context {
     pub values: Rc<Values>,
+    /// Whether a number rose when it last changed; it is not here before it did.
+    pub trends: Rc<HashMap<&'static str, bool>>,
     pub joined: JoinedEmoji,
+}
+
+impl Context {
+    /// Takes in new values, and which way each number changed.
+    pub fn take(&mut self, values: Rc<Values>) {
+        let mut trends = self.trends.clone();
+        for (key, value) in values.iter() {
+            let old = self.values.get(key).and_then(MetricValue::as_num);
+            if let (Some(old), Some(new)) = (old, value.as_num())
+                && old != new
+            {
+                Rc::make_mut(&mut trends).insert(key, new > old);
+            }
+        }
+        self.trends = trends;
+        self.values = values;
+    }
 }
 
 impl Source {
@@ -552,8 +604,7 @@ pub struct Spec {
     pub background: Option<Rgba>,
     pub link: Option<Link>,
     pub on_click: Option<Function>,
-    pub value: Option<Source>,
-    pub ellipsis: Ellipsis,
+    pub text: Text,
     /// The cell of its grid it asks for.
     pub cell: Wish,
     pub columns: Option<Vec<Track>>,
@@ -584,6 +635,7 @@ impl Spec {
         for (name, prop) in props {
             spec.set(name, prop).map_err(|e| format!("{name}: {e}"))?;
         }
+        spec.text.check()?;
         Ok(spec)
     }
 
@@ -607,14 +659,8 @@ impl Spec {
             "valign" => self.valign = Some(prop.align()?),
             "color" => self.color = Some(prop.color()?),
             "background" => self.background = Some(prop.color()?),
-            "link" => {
-                let what = "an https: or http: address";
-                let link = Link::new(&prop.text(what)?);
-                self.link = Some(link.ok_or_else(|| prop.is_not(what))?);
-            }
+            "link" => self.link = Some(prop.link()?),
             "on_click" => self.on_click = Some(prop.function()?),
-            "value" => self.value = Some(prop.source()?),
-            "ellipsis" => self.ellipsis = prop.ellipsis()?,
             "col" => self.cell.col = Some(prop.tracks()? - 1),
             "row" => self.cell.row = Some(prop.tracks()? - 1),
             "col_span" => self.cell.col_span = prop.tracks()?,
@@ -634,27 +680,19 @@ impl Spec {
             "cell_border" => self.cell_border = Some(prop.line_style("a line style")?),
             "cell_color" => self.cell_color = Some(prop.color()?),
             "cell_fill" => self.cell_fill = Some(prop.gradient()?),
-            _ => return Err("no such property".into()),
+            _ => self.text.set(name, prop)?,
         }
         Ok(())
     }
 
     /// The metrics it shows.
     pub fn metrics(&self) -> impl Iterator<Item = &'static Metric> {
-        let sources = [&self.value, &self.header, &self.footer];
-        sources
-            .into_iter()
-            .flatten()
-            .filter_map(|source| match source {
-                Source::Metric(m) => Some(*m),
-                _ => None,
-            })
-    }
-
-    /// The text it shows, as it may be drawn.
-    pub fn text(&self, context: &Context) -> String {
-        let text = self.value.as_ref().map(|v| v.text(context));
-        text.unwrap_or_default()
+        let titles = [&self.header, &self.footer].into_iter().flatten();
+        let titles = titles.filter_map(|source| match source {
+            Source::Metric(m) => Some(*m),
+            _ => None,
+        });
+        self.text.metrics().chain(titles)
     }
 
     /// Its size along `axis`: 0 for the width, 1 for the height.
@@ -701,12 +739,13 @@ impl Spec {
         }
     }
 
-    /// What the content of an element without children needs along `axis`.
-    pub fn content(&self, axis: usize, context: &Context) -> Claim {
-        let (nat, min) = match self.value.as_ref().map(|v| v.width(context)) {
-            None | Some((0, _)) => (0, 0),
-            Some(_) if axis == 1 => (1, 1),
-            Some(width) => width,
+    /// What the content of an element without children needs along `axis`, its height in `width`
+    /// cells.
+    pub fn content(&self, axis: usize, width: usize, context: &Context) -> Claim {
+        let (nat, min) = match self.text.width(context) {
+            (0, _) => (0, 0),
+            _ if axis == 1 => (self.text.rows(context, width), 1),
+            width => width,
         };
         Claim {
             min,

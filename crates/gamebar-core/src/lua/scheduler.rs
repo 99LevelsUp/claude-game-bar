@@ -150,6 +150,9 @@ pub(super) struct Built {
     must_build: bool,
     /// Where its elements are; None until it is laid out again.
     placed: Option<Vec<Placed>>,
+    /// How far its moving texts have moved, and when the next one moves on.
+    moved: Vec<usize>,
+    moves_at: Option<f64>,
 }
 
 impl Built {
@@ -203,8 +206,10 @@ impl Script {
         self.budget.begin_frame();
         let is_refresh = frame.values.is_some();
         if let Some(values) = &frame.values {
-            self.shared.context.borrow_mut().values = values.clone();
+            self.shared.context.borrow_mut().take(values.clone());
         }
+        let start = self.times.get().map_or(frame.now, |(start, _)| start);
+        self.times.set(Some((start, frame.now)));
         self.follow_surfaces(frame);
         self.find_triggers(is_refresh);
         let due: Vec<_> = {
@@ -227,6 +232,7 @@ impl Script {
             self.follow_values();
         }
         self.lay_out();
+        self.move_texts();
     }
 
     fn follow_surfaces(&self, frame: &Frame) {
@@ -254,6 +260,8 @@ impl Script {
                     error: None,
                     must_build: true,
                     placed: None,
+                    moved: Vec::new(),
+                    moves_at: None,
                 }),
             }
         }
@@ -406,6 +414,38 @@ impl Script {
         }
     }
 
+    /// The seconds since the first frame. The texts move by them, so one that is built again goes on
+    /// where it was.
+    fn time(&self) -> f64 {
+        self.times.get().map_or(0.0, |(start, now)| now - start)
+    }
+
+    fn move_texts(&self) {
+        let (tree, context) = (self.shared.tree.borrow(), self.shared.context.borrow());
+        let time = self.time();
+        for b in self.built.borrow_mut().iter_mut() {
+            let mut moved = Vec::new();
+            let mut next: Option<f64> = None;
+            for p in b.placed.iter().flatten() {
+                let What::Element(id) = p.what else {
+                    continue;
+                };
+                let text = tree.node(id).map(|node| &node.spec.text);
+                if let Some(m) = text.and_then(|t| t.moved(&context, p.rect, time)) {
+                    moved.push(m.by);
+                    next = Some(next.map_or(m.next, |n| n.min(m.next)));
+                }
+            }
+            b.moves_at = next
+                .zip(self.times.get())
+                .map(|(next, (_, now))| now + next);
+            if b.moved != moved {
+                b.moved = moved;
+                b.note(Change::Look);
+            }
+        }
+    }
+
     /// Lays out the surfaces whose layout is no longer right.
     fn lay_out(&self) {
         let due: Vec<_> = {
@@ -529,7 +569,8 @@ impl Script {
         let placed = built.iter().find(|b| b.surface == surface);
         if let Some(placed) = placed.and_then(|b| b.placed.as_ref()) {
             let context = self.shared.context.borrow();
-            paint(&self.shared.tree.borrow(), placed, &context, cells);
+            let tree = self.shared.tree.borrow();
+            paint(&tree, placed, self.time(), &context, cells);
         }
     }
 
@@ -567,10 +608,12 @@ impl Script {
         built.iter().find(|b| b.surface == surface)?.error.clone()
     }
 
-    /// When the next coroutine goes on; None when none waits.
+    /// When the next coroutine goes on or a text moves; None when neither will.
     pub fn next_wake(&self) -> Option<f64> {
         let all = self.shared.animations.borrow();
-        all.iter().map(|a| a.wake).reduce(f64::min)
+        let built = self.built.borrow();
+        let moves = built.iter().filter_map(|b| b.moves_at);
+        all.iter().map(|a| a.wake).chain(moves).reduce(f64::min)
     }
 
     fn root(&self, surface: Surface) -> Option<Id> {

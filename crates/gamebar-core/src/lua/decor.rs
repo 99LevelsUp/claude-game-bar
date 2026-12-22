@@ -329,7 +329,8 @@ pub fn draw(
             let Some(top) = there.max_by_key(Pen::rank) else {
                 continue;
             };
-            let style = |pen: Option<Pen>| pen.map(|p| p.style.unwrap_or(LineStyle::Single));
+            // The skin's own frame is no line that another could join.
+            let style = |pen: Option<Pen>| pen.and_then(|p| p.style);
             let line = joint(Arms {
                 up: style(up),
                 down: style(down),
@@ -338,7 +339,8 @@ pub fn draw(
             })
             .to_string();
             let own = own(border, third(i, counts[0]), third(j, counts[1]));
-            let glyph = own.filter(|_| !top.is_highlight).unwrap_or(&line);
+            let is_own = !top.is_highlight || top.style.is_none();
+            let glyph = own.filter(|_| is_own).unwrap_or(&line);
             put(column.at, row.at, glyph, top.color);
         }
     }

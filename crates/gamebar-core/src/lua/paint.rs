@@ -4,8 +4,7 @@ use super::decor;
 use super::element::{Context, Kind};
 use super::layout::{Placed, What};
 use super::tree::{Id, Tree};
-use crate::cells::{Cells, Ink, Rgba};
-use crate::text::cut;
+use crate::cells::{Cells, Rgba};
 
 /// The text colour of the element `id`: its own, or that of the nearest element around it.
 fn color(tree: &Tree, id: Id) -> Option<Rgba> {
@@ -20,7 +19,7 @@ fn color(tree: &Tree, id: Id) -> Option<Rgba> {
 }
 
 /// Draws what was placed, in its order. What it draws of a text ends inside its rectangle.
-pub fn paint(tree: &Tree, placed: &[Placed], context: &Context, cells: &mut Cells) {
+pub fn paint(tree: &Tree, placed: &[Placed], time: f64, context: &Context, cells: &mut Cells) {
     for Placed { what, rect, frame } in placed {
         let What::Element(id) = *what else {
             continue;
@@ -36,13 +35,8 @@ pub fn paint(tree: &Tree, placed: &[Placed], context: &Context, cells: &mut Cell
             decor::draw(tree, &node.spec, frame, *rect, color, context, cells);
         }
         if node.kind == Kind::Text {
-            let ink = Ink {
-                color,
-                link: node.spec.link.clone(),
-                ..Ink::default()
-            };
-            let text = cut(&node.spec.text(context), rect.width, node.spec.ellipsis);
-            cells.draw(rect.x, rect.y, &text, &ink);
+            let (spec, own) = (&node.spec, (color, node.spec.link.as_ref()));
+            spec.text.draw(*rect, own, spec.align, time, context, cells);
         }
     }
 }

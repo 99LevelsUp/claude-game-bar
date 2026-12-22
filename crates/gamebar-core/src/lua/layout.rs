@@ -249,7 +249,7 @@ impl<'a> Pass<'a> {
             };
             self.parts[index].spec.framed(axis, tracks, self.context)
         } else if part.node.is_some() {
-            part.spec.content(axis, self.context)
+            part.spec.content(axis, part.place[0].size, self.context)
         } else {
             Claim::default()
         };

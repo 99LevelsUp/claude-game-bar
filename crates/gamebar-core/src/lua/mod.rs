@@ -15,6 +15,7 @@ mod metrics;
 mod package;
 mod paint;
 mod scheduler;
+mod text;
 mod tree;
 
 use std::cell::{Cell, RefCell};
@@ -160,6 +161,8 @@ pub struct Script {
     shared: Rc<Shared>,
     built: RefCell<Vec<Built>>,
     walks: Cell<usize>,
+    /// The time of the first frame and of the last one.
+    times: Cell<Option<(f64, f64)>>,
 }
 
 /// How often something was done since the skin was loaded.
@@ -216,6 +219,7 @@ impl Script {
             shared,
             built: RefCell::default(),
             walks: Cell::default(),
+            times: Cell::default(),
         })
     }
 
