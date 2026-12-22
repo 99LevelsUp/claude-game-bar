@@ -38,17 +38,27 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            test: cargo test
+            build: cargo build
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
+            test: cargo-zigbuild test
+            build: cargo-zigbuild zigbuild
+            arch: x86_64
+            zig_sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+            zigbuild_sha256: 32581c8e13f27a807bb244aaaac870522f5b51263c766cf77b1a99771ce9fa5c
           # Native arm64, the Raspberry Pi 5's architecture.
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
+            test: cargo-zigbuild test
+            build: cargo-zigbuild zigbuild
+            arch: aarch64
+            zig_sha256: a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795
+            zigbuild_sha256: 70bb4c9cc71a6d16211b9079996e3cd588671053312adeff4d043499ed887601
     runs-on: ${{ matrix.os }}
     env:
-      # The TLS library compiles a little C; on Linux it needs musl's C compiler for the static
-      # musl targets.
-      CC_x86_64_unknown_linux_musl: musl-gcc
-      CC_aarch64_unknown_linux_musl: musl-gcc
+      ZIG_VERSION: 0.17.1
+      ZIGBUILD_VERSION: 0.24.1
 
     steps:
       - name: Checkout
@@ -57,16 +67,39 @@ jobs:
       - name: Add target
         run: rustup target add ${{ matrix.target }}
 
-      - name: Install the musl C compiler
+      # Luau is C++, and the static musl targets need a C++ compiler and library made for musl. Zig
+      # brings both; cargo-zigbuild has cargo use it. Both are pinned by their hashes.
+      - name: Install the musl C++ compiler
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+        env:
+          ARCH: ${{ matrix.arch }}
+          ZIG_SHA256: ${{ matrix.zig_sha256 }}
+          ZIGBUILD_SHA256: ${{ matrix.zigbuild_sha256 }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o zig.tar.xz "https://ziglang.org/download/$ZIG_VERSION/zig-$ARCH-linux-$ZIG_VERSION.tar.xz"
+          curl -fsSL --retry 3 -o zigbuild.tar.xz "https://github.com/rust-cross/cargo-zigbuild/releases/download/v$ZIGBUILD_VERSION/cargo-zigbuild-$ARCH-unknown-linux-gnu.tar.xz"
+          echo "$ZIG_SHA256  zig.tar.xz" | sha256sum -c
+          echo "$ZIGBUILD_SHA256  zigbuild.tar.xz" | sha256sum -c
+          mkdir zig zigbuild
+          tar -xf zig.tar.xz -C zig --strip-components=1
+          tar -xf zigbuild.tar.xz -C zigbuild --strip-components=1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/zigbuild" >> "$GITHUB_PATH"
 
       # The tests run the built binary on the runner itself.
       - name: Test
-        run: cargo test --workspace --target ${{ matrix.target }}
+        run: ${{ matrix.test }} --workspace --target ${{ matrix.target }}
 
       - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }} --bin claude-game-bar
+        run: ${{ matrix.build }} --release --target ${{ matrix.target }} --bin claude-game-bar
+
+      # It must run on any Linux, whatever its C library.
+      - name: Check that the binary is static
+        if: runner.os == 'Linux'
+        run: |
+          file "target/${{ matrix.target }}/release/claude-game-bar"
+          ! readelf -l "target/${{ matrix.target }}/release/claude-game-bar" | grep INTERP
 
       - name: Upload binary
         uses: actions/upload-artifact@v4

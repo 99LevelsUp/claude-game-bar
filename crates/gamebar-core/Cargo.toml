@@ -10,6 +10,9 @@ publish = false
 
 [dependencies]
 indexmap = "2"
+# Runs the skins' scripts. Luau itself is C++ and is compiled in. Pinned: an update can add a
+# global to the sandbox.
+mlua = { version = "=0.12.3", features = ["luau", "vendored"] }
 serde.workspace = true
 serde_json.workspace = true
 # The zlib stream inside a PNG's IDAT chunks.
