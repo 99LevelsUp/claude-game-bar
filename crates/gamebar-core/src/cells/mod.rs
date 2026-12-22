@@ -15,7 +15,7 @@ mod emit;
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use crate::text::JOINER;
+use crate::text::{JOINER, JoinedEmoji, joined_len};
 
 pub use color::{Rgb, Rgba};
 
@@ -92,6 +92,7 @@ pub struct Cells {
     width: usize,
     height: usize,
     cells: Vec<Cell>,
+    joined: JoinedEmoji,
 }
 
 impl Cells {
@@ -101,7 +102,13 @@ impl Cells {
             width,
             height,
             cells: vec![Cell::default(); width * height],
+            joined: JoinedEmoji::default(),
         }
+    }
+
+    /// The cells with the joined emoji of their texts drawn as `joined` says.
+    pub fn with_joined_emoji(self, joined: JoinedEmoji) -> Cells {
+        Cells { joined, ..self }
     }
 
     pub fn width(&self) -> usize {
@@ -132,12 +139,27 @@ fn is_unsafe(c: char) -> bool {
             | '\u{2066}'..='\u{2069}')
 }
 
-/// `text` with every character that could steer the terminal replaced, and without the joiners that
-/// make the width of emoji differ between terminals.
-pub fn printable(text: &str) -> Cow<'_, str> {
-    if text.contains(|c| is_unsafe(c) || c == JOINER) {
-        text.replace(JOINER, "").replace(is_unsafe, REPLACED).into()
-    } else {
-        text.into()
+/// `text` as it may be drawn: every character that could steer the terminal replaced, and no joiner
+/// left but in the emoji that `joined` lets be one. Only this result has the columns that
+/// [`crate::text::vlen`] counts for it, so a text is measured after this, not before.
+pub fn printable(text: &str, joined: JoinedEmoji) -> Cow<'_, str> {
+    if !text.contains(|c| is_unsafe(c) || c == JOINER) {
+        return text.into();
     }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let whole = match joined {
+            JoinedEmoji::Together => joined_len(rest),
+            JoinedEmoji::Apart => None,
+        };
+        let (head, after) = rest.split_at(whole.unwrap_or(c.len_utf8()));
+        if is_unsafe(c) {
+            out.push_str(REPLACED);
+        } else if c != JOINER {
+            out.push_str(head);
+        }
+        rest = after;
+    }
+    out.into()
 }

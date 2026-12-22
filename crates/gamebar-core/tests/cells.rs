@@ -1,6 +1,7 @@
 //! Drawing into cells, and the terminal text they become.
 
 use gamebar_core::cells::{Cells, Ink, Link, Rgba};
+use gamebar_core::text::JoinedEmoji;
 use gamebar_core::text::strip_ansi;
 
 const RED: Rgba = Rgba::opaque([255, 0, 0]);
@@ -149,11 +150,15 @@ fn a_glyph_of_several_characters_stays_in_its_cells() {
 }
 
 #[test]
-fn joined_emoji_are_drawn_apart_in_the_columns_each_takes() {
-    let mut c = Cells::new(6, 1);
+fn a_joined_emoji_takes_the_cells_of_one_or_of_each() {
     let family = "👨\u{200d}👩\u{200d}👧";
-    assert_eq!(c.draw(0, 0, family, &Ink::default()), 6);
-    assert_eq!(c.lines(), ["👨👩👧"]);
+    let mut one = Cells::new(6, 1);
+    assert_eq!(one.draw(0, 0, family, &Ink::default()), 2);
+    one.draw(2, 0, "|", &Ink::default());
+    assert_eq!(one.lines(), [format!("{family}|   ")]);
+    let mut each = Cells::new(6, 1).with_joined_emoji(JoinedEmoji::Apart);
+    assert_eq!(each.draw(0, 0, family, &Ink::default()), 6);
+    assert_eq!(each.lines(), ["👨👩👧"]);
 }
 
 #[test]

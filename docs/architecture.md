@@ -211,6 +211,14 @@ decoder, a shape-matching renderer and a per-image cache. The glyph step (half, 
 wedge, octant) comes from `GAMEBAR_GLYPHS` or the terminal's identity in the session's environment
 (`raster/glyph_level.rs`), capped per image by the sprite's `glyphs` parameter.
 
+## Text width
+
+`crates/gamebar-core/src/text.rs` counts the columns of a text by its own table. Joined emoji
+(`text/joined.rs`) count as one glyph of two columns when Unicode's list has them up to Emoji 15.0;
+`cells::printable` takes the joiners out of all others, and out of every one when the session sets
+`GAMEBAR_JOINED_EMOJI=0`. A text is therefore measured after `printable`, never before. The list
+itself is a test fixture, and the tests hold the rules to it exactly.
+
 ## Files
 
 - **Runtime directory:** `GAMEBAR_RUNTIME_DIR` when set; on Windows the temp directory; on Linux

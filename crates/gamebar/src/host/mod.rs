@@ -35,6 +35,7 @@ pub const FORWARDED_ENV: &[&str] = &[
     "GAMEBAR_SKIN",
     "GAMEBAR_MAX_ROWS",
     "GAMEBAR_GLYPHS",
+    "GAMEBAR_JOINED_EMOJI",
     "TERM",
     "TERM_PROGRAM",
     "TMUX",

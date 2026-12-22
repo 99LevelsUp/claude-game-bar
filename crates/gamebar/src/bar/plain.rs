@@ -6,7 +6,7 @@ use gamebar_core::host::Host;
 use gamebar_core::metrics::format::format_value;
 use gamebar_core::metrics::registry::Owner;
 use gamebar_core::metrics::value::Values;
-use gamebar_core::text::{marquee, vlen};
+use gamebar_core::text::{JoinedEmoji, marquee, vlen};
 
 use super::RenderInput;
 
@@ -28,11 +28,12 @@ pub fn render(host: &mut dyn Host, input: RenderInput) -> Result<Vec<String>, St
         input.metrics.demand(OWNER, key, None);
     }
     let values = input.metrics.collect(host, &mut data, input.now)?;
-    Ok(line(&values, input.columns).into_iter().collect())
+    let joined = JoinedEmoji::of(host);
+    Ok(line(&values, input.columns, joined).into_iter().collect())
 }
 
 /// The line at `columns`, a value that is missing left out; None when all of them are.
-fn line(values: &Values, columns: u32) -> Option<String> {
+fn line(values: &Values, columns: u32, joined: JoinedEmoji) -> Option<String> {
     let parts: Vec<String> = PARTS
         .iter()
         .filter_map(|(label, key)| {
@@ -44,7 +45,7 @@ fn line(values: &Values, columns: u32) -> Option<String> {
         return None;
     }
     let text = parts.join(" · ");
-    let text = printable(&text);
+    let text = printable(&text, joined);
     // Never padded, however wide the line may be.
     let width = i64::from(columns).min(vlen(&text) as i64);
     Some(marquee(&text, width, 0.0, "clip"))
@@ -54,6 +55,10 @@ fn line(values: &Values, columns: u32) -> Option<String> {
 mod tests {
     use super::*;
     use gamebar_core::metrics::value::MetricValue;
+
+    fn line(values: &Values, columns: u32) -> Option<String> {
+        super::line(values, columns, JoinedEmoji::Together)
+    }
 
     #[test]
     fn the_line_holds_every_value_and_is_cut_to_the_width() {
@@ -83,10 +88,12 @@ mod tests {
 
     #[test]
     fn a_joined_emoji_takes_the_columns_it_is_counted_for() {
-        let name = MetricValue::text("👨\u{200d}👩");
+        let name = MetricValue::text("👩\u{200d}🚀 x");
         let odd = Values::from_iter([("model.name", name)]);
-        assert_eq!(line(&odd, 80).unwrap(), "👨👩");
-        assert_eq!(line(&odd, 3).unwrap(), "👨…");
+        assert_eq!(line(&odd, 4).unwrap(), "👩\u{200d}🚀 x");
+        let apart = |columns| super::line(&odd, columns, JoinedEmoji::Apart).unwrap();
+        assert_eq!(apart(6), "👩🚀 x");
+        assert_eq!(apart(4), "👩… ");
     }
 
     #[test]

@@ -58,6 +58,7 @@ fn the_mod_forwards_the_settings_the_binary_reads() {
         "GAMEBAR_SKIN",
         "GAMEBAR_MAX_ROWS",
         "GAMEBAR_GLYPHS",
+        "GAMEBAR_JOINED_EMOJI",
         "TERM",
         "TERM_PROGRAM",
         "TMUX",

@@ -493,6 +493,25 @@ fn a_session_draws_its_model_and_context_on_one_line_cut_to_the_width() {
     assert!(narrow.chars().count() < wide.chars().count());
 }
 
+#[test]
+fn the_session_says_whether_joined_emoji_are_drawn_apart() {
+    let sb = Sandbox::new();
+    let mut b = sb.bar();
+    b.greet("s", 80, 3);
+    b.send(&json!({
+        "type": "session", "id": "s", "cwd": "/work/project", "model": "👩\u{200d}🚀",
+    }));
+    let drawn = |b: &Bar, start: &str| {
+        line_where(&b.lines, Duration::from_secs(10), |v| {
+            v["text"].as_str().is_some_and(|t| t.starts_with(start))
+        })
+        .is_some()
+    };
+    assert!(drawn(&b, "👩\u{200d}🚀 · "));
+    b.send(&json!({ "type": "env", "env": { "GAMEBAR_JOINED_EMOJI": "0" } }));
+    assert!(drawn(&b, "👩🚀 · "));
+}
+
 // In-process: a render of the test's own.
 
 static PANICS: AtomicUsize = AtomicUsize::new(0);

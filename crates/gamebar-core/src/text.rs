@@ -3,6 +3,13 @@
 //! the bar's own table, because the terminals the bar was measured on draw them that way; East Asian
 //! writing is wide, as everywhere.
 
+mod joined;
+
+pub use joined::JoinedEmoji;
+pub(crate) use joined::{JOINER, joined_len};
+
+use joined::EMOJI_FORM;
+
 /// Emoji outside the wide ranges that default to emoji presentation (2 columns).
 const WIDE_EMOJI: [u32; 6] = [0x231a, 0x231b, 0x23f0, 0x23f3, 0x2705, 0x274c];
 
@@ -74,12 +81,6 @@ fn is_east_asian(cp: u32) -> bool {
         | 0x20000..=0x3fffd)
 }
 
-/// Asks a terminal to draw the emoji on its two sides as one. Which ones it does differs, so the bar
-/// draws none ([`crate::cells::printable`]) and counts each emoji by itself.
-pub(crate) const JOINER: char = '\u{200d}';
-/// Asks for the emoji form of the character before it.
-const EMOJI_FORM: char = '\u{fe0f}';
-
 /// Whether `c` is drawn on the character before it and takes no column of its own.
 pub(crate) fn rides(c: char) -> bool {
     matches!(u32::from(c),
@@ -104,10 +105,15 @@ fn is_flag_half(c: char) -> bool {
 }
 
 /// The glyphs of a plain `text`, each with the columns it takes: a character with those that are
-/// drawn on it, or a flag, is one glyph.
+/// drawn on it, a flag, or a listed joined emoji, is one glyph.
 pub fn glyphs(text: &str) -> impl Iterator<Item = (&str, usize)> {
     let mut rest = text;
     std::iter::from_fn(move || {
+        if let Some(end) = joined_len(rest) {
+            let (glyph, after) = rest.split_at(end);
+            rest = after;
+            return Some((glyph, 2));
+        }
         let mut chars = rest.char_indices().peekable();
         let (_, first) = chars.next()?;
         let mut width = char_width(first);
@@ -317,7 +323,7 @@ mod tests {
         let of = |s| glyphs(s).collect::<Vec<_>>();
         assert_eq!(of("ae\u{301}b"), [("a", 1), ("e\u{301}", 1), ("b", 1)]);
         assert_eq!(of("❤\u{fe0f}x"), [("❤\u{fe0f}", 2), ("x", 1)]);
-        // A joiner takes no column and joins nothing.
+        // A joiner takes no column, and joins only what is on the list.
         assert_eq!(
             of("👨\u{200d}👩a"),
             [("👨\u{200d}", 2), ("👩", 2), ("a", 1)]

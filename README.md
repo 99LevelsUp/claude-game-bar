@@ -100,6 +100,25 @@ Your own skins live in `~/.claude/claude-game-bar/skins/<name>/<name>.toml`, wit
 
 When something in a skin does not hold, or an asset is missing, the bar skips that part, draws the rest and shows a warning.
 
+## Emoji that shift the row
+
+Some emoji are several joined into one picture: a family (👨‍👩‍👧), a profession (👩‍🚀), the rainbow flag (🏳️‍🌈). The bar draws them joined and counts two columns for each. A terminal or font that does not join them shows the single emoji side by side, and everything after them in that row moves to the right.
+
+To see what your terminal does, print these two lines in it, outside Claude Code:
+
+```
+👨‍👩‍👧|
+12|
+```
+
+When the first line shows one picture and the two bars stand under each other, there is nothing to do. When they do not, tell the bar to draw such emoji apart, in the `env` of `~/.claude/settings.json`, and start Claude Code again:
+
+```json
+{ "env": { "GAMEBAR_JOINED_EMOJI": "0" } }
+```
+
+The family is then drawn as 👨👩👧 and takes the six columns the bar counts for it. A newer terminal or emoji font may join them, and the setting can go again. Joined emoji newer than Emoji 15.0 are always drawn apart, because few terminals know them.
+
 ## How it works
 
 The Claude Code mod starts one `claude-game-bar bar` process per session and talks to it in JSON lines over the process's stdin and stdout: the mod sends the status line's size, the session, its usage, the settings it sees and the session's events; the process draws the session and sends back frames, which the mod draws under the prompt. There is no shared daemon and no statusLine command. [docs/architecture.md](docs/architecture.md) describes the parts.

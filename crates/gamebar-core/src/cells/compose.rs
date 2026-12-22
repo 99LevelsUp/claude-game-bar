@@ -51,7 +51,7 @@ impl Cells {
     /// left out.
     pub fn draw(&mut self, x: usize, y: usize, text: &str, ink: &Ink) -> usize {
         let mut drawn = 0;
-        for (glyph, width) in glyphs(&printable(text)) {
+        for (glyph, width) in glyphs(&printable(text, self.joined)) {
             // With nothing to ride on here it would join the cell before.
             let (glyph, width) = if glyph.starts_with(rides) {
                 (REPLACED, 1)

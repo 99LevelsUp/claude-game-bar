@@ -186,6 +186,7 @@ async function envLine($: EngineInterface): Promise<Record<string, unknown>> {
     GAMEBAR_SKIN: $.env.get('GAMEBAR_SKIN'),
     GAMEBAR_MAX_ROWS: $.env.get('GAMEBAR_MAX_ROWS'),
     GAMEBAR_GLYPHS: $.env.get('GAMEBAR_GLYPHS'),
+    GAMEBAR_JOINED_EMOJI: $.env.get('GAMEBAR_JOINED_EMOJI'),
     TERM: $.env.get('TERM'),
     TERM_PROGRAM: $.env.get('TERM_PROGRAM'),
     TMUX: $.env.get('TMUX'),
