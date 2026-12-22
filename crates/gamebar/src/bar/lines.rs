@@ -14,7 +14,7 @@
 //! {"type": "usage", "usage": {"startedAt": 1793500000000, "context": {"tokens": 1, "window": 1000000, "percent": 61},
 //!  "rateLimits": [{"kind": "five_hour", "percentUsed": 47, "resetsAt": "2026-11-01T12:00:00Z"}],
 //!  "cost": {"usd": 3.27}}}
-//! {"type": "env", "env": {"GAMEBAR_SKIN": "doom", "GAMEBAR_THEME": null}}
+//! {"type": "env", "env": {"GAMEBAR_SKIN": "doom", "GAMEBAR_GLYPHS": null}}
 //! {"type": "effort", "level": "high"}
 //! {"type": "outputStyle", "name": "default"}
 //! {"type": "event", "name": "PreToolUse", "ev": {"tool_name": "Edit", "agent_id": "a1"}}
@@ -300,7 +300,7 @@ mod tests {
             })
         );
         let env = ShimLine::decode(
-            r#"{"type":"env","env":{"GAMEBAR_SKIN":"doom","GAMEBAR_THEME":null,"PATH":"/x"}}"#,
+            r#"{"type":"env","env":{"GAMEBAR_SKIN":"doom","GAMEBAR_GLYPHS":null,"GAMEBAR_THEME":"x","PATH":"/x"}}"#,
         )
         .unwrap();
         assert_eq!(
@@ -308,10 +308,11 @@ mod tests {
             ShimLine::Env(
                 [
                     ("GAMEBAR_SKIN".to_owned(), Some("doom".to_owned())),
-                    ("GAMEBAR_THEME".to_owned(), None)
+                    ("GAMEBAR_GLYPHS".to_owned(), None)
                 ]
                 .into()
-            )
+            ),
+            "a name that is no per-session setting is dropped"
         );
         assert_eq!(
             ShimLine::decode(r#"{"type":"effort","level":null}"#).unwrap(),

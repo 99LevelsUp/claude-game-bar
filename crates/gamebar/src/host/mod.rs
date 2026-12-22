@@ -32,44 +32,21 @@ use gamebar_core::skin::scripts::PASS_BUDGET_MS;
 
 use crate::lock::FileLock;
 
-/// The variables a session forwards to the render, each setting under both its names. The old
-/// name of `GAMEBAR_STATE` is `MUGSHOT_STATE`; every other setting's is `DOOMBAR_<key>`.
+/// The per-session settings: the variables the mod forwards from the session's environment. Every
+/// other setting is the process's own.
 pub const FORWARDED_ENV: &[&str] = &[
-    "COLUMNS",
-    "LINES",
-    "GAMEBAR_PRESET",
-    "DOOMBAR_PRESET",
-    "GAMEBAR_THEME",
-    "DOOMBAR_THEME",
     "GAMEBAR_SKIN",
-    "DOOMBAR_SKIN",
-    "GAMEBAR_TEXT_OVERFLOW",
-    "DOOMBAR_TEXT_OVERFLOW",
-    "GAMEBAR_INDENT",
-    "DOOMBAR_INDENT",
-    "GAMEBAR_FRAME_WINDOW",
-    "DOOMBAR_FRAME_WINDOW",
-    "GAMEBAR_STATE",
-    "MUGSHOT_STATE",
-    "GAMEBAR_EVENTS",
-    "DOOMBAR_EVENTS",
-    "GAMEBAR_LLMLINGUA",
-    "DOOMBAR_LLMLINGUA",
-    "GAMEBAR_SAVINGS_STATE",
-    "DOOMBAR_SAVINGS_STATE",
     "GAMEBAR_MAX_ROWS",
-    "DOOMBAR_MAX_ROWS",
-    "GAMEBAR_CAPTURE",
-    "DOOMBAR_CAPTURE",
-    "CLAUDE_CODE_TASK_LIST_ID",
-    "CLAUDE_CONFIG_DIR",
-    "WT_SESSION",
+    "GAMEBAR_GLYPHS",
+    "TERM",
     "TERM_PROGRAM",
     "TMUX",
-    "GAMEBAR_GLYPHS",
-    "DOOMBAR_GLYPHS",
-    "TERM",
     "VTE_VERSION",
+    "WT_SESSION",
+    "SSH_CONNECTION",
+    "SSH_TTY",
+    "CLAUDE_CONFIG_DIR",
+    "CLAUDE_CODE_TASK_LIST_ID",
 ];
 
 /// This process's environment as a map. A variable whose name or value is not valid Unicode is
@@ -366,15 +343,6 @@ impl Host for LiveHost<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_forwarded_names_are_3x_list() {
-        assert_eq!(FORWARDED_ENV.len(), 35);
-        assert!(FORWARDED_ENV.contains(&"MUGSHOT_STATE"));
-        assert!(!FORWARDED_ENV.contains(&"DOOMBAR_STATE"));
-        let unique: std::collections::HashSet<_> = FORWARDED_ENV.iter().collect();
-        assert_eq!(unique.len(), FORWARDED_ENV.len());
-    }
 
     #[test]
     fn the_temp_directory_loses_a_trailing_separator() {

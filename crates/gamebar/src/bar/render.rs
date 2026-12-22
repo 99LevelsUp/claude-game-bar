@@ -67,7 +67,7 @@ pub fn frame_text(lines: &[String]) -> String {
 
 /// `env` with the surface's size set: the render's width is `COLUMNS` minus `GAMEBAR_INDENT`,
 /// so `COLUMNS` is the surface's columns and the indent 0; its row budget is the surface's rows,
-/// or the session's own `GAMEBAR_MAX_ROWS` when that is lower (the render reads no older name).
+/// or the session's own `GAMEBAR_MAX_ROWS` when that is lower.
 pub fn sized_env(
     env: &HashMap<String, String>,
     columns: u32,
@@ -111,7 +111,6 @@ mod tests {
         let budget =
             |pairs: &[(&str, &str)]| sized_env(&env(pairs), 80, 5)["GAMEBAR_MAX_ROWS"].clone();
         assert_eq!(budget(&[("GAMEBAR_MAX_ROWS", "3")]), "3");
-        assert_eq!(budget(&[("DOOMBAR_MAX_ROWS", "2")]), "5");
         assert_eq!(budget(&[("GAMEBAR_MAX_ROWS", "9")]), "5");
         assert_eq!(budget(&[("GAMEBAR_MAX_ROWS", "0")]), "5");
         assert_eq!(budget(&[("GAMEBAR_MAX_ROWS", "x")]), "5");

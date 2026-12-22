@@ -36,7 +36,8 @@ test('a new child is sent hello, the site, the session, the env, the usage, the 
     model: 'Opus 5.5',
     repo: null,
   })
-  expect(sent[3]).toMatchObject({ type: 'env', env: { GAMEBAR_SKIN: 'doom', GAMEBAR_THEME: null } })
+  expect(sent[3]).toMatchObject({ type: 'env', env: { GAMEBAR_SKIN: 'doom', GAMEBAR_GLYPHS: null } })
+  expect(sent[3]?.env).not.toHaveProperty('GAMEBAR_THEME')
   expect(sent[4]).toMatchObject({ type: 'usage', usage: { context: { window: 1_000_000 } } })
   expect(sent[5]).toEqual({ type: 'outputStyle', name: null })
   expect(sent[6]).toEqual({ type: 'event', name: 'SessionStart', ev: {} })
