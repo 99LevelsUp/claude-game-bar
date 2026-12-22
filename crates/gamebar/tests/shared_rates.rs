@@ -42,7 +42,7 @@ fn host<'s>(dir: &Path, rates: &'s RatesWriter) -> LiveHost<'s> {
     .into_iter()
     .map(|(k, v)| (k.to_string(), v.to_string_lossy().into_owned()))
     .collect();
-    LiveHost::new(&dir.to_string_lossy(), Arc::new(env.clone()), env).with_rates(rates)
+    LiveHost::new(Arc::new(env.clone()), env).with_rates(rates)
 }
 
 /// One render's rate limits, as the metrics make them: the merged rate limits and the headroom.

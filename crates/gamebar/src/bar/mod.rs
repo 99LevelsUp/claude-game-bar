@@ -11,8 +11,8 @@
 //! - the keepalive thread writes a keepalive line once a second from the moment the process
 //!   starts, whatever the render is doing, and says in it for how long the render in progress has
 //!   been running, so the shim can tell a live process from a stuck one;
-//! - the render thread, with a stack of [`RENDER_STACK`], owns the script host and every core call.
-//!   It draws on each change and at each whole second, at most once per [`MIN_GAP`], and sends a
+//! - the render thread, with a stack of [`RENDER_STACK`], makes every core call. It
+//!   draws on each change and at each whole second, at most once per [`MIN_GAP`], and sends a
 //!   frame only when its bytes or its size differ from the last one sent.
 //!
 //! The mod's hook events ([`events`]) and the git probe's results ([`git`]) become lines of the
@@ -33,6 +33,7 @@ pub mod git;
 pub mod lines;
 pub mod overlay;
 pub mod payload;
+mod plain;
 pub mod render;
 pub mod version;
 
@@ -48,17 +49,16 @@ use std::time::{Duration, Instant};
 
 use gamebar_core::dirs::{runtime_dir, state_paths};
 use gamebar_core::host::Host;
-use gamebar_core::js::{Obj, Value, json_parse};
-use gamebar_core::render::{RenderOptions, ScriptState, Scripts, WarningStore, render_session};
+use gamebar_core::js::{Value, json_parse};
 
-use crate::host::{FORWARDED_ENV, LiveHost, ScriptHost};
+use crate::host::{FORWARDED_ENV, LiveHost};
 use crate::rates_writer::RatesWriter;
 
 use git::{GIT_TTL, GitCommand, GitProbe};
 use lines::{BarLine, MAX_LINE, PROTOCOL, ShimLine};
 use overlay::{Overlay, SessionFiles};
 use payload::ModSession;
-use render::{DrawnFrame, frame_text, placements, sized_env};
+use render::{DrawnFrame, frame_text};
 
 /// The stack of the render thread. A skin's tree is walked recursively, and the default 2 MiB of
 /// a spawned thread is not much above what a deep skin takes.
@@ -74,23 +74,28 @@ pub const MIN_GAP: Duration = Duration::from_millis(100);
 /// under a second, so no process outlives its session by more.
 pub const EXIT_GRACE: Duration = Duration::from_millis(800);
 
-/// The loop period: one script pass per period.
-pub const PASS_PERIOD: Duration = Duration::from_millis(500);
-
 /// The default of `GAMEBAR_MSYS_TTL`: how often the bash count is taken.
 pub const MSYS_TTL: Duration = Duration::from_secs(4);
 
 /// The longest the render thread sleeps between looks at its timers.
 const WAKE: Duration = Duration::from_millis(250);
 
-/// The render: a session's lines through the host, as `render_session` draws them.
-pub type RenderFn = fn(&mut dyn Host, RenderOptions<'_>) -> Result<Vec<String>, String>;
+/// What one render draws.
+pub struct RenderInput {
+    /// The session's payload.
+    pub data: Value,
+    /// Seconds since the epoch, with a fraction.
+    pub now: f64,
+    /// The status line's width.
+    pub columns: u32,
+}
+
+/// The render: a session's lines, without newlines, through the host.
+pub type RenderFn = fn(&mut dyn Host, RenderInput) -> Result<Vec<String>, String>;
 
 /// Everything the process runs with, read once at its start. Only [`Config::from_process`] reads
 /// the process's environment, so tests can run a bar in-process with settings of their own.
 pub struct Config {
-    /// The folder holding `games/`.
-    pub package_root: String,
     /// The process's environment, which every render's variables go over.
     pub base_env: Arc<HashMap<String, String>>,
     /// `GAMEBAR_INERT=1`: no bash count.
@@ -121,10 +126,9 @@ impl Config {
         let inert = vars.get("GAMEBAR_INERT").map(String::as_str) == Some("1");
         let git_ttl = crate::env::env_millis(get("GAMEBAR_GIT_TTL").as_deref(), GIT_TTL);
         Config {
-            package_root: crate::env::package_root().to_string_lossy().into_owned(),
             inert,
             base_env: Arc::new(vars),
-            render: render_session,
+            render: plain::render,
             clock: wall_clock,
             count_bash: crate::procs::msys_count,
             git: GitCommand::default(),
@@ -401,12 +405,7 @@ struct Bar {
     greeting: Greeting,
     site: Option<(u32, u32)>,
     session: ModSession,
-    scripts: ScriptHost,
-    script_state: ScriptState,
-    pass_started: Option<Instant>,
     files: SessionFiles,
-    /// When each warning under the bar first appeared.
-    warnings: Obj,
     /// Each runtime directory checked, and whether it is private.
     runtime_dirs: HashMap<String, bool>,
     /// When the process, behind the version the mod wants, looks for it again.
@@ -456,11 +455,7 @@ impl Bar {
             greeting: Greeting::Waiting,
             site: None,
             session: ModSession::default(),
-            scripts: ScriptHost::new(),
-            script_state: ScriptState::default(),
-            pass_started: None,
             files: SessionFiles::new(),
-            warnings: Obj::new(),
             runtime_dirs: HashMap::new(),
             bash: None,
             bash_at: None,
@@ -656,7 +651,6 @@ impl Bar {
                 frame: String::new(),
                 columns,
                 rows,
-                placements: None,
             })
         } else {
             self.draw(&payload.to_string(), columns, rows, second)
@@ -691,32 +685,17 @@ impl Bar {
             _ => return Err("the payload is not a JSON object".to_owned()),
         };
         let now = Instant::now();
-        if self
-            .pass_started
-            .is_none_or(|t| now.duration_since(t) >= PASS_PERIOD)
-        {
-            self.scripts.start_pass();
-            self.pass_started = Some(now);
-        }
-        let env = sized_env(&self.session_env(), columns, rows);
+        let env = self.session_env();
         let count = self.bash_count(now);
-        let last = self
-            .last
-            .as_ref()
-            .map(|l| (l.frame.clone(), l.columns, l.rows));
-        let (root, base) = (&self.config.package_root, Arc::clone(&self.config.base_env));
+        let base = Arc::clone(&self.config.base_env);
         let render = self.config.render;
-        let (scripts, script_state) = (&mut self.scripts, &mut self.script_state);
         let rates = &self.rates;
-        let (files, warnings, runtime_dirs) =
-            (&mut self.files, &mut self.warnings, &mut self.runtime_dirs);
+        let (files, runtime_dirs) = (&mut self.files, &mut self.runtime_dirs);
         let bash = &mut self.bash;
         let mut lines_in = std::mem::take(&mut self.pending);
         let mut hidden_dir = None;
         let drawn = catch_unwind(AssertUnwindSafe(|| {
-            let mut live = LiveHost::new(root, base, env)
-                .with_scripts(scripts)
-                .with_rates(rates);
+            let mut live = LiveHost::new(base, env).with_rates(rates);
             let rt = runtime_dir(&mut live);
             let private = *runtime_dirs
                 .entry(rt.clone())
@@ -738,24 +717,12 @@ impl Bar {
                 }
             }
             let mut host = Overlay::new(&mut live, files, &sid, hidden_dir.as_deref());
-            let lines = render(
-                &mut host,
-                RenderOptions {
-                    data,
-                    now: now_s,
-                    blank: false,
-                    session: None,
-                    warning_store: WarningStore::Memory(warnings),
-                    scripts: Scripts::Kept(script_state),
-                },
-            )?;
-            let frame = frame_text(&lines);
-            let same = last
-                .as_ref()
-                .is_some_and(|(f, c, r)| *f == frame && *c == columns && *r == rows);
-            let placed = if same { None } else { placements(&mut host) };
-            drop(host);
-            Ok::<_, String>((frame, placed))
+            let input = RenderInput {
+                data,
+                now: now_s,
+                columns,
+            };
+            render(&mut host, input).map(|lines| frame_text(&lines))
         }));
         if let Some(rt) = &hidden_dir {
             self.warn_once(format!(
@@ -764,30 +731,14 @@ impl Bar {
             ));
         }
         match drawn {
-            Ok(Ok((frame, placed))) => {
-                let placements =
-                    placed.or_else(|| self.last.as_ref().and_then(|l| l.placements.clone()));
-                Ok(DrawnFrame {
-                    frame,
-                    columns,
-                    rows,
-                    placements,
-                })
-            }
+            Ok(Ok(frame)) => Ok(DrawnFrame {
+                frame,
+                columns,
+                rows,
+            }),
             Ok(Err(e)) => Err(e),
-            Err(_) => {
-                self.restart_scripts();
-                Err("the render failed".to_owned())
-            }
+            Err(_) => Err("the render failed".to_owned()),
         }
-    }
-
-    /// Starts the script host and the scripts' state again, after a render that panicked may have
-    /// left them half changed.
-    fn restart_scripts(&mut self) {
-        self.scripts = ScriptHost::new();
-        self.script_state = ScriptState::default();
-        self.pass_started = None;
     }
 
     /// The Git Bash count, taken at most once per [`MSYS_TTL`]; None when inert or off Windows.
@@ -824,10 +775,9 @@ mod tests {
 
     fn config(inert: bool) -> Config {
         Config {
-            package_root: ".".into(),
             base_env: Arc::new(HashMap::new()),
             inert,
-            render: render_session,
+            render: plain::render,
             clock: wall_clock,
             count_bash: || Some(3),
             git: GitCommand::default(),
@@ -870,7 +820,7 @@ mod tests {
             dir.path().to_string_lossy().into_owned(),
         )]
         .into();
-        let mut host = LiveHost::new("/", Arc::new(HashMap::new()), env);
+        let mut host = LiveHost::new(Arc::new(HashMap::new()), env);
         let data = gamebar_core::obj! { "session_id" => "s" };
         let st = gamebar_core::metrics::tasks::load_state(&mut host, &data).unwrap();
         assert_eq!(st.get("msys").get("n").as_num(), Some(4.0));

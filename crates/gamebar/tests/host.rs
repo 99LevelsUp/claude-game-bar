@@ -1,23 +1,13 @@
-//! The host over the real machine: its files, the session's environment, the live reads, the
-//! clock's offset, and a whole render drawn through it.
+//! The host over the real machine: its files, the session's environment, the live reads and
+//! the clock's offset.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gamebar::host::{LiveHost, ScriptHost};
+use gamebar::host::LiveHost;
 use gamebar_core::host::{DirEntry, FsError, Host};
-use gamebar_core::js::{Obj, Value, json_parse};
-use gamebar_core::render::{RenderOptions, ScriptState, Scripts, WarningStore, render_session};
-use gamebar_core::skin::scripts::PASS_BUDGET_MS;
-
-/// The repository root: the package root the games are read from.
-fn repo_root() -> String {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
-    let p = std::fs::canonicalize(p).expect("the repository root");
-    let s = p.to_string_lossy().to_string();
-    s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
-}
+use gamebar_core::js::Value;
 
 fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
     pairs
@@ -27,7 +17,7 @@ fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
 }
 
 fn host<'s>(base: &[(&str, &str)], session: &[(&str, &str)]) -> LiveHost<'s> {
-    LiveHost::new(&repo_root(), std::sync::Arc::new(map(base)), map(session))
+    LiveHost::new(std::sync::Arc::new(map(base)), map(session))
 }
 
 fn s(p: &Path) -> String {
@@ -337,122 +327,4 @@ fn an_unknown_read_fails() {
     let e = h.live("sys.nope", &Value::Undefined).unwrap_err();
     assert!(e.contains("sys.nope"), "{e}");
     assert!(h.replayed("sys.ram").is_none());
-}
-
-#[test]
-fn the_pass_counts_the_time_batches_take() {
-    // Without a script host the pass has no time.
-    let mut bare = host(&[], &[]);
-    assert_eq!(
-        bare.live("scripts.left", &Value::Undefined)
-            .unwrap()
-            .as_num(),
-        Some(0.0)
-    );
-    let batch = gamebar_core::obj! { "calls" => Value::Arr(vec![]), "deadlineMs" => 100.0 };
-    assert!(bare.live("scripts.run", &batch).is_err());
-
-    let mut scripts = ScriptHost::new();
-    {
-        let mut h = host(&[], &[]).with_scripts(&mut scripts);
-        assert_eq!(
-            h.live("scripts.left", &Value::Undefined).unwrap().as_num(),
-            Some(PASS_BUDGET_MS)
-        );
-        let results = h.live("scripts.run", &batch).unwrap();
-        assert_eq!(results.as_arr().map(Vec::len), Some(0));
-        let left = h.live("scripts.left", &Value::Undefined).unwrap();
-        assert!(left.as_num().unwrap() <= PASS_BUDGET_MS);
-    }
-    scripts.start_pass();
-    assert_eq!(scripts.left_ms(), PASS_BUDGET_MS);
-    // A batch that fails still hands the script host back: the next batch runs.
-    {
-        let mut h = host(&[], &[]).with_scripts(&mut scripts);
-        let broken = gamebar_core::obj! { "calls" => "not a list", "deadlineMs" => 100.0 };
-        let _ = h.live("scripts.run", &broken);
-        let again = h.live("scripts.run", &batch).unwrap();
-        assert_eq!(again.as_arr().map(Vec::len), Some(0));
-    }
-}
-
-#[test]
-fn a_session_renders_through_the_host() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = |name: &str| {
-        let p = tmp.path().join(name);
-        std::fs::create_dir_all(&p).unwrap();
-        s(&p)
-    };
-    let (runtime, user, home, work) = (dir("runtime"), dir("user"), dir("home"), dir("work"));
-    let base = [
-        ("GAMEBAR_RUNTIME_DIR", runtime.as_str()),
-        ("GAMEBAR_USER_DIR", user.as_str()),
-        ("HOME", home.as_str()),
-        ("USERPROFILE", home.as_str()),
-        ("GAMEBAR_INERT", "1"),
-        // The session's own count wins over the base's.
-        ("COLUMNS", "40"),
-    ];
-    let session = [("COLUMNS", "100"), ("GAMEBAR_SKIN", "doom")];
-    let transcript = s(&PathBuf::from(&work).join("session.jsonl"));
-    let payload = json_parse(&format!(
-        r#"{{
-            "session_id": "smoke",
-            "cwd": {work},
-            "workspace": {{ "current_dir": {work} }},
-            "model": {{ "display_name": "Opus" }},
-            "context_window": {{ "used_percentage": 61.4, "context_window_size": 1000000 }},
-            "rate_limits": {{
-                "five_hour": {{ "used_percentage": 47, "resets_at": {five} }},
-                "seven_day": {{ "used_percentage": 22, "resets_at": {seven} }}
-            }},
-            "cost": {{ "total_cost_usd": 3.27, "total_duration_ms": 5432000 }},
-            "transcript_path": {transcript}
-        }}"#,
-        work = serde_json::to_string(&work).unwrap(),
-        transcript = serde_json::to_string(&transcript).unwrap(),
-        five = (now_ms() / 1000.0) as i64 + 3600,
-        seven = (now_ms() / 1000.0) as i64 + 86400,
-    ))
-    .expect("the payload parses");
-
-    let mut scripts = ScriptHost::new();
-    let mut state = ScriptState::default();
-    let mut store = Obj::new();
-    let lines = {
-        let mut h = host(&base, &session).with_scripts(&mut scripts);
-        render_session(
-            &mut h,
-            RenderOptions {
-                data: payload,
-                now: now_ms() / 1000.0,
-                blank: false,
-                session: None,
-                warning_store: WarningStore::Memory(&mut store),
-                scripts: Scripts::Kept(&mut state),
-            },
-        )
-        .expect("the session renders")
-    };
-    let text: Vec<String> = lines
-        .iter()
-        .map(|l| gamebar_core::text::strip_ansi(l))
-        .collect();
-    assert!(
-        text.iter().any(|l| !l.trim().is_empty()),
-        "{}",
-        text.join("\n")
-    );
-    assert!(
-        text.iter().all(|l| !l.contains("cannot be drawn")),
-        "{}",
-        text.join("\n")
-    );
-    // The DOOM mugshot's script ran in the shared pass.
-    assert!(
-        scripts.left_ms() < PASS_BUDGET_MS,
-        "the scripts took no time from the pass"
-    );
-    assert!(!state.0.is_empty(), "the session's script state is kept");
 }

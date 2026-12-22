@@ -276,7 +276,7 @@ mod tests {
             rt.to_string_lossy().into_owned(),
         )]
         .into();
-        LiveHost::new("/", Arc::new(HashMap::new()), env)
+        LiveHost::new(Arc::new(HashMap::new()), env)
     }
 
     fn s(p: &Path) -> String {

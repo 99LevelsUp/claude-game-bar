@@ -19,7 +19,9 @@ use serde_json::{Value, json};
 
 use gamebar::bar::git::{GIT_TIMEOUT, GIT_TTL, GitCommand};
 use gamebar::bar::lines::PROTOCOL;
-use gamebar::bar::{Config, EXIT_GRACE, KEEPALIVE, Out, events, serve, version, wall_clock};
+use gamebar::bar::{
+    Config, EXIT_GRACE, KEEPALIVE, Out, RenderInput, events, serve, version, wall_clock,
+};
 use gamebar::identity::{BIN_DIR, Placed};
 use gamebar::install;
 use gamebar::lock::FileLock;
@@ -27,7 +29,6 @@ use gamebar_core::dirs::{runtime_dir, session_paths, state_paths};
 use gamebar_core::host::Host;
 use gamebar_core::js::json_stringify;
 use gamebar_core::metrics::{ratelimits, system, tasks};
-use gamebar_core::render::RenderOptions;
 
 const BIN: &str = env!("CARGO_BIN_EXE_claude-game-bar");
 
@@ -466,40 +467,37 @@ fn iso(secs: i64) -> String {
 }
 
 #[test]
-/// A smoke check of a real tall skin. It does not prove the render thread's stack: the tall DOOM
-/// tree draws even on 256 KiB, and the 8 MiB (`RENDER_STACK`) is the margin for deeper skins.
-fn the_tall_doom_skin_draws() {
+fn a_session_draws_its_model_and_context_on_one_line_cut_to_the_width() {
     let sb = Sandbox::new();
-    let mut b = sb.bar_with(&[("GAMEBAR_SKIN", "doom")]);
-    b.greet("s", 160, 30);
-    let f = b.frame(Duration::from_secs(15));
-    assert!(drawn(&f), "{f}");
-    assert!(f["text"].as_str().unwrap().lines().count() > 3, "{f}");
-}
-
-#[test]
-fn a_frame_reports_where_the_sessions_skin_draws() {
-    let sb = Sandbox::new();
-    let mut b = sb.bar_with(&[("GAMEBAR_SKIN", "doom")]);
-    b.greet("s", 100, 3);
-    let f = b.frame(Duration::from_secs(15));
-    assert!(drawn(&f), "{f}");
-    // A skin without a placements table draws its whole tree under the prompt through the mod.
-    let placements = f["placements"].as_array().expect("doom can be drawn");
-    assert_eq!(placements.len(), 1, "{f}");
-    assert_eq!(placements[0]["surface"], "under_prompt_mod", "{f}");
-    assert!(placements[0]["maxFps"].is_null(), "{f}");
+    let mut b = sb.bar();
+    b.greet("s", 80, 3);
+    // The first frame may come before the usage does.
+    let text = |b: &Bar, columns: u32| {
+        let (_, f) = line_where(&b.lines, Duration::from_secs(10), |v| {
+            v["type"] == "frame"
+                && v["columns"] == columns
+                && v["text"].as_str().is_some_and(|t| t.contains("5h limit"))
+        })
+        .expect("no frame with the usage");
+        f["text"].as_str().unwrap().to_owned()
+    };
+    let wide = text(&b, 80);
+    assert_eq!(wide.lines().count(), 1, "{wide}");
     assert!(
-        !placements[0]["node"].as_str().unwrap_or("").is_empty(),
-        "{f}"
+        wide.contains("Opus 5.5") && wide.contains("context 40%"),
+        "{wide}"
     );
+    b.send(&json!({ "type": "site", "columns": 36, "maxRows": 3 }));
+    let narrow = text(&b, 36);
+    assert_eq!(narrow.trim_end().chars().count(), 36, "{narrow}");
+    assert!(narrow.chars().count() < wide.chars().count());
 }
 
 // In-process: a render of the test's own.
 
 static PANICS: AtomicUsize = AtomicUsize::new(0);
 
-fn panics_once(_host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+fn panics_once(_host: &mut dyn Host, _o: RenderInput) -> Result<Vec<String>, String> {
     if PANICS.fetch_add(1, Ordering::SeqCst) == 0 {
         panic!("a render that breaks");
     }
@@ -518,7 +516,7 @@ static BLOCKED: AtomicBool = AtomicBool::new(false);
 static BLOCKED_STARTED: AtomicBool = AtomicBool::new(false);
 
 /// A render that blocks until the test releases it.
-fn blocked(_host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+fn blocked(_host: &mut dyn Host, _o: RenderInput) -> Result<Vec<String>, String> {
     BLOCKED_STARTED.store(true, Ordering::SeqCst);
     block_until(&BLOCKED);
     Ok(vec!["slow".to_owned()])
@@ -528,7 +526,7 @@ static HELD: AtomicBool = AtomicBool::new(false);
 static HELD_STARTED: AtomicBool = AtomicBool::new(false);
 
 /// Another render that blocks until the test releases it, for a test of its own.
-fn held(_host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+fn held(_host: &mut dyn Host, _o: RenderInput) -> Result<Vec<String>, String> {
     HELD_STARTED.store(true, Ordering::SeqCst);
     block_until(&HELD);
     Ok(vec!["slow".to_owned()])
@@ -571,7 +569,6 @@ impl InProcess {
         let rt = root.path().join("rt").to_string_lossy().into_owned();
         let env: HashMap<String, String> = [("GAMEBAR_RUNTIME_DIR".to_owned(), rt)].into();
         let mut config = Config {
-            package_root: root.path().to_string_lossy().into_owned(),
             base_env: Arc::new(env),
             inert: true,
             render,
@@ -628,7 +625,7 @@ impl Drop for InProcess {
 }
 
 /// A render that writes every file of the session, and one shared file, through its host.
-fn writes_files(host: &mut dyn Host, o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+fn writes_files(host: &mut dyn Host, o: RenderInput) -> Result<Vec<String>, String> {
     let p = session_paths(host, o.data.get("session_id"));
     for f in [p.checkpoint, p.journal, p.git, p.msys, p.adv, p.cpu] {
         host.write(&f, b"kept").unwrap();
@@ -654,7 +651,7 @@ fn a_sessions_own_files_stay_in_memory_and_shared_ones_reach_the_disk() {
 }
 
 /// A render that draws the CPU use alone, or a dash before there is one.
-fn cpu_use(host: &mut dyn Host, o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+fn cpu_use(host: &mut dyn Host, o: RenderInput) -> Result<Vec<String>, String> {
     let v = system::sys_values(host, o.data.get("cwd"), o.now)?;
     Ok(vec![match v.at("sys.cpu").as_num() {
         Some(p) => format!("cpu {p}"),
@@ -702,7 +699,7 @@ static STALLED: AtomicBool = AtomicBool::new(false);
 static STALLED_STARTED: AtomicBool = AtomicBool::new(false);
 
 /// A third render that blocks until the test releases it.
-fn stalled(_host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+fn stalled(_host: &mut dyn Host, _o: RenderInput) -> Result<Vec<String>, String> {
     STALLED_STARTED.store(true, Ordering::SeqCst);
     block_until(&STALLED);
     Ok(vec!["slow".to_owned()])
@@ -734,7 +731,6 @@ fn a_render_still_running_when_stdout_breaks_ends_within_the_grace() {
     let (in_read, mut input) = std::io::pipe().unwrap();
     let rt = root.path().join("rt").to_string_lossy().into_owned();
     let config = Config {
-        package_root: root.path().to_string_lossy().into_owned(),
         base_env: Arc::new([("GAMEBAR_RUNTIME_DIR".to_owned(), rt)].into()),
         inert: true,
         render: stalled,
@@ -779,7 +775,7 @@ fn a_render_still_running_when_stdout_breaks_ends_within_the_grace() {
 
 static STILL: AtomicUsize = AtomicUsize::new(0);
 
-fn still(_host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+fn still(_host: &mut dyn Host, _o: RenderInput) -> Result<Vec<String>, String> {
     STILL.fetch_add(1, Ordering::SeqCst);
     Ok(vec!["the same".to_owned()])
 }
@@ -787,7 +783,7 @@ fn still(_host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, Str
 static UNCHANGED: AtomicUsize = AtomicUsize::new(0);
 
 /// The same frame every time, counted for this test alone: `still` is drawn by other tests too.
-fn unchanged(_host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+fn unchanged(_host: &mut dyn Host, _o: RenderInput) -> Result<Vec<String>, String> {
     UNCHANGED.fetch_add(1, Ordering::SeqCst);
     Ok(vec!["the same".to_owned()])
 }
@@ -854,7 +850,7 @@ static POOLING: Mutex<Vec<Duration>> = Mutex::new(Vec::new());
 
 /// A render that pools a 5-hour reading that climbs with every render, so each one hands an update
 /// over, and a 7-day one that never changes.
-fn pools_a_reading(host: &mut dyn Host, o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+fn pools_a_reading(host: &mut dyn Host, o: RenderInput) -> Result<Vec<String>, String> {
     let started = Instant::now();
     let before = POOLING.lock().unwrap().len();
     let mine = gamebar_core::obj! {
@@ -917,7 +913,7 @@ fn a_held_rate_lock_stalls_no_frame_and_the_reading_lands_with_its_first_time() 
 
 /// A render that draws the session's folded state as one JSON line: the journal folded into the
 /// checkpoint, with the task list on disk laid over it, as the metrics read it.
-fn state_dump(host: &mut dyn Host, o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+fn state_dump(host: &mut dyn Host, o: RenderInput) -> Result<Vec<String>, String> {
     let st = tasks::load_state(host, &o.data)?;
     let dir = tasks::tasks_dir(&*host, o.data.get("session_id"));
     let disk = tasks::read_disk_tasks(host, &dir)?;
@@ -1273,7 +1269,7 @@ fn fold_journal(rt: &Path, journal: &[u8]) -> Value {
         rt.to_string_lossy().into_owned(),
     )]
     .into();
-    let mut host = gamebar::host::LiveHost::new("/", Arc::new(HashMap::new()), env);
+    let mut host = gamebar::host::LiveHost::new(Arc::new(HashMap::new()), env);
     let data = gamebar_core::obj! { "session_id" => "s" };
     let file = state_paths(&mut host, data.get("session_id")).journal;
     std::fs::write(file, journal).unwrap();
