@@ -132,11 +132,16 @@ pub fn merge_disk_tasks(mut st: Value, disk: &Value) -> Value {
     st
 }
 
+/// The size above which a journal that is folded whole is emptied.
+const MAX_JOURNAL: u64 = 256 * 1024;
+
 /// Folds the session's journal into its checkpoint and returns the folded state.
 ///
 /// Only journal bytes past the stored offset are folded, so a long session never folds old events
 /// twice. Invariant: the checkpoint's state always equals the fold of the journal up to its offset;
 /// state and offset are written together, so the reducer's push and increment never double-count.
+/// A journal past `MAX_JOURNAL` is emptied once all of it is folded: nothing appends to it during a
+/// render, and the state it gave stays.
 pub fn load_state<H: Host + ?Sized>(host: &mut H, session_id: &str) -> Result<Value, String> {
     let StatePaths {
         checkpoint,
@@ -179,6 +184,10 @@ pub fn load_state<H: Host + ?Sized>(host: &mut H, session_id: &str) -> Result<Va
             fold_batch(host, &mut st, lines.split('\n'))?;
             st.insert("offset".into(), json!(offset + last_nl as u64 + 1));
         }
+    }
+
+    if size > MAX_JOURNAL && offset_of(&st) == size && host.write(&journal, b"").is_ok() {
+        st.insert("offset".into(), json!(0));
     }
 
     // State and offset together, atomically.
@@ -369,6 +378,30 @@ mod tests {
             st["offset"].as_f64(),
             Some(h.text(JOURNAL).unwrap().len() as f64)
         );
+    }
+
+    #[test]
+    fn a_long_sessions_journal_is_bounded_and_its_counts_stay() {
+        let mut h = host();
+        let mut longest = 0;
+        for i in 0..100 {
+            for j in 0..100 {
+                let ts = f64::from(i * 100 + j);
+                let ev = json!({ "tool_name": "Bash", "task_id": ts, "task_subject": "a task" });
+                let name = ["PostToolUseFailure", "TaskCreated"][j as usize % 2];
+                h.append(JOURNAL, &line(name, ev, ts));
+            }
+            longest = longest.max(h.text(JOURNAL).unwrap().len() as u64);
+            load(&mut h);
+        }
+        assert!(longest < MAX_JOURNAL + 20_000, "{longest}");
+        let st = load(&mut h);
+        assert_eq!(st["errors"].as_f64(), Some(5000.0));
+        assert_eq!(st["tasks"].as_object().unwrap().len(), 1000);
+        // A line still being written keeps the journal.
+        h.put(JOURNAL, &" ".repeat(MAX_JOURNAL as usize + 1));
+        load(&mut h);
+        assert!(!h.text(JOURNAL).unwrap().is_empty());
     }
 
     #[test]

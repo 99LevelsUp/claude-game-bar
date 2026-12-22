@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::json::{is_set, text};
 
-use super::journal::TASK_LINGER;
+use super::journal::{MAX_TASKS, TASK_LINGER, is_settled};
 use super::session::clip;
 use super::subagents::Meta;
 use super::value::{Item, MetricValue, Values, put};
@@ -21,7 +21,7 @@ const PERM_MODES: [&str; 4] = ["plan", "auto", "acceptEdits", "bypassPermissions
 /// knows.
 fn task_rank(status: &str) -> u8 {
     match status {
-        "completed" | "deleted" => 0,
+        s if is_settled(s) => 0,
         "in_progress" => 1,
         "pending" => 2,
         _ => 3,
@@ -114,6 +114,8 @@ pub fn activity_values(
         let rank = |t: &Value| task_rank(text(&t["status"]));
         rank(a).cmp(&rank(b)).then_with(|| by_time(a, b, "ts"))
     });
+    // The oldest settled ones come first, and go first.
+    tasks.drain(..tasks.len().saturating_sub(MAX_TASKS));
     let list = tasks
         .into_iter()
         .map(|(id, t)| Item {
@@ -288,6 +290,22 @@ mod tests {
             .map(|a| a.get("label").unwrap().as_text().unwrap().to_owned())
             .collect();
         assert_eq!(labels, ["early", "unstarted", "zero", "late"]);
+    }
+
+    #[test]
+    fn the_list_is_bounded_and_the_count_is_not() {
+        let tasks: Map<String, Value> = (0..3000)
+            .map(|i| (i.to_string(), task("t", "completed", f64::from(i))))
+            .chain([("open".to_owned(), task("t", "pending", 0.0))])
+            .collect();
+        let v = values(&json!({ "tasks": tasks }), 10_000.0);
+        assert_eq!(v["tasks.progress"], ratio(3000.0, 3001.0));
+        let list = v["tasks.list"].as_items().unwrap();
+        assert_eq!(list.len(), 1000);
+        assert_eq!(
+            (list[0].key.as_str(), list[999].key.as_str()),
+            ("2001", "open")
+        );
     }
 
     #[test]

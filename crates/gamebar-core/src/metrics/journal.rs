@@ -20,6 +20,10 @@ const MAX_CALLS: usize = 1000;
 /// SubagentStop or until Claude Code marks it finished (see `subagents`); this is only the
 /// backstop for a Stop that never came.
 pub const MAX_SUBAGENT: f64 = 6.0 * 3600.0;
+/// The most subagents kept.
+const MAX_SQUAD: usize = 1000;
+/// The most tasks kept, in the folded state and in the list.
+pub const MAX_TASKS: usize = 1000;
 /// Seconds the task list lingers after all tasks settle (the count stays).
 pub const TASK_LINGER: f64 = 10.0;
 
@@ -102,6 +106,22 @@ fn obj_mut<'a>(st: &'a mut Map<String, Value>, k: &str) -> &'a mut Map<String, V
         *v = json!({});
     }
     v.as_object_mut().expect("set to an object above")
+}
+
+/// Is a task with this status over?
+pub fn is_settled(status: &str) -> bool {
+    matches!(status, "completed" | "deleted")
+}
+
+/// Makes room for one more entry of `n`: the first one `spare` picks goes, else the oldest.
+fn make_room(map: &mut Map<String, Value>, n: usize, spare: impl Fn(&Value) -> bool) {
+    while map.len() > n {
+        let picked = map.iter().find(|(_, v)| spare(v)).or(map.iter().next());
+        let Some(id) = picked.map(|(id, _)| id.clone()) else {
+            return;
+        };
+        map.shift_remove(&id);
+    }
 }
 
 fn keep_last(list: &mut Vec<Value>, n: usize) {
@@ -193,9 +213,14 @@ pub fn fold_activity(st: &mut Map<String, Value>, name: &str, ev: &Value, now: f
     let calls = arr_mut(st, "calls");
     calls.retain(|at| at.as_f64().is_some_and(|at| at >= now - CALLS_KEPT));
     keep_last(calls, MAX_CALLS);
-    obj_mut(st, "squad").retain(|_, a| a["start"].as_f64().is_some_and(|s| now - s < MAX_SUBAGENT));
-    // Tasks are never pruned here: the count covers the whole session. Only the task list hides
-    // once everything has settled (TASK_LINGER, see `activity`).
+    let squad = obj_mut(st, "squad");
+    squad.retain(|_, a| a["start"].as_f64().is_some_and(|s| now - s < MAX_SUBAGENT));
+    make_room(squad, MAX_SQUAD, |_| false);
+    // Tasks do not age: the count covers the whole session. Only the task list hides once
+    // everything has settled (TASK_LINGER, see `activity`).
+    make_room(obj_mut(st, "tasks"), MAX_TASKS, |t| {
+        is_settled(text(&t["status"]))
+    });
 }
 
 /// One full event fold: activity, face expression, permission mode, git and MSYS snapshots.
@@ -265,5 +290,29 @@ mod tests {
         let calls = st["calls"].as_array().unwrap();
         assert_eq!(calls.len(), 1000);
         assert_eq!(calls[999], json!(110.9999), "the newest are kept");
+    }
+
+    #[test]
+    fn tasks_and_subagents_are_bounded_in_count() {
+        let mut st = Map::new();
+        let mut fold = |name: &str, ev: Value| fold_activity(&mut st, name, &ev, 100.0);
+        for i in 0..1000 {
+            fold("TaskCreated", json!({ "task_id": i }));
+            fold("SubagentStart", json!({ "agent_id": format!("a{i}") }));
+        }
+        fold("TaskCompleted", json!({ "task_id": 5 }));
+        for i in 1000..1002 {
+            fold("TaskCreated", json!({ "task_id": i }));
+            fold("SubagentStart", json!({ "agent_id": format!("a{i}") }));
+        }
+        let ids = |k: &str| -> Vec<String> { st[k].as_object().unwrap().keys().cloned().collect() };
+        let tasks = ids("tasks");
+        assert_eq!(tasks.len(), 1000);
+        // The settled one went first, then the oldest open one.
+        assert_eq!((tasks[0].as_str(), tasks[999].as_str()), ("1", "1001"));
+        assert!(!tasks.contains(&"5".to_owned()));
+        let squad = ids("squad");
+        assert_eq!(squad.len(), 1000);
+        assert_eq!((squad[0].as_str(), squad[999].as_str()), ("a2", "a1001"));
     }
 }

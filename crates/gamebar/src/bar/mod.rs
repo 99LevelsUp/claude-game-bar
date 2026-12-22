@@ -37,7 +37,7 @@ mod plain;
 pub mod render;
 pub mod version;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -394,6 +394,9 @@ enum Greeting {
     Refused,
 }
 
+/// The most journal lines kept while nothing renders.
+const MAX_PENDING: usize = 10_000;
+
 /// The render thread's state.
 struct Bar {
     config: Config,
@@ -414,7 +417,7 @@ struct Bar {
     /// The binary to restart into has been named: the process ends.
     restarting: bool,
     /// Journal lines not yet in the journal: events and git probes since the last render.
-    pending: Vec<Vec<u8>>,
+    pending: VecDeque<Vec<u8>>,
     git: GitProbe,
     /// The bash count last put into the journal, when the count was last taken, and how often it is
     /// taken (`GAMEBAR_MSYS_TTL`).
@@ -441,7 +444,7 @@ impl Bar {
             msys_ttl,
             behind: None,
             restarting: false,
-            pending: Vec::new(),
+            pending: VecDeque::new(),
             git: GitProbe::start(config.git.clone(), config.git_ttl),
             own_env: config
                 .base_env
@@ -484,7 +487,7 @@ impl Bar {
             for snap in self.git.take() {
                 let ts = (self.config.clock)();
                 let ev = serde_json::json!({ "git": snap });
-                self.pending.push(events::journal_line("git", &ev, ts));
+                self.remember(events::journal_line("git", &ev, ts));
                 dirty = true;
             }
             let now = Instant::now();
@@ -530,6 +533,15 @@ impl Bar {
         }
     }
 
+    /// Keeps a journal line for the next render. A bar with no room to draw in renders nothing, so
+    /// the oldest lines go past [`MAX_PENDING`].
+    fn remember(&mut self, line: Vec<u8>) {
+        if self.pending.len() == MAX_PENDING {
+            self.pending.pop_front();
+        }
+        self.pending.push_back(line);
+    }
+
     fn drawable(&self) -> bool {
         self.greeting == Greeting::Spoken && self.site.is_some() && self.session.id.is_some()
     }
@@ -567,8 +579,7 @@ impl Bar {
             }
             (Greeting::Spoken, ShimLine::Event { name, ev }) => {
                 let ts = (self.config.clock)();
-                self.pending
-                    .push(events::journal_line(&name, &events::slim(&ev), ts));
+                self.remember(events::journal_line(&name, &events::slim(&ev), ts));
                 if events::wants_git(&name, &ev)
                     && let Some(cwd) = self.session.cwd.clone()
                 {
@@ -707,7 +718,7 @@ impl Bar {
             if let Some(n) = count
                 && *bash != Some(n)
             {
-                lines_in.push(msys_line(n, now_s));
+                lines_in.push_back(msys_line(n, now_s));
                 *bash = Some(n);
             }
             if !lines_in.is_empty() {
@@ -791,6 +802,16 @@ mod tests {
 
     fn bar(config: Config) -> Bar {
         Bar::new(config, Out::new(Box::new(io::sink())), Rendering::default())
+    }
+
+    #[test]
+    fn lines_waiting_for_a_render_are_bounded() {
+        let mut b = bar(config(true));
+        for i in 0..MAX_PENDING + 2 {
+            b.remember(i.to_string().into_bytes());
+        }
+        assert_eq!(b.pending.len(), MAX_PENDING);
+        assert_eq!(b.pending[0], b"2");
     }
 
     #[test]
