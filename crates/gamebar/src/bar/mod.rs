@@ -236,17 +236,6 @@ pub fn serve(input: Box<dyn BufRead + Send>, out: Out, config: Config) {
     if config.lower_priority {
         let _ = crate::procs::lower_priority();
     }
-    // A switch that crashed left its install record pending; the first bar after it settles the
-    // record, off the render's way, since it may wait for the install lock.
-    if !config.inert
-        && let Some(placed) = &config.placed
-    {
-        let dir = placed.install_dir.clone();
-        let _ = std::thread::Builder::new()
-            .name("gamebar-reconcile".into())
-            .spawn(move || crate::install::reconcile(&dir));
-    }
-
     let keepalive = {
         let out = out.clone();
         std::thread::Builder::new()

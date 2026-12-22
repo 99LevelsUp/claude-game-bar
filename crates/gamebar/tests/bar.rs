@@ -1314,74 +1314,68 @@ fn the_shared_daemon_and_probe_modes_are_unknown() {
     }
 }
 
-/// An install under `root` whose record a switch to `v2` left pending after it wrote the
-/// settings, so settling it makes `v2` current.
-fn pending_install(root: &Path) -> Placed {
-    let placed = install_at(root, &["v1", "v2"]);
-    let settings = root.join("settings.json");
-    let command = format!(
-        "{} bar",
-        placed
-            .install_dir
-            .join(BIN_DIR)
-            .join("v2")
-            .join(version::binary_name())
-            .display()
-    );
-    let json = json!({ "statusLine": { "type": "command", "command": command } });
-    std::fs::write(&settings, json.to_string()).unwrap();
-    install::Record {
-        current: Some("v1".into()),
-        pending: Some("v2".into()),
-        planned: vec![install::Wiring {
-            file: settings,
-            commands: vec![command],
-        }],
-        ..install::Record::default()
+/// A Claude Code settings file at `file` that `command` runs from. On Unix it is a pipe nobody
+/// writes to, so a process that opens it to read stays there, where [`is_being_read`] finds it.
+fn settings_naming(file: &Path, command: &str) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let _ = command;
+        let path = std::ffi::CString::new(file.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `path` is NUL-terminated.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
     }
-    .write(&placed.install_dir)
-    .unwrap();
-    placed
+    #[cfg(windows)]
+    {
+        let json = json!({ "statusLine": { "type": "command", "command": command } });
+        std::fs::write(file, json.to_string()).unwrap();
+    }
 }
 
+/// Whether someone has the pipe at `file` open to read: only then does a writer that does not wait
+/// open it.
+#[cfg(unix)]
+fn is_being_read(file: &Path) -> bool {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(file)
+        .is_ok()
+}
+
+/// An installed bar whose record, written by an older build, names a settings file and a switch
+/// left pending: it reads no settings file and leaves the record as it is.
 #[test]
-fn a_bar_settles_a_pending_install_record_at_its_start() {
-    let dir = Arc::new(Mutex::new(PathBuf::new()));
-    let seen = Arc::clone(&dir);
-    let p = InProcess::start_with(still, move |root, c| {
-        let placed = pending_install(root);
-        *seen.lock().unwrap() = placed.install_dir.clone();
+fn an_installed_bar_reads_no_claude_code_settings_file() {
+    let mut settings = PathBuf::new();
+    let mut record = PathBuf::new();
+    let mut written = String::new();
+    let p = InProcess::start_with(still, |root, c| {
+        let placed = install_at(root, &["v1", "v2"]);
+        let exe = placed.install_dir.join(BIN_DIR).join("v2");
+        let command = format!("{} bar", exe.join(version::binary_name()).display());
+        settings = root.join("settings.json");
+        settings_naming(&settings, &command);
+        let wiring = json!([{ "file": settings, "commands": [command] }]);
+        written = json!({ "current": "v1", "pending": "v2", "planned": wiring }).to_string();
+        record = placed.install_dir.join(install::record::RECORD_FILE);
+        std::fs::write(&record, &written).unwrap();
+        let mut env = (*c.base_env).clone();
+        env.insert(
+            "CLAUDE_CONFIG_DIR".to_owned(),
+            root.to_string_lossy().into_owned(),
+        );
+        c.base_env = Arc::new(env);
         c.inert = false;
         c.placed = Some(placed);
     });
-    let dir = dir.lock().unwrap().clone();
-    let settled = eventually(Duration::from_secs(5), || {
-        install::Record::read(&dir).pending.is_none()
-    });
-    assert!(settled, "the record is still pending");
-    assert_eq!(install::Record::read(&dir).current.as_deref(), Some("v2"));
-    drop(p);
-}
-
-#[test]
-fn an_inert_bar_leaves_a_pending_install_record_alone() {
-    let dir = Arc::new(Mutex::new(PathBuf::new()));
-    let seen = Arc::clone(&dir);
-    let p = InProcess::start_with(still, move |root, c| {
-        let placed = pending_install(root);
-        *seen.lock().unwrap() = placed.install_dir.clone();
-        c.placed = Some(placed);
-    });
     line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "frame").expect("no frame");
-    // A settling bar does so on a thread of its own: give it the time it would take.
+    // A read off the render thread would come within this time.
     std::thread::sleep(Duration::from_millis(500));
-    let record = install::Record::read(&dir.lock().unwrap());
-    assert_eq!(
-        record.pending.as_deref(),
-        Some("v2"),
-        "it settled the record"
-    );
-    assert_eq!(record.current.as_deref(), Some("v1"));
+    #[cfg(unix)]
+    assert!(!is_being_read(&settings), "the settings file was opened");
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), written);
 }
 
 #[test]
