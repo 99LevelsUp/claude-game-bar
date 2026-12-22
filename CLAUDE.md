@@ -17,7 +17,7 @@ Each session's bar is one process, `claude-game-bar bar`, the child of the Claud
 Layout:
 - `crates/gamebar-core/`: the render core. Metrics and the reaction (`metrics/`), the game registry (`games.rs`), skin selection (`select.rs`), the skin loader, variables and expression language (`skin/`), containers and visuals (`nodes/`), fit and draw (`layout/`), the image raster (`raster/`), the platform's chat library (`chat.rs`) and the data engine for skin scripts (`script/`). It does no I/O of its own: every read and write goes through a `Host`, so recorded inputs replay exactly.
 - `crates/gamebar/`: the `claude-game-bar` binary. Modes: `--version` and `bar` (one session's whole bar, `bar/`). Also the live host (`host/`), the asset store that fetches pinned asset packages from the npm registry (`assets/`), the file lock, the runtime directory and the install records (`install/`, `identity.rs`).
-- `crates/xtask/`: developer tooling (`cargo xtask measure`, `cargo xtask spawn-loop`).
+- `crates/xtask/`: developer tooling (`cargo xtask measure`).
 - `mod/`: the Claude Code mod, plugin `game-bar`. It starts the binary for each session, forwards the session's data and events to it and draws the frames it returns.
 - `games/<game>/`: the bundled games, `game.toml` (the manifest) and `<game>.toml` (its skins as named entries):
   - `default/`: the built-in one-row game, drawn when nothing is chosen;

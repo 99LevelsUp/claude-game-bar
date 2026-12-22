@@ -1,7 +1,7 @@
 # Game asset packages
 
-Each folder here is the source of one npm package, `@claude-game-bar/<game>`: the assets of one
-game, published apart from the bar. The bar itself (`claude-game-bar`) ships no game assets.
+Each folder here holds the assets of one game, laid out as the npm package
+`@claude-game-bar/<game>`. New versions are no longer published. The bar itself (`claude-game-bar`) ships no game assets.
 Outside a checkout the bar downloads the version its game manifest pins, the first time a skin
 needs it, and removes it after 30 days unused. A checkout of this repository uses these folders
 directly and installs nothing.
@@ -27,9 +27,3 @@ for example `doom:images/mugshot/STFST01.png`.
 |---|---|---|
 | `doom/` | `@claude-game-bar/doom` | the mugshot frames (DOOM status-face sprites) and the script that picks a frame |
 | `minecraft/` | `@claude-game-bar/minecraft` | the hotbar highlight script and the Minecraft chat's conversation library |
-
-## Changing a package
-
-A changed package needs a new version, the same version in its game's `game.toml`, a publish from
-`master` by `.github/workflows/publish-assets.yml` and then the new integrity pinned in the manifest.
-The steps are in [CONTRIBUTING.md, *Asset packages*](../CONTRIBUTING.md#asset-packages).

@@ -41,7 +41,7 @@ crates/gamebar-core/  the render core: metrics, reaction, games registry, skin s
 crates/gamebar/       the claude-game-bar binary: the bar process (bar/), the live host (host/),
                       the asset store (assets/), the file lock, the runtime directory, install
                       records (install/, identity.rs)
-crates/xtask/         developer tooling: `cargo xtask measure`, `cargo xtask spawn-loop`
+crates/xtask/         developer tooling: `cargo xtask measure`
 mod/                  the Claude Code mod, plugin game-bar (see mod/README.md)
 games/<game>/         the bundled games, as data:
   game.toml           the manifest
@@ -197,7 +197,7 @@ A missing pinned package is fetched in the background from the npm registry over
 (`crates/gamebar/src/assets/`), checked against the pinned sha512 before anything is unpacked, and
 renamed into the store under its lock; until then the node draws its default and the warning line
 names the package. A failed fetch is retried after 10 minutes, and a version no skin used for 30
-days is removed. The packages are published from `master` by `.github/workflows/publish-assets.yml`.
+days is removed.
 
 ## Glyphs
 

@@ -58,8 +58,7 @@ claude plugin test mod
 ```
 
 `cargo xtask measure` starts a number of `claude-game-bar bar` processes fed by a fake mod and
-reports what they cost in CPU and memory; `cargo xtask spawn-loop` counts failed starts of a binary
-started over and over.
+reports what they cost in CPU and memory.
 
 ## The corpus
 
@@ -107,7 +106,7 @@ The manifest, `game.toml` (the comment at the top of `games.rs` lists every key)
 - `[assets]`: `package` (`@claude-game-bar/<game>`), `version` and `integrity`, the one version of
   the assets package the bar installs. `0.0.0`, or an integrity that is not a sha512 one, pins
   nothing: the assets then come only from a checkout's `packages/<game>/`. A game without
-  `[assets]` (the built-in default game) has no package at all. See [Asset packages](#asset-packages).
+  `[assets]` (the built-in default game) has no package at all.
 
 A `[legacy]` table is not read.
 
@@ -485,49 +484,6 @@ lines = [
 A line is any line form of a library (above), or `{ when = "...", line = ... }`, said only while
 its condition holds. A plain line that an expression computes as null is left out. Placeholders such
 as `{clock}` stay in the text: the chat fills them in.
-
-## Asset packages
-
-Each game's assets are their own npm package, `@claude-game-bar/<game>`, published from
-`packages/<game>/`. The binary ships no game assets: outside a checkout it fetches the version its
-game manifests pin, in the background, the first time a skin needs it.
-
-`.github/workflows/publish-assets.yml` runs on every push to `master` that touches an asset package.
-It publishes each package whose version is not on npm yet, with trusted publishing and provenance,
-from the GitHub environment `npm-assets`, whose deployment rule allows only `master`. A version
-already on npm, the placeholder `0.0.0` and a package npm does not know yet are skipped with a
-notice.
-
-To change a game's assets:
-
-1. In one pull request, change the files, bump `version` in `packages/<game>/package.json`, and
-   set the same `version` in `games/<game>/game.toml` (`[assets]`). A version is never `0.0.0`,
-   which means "not published".
-2. Merge it. The workflow publishes the new version.
-3. In a second pull request, set `integrity` in `game.toml` to what
-   `npm view @claude-game-bar/<game>@<version> dist.integrity` prints. Until then `game.toml` pins
-   the new version with the old version's integrity. A checkout is not affected: it uses its own
-   `packages/<game>/` folder. A bar outside a checkout would refuse the fetched tarball, whose
-   hash is not the pinned one, and draw the game without its assets.
-
-### One-time bootstrap (owner)
-
-Trusted publishing can be set up only for a package that exists, so each new package name starts by
-hand:
-
-1. Create the npm organisation `claude-game-bar` (once).
-2. Set the package's first version (not `0.0.0`) in its `package.json` and manifest, then publish
-   it from its folder: `cd packages/<game> && npm publish --access public`.
-3. On npm, add a trusted publisher to the package: this repository, workflow `publish-assets.yml`,
-   environment `npm-assets`. In the repository settings, create the `npm-assets` environment with a
-   deployment rule that allows only `master`.
-4. In the package's settings on npm, require two-factor authentication and disallow tokens.
-5. Pin the published version and its integrity in the manifest, as in step 3 above.
-
-Status: `@claude-game-bar/doom` and `@claude-game-bar/minecraft` were published by hand at 1.0.0
-(steps 1 and 2). Both have a trusted publisher for `publish-assets.yml` (step 3): minecraft since
-1.0.1 (18.11.2026), doom since 1.1.0 (09.12.2026), which the workflow published with provenance
-and the manifests pin (step 5).
 
 ## What comes next
 
