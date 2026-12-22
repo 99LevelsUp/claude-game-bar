@@ -303,7 +303,7 @@ fn a_coroutine_sleeps_as_long_as_it_says() {
 
 #[test]
 fn a_coroutine_that_sleeps_too_late_is_stopped() {
-    // A library function asks nothing while it runs, so nothing can stop it on the way.
+    // A library function asks nothing while it runs: `wait` is where this one is stopped.
     let skin = Skin::new(
         "local t = text { value = '0' }
         surfaces.under = function() return t end

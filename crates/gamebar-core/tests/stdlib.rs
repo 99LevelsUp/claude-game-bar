@@ -126,6 +126,21 @@ fn a_message_names_the_component() {
 }
 
 #[test]
+fn a_failed_cell_names_the_component() {
+    let skin = Skin::new(
+        "local other = text { value = 'a' }
+        surfaces.under = function()
+            return box { other, function() other.value = 'b' return text {} end, row_defs = { '*', '*' } }
+        end",
+    );
+    skin.refresh(&[]);
+    assert_eq!(
+        skin.error(),
+        "under: box[2]: the function changed an element other than the one it returned"
+    );
+}
+
+#[test]
 fn a_styled_component_has_defaults() {
     let skin = Skin::new(
         "local red = styled(text, { color = '#010101', value = 'x', align = 'end' })
@@ -145,7 +160,7 @@ fn a_responsive_function_picks_by_the_width() {
     let skin = Skin::new(
         "local function named(name) return function(s) return text { value = name .. s.ch_width } end end
         surfaces.under = responsive { [80] = named 's', [0] = named 'n', [140] = named 'w' }
-        surfaces.above = responsive { [80] = named 's' }",
+        surfaces.above = responsive { [80] = named 's', [140] = named 'w' }",
     );
     for (width, want) in [
         (0, ""),
@@ -231,7 +246,8 @@ fn what_a_terminal_lacks_is_drawn_plainer() {
 fn a_held_graph_follows_the_glyph_sets() {
     let skin = Skin::new(
         "local held = graph { values = { 1, 2, 3, 4 }, max = 4 }
-        surfaces.under = function() return row { held, text { value = '!' } } end",
+        local root = row { held, text { value = '!' } }
+        surfaces.under = function() return root end",
     );
     assert_eq!(show(&skin, 9, 1), "⣠⣾!");
     skin.glyphs.set(sets("eighths"));

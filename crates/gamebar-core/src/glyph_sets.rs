@@ -90,10 +90,11 @@ mod tests {
 
     #[test]
     fn the_types_know_every_set() {
-        let types = include_str!("../../../skin-lib/types.d.luau");
+        // The lines end as git checked the file out.
+        let types = include_str!("../../../skin-lib/types.d.luau").replace('\r', "");
         let (_, rest) = types.split_once("\tglyphs: {\n").unwrap();
         let (sets, _) = rest.split_once("\t}").unwrap();
         let want = SETS.map(|set| format!("\t\t{set}: boolean?,\n"));
-        assert_eq!(sets.replace('\r', ""), want.concat());
+        assert_eq!(sets, want.concat());
     }
 }
