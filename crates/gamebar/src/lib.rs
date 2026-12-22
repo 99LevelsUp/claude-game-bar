@@ -15,6 +15,7 @@ pub mod owner;
 pub mod procs;
 pub mod rates_writer;
 pub mod runtime_dir;
+pub mod skin_package;
 pub mod tool;
 #[cfg(windows)]
 mod win;

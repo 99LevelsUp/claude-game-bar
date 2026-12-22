@@ -10,6 +10,7 @@ pub mod cells;
 pub mod dirs;
 pub mod host;
 pub mod json;
+pub mod lua;
 pub mod metrics;
 pub mod paths;
 pub mod raster;

@@ -1,0 +1,406 @@
+//! What a hostile or broken skin can do to the bar: nothing but fail.
+
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::process::Command;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gamebar_core::host::FsError;
+use gamebar_core::lua::{Entry, ErrorKind, Package, Script, ScriptError};
+use mlua::{Function, Value, chunk::Compiler};
+
+/// A skin's package in memory.
+#[derive(Default)]
+struct Files {
+    files: BTreeMap<String, Vec<u8>>,
+    reads: Cell<usize>,
+}
+
+impl Package for Files {
+    fn read(&self, path: &str, most: usize) -> Result<Vec<u8>, FsError> {
+        self.reads.set(self.reads.get() + 1);
+        let bytes = self.files.get(path).ok_or(FsError::NotFound)?;
+        if bytes.len() > most {
+            return Err(FsError::Other("too large".into()));
+        }
+        Ok(bytes.clone())
+    }
+}
+
+fn package(files: &[(&str, &[u8])]) -> Rc<Files> {
+    let files = files.iter().map(|(p, b)| (p.to_string(), b.to_vec()));
+    Rc::new(Files {
+        files: files.collect(),
+        reads: Cell::default(),
+    })
+}
+
+fn load(source: &str) -> Result<Script, ScriptError> {
+    Script::load(package(&[("skin.luau", source.as_bytes())]))
+}
+
+/// A skin whose function under the prompt is `body`, called once.
+fn call(script: &Script) -> Result<Value, ScriptError> {
+    let under = script.surface("under").expect("a surface function");
+    script.enter(Entry::Surface, |_| under.call(()))
+}
+
+fn skin(body: &str) -> Script {
+    load(&format!("surfaces.under = function() {body} end")).unwrap()
+}
+
+/// What `expression` gives inside a skin.
+fn eval(expression: &str) -> Value {
+    call(&skin(&format!("return {expression}"))).unwrap()
+}
+
+#[test]
+fn a_script_sees_exactly_these_globals() {
+    let script = skin("local t = {} for name in _G do t[name] = true end return t");
+    let names = call(&script).unwrap();
+    let names = names.as_table().unwrap();
+    let names: BTreeSet<String> = names
+        .pairs::<String, bool>()
+        .map(|p| p.unwrap().0)
+        .collect();
+    let expected = [
+        "_G",
+        "_VERSION",
+        "assert",
+        "bit32",
+        "buffer",
+        "collectgarbage",
+        "coroutine",
+        "error",
+        "gcinfo",
+        "getmetatable",
+        "ipairs",
+        "math",
+        "next",
+        "pairs",
+        "pcall",
+        "rawequal",
+        "rawget",
+        "rawlen",
+        "read",
+        "require",
+        "select",
+        "setmetatable",
+        "string",
+        "table",
+        "tonumber",
+        "tostring",
+        "type",
+        "typeof",
+        "unpack",
+        "utf8",
+        "xpcall",
+    ];
+    assert_eq!(names, expected.map(String::from).into());
+}
+
+#[test]
+fn what_reaches_out_of_the_sandbox_is_gone() {
+    for name in [
+        "loadstring",
+        "load",
+        "dofile",
+        "getfenv",
+        "setfenv",
+        "newproxy",
+        "print",
+        "os",
+        "io",
+        "debug",
+        "package",
+        "rawset",
+    ] {
+        assert_eq!(eval(name), Value::Nil, "{name}");
+    }
+    assert_eq!(
+        eval("pcall(collectgarbage, 'collect')"),
+        Value::Boolean(false)
+    );
+    assert!(matches!(eval("collectgarbage('count')"), Value::Number(n) if n > 0.0));
+}
+
+#[test]
+fn the_shared_libraries_cannot_be_changed() {
+    for body in [
+        "string.rep = nil",
+        "math.pi = 1",
+        "table.insert(string, 1)",
+        "getmetatable('').__index = {}",
+        "getmetatable('').__index.rep = nil",
+        "setmetatable(string, {})",
+        "_G.x = 1",
+        "_G.print = 1",
+    ] {
+        let error = call(&skin(body)).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Runtime, "{body}: {error}");
+    }
+    let writes = "x = 1 surfaces.under = function() return x end";
+    assert_eq!(call(&load(writes).unwrap()).unwrap(), Value::Number(1.0));
+    assert_eq!(eval("x"), Value::Nil);
+}
+
+#[test]
+fn compiled_code_is_not_run() {
+    let code = Compiler::new()
+        .compile("surfaces.under = function() end")
+        .unwrap();
+    let skin = Script::load(package(&[("skin.luau", &code)]));
+    assert!(skin.is_err());
+    let code = Compiler::new().compile("return 1").unwrap();
+    let files = [("skin.luau", b"require('a')".as_slice()), ("a.luau", &code)];
+    assert!(Script::load(package(&files)).is_err());
+}
+
+const MARK: &str = "written by the skin";
+
+/// Runs in a process of its own, below: Luau writes past what the test harness captures.
+#[test]
+#[ignore = "started by nothing_a_script_does_reaches_the_output"]
+fn a_script_that_tries_to_write() {
+    let line = format!("{{\"type\":\"restart\"}} {MARK}");
+    let source = format!(
+        "surfaces.under = function()
+            for _, name in {{ 'print', 'warn', 'error' }} do
+                local f = _G[name]
+                if f then pcall(f, '{line}') end
+            end
+            pcall(function() io.write('{line}') end)
+            pcall(function() io.stdout:write('{line}') end)
+            pcall(function() os.execute('echo {MARK}') end)
+        end"
+    );
+    call(&load(&source).unwrap()).unwrap();
+}
+
+#[test]
+fn nothing_a_script_does_reaches_the_output() {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "a_script_that_tries_to_write",
+            "--ignored",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && text.contains("1 passed"), "{text}");
+    assert!(!text.contains(MARK), "{text}");
+    assert!(!String::from_utf8_lossy(&out.stderr).contains(MARK));
+}
+
+#[test]
+fn equal_inputs_give_equal_values_on_every_machine() {
+    let source = "surfaces.under = function()
+        local t = {}
+        for i = 1, 4 do t[i] = math.random(1, 1000000) end
+        t[5] = 7 // 2 + 2 ^ 10 + bit32.bxor(5, 3)
+        t[6] = string.format('%.3f|%5d|%s', 1 / 3, 42, 'x')
+        return table.concat(t, ' ')
+    end";
+    let values = || call(&load(source).unwrap()).unwrap().to_string().unwrap();
+    assert_eq!(values(), values());
+    assert_eq!(values(), "280313 35574 881595 426939 1033 0.333|   42|x");
+}
+
+#[test]
+fn a_module_is_a_file_of_the_package_and_runs_once() {
+    let files = package(&[
+        ("skin.luau", b"local a, b = require('lib/x'), require('lib/x') surfaces.under = function() return a == b and a.n end"),
+        ("lib/x.luau", b"return { n = require('y') }"),
+        ("y.luau", b"return 7"),
+    ]);
+    let script = Script::load(files.clone()).unwrap();
+    assert_eq!(call(&script).unwrap(), Value::Number(7.0));
+    assert_eq!(files.reads.get(), 3);
+}
+
+#[test]
+fn a_module_that_fails_names_itself() {
+    let failing = |files: &[(&str, &[u8])]| Script::load(package(files)).err().unwrap().message;
+    let message = failing(&[
+        ("skin.luau", b"require('m')"),
+        ("m.luau", b"\nerror('broken')"),
+    ]);
+    assert_eq!(message, "m.luau:2: broken");
+    let message = failing(&[("skin.luau", b"require('m')"), ("m.luau", b"local = 1")]);
+    assert!(message.starts_with("m.luau:1: "), "{message}");
+    let message = failing(&[("skin.luau", b"\nrequire('none')")]);
+    assert_eq!(message, "skin.luau:2: none.luau: no such file in the skin");
+    let message = failing(&[
+        ("skin.luau", b"require('a')"),
+        ("a.luau", b"require('b')"),
+        ("b.luau", b"require('a')"),
+    ]);
+    assert_eq!(message, "b.luau:1: a.luau requires itself");
+    let message = failing(&[("skin.luau", b"require('a')"), ("a.luau", b"local x = 1")]);
+    assert_eq!(message, "skin.luau:1: a.luau returns nothing");
+    assert_eq!(failing(&[]), "skin.luau: no such file in the skin");
+}
+
+#[test]
+fn only_plain_paths_inside_the_package_are_read() {
+    let png = [0x89, b'P', b'N', b'G', 0, 255];
+    let files = package(&[
+        (
+            "skin.luau",
+            b"surfaces.under = function() return read('img/face.png') end",
+        ),
+        ("img/face.png", &png),
+    ]);
+    let script = Script::load(files).unwrap();
+    let read = call(&script).unwrap();
+    assert_eq!(read.as_string().unwrap().as_bytes(), png);
+    for path in [
+        "../other",
+        "lib/../../x",
+        "./x",
+        "/etc/passwd",
+        "C:/x",
+        "a:b",
+        r"a\\b",
+        "",
+        "a//b",
+        "a/",
+        r"a\0b",
+        r"a\nb",
+    ] {
+        for reader in ["read", "require"] {
+            let files = package(&[("skin.luau", format!("{reader}('{path}')").as_bytes())]);
+            let error = Script::load(files.clone()).err().unwrap();
+            assert!(
+                error.message.contains("a path inside the skin"),
+                "{reader} {path}: {error}"
+            );
+            assert_eq!(files.reads.get(), 1, "{reader} {path}");
+        }
+    }
+}
+
+/// Fails for running over its budget, within `most` milliseconds.
+fn is_over_budget(result: Result<Value, ScriptError>, start: Instant, most: u64) -> String {
+    let took = start.elapsed();
+    let error = result.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Budget, "{error}");
+    assert!(took < Duration::from_millis(most), "{took:?}");
+    error.message
+}
+
+#[test]
+fn a_loop_without_an_end_stops_at_the_deadline() {
+    for (line, body) in [
+        (1, "while true do end"),
+        (
+            1,
+            "while true do pcall(function() while true do end end) end",
+        ),
+        (1, "coroutine.wrap(function() while true do end end)()"),
+        (1, "string.find(string.rep('a', 5000), '.-.-.-.-b')"),
+        (2, "\nrepeat until false"),
+    ] {
+        let script = skin(body);
+        let start = Instant::now();
+        let message = is_over_budget(call(&script), start, 500);
+        assert_eq!(
+            message,
+            format!("skin.luau:{line}: ran past its 20 ms"),
+            "{body}"
+        );
+    }
+    let start = Instant::now();
+    let error = load("while true do end").err().unwrap();
+    assert_eq!(error.message, "skin.luau:1: ran past its 200 ms");
+    assert!(start.elapsed() >= Duration::from_millis(200));
+}
+
+#[test]
+fn a_call_that_ended_too_late_by_itself_failed_too() {
+    let script = skin("return 1");
+    let result = script.enter(Entry::Surface, |lua| {
+        let slow = lua.create_function(|_, ()| {
+            std::thread::sleep(Duration::from_millis(60));
+            Ok(1)
+        })?;
+        slow.call::<Value>(())
+    });
+    assert_eq!(result.unwrap_err().kind, ErrorKind::Budget);
+    // One that swallows the stop does not get away with it either.
+    let caught = skin("pcall(function() while true do end end) return 1");
+    assert_eq!(call(&caught).unwrap_err().kind, ErrorKind::Budget);
+    assert_eq!(call(&skin("return 1")).unwrap(), Value::Number(1.0));
+}
+
+#[test]
+fn the_calls_of_one_frame_share_its_time() {
+    let script = load(
+        "surfaces.under = function() local t = os_clock() while os_clock() - t < 0.012 do end end",
+    )
+    .unwrap();
+    let start = Instant::now();
+    let clock: Function = script
+        .enter(Entry::Surface, |lua| {
+            lua.create_function(move |_, ()| Ok(start.elapsed().as_secs_f64()))
+        })
+        .unwrap();
+    script
+        .enter(Entry::Surface, |lua| lua.globals().set("os_clock", clock))
+        .unwrap();
+    script.begin_frame();
+    call(&script).unwrap();
+    call(&script).unwrap();
+    let error = call(&script).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Budget);
+    assert!(
+        error.message.ends_with("ran past the frame's 30 ms"),
+        "{error}"
+    );
+    // Nothing is left for a call after it, not even a short one.
+    assert_eq!(call(&script).unwrap_err().kind, ErrorKind::Budget);
+    script.begin_frame();
+    call(&script).unwrap();
+}
+
+#[test]
+fn a_script_that_fills_the_memory_fails_and_the_next_call_runs() {
+    let source = "surfaces.under = function() local t = {} while true do t[#t + 1] = table.create(10000, 0) end end
+        surfaces.above = function() return 'fine' end";
+    let script = load(source).unwrap();
+    // The deadline may come first on a slow machine; loading has more time.
+    let under = script.surface("under").unwrap();
+    let error = script
+        .enter(Entry::Load, |_| under.call::<Value>(()))
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Memory, "{error}");
+    let above = script.surface("above").unwrap();
+    let out: String = script.enter(Entry::Surface, |_| above.call(())).unwrap();
+    assert_eq!(out, "fine");
+}
+
+#[test]
+fn an_error_says_what_and_where_in_one_line() {
+    let message = |body: &str| call(&skin(body)).unwrap_err().message;
+    assert_eq!(message("\nerror('broken')"), "skin.luau:2: broken");
+    assert_eq!(message("error('one\\ntwo', 0)"), "one");
+    assert!(message("local t = nil return t.x").starts_with("skin.luau:1: "));
+    assert!(!message("error({})").is_empty());
+    let syntax = load("surfaces.under = = 1").err().unwrap();
+    assert!(syntax.message.starts_with("skin.luau:1: "), "{syntax}");
+}
+
+#[test]
+fn a_surface_is_a_function_the_skin_set() {
+    let script = load("surfaces.under = 1 surfaces.pane = function() end").unwrap();
+    assert!(script.surface("under").is_none());
+    assert!(script.surface("above").is_none());
+    assert!(script.surface("pane").is_some());
+    // A metatable on it runs no code of the skin's outside its budget.
+    let script =
+        load("setmetatable(surfaces, { __index = function() while true do end end })").unwrap();
+    assert!(script.surface("under").is_none());
+}
