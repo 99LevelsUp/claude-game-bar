@@ -20,7 +20,7 @@ const PARTS: [(&str, &str); 4] = [
 /// Collects the session's values and draws them.
 pub fn render(host: &mut dyn Host, input: RenderInput) -> Result<Vec<String>, String> {
     let mut data = input.data;
-    let values = collect_values(host, &mut data, input.now)?.values;
+    let values = collect_values(host, &mut data, input.now)?;
     Ok(line(&values, input.columns).into_iter().collect())
 }
 

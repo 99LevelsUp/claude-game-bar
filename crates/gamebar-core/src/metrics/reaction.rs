@@ -1,16 +1,5 @@
-//! The game-neutral reaction a render hands to the layouts: what just happened in the session and
-//! how hurt the player is. Games turn it into their own look (a face, heart colours).
-//!
-//!   expr     the last folded expression (`journal::EXPRESSIONS`) or None
-//!   expr_age seconds since that expression
-//!   flash    the one reaction showing right now, with this precedence:
-//!              "dead"   out of usage
-//!              "god"    the advisor's god flash is active
-//!              expr     one of the expressions above, for DECAY seconds
-//!              "other"  any other expression string, for DECAY seconds
-//!              None     nothing to show
-//!   hp       the health row, 0 (healthy) .. 4 (nearly dead)
-//!   god, dead  the god flash and exhaustion on their own
+//! The skin-neutral reaction: what just happened in the session and how hurt the player is. A skin
+//! turns it into its own look (a face, heart colours).
 
 use serde_json::Value;
 
@@ -19,66 +8,71 @@ use crate::json::text;
 use super::journal::EXPRESSIONS;
 use super::value::{MetricValue, Values};
 
-/// Seconds a reaction holds before relaxing to idle.
-pub const DECAY: f64 = 1.5;
+/// Seconds an expression flashes before relaxing to idle.
+const DECAY: f64 = 1.5;
 
 const HP_THRESHOLDS: [f64; 4] = [20.0, 40.0, 60.0, 80.0];
 
-/// How many health thresholds the remaining headroom has dropped below.
-pub fn hp_row(values: &Values) -> usize {
-    let num = |key: &str| values.get(key).and_then(MetricValue::as_num);
-    // The rate-limit health (see `ratelimits`) is the distance to the first wall in 5h-budget
-    // units, already in 0..100. Without it the tightest remaining budget counts, then the context.
-    let headroom = num("limits.headroom").unwrap_or_else(|| {
-        let limits = [num("limits.per5h"), num("limits.per7d")];
-        limits
-            .into_iter()
-            .flatten()
-            .map(|used| 100.0 - used)
-            .reduce(f64::min)
-            .unwrap_or(100.0 - num("context.used").unwrap_or(0.0))
-    });
-    HP_THRESHOLDS.iter().filter(|t| headroom < **t).count()
+fn num(values: &Values, key: &str) -> Option<f64> {
+    values.get(key).and_then(MetricValue::as_num)
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Reaction {
-    pub expr: Option<String>,
-    pub expr_age: f64,
-    pub flash: Option<&'static str>,
-    pub hp: usize,
-    pub god: bool,
-    pub dead: bool,
+/// How much of the usage limits is left in the window that has less, None without limits.
+fn limits_left(values: &Values) -> Option<f64> {
+    let used = ["limits.per5h", "limits.per7d"].map(|key| num(values, key));
+    used.into_iter()
+        .flatten()
+        .map(|used| 100.0 - used)
+        .reduce(f64::min)
 }
 
-/// The reaction of the folded state `st`; the god flash holds until `god_until`.
-pub fn build_reaction(
-    st: &Value,
-    values: &Values,
-    god_until: f64,
-    exhausted: bool,
-    now: f64,
-) -> Reaction {
-    let expr = Some(text(&st["expr"])).filter(|e| !e.is_empty());
-    let expr_age = now - st["ts"].as_f64().unwrap_or(0.0);
-    let god = now < god_until;
-    let flash = if exhausted {
-        Some("dead")
-    } else if god {
-        Some("god")
-    } else if expr_age < DECAY {
-        expr.map(|e| *EXPRESSIONS.iter().find(|k| **k == e).unwrap_or(&"other"))
-    } else {
-        None
-    };
-    Reaction {
-        expr: expr.map(str::to_owned),
-        expr_age,
-        flash,
-        hp: hp_row(values),
-        god,
-        dead: exhausted,
+/// How many health thresholds the remaining headroom is below: 0 (healthy) to 4 (nearly dead).
+fn health(values: &Values) -> usize {
+    // The estimated headroom is the distance to the first wall. Without it the tightest remaining
+    // limit counts, then the context.
+    let left = num(values, "limits.headroom")
+        .or_else(|| limits_left(values))
+        .unwrap_or_else(|| 100.0 - num(values, "context.used").unwrap_or(0.0));
+    HP_THRESHOLDS.iter().filter(|t| left < **t).count()
+}
+
+/// Is the account out of usage? Without limits a full context counts.
+fn exhausted(values: &Values) -> bool {
+    match limits_left(values) {
+        Some(left) => left <= 0.0,
+        None => num(values, "context.used").is_some_and(|used| used >= 99.0),
     }
+}
+
+/// The reaction of the folded state `st` and the session's `values`; the advisor's god flash holds
+/// until `god_until`.
+///
+/// - `reaction.expression`: the last event's expression, absent before the first one.
+/// - `reaction.flash`: the one reaction to show right now, the first of `dead` (out of usage),
+///   `god` (an advisor consult), the expression while it is fresh (`other` for one that is not
+///   known); absent when there is none.
+/// - `reaction.health`: the health level.
+pub fn reaction_values(st: &Value, values: &Values, god_until: f64, now: f64) -> Values {
+    let mut v = Values::new();
+    let mut name = |key, name: &str| v.insert(key, MetricValue::Enum(name.to_owned()));
+    let expression = Some(text(&st["expr"])).filter(|e| !e.is_empty());
+    if let Some(e) = expression {
+        name("reaction.expression", e);
+    }
+    let fresh = now - st["ts"].as_f64().unwrap_or(0.0) < DECAY;
+    let flash = if exhausted(values) {
+        Some("dead")
+    } else if now < god_until {
+        Some("god")
+    } else {
+        let known = |e| if EXPRESSIONS.contains(&e) { e } else { "other" };
+        expression.filter(|_| fresh).map(known)
+    };
+    if let Some(flash) = flash {
+        name("reaction.flash", flash);
+    }
+    v.insert("reaction.health", MetricValue::Count(health(values) as f64));
+    v
 }
 
 #[cfg(test)]
@@ -95,80 +89,89 @@ mod tests {
             .collect()
     }
 
-    /// The reaction of a state whose expression `expr` is `age` seconds old.
-    fn react(expr: Option<&str>, age: f64, god_until: f64, exhausted: bool) -> Reaction {
+    fn level(pairs: &[(&'static str, f64)]) -> usize {
+        health(&values(pairs))
+    }
+
+    /// The expression and the flash of a state whose expression `expr` is `age` seconds old.
+    fn react(
+        expr: Option<&str>,
+        age: f64,
+        god_until: f64,
+        used: &[(&'static str, f64)],
+    ) -> (Option<String>, Option<String>) {
         let st = match expr {
             Some(e) => json!({ "expr": e, "ts": NOW - age }),
             None => json!({}),
         };
-        let values = values(&[("context.used", 30.0)]);
-        build_reaction(&st, &values, god_until, exhausted, NOW)
+        let v = reaction_values(&st, &values(used), god_until, NOW);
+        let name = |key: &str| v.get(key)?.as_text().map(str::to_owned);
+        (name("reaction.expression"), name("reaction.flash"))
+    }
+
+    fn flash(expr: Option<&str>, age: f64, god_until: f64, used: f64) -> Option<String> {
+        react(expr, age, god_until, &[("limits.per5h", used)]).1
     }
 
     #[test]
-    fn the_health_row_counts_thresholds_below_the_headroom() {
-        assert_eq!(hp_row(&values(&[("context.used", 5.0)])), 0);
-        assert_eq!(hp_row(&values(&[("context.used", 30.0)])), 1);
-        assert_eq!(hp_row(&values(&[("context.used", 95.0)])), 4);
+    fn the_health_level_counts_thresholds_above_what_is_left() {
+        assert_eq!(level(&[("context.used", 5.0)]), 0);
+        assert_eq!(level(&[("context.used", 30.0)]), 1);
+        assert_eq!(level(&[("context.used", 95.0)]), 4);
         assert_eq!(
-            hp_row(&values(&[("limits.headroom", 50.0), ("context.used", 5.0)])),
+            level(&[("limits.headroom", 50.0), ("context.used", 5.0)]),
             2
         );
-        assert_eq!(
-            hp_row(&values(&[("limits.per5h", 70.0), ("limits.per7d", 10.0)])),
-            3
-        );
-        assert_eq!(hp_row(&Values::new()), 0);
+        assert_eq!(level(&[("limits.per5h", 70.0), ("limits.per7d", 10.0)]), 3);
+        assert_eq!(level(&[]), 0);
+        let v = reaction_values(&json!({}), &values(&[("context.used", 95.0)]), 0.0, NOW);
+        assert_eq!(v["reaction.health"], MetricValue::Count(4.0));
     }
 
     #[test]
-    fn each_expression_flashes_within_the_decay_window() {
+    fn each_expression_flashes_while_it_is_fresh() {
         assert_eq!(EXPRESSIONS.len(), 5);
         for e in EXPRESSIONS {
+            let shown = Some(e.to_owned());
             assert_eq!(
-                react(Some(e), 0.5, 0.0, false),
-                Reaction {
-                    expr: Some(e.to_owned()),
-                    expr_age: 0.5,
-                    flash: Some(e),
-                    hp: 1,
-                    god: false,
-                    dead: false,
-                }
+                react(Some(e), 1.4, 0.0, &[]),
+                (shown.clone(), shown.clone())
             );
+            assert_eq!(react(Some(e), 1.5, 0.0, &[]), (shown, None));
         }
-        let r = react(Some("ouch"), DECAY, 0.0, false);
-        assert_eq!(DECAY, 1.5);
-        assert_eq!((r.flash, r.expr_age), (None, DECAY));
-        assert_eq!(r.expr.as_deref(), Some("ouch"));
+        assert_eq!(react(None, 0.0, 0.0, &[]), (None, None));
     }
 
     #[test]
-    fn unknown_expressions_flash_as_other() {
-        assert_eq!(react(Some("frown"), 0.5, 0.0, false).flash, Some("other"));
-        assert_eq!(react(Some("frown"), 3.0, 0.0, false).flash, None);
-        let none = react(None, 0.0, 0.0, false);
-        assert_eq!((none.expr, none.flash), (None, None));
+    fn an_unknown_expression_flashes_as_other() {
+        assert_eq!(
+            flash(Some("frown"), 0.5, 0.0, 0.0).as_deref(),
+            Some("other")
+        );
+        assert_eq!(flash(Some("frown"), 3.0, 0.0, 0.0), None);
     }
 
     #[test]
     fn dead_wins_over_god_and_god_over_a_fresh_expression() {
-        let dead = react(None, 0.0, 0.0, true);
         assert_eq!(
-            (dead.flash, dead.dead, dead.god),
-            (Some("dead"), true, false)
-        );
-        let god = react(None, 0.0, NOW + 1.0, false);
-        assert_eq!((god.flash, god.dead, god.god), (Some("god"), false, true));
-        assert_eq!(react(None, 0.0, NOW, false).flash, None);
-        let both = react(Some("ouch"), 0.1, NOW + 1.0, true);
-        assert_eq!(
-            (both.flash, both.dead, both.god),
-            (Some("dead"), true, true)
+            flash(Some("ouch"), 0.1, NOW + 1.0, 100.0).as_deref(),
+            Some("dead")
         );
         assert_eq!(
-            react(Some("ouch"), 0.1, NOW + 1.0, false).flash,
+            flash(Some("ouch"), 0.1, NOW + 1.0, 99.0).as_deref(),
             Some("god")
         );
+        assert_eq!(flash(Some("ouch"), 0.1, NOW, 99.0).as_deref(), Some("ouch"));
+        assert_eq!(flash(None, 0.0, NOW, 0.0), None);
+    }
+
+    #[test]
+    fn a_full_context_kills_only_without_limits() {
+        let dead = |used: &[(&'static str, f64)]| react(None, 0.0, 0.0, used).1.is_some();
+        assert!(dead(&[("context.used", 99.0)]));
+        assert!(!dead(&[("context.used", 98.0)]));
+        assert!(!dead(&[("context.used", 100.0), ("limits.per5h", 10.0)]));
+        assert!(dead(&[("limits.per5h", 10.0), ("limits.per7d", 100.0)]));
+        assert!(!dead(&[]));
     }
 }

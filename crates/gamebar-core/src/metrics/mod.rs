@@ -1,5 +1,5 @@
 //! Metric values: everything a session reports, from its payload, its journal and the machine,
-//! turned into raw values keyed by the metric catalogue, and the game-neutral reaction.
+//! turned into raw values keyed by the metric catalogue.
 
 pub mod account;
 pub mod activity;
@@ -26,15 +26,6 @@ use crate::json::text;
 
 use value::{Item, MetricValue, Values, put};
 
-/// What a session's payload, journal and outside reads give.
-pub struct Collected {
-    pub values: Values,
-    /// The folded session state (the checkpoint's contents).
-    pub st: Value,
-    /// Until when the "god mode" face holds, 0 when it never did.
-    pub god_until: f64,
-}
-
 /// The wall clock in milliseconds, for the reads that use it instead of the render's `now` (a
 /// recorded render keeps each reading).
 pub fn wall_clock<H: Host + ?Sized>(host: &mut H) -> Result<f64, String> {
@@ -49,7 +40,7 @@ pub fn collect_values<H: Host + ?Sized>(
     host: &mut H,
     data: &mut Value,
     now: f64,
-) -> Result<Collected, String> {
+) -> Result<Values, String> {
     let sid = text(&data["session_id"]).to_owned();
     // Account-wide limits: the freshest reading any session of the same Claude account has seen
     // (see `ratelimits::sync_rate_limits`; the account comes from `account`). A brand-new chat that
@@ -81,8 +72,6 @@ pub fn collect_values<H: Host + ?Sized>(
     if let Some(model) = advisor.model {
         values.insert("model.advisor", MetricValue::text(model));
     }
-    // The rate-based mugshot health: when present, the health row prefers it over the snapshot
-    // headroom.
     let headroom = ratelimits::rate_health_value(host, data, shared_rates)?;
     put(
         &mut values,
@@ -90,7 +79,7 @@ pub fn collect_values<H: Host + ?Sized>(
         MetricValue::Percent,
         headroom,
     );
-    // The model family the chat casts from, learned from the models this session runs.
+    // The newest model of each tier, learned from the models this session runs.
     let seen: Vec<String> = ["model.name", "model.advisor"]
         .into_iter()
         .filter_map(|key| values.get(key)?.as_text().map(str::to_owned))
@@ -101,11 +90,9 @@ pub fn collect_values<H: Host + ?Sized>(
         fields: vec![("name", MetricValue::text(m.name))],
     });
     values.insert("model.family", MetricValue::Items(family.collect()));
-    Ok(Collected {
-        values,
-        st,
-        god_until,
-    })
+    let reaction = reaction::reaction_values(&st, &values, god_until, now);
+    values.extend(reaction);
+    Ok(values)
 }
 
 #[cfg(test)]
@@ -135,8 +122,8 @@ mod tests {
         let now = h.clock_ms / 1000.0;
         let mut data = json!({ "session_id": "new", "cwd": "/work/p" });
         let c = collect_values(&mut h, &mut data, now).unwrap();
-        assert_eq!(c.values["limits.per7d"].as_num(), Some(16.0));
-        assert_eq!(c.values["limits.per5h"].as_num(), Some(40.0));
+        assert_eq!(c["limits.per7d"].as_num(), Some(16.0));
+        assert_eq!(c["limits.per5h"].as_num(), Some(40.0));
         assert_eq!(
             data["rate_limits"]["seven_day"]["used_percentage"].as_f64(),
             Some(16.0),
@@ -155,9 +142,9 @@ mod tests {
             json!({ "five_hour": window(30.0, soon - 3600.0), "seven_day": window(12.0, soon) });
         let mut data = json!({ "session_id": "idle", "rate_limits": own });
         let c = collect_values(&mut h, &mut data, now).unwrap();
-        assert_eq!(c.values["limits.per7d"].as_num(), Some(12.0));
+        assert_eq!(c["limits.per7d"].as_num(), Some(12.0));
         let mut data = json!({ "session_id": "new" });
         let c = collect_values(&mut h, &mut data, now).unwrap();
-        assert!(!c.values.contains_key("limits.per7d"));
+        assert!(!c.contains_key("limits.per7d"));
     }
 }

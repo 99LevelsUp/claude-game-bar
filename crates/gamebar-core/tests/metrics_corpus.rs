@@ -1,16 +1,18 @@
 //! The metrics against the recorded corpus: for every case whose render collected the session's
 //! values, `collect_values` replayed from the case must make the same outside reads, leave the
 //! metrics' own state files byte for byte as recorded, and give the values in the case's
-//! `values.json`, recorded from this crate before the values were typed. The other state files of a
-//! case (the face cache) are not checked here.
+//! `values.json`. Those were recorded before the values were typed; each later change to them was
+//! worked out from the case, not from this crate's output. The other state files of a case (the face
+//! cache) are not checked here.
 
 use std::path::{Path, PathBuf};
 
 use gamebar_core::host::Host;
 use gamebar_core::json::{num, stringify};
+use gamebar_core::metrics::catalogue::CATALOGUE;
+use gamebar_core::metrics::collect_values;
 use gamebar_core::metrics::format::format_value;
-use gamebar_core::metrics::value::{Item, MetricValue};
-use gamebar_core::metrics::{Collected, collect_values};
+use gamebar_core::metrics::value::{Item, MetricValue, Values};
 use gamebar_core::replay::{Case, CaseHost};
 use serde_json::{Value, json};
 
@@ -41,19 +43,18 @@ fn metrics_file(alias: &str) -> bool {
     !name.starts_with("gamebar_faces_")
 }
 
-/// The collected values as `values.json` holds them: one metric a line, in the shape the metrics
-/// had before their values were typed, so an entry's key is not there and a subagent's time is
-/// text.
-fn values_json(c: &Collected) -> String {
-    let mut lines: Vec<String> = c
-        .values
+/// The collected values as `values.json` holds them: one metric a line, in the catalogue's order.
+/// An entry's key is not there, and a subagent's time is text.
+fn values_json(values: &Values) -> String {
+    let lines: Vec<String> = CATALOGUE
         .iter()
-        .map(|(k, v)| format!("  \"{k}\": {}", stringify(&recorded(k, v))))
+        .filter_map(|m| Some((m, values.get(m.key)?)))
+        .map(|(m, v)| {
+            assert_eq!(v.kind(), m.kind, "{}", m.key);
+            format!("  \"{}\": {}", m.key, stringify(&recorded(m.key, v)))
+        })
         .collect();
-    lines.push(format!(
-        "  \"god_until\": {}",
-        stringify(&finite(c.god_until))
-    ));
+    assert_eq!(lines.len(), values.len(), "a value no metric names");
     format!("{{\n{}\n}}\n", lines.join(",\n"))
 }
 
@@ -72,7 +73,7 @@ fn recorded(key: &str, v: &MetricValue) -> Value {
         | MetricValue::Time(n) => finite(*n),
         MetricValue::Ratio { done, total } => json!([finite(*done), finite(*total)]),
         MetricValue::Text { text, url } => match key {
-            "project.folder" | "git.branch" | "git.pr" => json!({ "text": text, "url": url }),
+            "git.branch" => json!({ "text": text, "url": url }),
             _ => json!(text),
         },
         MetricValue::Enum(name) => json!(name),
@@ -85,12 +86,11 @@ fn recorded(key: &str, v: &MetricValue) -> Value {
 fn recorded_item(key: &str, item: &Item) -> Value {
     let field = |name: &str| recorded("", item.get(name).expect("a field"));
     match key {
-        "model.mode" => json!([item.key, field("state")]),
         "agents.list" => {
             let elapsed = item.get("elapsed").expect("a start");
             json!([field("label"), format_value(elapsed, false)])
         }
-        "tasks.list" => json!({ "status": field("status"), "text": field("text") }),
+        "tasks.list" => json!({ "status": field("status"), "title": field("title") }),
         "model.family" => field("name"),
         _ => panic!("{key} holds no items"),
     }

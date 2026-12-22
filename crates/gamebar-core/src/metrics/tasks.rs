@@ -344,7 +344,7 @@ mod tests {
         // The checkpoint as written: keys in the fold's order.
         let want = format!(
             concat!(
-                r#"{{"offset":{},"spans":[],"squad":{{}},"pending":[],"tasks":{{"#,
+                r#"{{"offset":{},"calls":[],"squad":{{}},"pending":[],"tasks":{{"#,
                 r#""1":{{"title":"scaffold","status":"completed","ts":100}},"#,
                 r#""2":{{"title":"render","status":"deleted","ts":101}},"#,
                 r#""3":{{"title":"hook","status":"pending","ts":102}}}},"#,
@@ -517,7 +517,7 @@ mod tests {
         assert_eq!(counts(&merged, now), (2.0, 3.0));
         let list = after["tasks.list"].as_items().unwrap();
         assert_eq!(list.len(), 1, "cleaned-up tasks stay out of the list");
-        assert_eq!(list[0].get("text").unwrap().as_text(), Some("new"));
+        assert_eq!(list[0].get("title").unwrap().as_text(), Some("new"));
         // The journal still knows a cleaned-up task: its title comes back and it shows again.
         let journal = json!({ "tasks": { "1": task("first", "pending", now - 2.0) } });
         let with_j = merge_disk_tasks(journal, &cleaned);

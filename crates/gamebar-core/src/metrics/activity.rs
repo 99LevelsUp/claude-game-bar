@@ -1,5 +1,5 @@
-//! Activity values from the folded session state: permission mode, the geiger counter, the
-//! subagent and task lists, errors and the MSYS bash-flood gauge. Raw, like every metric value:
+//! Activity values from the folded session state: permission mode, tool calls, the
+//! subagent and task lists, errors and the Git Bash count. Raw, like every metric value:
 //! names and counts, no icons or colours.
 
 use std::cmp::Ordering;
@@ -13,9 +13,6 @@ use super::session::clip;
 use super::subagents::Meta;
 use super::value::{Item, MetricValue, Values, put};
 
-/// Must match the fold's window.
-const GEIGER_WINDOW: f64 = 30.0;
-const GEIGER_BINS: usize = 14;
 const TEXT_CLIP: usize = 60;
 
 const PERM_MODES: [&str; 4] = ["plan", "auto", "acceptEdits", "bypassPermissions"];
@@ -41,30 +38,6 @@ fn entries(v: &Value) -> impl Iterator<Item = (&String, &Value)> {
     v.as_object().into_iter().flatten()
 }
 
-/// The share of each of the last [`GEIGER_BINS`] slices of the window that tools ran in.
-fn geiger(spans: &[Value], now: f64) -> Vec<f64> {
-    let binw = GEIGER_WINDOW / GEIGER_BINS as f64;
-    let start0 = now - GEIGER_WINDOW;
-    let mut series = vec![0.0f64; GEIGER_BINS];
-    for span in spans {
-        let Some(start) = span[0].as_f64() else {
-            continue;
-        };
-        let s = start.max(start0);
-        let e = span[1].as_f64().unwrap_or(now).min(now); // no end: still running
-        if e <= s {
-            continue;
-        }
-        let first = ((s - start0) / binw).floor() as usize;
-        let last = ((e - start0) / binw - 1e-9).floor() as usize;
-        for (i, bin) in series.iter_mut().enumerate().take(last + 1).skip(first) {
-            let bs = start0 + i as f64 * binw;
-            *bin += e.min(bs + binw) - s.max(bs);
-        }
-    }
-    series.into_iter().map(|c| (c / binw).min(1.0)).collect()
-}
-
 /// The activity values. `meta(id)` gives what Claude Code says about subagent `id` (see
 /// `subagents`).
 pub fn activity_values(
@@ -77,9 +50,11 @@ pub fn activity_values(
     if PERM_MODES.contains(&mode) {
         v.insert("model.permission", MetricValue::Enum(mode.to_owned()));
     }
-    if let Some(spans) = st["spans"].as_array() {
-        v.insert("activity.tools", MetricValue::Series(geiger(spans, now)));
-    }
+    // The tool calls started in the second up to `now`: each call falls into one second.
+    let calls = st["calls"].as_array().into_iter().flatten();
+    let last_second = |at: &f64| (now - 1.0 < *at) && (*at <= now);
+    let started = calls.filter_map(Value::as_f64).filter(last_second).count();
+    v.insert("activity.tools", MetricValue::Count(started as f64));
     // The subagents and the tasks (and their counts) are always there, even empty. A subagent
     // Claude Code marks finished is left out, even if its SubagentStop was lost; its label is the
     // description of its own launch when Claude Code names it, else what the hooks matched.
@@ -146,7 +121,7 @@ pub fn activity_values(
             fields: vec![
                 ("status", MetricValue::Enum(text(&t["status"]).to_owned())),
                 (
-                    "text",
+                    "title",
                     MetricValue::text(clip(text(&t["title"]), TEXT_CLIP)),
                 ),
             ],
@@ -154,12 +129,8 @@ pub fn activity_values(
         .collect();
     v.insert("tasks.list", MetricValue::Items(list));
 
-    put(
-        &mut v,
-        "activity.errors",
-        MetricValue::Count,
-        st["errors"].as_f64(),
-    );
+    let errors = st["errors"].as_f64().unwrap_or(0.0);
+    v.insert("activity.errors", MetricValue::Count(errors));
     // The live bash.exe count of the last snapshot (Windows only).
     put(
         &mut v,
@@ -210,7 +181,7 @@ mod tests {
         assert_eq!(statuses, ["completed", "deleted", "in_progress", "pending"]);
         for t in list {
             let names: Vec<&str> = t.fields.iter().map(|(name, _)| *name).collect();
-            assert_eq!(names, ["status", "text"], "no mark or colour");
+            assert_eq!(names, ["status", "title"], "no mark or colour");
         }
 
         // The list key is always there (the box is always visible).
@@ -222,7 +193,9 @@ mod tests {
         assert!(empty["tasks.list"].as_items().unwrap().is_empty());
         assert_eq!(empty["tasks.progress"], ratio(0.0, 0.0));
         assert!(empty["agents.list"].as_items().unwrap().is_empty());
-        assert_eq!(empty["agents.running"].as_num(), Some(0.0));
+        for zero in ["agents.running", "activity.tools", "activity.errors"] {
+            assert_eq!(empty[zero].as_num(), Some(0.0), "{zero}");
+        }
 
         // The whole agent list, not capped (the render caps it by height).
         let mut squad = Map::new();
@@ -242,7 +215,7 @@ mod tests {
             .as_items()
             .unwrap()
             .iter()
-            .map(|t| t.get("text").unwrap().as_text().unwrap().to_owned())
+            .map(|t| t.get("title").unwrap().as_text().unwrap().to_owned())
             .collect()
     }
 
@@ -318,19 +291,12 @@ mod tests {
     }
 
     #[test]
-    fn the_geiger_counter_bins_the_run_spans() {
-        let st = json!({
-            "spans": Value::Array(vec![
-                Value::Array(vec![json!(975.0), json!(980.0)]),
-                Value::Array(vec![json!(995.0), Value::Null]),
-            ]),
-        });
-        let v = values(&st, 1000.0);
-        // The expected values for these spans, to the last bit.
-        let (two, full) = (0.6666666666666743, 0.9999999999999849);
-        let mut want = vec![0.0; GEIGER_BINS];
-        want[2..5].copy_from_slice(&[two, full, two]);
-        want[11..].copy_from_slice(&[0.3333333333333106, full, full]);
-        assert_eq!(v["activity.tools"], MetricValue::Series(want));
+    fn a_tool_call_counts_in_the_second_it_started() {
+        let st = json!({ "calls": [997.5, 998.0, 998.2, 999.0, 999.5] });
+        let at = |now: f64| values(&st, now)["activity.tools"].as_num().unwrap();
+        assert_eq!(
+            [997.0, 998.0, 999.0, 1000.0, 1001.0].map(at),
+            [0.0, 2.0, 2.0, 1.0, 0.0]
+        );
     }
 }

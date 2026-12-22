@@ -1,7 +1,7 @@
 //! The reducer of the HUD's session state: the fold of the hook journal. No spawns, no files.
 //!
 //! Hooks only append raw events to a per-session journal; the render folds that journal into a
-//! checkpoint (see `tasks::load_state`). This module is the fold, with one state shape (spans,
+//! checkpoint (see `tasks::load_state`). This module is the fold, with one state shape (calls,
 //! squad, pending, tasks, tasks_ts, expr, ts, errors, mode, git, msys) every consumer reads.
 
 use serde_json::{Map, Value, json};
@@ -11,10 +11,11 @@ use crate::json::{id_text, is_set, num, num_text, parse, text};
 
 use super::wall_clock;
 
-/// Seconds of tool-run history kept for the sparkline.
-pub const GEIGER_WINDOW: f64 = 30.0;
-/// An unclosed span is dropped after this (its Post was lost).
-pub const MAX_RUN: f64 = 300.0;
+/// Seconds the start of a tool call is kept. Only the last second's calls are counted, but an event
+/// can be a second newer than the frame that counts.
+const CALLS_KEPT: f64 = 5.0;
+/// The most starts kept.
+const MAX_CALLS: usize = 1000;
 /// A subagent can run far longer than one tool call, so the squad keeps one until its
 /// SubagentStop or until Claude Code marks it finished (see `subagents`); this is only the
 /// backstop for a Stop that never came.
@@ -103,10 +104,14 @@ fn obj_mut<'a>(st: &'a mut Map<String, Value>, k: &str) -> &'a mut Map<String, V
     v.as_object_mut().expect("set to an object above")
 }
 
-/// One event's effect on the activity state: run spans, the squad, pending launches, tasks and
+fn keep_last(list: &mut Vec<Value>, n: usize) {
+    list.drain(..list.len().saturating_sub(n));
+}
+
+/// One event's effect on the activity state: tool calls, the squad, pending launches, tasks and
 /// the error count.
 pub fn fold_activity(st: &mut Map<String, Value>, name: &str, ev: &Value, now: f64) {
-    arr_mut(st, "spans");
+    arr_mut(st, "calls"); // when each call started
     obj_mut(st, "squad");
     arr_mut(st, "pending");
     obj_mut(st, "tasks"); // id -> { title, status, ts }
@@ -118,7 +123,7 @@ pub fn fold_activity(st: &mut Map<String, Value>, name: &str, ev: &Value, now: f
     let task = |status: &str| json!({ "title": task_title(ev), "status": status, "ts": num(now) });
     match name {
         "PreToolUse" => {
-            arr_mut(st, "spans").push(json!([num(now), null])); // open a run
+            arr_mut(st, "calls").push(num(now));
             if tool == "Agent" {
                 let pending = arr_mut(st, "pending");
                 pending.push(json!({
@@ -127,24 +132,9 @@ pub fn fold_activity(st: &mut Map<String, Value>, name: &str, ev: &Value, now: f
                     "ts": num(now),
                 }));
                 pending.retain(|p| p["ts"].as_f64().is_some_and(|ts| now - ts < 60.0));
-                let from = pending.len().saturating_sub(16);
-                pending.drain(..from);
+                keep_last(pending, 16);
             }
         }
-        "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => {
-            let open = arr_mut(st, "spans")
-                .iter_mut()
-                .rev()
-                .filter_map(Value::as_array_mut)
-                .find(|s| s.len() > 1 && s[1].is_null());
-            if let Some(span) = open {
-                span[1] = num(now);
-            }
-        }
-        _ => {}
-    }
-
-    match name {
         "PostToolUseFailure" | "StopFailure" | "PermissionDenied" => {
             st.insert("errors".into(), num(errors + 1.0));
         }
@@ -200,10 +190,9 @@ pub fn fold_activity(st: &mut Map<String, Value>, name: &str, ev: &Value, now: f
         _ => {}
     }
 
-    arr_mut(st, "spans").retain(|s| match s[1].as_f64() {
-        Some(end) => end >= now - GEIGER_WINDOW,
-        None => s[0].as_f64().is_some_and(|start| start >= now - MAX_RUN),
-    });
+    let calls = arr_mut(st, "calls");
+    calls.retain(|at| at.as_f64().is_some_and(|at| at >= now - CALLS_KEPT));
+    keep_last(calls, MAX_CALLS);
     obj_mut(st, "squad").retain(|_, a| a["start"].as_f64().is_some_and(|s| now - s < MAX_SUBAGENT));
     // Tasks are never pruned here: the count covers the whole session. Only the task list hides
     // once everything has settled (TASK_LINGER, see `activity`).
@@ -253,4 +242,28 @@ pub fn fold_batch<'a, H: Host + ?Sized>(
         fold_event(host, st, text(&o["name"]), &o["ev"], *ts)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call_at(st: &mut Map<String, Value>, ts: f64) {
+        fold_activity(st, "PreToolUse", &json!({ "tool_name": "Read" }), ts);
+    }
+
+    #[test]
+    fn the_starts_of_calls_are_bounded_in_age_and_count() {
+        let mut st = Map::new();
+        for ts in [100.0, 102.0, 106.0] {
+            call_at(&mut st, ts);
+        }
+        assert_eq!(st["calls"], json!([102, 106]), "older than five seconds");
+        for i in 0..10_000 {
+            call_at(&mut st, 110.0 + f64::from(i) / 10_000.0);
+        }
+        let calls = st["calls"].as_array().unwrap();
+        assert_eq!(calls.len(), 1000);
+        assert_eq!(calls[999], json!(110.9999), "the newest are kept");
+    }
 }

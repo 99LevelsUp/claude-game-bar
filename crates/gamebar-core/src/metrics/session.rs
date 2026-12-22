@@ -9,10 +9,9 @@ use serde_json::{Map, Value, json};
 use crate::ansi::pyround;
 use crate::dirs::{read_json, session_paths};
 use crate::host::{Host, observe};
-use crate::json::{is_set, num, num_text, parse, stringify, text};
-use crate::path::Platform;
+use crate::json::{num, num_text, parse, stringify, text};
 
-use super::value::{Item, MetricValue, Values, put};
+use super::value::{MetricValue, Values, put};
 
 /// Seconds the mugshot stays god after an advisor consult lands.
 pub const GOD_FLASH: f64 = 3.0;
@@ -124,86 +123,11 @@ pub fn god_flash<H: Host + ?Sized>(
     c.get("god_until").and_then(Value::as_f64).unwrap_or(0.0)
 }
 
-/// Node's `url.pathToFileURL(p).href` for the render's platform, or None where it throws.
-pub fn file_url<H: Host + ?Sized>(host: &H, p: &str) -> Option<String> {
-    let win = host.platform() == Platform::Win32;
-    if win && p.starts_with("\\\\") {
-        // UNC: \\server\share\resource
-        let rest = &p[2..];
-        let end = rest.find('\\')?;
-        if end == 0 {
-            return None;
-        }
-        let hostname = rest[..end].to_ascii_lowercase();
-        let path = rest[end..].replace('\\', "/");
-        return Some(format!("file://{hostname}{}", encode_path(&path, win)));
-    }
-    let paths = host.paths();
-    let mut resolved = paths.resolve(&[p]);
-    // Node resolves a rooted path without a drive (`\x`) onto the current directory's drive;
-    // `Paths::resolve` leaves the drive out.
-    if win && resolved.starts_with('\\') && !resolved.starts_with("\\\\") {
-        let cwd = &paths.cwd;
-        let b = cwd.as_bytes();
-        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
-            resolved = format!("{}{resolved}", &cwd[..2]);
-        }
-    }
-    // `resolve` strips a trailing separator; the URL keeps it.
-    let last = p.chars().last();
-    if (last == Some('/') || (win && last == Some('\\'))) && !resolved.ends_with(paths.sep()) {
-        resolved.push('/');
-    }
-    if win {
-        let path = resolved.replace('\\', "/");
-        Some(format!("file:///{}", encode_path(&path, win)))
-    } else {
-        Some(format!("file://{}", encode_path(&resolved, win)))
-    }
-}
-
-/// The percent-encoding Node applies to a file URL's path: control characters, space,
-/// `"#%<>?[]^`{|}~`, DEL, a backslash on POSIX, and every non-ASCII character as UTF-8 bytes.
-fn encode_path(path: &str, win: bool) -> String {
-    let mut out = String::with_capacity(path.len());
-    let mut buf = [0u8; 4];
-    for c in path.chars() {
-        let escape = match c {
-            '\0'..=' '
-            | '"'
-            | '#'
-            | '%'
-            | '<'
-            | '>'
-            | '?'
-            | '['
-            | ']'
-            | '^'
-            | '`'
-            | '{'
-            | '|'
-            | '}'
-            | '~'
-            | '\u{7f}' => true,
-            '\\' => !win,
-            c => !c.is_ascii(),
-        };
-        if escape {
-            for b in c.encode_utf8(&mut buf).bytes() {
-                out.push_str(&format!("%{b:02X}"));
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 /// The session's values, raw: numbers, plain text, names that may link, lists without icons.
 /// Durations are in seconds and the cost in dollars: whatever draws them formats them, so a narrow
 /// bar can choose the compact form.
 pub fn build_values<H: Host + ?Sized>(host: &H, data: &Value, git: &Value, now: f64) -> Values {
-    use MetricValue::{Count, Duration, Money, Percent};
+    use MetricValue::{Duration, Money, Percent};
     let mut v = Values::new();
     let context = &data["context_window"];
     let used = |w: &Value| w["used_percentage"].as_f64().map(pyround);
@@ -224,16 +148,6 @@ pub fn build_values<H: Host + ?Sized>(host: &H, data: &Value, git: &Value, now: 
     let ms = cost["total_duration_ms"].as_f64();
     let secs = ms.map(|ms| (ms / 1000.0).round().max(0.0));
     put(&mut v, "session.duration", Duration, secs);
-    let (added, removed) = (&cost["total_lines_added"], &cost["total_lines_removed"]);
-    if added.is_number() || removed.is_number() {
-        put(&mut v, "git.added", Count, added.as_f64().unwrap_or(0.0));
-        put(
-            &mut v,
-            "git.removed",
-            Count,
-            removed.as_f64().unwrap_or(0.0),
-        );
-    }
 
     let display = text(&data["model"]["display_name"]);
     if !display.is_empty() {
@@ -252,35 +166,14 @@ pub fn build_values<H: Host + ?Sized>(host: &H, data: &Value, git: &Value, now: 
         };
         v.insert("context.size", MetricValue::text(window));
     }
-    let modes: Vec<Item> = [
-        ("thinking", data["thinking"].get("enabled")),
-        ("fast", data.get("fast_mode")),
-    ]
-    .into_iter()
-    .filter_map(|(mode, on)| {
-        let state = if is_set(on?) { "on" } else { "off" };
-        Some(Item {
-            key: mode.to_owned(),
-            fields: vec![("state", MetricValue::Enum(state.to_owned()))],
-        })
-    })
-    .collect();
-    if !modes.is_empty() {
-        v.insert("model.mode", MetricValue::Items(modes));
-    }
     let style = text(&data["output_style"]["name"]);
     if !style.is_empty() {
-        v.insert("model.style", MetricValue::Enum(style.to_owned()));
+        v.insert("model.style", MetricValue::text(style));
     }
 
-    // The name is set only by /rename or --name.
-    let (name, id) = (text(&data["session_name"]), text(&data["session_id"]));
-    if !name.is_empty() {
-        let name = MetricValue::text(clip(name, NAME_CLIP));
-        v.insert("session.id", name.clone());
-        v.insert("session.title", name);
-    } else if !id.is_empty() {
-        v.insert("session.id", MetricValue::text(clip(id, NAME_CLIP)));
+    let id = text(&data["session_id"]);
+    if !id.is_empty() {
+        v.insert("session.id", MetricValue::text(id));
     }
 
     let workspace = &data["workspace"];
@@ -288,32 +181,8 @@ pub fn build_values<H: Host + ?Sized>(host: &H, data: &Value, git: &Value, now: 
     if !cwd.is_empty() {
         let base = host.paths().basename(cwd.trim_end_matches(['/', '\\']));
         let name = if base.is_empty() { cwd } else { &base };
-        v.insert(
-            "project.folder",
-            MetricValue::Text {
-                text: clip(name, NAME_CLIP),
-                url: file_url(host, cwd),
-            },
-        );
+        v.insert("project.folder", MetricValue::text(clip(name, NAME_CLIP)));
         git_values(git, &workspace["repo"], &mut v);
-    }
-
-    let pr = &data["pr"];
-    let url = Some(text(&pr["url"])).filter(|u| !u.is_empty());
-    let number = pr["number"].as_u64().filter(|n| *n > 0);
-    if number.is_some() || url.is_some() {
-        let state = Some(text(&pr["review_state"])).filter(|s| !s.is_empty());
-        let label = match number {
-            Some(n) => format!("#{n}"),
-            None => state.unwrap_or("PR").to_owned(),
-        };
-        v.insert(
-            "git.pr",
-            MetricValue::Text {
-                text: label,
-                url: url.map(str::to_owned),
-            },
-        );
     }
     v
 }
@@ -376,51 +245,6 @@ mod tests {
         assert_eq!(clip("abcdef", 4), "abc…");
         assert_eq!(clip("abcd", 4), "abcd");
         assert_eq!(clip("😀😀😀", 2), "😀…");
-    }
-
-    #[test]
-    fn file_urls_match_node() {
-        use crate::metrics::testhost::MemHost;
-        // What Node's url.pathToFileURL gives (the process's directory D:\Smeti\Dev\Claude\x).
-        let win = MemHost::windows("D:\\Smeti\\Dev\\Claude\\x");
-        for (p, want) in [
-            ("C:\\Users\\x\\proj", "file:///C:/Users/x/proj"),
-            (
-                "D:/Smeti/Dev/Claude/proj",
-                "file:///D:/Smeti/Dev/Claude/proj",
-            ),
-            (
-                "C:\\a b\\Účet%#?;{}<>`\"^|[]'~!$&()*+,=@\t",
-                "file:///C:/a%20b/%C3%9A%C4%8Det%25%23%3F;%7B%7D%3C%3E%60%22%5E%7C%5B%5D'%7E!$&()*+,=@%09",
-            ),
-            ("C:\\a\\", "file:///C:/a/"),
-            ("C:/a/", "file:///C:/a/"),
-            (
-                "relative\\dir",
-                "file:///D:/Smeti/Dev/Claude/x/relative/dir",
-            ),
-            ("\\\\server\\share\\dir", "file://server/share/dir"),
-            ("\\\\server\\share", "file://server/share"),
-            ("/x/y", "file:///D:/x/y"),
-            ("C:\\a\\..\\b\\.\\c", "file:///C:/b/c"),
-        ] {
-            assert_eq!(file_url(&win, p).as_deref(), Some(want), "{p}");
-        }
-        let posix = MemHost::new(); // the process's directory /work
-        for (p, want) in [
-            ("/home/u/proj", "file:///home/u/proj"),
-            (
-                "/home/u/a b/Účet%#?\\x",
-                "file:///home/u/a%20b/%C3%9A%C4%8Det%25%23%3F%5Cx",
-            ),
-            ("/home/u/", "file:///home/u/"),
-            ("rel/dir", "file:///work/rel/dir"),
-            ("/a/\u{1}\u{7f}", "file:///a/%01%7F"),
-            ("/😀", "file:///%F0%9F%98%80"),
-            ("/a/../b/./c//d", "file:///b/c/d"),
-        ] {
-            assert_eq!(file_url(&posix, p).as_deref(), Some(want), "{p}");
-        }
     }
 
     #[test]

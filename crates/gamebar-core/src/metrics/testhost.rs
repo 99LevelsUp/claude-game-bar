@@ -46,14 +46,6 @@ impl MemHost {
         }
     }
 
-    /// A host whose paths are Windows ones, with this current directory.
-    pub fn windows(cwd: &str) -> MemHost {
-        MemHost {
-            paths: Paths::new(Platform::Win32, cwd),
-            ..MemHost::new()
-        }
-    }
-
     pub fn set_env(&mut self, k: &str, v: &str) {
         self.env.insert(k.to_string(), v.to_string());
     }

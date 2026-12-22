@@ -945,18 +945,15 @@ impl InProcess {
 }
 
 #[test]
-fn a_tool_call_opens_and_closes_a_span() {
+fn a_tool_call_is_kept_with_its_time() {
     let mut p = InProcess::start(state_dump);
     p.event("PreToolUse", json!({ "tool_name": "Read" }));
-    let st = p
-        .state_where(Duration::from_secs(5), |st| {
-            st["spans"].as_array().is_some_and(|s| s.len() == 1)
-        })
-        .expect("no open span");
-    assert!(st["spans"][0][1].is_null(), "{st}");
     p.event("PostToolUse", json!({ "tool_name": "Read" }));
-    p.state_where(Duration::from_secs(5), |st| st["spans"][0][1].is_number())
-        .expect("the span did not close");
+    let st = p
+        .state_where(Duration::from_secs(5), |st| st["ts"].is_number())
+        .expect("the call was not folded");
+    let calls = st["calls"].as_array().unwrap();
+    assert!(calls.len() == 1 && calls[0].is_number(), "{st}");
 }
 
 #[test]
@@ -1258,7 +1255,7 @@ fn a_restarted_process_shows_the_tasks_on_disk_and_no_tool_counts() {
         .clone();
     assert_eq!(task["title"], "Carried over", "{st}");
     assert_eq!(st["errors"].as_f64().unwrap_or(0.0), 0.0);
-    assert!(st["spans"].as_array().is_none_or(|s| s.is_empty()), "{st}");
+    assert!(st["calls"].as_array().is_none_or(|s| s.is_empty()), "{st}");
 }
 
 /// The state `journal` folds into, through the core's own fold, with the offset left out. `rt` is
