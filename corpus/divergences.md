@@ -11,15 +11,17 @@ and fails when an excused case matches again, so this list never outlives the di
 A case may be excused only for an intentional difference:
 
 - 4.0 does not read names from before 1.0.0 (`DOOMBAR_*`, `MUGSHOT_STATE`, `mugshot_*` files,
-  `[legacy]` aliases, `GAMEBAR_PRESET`), so a case whose 3.x output depended on one of them
-  differs by design;
+  `GAMEBAR_PRESET`), so a case whose 3.x output depended on one of them differs by design;
 - the text of a TOML parse error after 3.x's `does not parse: ` prefix comes from the parser and
   may differ.
 
 Any other difference is a defect of the port and is fixed, not excused. No recorded file is ever
-edited to make a case pass, with one exception: when the bundled games moved from `src/games/` to
-`games/` (19.12.2026), the games path in the recorded script state keys of 63 cases was rewritten
-to the new folder, and nothing else in them changed.
+edited to make a case pass, with two exceptions, and nothing else in the cases changed:
+
+- when the bundled games moved from `src/games/` to `games/` (19.12.2026), the games path in the
+  recorded script state keys of 63 cases was rewritten to the new folder;
+- when 4.0 stopped making a read or keeping a state file altogether, its recording was removed from
+  the cases that had it (from 22.12.2026): the read of the saved theme (`theme`).
 
 ## Excused cases
 

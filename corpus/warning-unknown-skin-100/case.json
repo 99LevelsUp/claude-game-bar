@@ -91,11 +91,6 @@
     "MUGSHOT_STATE": null
   },
   "observed": {
-    "theme": [
-      {
-        "value": null
-      }
-    ],
     "clock.wall": [
       {
         "value": 1793500000000

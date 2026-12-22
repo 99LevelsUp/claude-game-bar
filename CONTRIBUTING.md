@@ -68,12 +68,10 @@ the images a skin draws from the user directory) and the bytes it drew. `cargo t
 case against the render core (`crates/gamebar-core/tests/corpus.rs`) and fails when one draws other
 bytes. `corpus/widths.json` freezes the display width of every character the corpus draws.
 
-The corpus is frozen data. No recorded file is edited to make a case pass, with one exception: when
-the bundled games moved from `src/games/` to `games/` on 19.12.2026, the games path in the recorded
-script state keys of 63 cases was rewritten, and nothing else changed. `corpus/divergences.md`
-lists every case the core is excused from matching, and why (none at present); a change that makes
-a case draw differently is a defect of the change, unless that file names it as an intentional
-difference. Corpus files are binary in git.
+The corpus is frozen data. No recorded file is edited to make a case pass; `corpus/divergences.md`
+names the two exceptions. It also lists every case the core is excused from matching, and why; a
+change that makes a case draw differently is a defect of the change, unless that file names it as an
+intentional difference. Corpus files are binary in git.
 
 ## Adding a game
 
@@ -97,7 +95,7 @@ sorted by name. The rest of the code reaches a game only through it.
 
 The manifest, `game.toml` (the comment at the top of `games.rs` lists every key):
 
-- `name`, `description`: the game's name, which also selects it as a theme, and a one-line blurb.
+- `name`, `description`: the game's name and a one-line blurb.
 - `default`: true for the one game drawn when nothing is chosen, the built-in `default` game.
   `default_skin`: the skin drawn when the game itself is chosen.
 - `[vars]`: the game's style, variables its skins read (`panel = "#1c2036"`,
@@ -107,8 +105,6 @@ The manifest, `game.toml` (the comment at the top of `games.rs` lists every key)
   the assets package the bar installs. `0.0.0`, or an integrity that is not a sha512 one, pins
   nothing: the assets then come only from a checkout's `packages/<game>/`. A game without
   `[assets]` (the built-in default game) has no package at all.
-
-A `[legacy]` table is not read.
 
 `crates/gamebar-core/tests/fixtures/games/fixture-game/` is a working example of a game that is a
 folder and nothing else; `crates/gamebar-core/tests/games.rs` registers and draws it.

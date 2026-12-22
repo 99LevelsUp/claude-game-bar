@@ -65,9 +65,7 @@ impl TestHost {
             paths,
         };
         let user = h.at(&["user"]);
-        let theme = h.at(&["theme.json"]);
         h.set_env("GAMEBAR_USER_DIR", &user);
-        h.set_env("GAMEBAR_THEME_FILE", &theme);
         h.dirs.insert(mem);
         h
     }

@@ -95,8 +95,7 @@ The bar draws, in this order:
 
 1. the skin `GAMEBAR_SKIN` names, in the environment Claude Code runs with;
 2. the skin saved in `~/.claude/claude-game-bar/skin.json`, as `{ "skin": "<name>" }`;
-3. the default skin of the game `GAMEBAR_THEME` names;
-4. the default game.
+3. the default game.
 
 Your own skins live in `~/.claude/claude-game-bar/skins/<name>/<name>.toml`, with any images of their own beside them; a copy of a game's skin file in `games/<game>/` is the easiest start. A name a bundled skin already has is taken by the bundled one. `GAMEBAR_USER_DIR` moves `~/.claude/claude-game-bar/`. [CONTRIBUTING.md](CONTRIBUTING.md#skins) describes the skin format.
 

@@ -130,8 +130,7 @@ case (`crates/gamebar-core/src/replay.rs`), so a recorded render replays exactly
 (`render_session` in `crates/gamebar-core/src/render.rs`):
 
 1. picks the session's skin (`select.rs`): the session's `GAMEBAR_SKIN`, the choice saved in
-   `skin.json` in the user directory, the theme's game (`GAMEBAR_THEME` or the saved theme), or the
-   default game's default skin;
+   `skin.json` in the user directory, or the default game's default skin;
 2. builds the metric values (`metrics/`) from the payload, the session's journal and the live reads
    of the machine, with the rate limits pooled across the sessions of one Claude account
    (`metrics/ratelimits.rs`, the account from `metrics/account.rs`), and the game-neutral

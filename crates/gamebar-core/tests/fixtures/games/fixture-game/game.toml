@@ -5,12 +5,6 @@ name = "fixture"
 description = "a test-only game"
 default_skin = "fixture"
 
-[legacy]
-aliases = ["fixture-old"]
-# One skin only: every preset file name draws it.
-reads_presets = false
-presets = { fixture = "fixture" }
-
 [assets]
 package = "@claude-game-bar/fixture"
 version = "0.0.0"

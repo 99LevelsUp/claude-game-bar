@@ -5,15 +5,14 @@
 //! order (the folders' names, sorted) is the order `skin next` cycles through.
 //!
 //! A manifest (game.toml):
-//!   name          the game's name, also its theme name
-//!   description   a one-line blurb for the theme and skin lists
+//!   name          the game's name
+//!   description   a one-line blurb for the skin list
 //!   default       true for the game drawn when nothing is chosen (one game: the built-in default
 //!                 game, which ships inside the bar and has no [assets])
 //!   default_skin  the skin drawn when the game is chosen without a skin
 //!   [vars]        the game's style: the variables its skins read
 //!   [lines]       line sets of its own, eleven characters each
 //!   [assets]      the npm package of the game's assets: package, version (pinned), integrity
-//! A manifest's [legacy] table (the names of releases before 3.0.0) is not read.
 //!
 //! A skin the manifest names as its default is a skin of the game even while its file is missing;
 //! the bar then draws the default game with a warning.
