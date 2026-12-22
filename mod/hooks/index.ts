@@ -573,6 +573,10 @@ async function onLine($: EngineInterface, b: Bar, text: string) {
   if (bar !== b || text.trim() === '') return
   const line = parseLine(text)
   const now = await $.clock.now()
+  // A new session may have replaced the child meanwhile: what it said no longer counts.
+  if (bar !== b) return
+  // A binary of another protocol may still name the one to hand over to, whatever it says first.
+  if (b.greeting === 'waiting' && line.type !== 'hello') await refuse($, b, NO_HELLO)
   if (line.type === 'keepalive' && typeof line.stuck_ms === 'number' && line.stuck_ms > SILENT_MS) {
     // As silent as if its last line had come when the render began.
     lastLineAt = b.heardAt = now - line.stuck_ms
@@ -580,8 +584,6 @@ async function onLine($: EngineInterface, b: Bar, text: string) {
   }
   lastLineAt = now
   b.heardAt = now
-  // A binary of another protocol may still name the one to hand over to, whatever it says first.
-  if (b.greeting === 'waiting' && line.type !== 'hello') await refuse($, b, NO_HELLO)
   switch (line.type) {
     case 'hello':
       if (b.greeting !== 'waiting') break

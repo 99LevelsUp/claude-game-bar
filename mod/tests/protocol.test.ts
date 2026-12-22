@@ -46,6 +46,7 @@ test('a child of another protocol that names the wanted binary hands over to it'
 for (const [what, first] of [
   ['a frame', { type: 'frame', text: 'too early', columns: 116, rows: 1 }],
   ['a notice', { type: 'notice', text: 'gamebar: not drawn' }],
+  ['a stuck keepalive', { type: 'keepalive', stuck_ms: 6_000 }],
   ['no JSON', undefined],
 ] as const) {
   test(`a child whose first line is ${what} draws one notice line, also after a hello`, async ($, on) => {
