@@ -6,8 +6,8 @@ use std::rc::Rc;
 use mlua::{Function, Value};
 
 use super::metrics::Handle;
-use crate::cells::{Link, Rgba, printable};
-use crate::layout::{Claim, Track, Wish};
+use crate::cells::{Gradient, Link, Rgba, printable};
+use crate::layout::{Claim, LineStyle, Track, Wish};
 use crate::metrics::catalogue::Metric;
 use crate::metrics::format::{format_value, type_width};
 use crate::metrics::value::Values;
@@ -37,6 +37,9 @@ type Property = (&'static str, Change);
 const COMMON: &[Property] = &[
     ("align", Change::Size),
     ("background", Change::Look),
+    ("cell_border", Change::Look),
+    ("cell_color", Change::Look),
+    ("cell_fill", Change::Look),
     ("ch_height", Change::Size),
     ("ch_width", Change::Size),
     ("col", Change::Size),
@@ -68,8 +71,16 @@ impl Kind {
     fn own(self) -> &'static [Property] {
         match self {
             Kind::Grid => &[
+                ("border", Change::Size),
+                ("border_color", Change::Look),
                 ("column_defs", Change::Size),
                 ("dividers", Change::Size),
+                ("fill", Change::Look),
+                ("footer", Change::Size),
+                ("footer_align", Change::Look),
+                ("header", Change::Size),
+                ("header_align", Change::Look),
+                ("padding", Change::Size),
                 ("row_defs", Change::Size),
                 ("spacing", Change::Size),
             ],
@@ -319,9 +330,48 @@ impl Prop {
         if let Some(text) = self.entry("text") {
             return Ok(Dividers::Text(text.text("text")?));
         }
+        self.line_style(what).map(Dividers::Line)
+    }
+
+    fn line_style(&self, what: &str) -> Result<LineStyle, String> {
         let name = self.text(what)?;
         let style = LineStyle::ALL.into_iter().find(|s| s.name() == name);
-        style.map(Dividers::Line).ok_or_else(|| self.is_not(what))
+        style.ok_or_else(|| self.is_not(what))
+    }
+
+    fn border(&self) -> Result<Border, String> {
+        let what = "a line style or a table of 8 characters one cell wide";
+        let Prop::Table(_) = self else {
+            return self.line_style(what).map(Border::Line);
+        };
+        let glyphs = self.list(what)?.into_iter().map(|p| p.text(what));
+        let glyphs: [String; 8] = glyphs
+            .collect::<Result<Vec<_>, _>>()?
+            .try_into()
+            .map_err(|_| self.is_not(what))?;
+        let is_drawn = |g: &String| {
+            let mut all = crate::text::glyphs(g);
+            let is_one = all.next().is_some_and(|(_, width)| width == 1) && all.next().is_none();
+            is_one && printable(g, JoinedEmoji::Together) == *g
+        };
+        if glyphs.iter().all(is_drawn) {
+            Ok(Border::Own(glyphs))
+        } else {
+            Err(self.is_not(what))
+        }
+    }
+
+    /// A colour, or a list of those that pass into one another.
+    fn gradient(&self) -> Result<Gradient, String> {
+        let what = "a colour or a list of colours";
+        let colors = match self {
+            Prop::One(_) => vec![self.color()?],
+            Prop::Table(_) => {
+                let list = self.list(what)?.into_iter().map(Prop::color);
+                list.collect::<Result<_, _>>()?
+            }
+        };
+        Gradient::new(colors).ok_or_else(|| self.is_not(what))
     }
 
     fn ellipsis(&self) -> Result<Ellipsis, String> {
@@ -375,34 +425,13 @@ fn number_of(prop: &Prop) -> Option<f64> {
 /// How many tracks a grid may have along one axis, not counting those its children add.
 const TRACKS: usize = 1000;
 
-/// The styles of a drawn line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LineStyle {
-    Single,
-    Double,
-    Heavy,
-    Rounded,
-    Ascii,
-}
-
-impl LineStyle {
-    pub const ALL: [LineStyle; 5] = [
-        LineStyle::Single,
-        LineStyle::Double,
-        LineStyle::Heavy,
-        LineStyle::Rounded,
-        LineStyle::Ascii,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            LineStyle::Single => "single",
-            LineStyle::Double => "double",
-            LineStyle::Heavy => "heavy",
-            LineStyle::Rounded => "rounded",
-            LineStyle::Ascii => "ascii",
-        }
-    }
+/// The frame around a grid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Border {
+    Line(LineStyle),
+    /// Eight characters in the order they are read: the top left corner, the top, the top right
+    /// corner, the left side, the right side, and the three below.
+    Own([String; 8]),
 }
 
 /// What lies between the cells of a grid.
@@ -481,6 +510,25 @@ pub struct Context {
 }
 
 impl Source {
+    /// The value as it may be drawn; empty when it is absent.
+    pub fn text(&self, context: &Context) -> String {
+        let text = self.written(context).unwrap_or_default();
+        printable(&text, context.joined).into_owned()
+    }
+
+    /// Its natural and its least width.
+    fn width(&self, context: &Context) -> (usize, usize) {
+        let bounded = match self {
+            Source::Metric(m) => type_width(m.kind),
+            _ => None,
+        };
+        match (vlen(&self.text(context)), bounded) {
+            (0, _) => (0, 0),
+            (_, Some(width)) => (width.natural, width.min),
+            (width, None) => (width, 1),
+        }
+    }
+
     /// The value as text; None when it is absent.
     fn written(&self, context: &Context) -> Option<String> {
         match self {
@@ -513,6 +561,20 @@ pub struct Spec {
     /// The empty room between columns and between rows.
     pub spacing: [usize; 2],
     pub dividers: Option<Dividers>,
+    pub border: Option<Border>,
+    pub border_color: Option<Rgba>,
+    pub header: Option<Source>,
+    pub header_align: Option<Align>,
+    pub footer: Option<Source>,
+    pub footer_align: Option<Align>,
+    /// What lies beneath the cells, inside the border.
+    pub fill: Option<Gradient>,
+    /// The empty room between the border and the cells.
+    pub padding: [usize; 2],
+    /// The line around its own cell in the grid it is in, and what lies beneath that cell.
+    pub cell_border: Option<LineStyle>,
+    pub cell_color: Option<Rgba>,
+    pub cell_fill: Option<Gradient>,
 }
 
 impl Spec {
@@ -561,6 +623,17 @@ impl Spec {
             "row_defs" => self.rows = Some(prop.track_defs()?),
             "spacing" => self.spacing = prop.spacing()?,
             "dividers" => self.dividers = Some(prop.dividers()?),
+            "border" => self.border = Some(prop.border()?),
+            "border_color" => self.border_color = Some(prop.color()?),
+            "header" => self.header = Some(prop.source()?),
+            "header_align" => self.header_align = Some(prop.align()?),
+            "footer" => self.footer = Some(prop.source()?),
+            "footer_align" => self.footer_align = Some(prop.align()?),
+            "fill" => self.fill = Some(prop.gradient()?),
+            "padding" => self.padding = prop.spacing()?,
+            "cell_border" => self.cell_border = Some(prop.line_style("a line style")?),
+            "cell_color" => self.cell_color = Some(prop.color()?),
+            "cell_fill" => self.cell_fill = Some(prop.gradient()?),
             _ => return Err("no such property".into()),
         }
         Ok(())
@@ -568,16 +641,20 @@ impl Spec {
 
     /// The metrics it shows.
     pub fn metrics(&self) -> impl Iterator<Item = &'static Metric> {
-        self.value.iter().filter_map(|source| match source {
-            Source::Metric(m) => Some(*m),
-            _ => None,
-        })
+        let sources = [&self.value, &self.header, &self.footer];
+        sources
+            .into_iter()
+            .flatten()
+            .filter_map(|source| match source {
+                Source::Metric(m) => Some(*m),
+                _ => None,
+            })
     }
 
     /// The text it shows, as it may be drawn.
     pub fn text(&self, context: &Context) -> String {
-        let text = self.value.as_ref().and_then(|v| v.written(context));
-        printable(&text.unwrap_or_default(), context.joined).into_owned()
+        let text = self.value.as_ref().map(|v| v.text(context));
+        text.unwrap_or_default()
     }
 
     /// Its size along `axis`: 0 for the width, 1 for the height.
@@ -595,15 +672,41 @@ impl Spec {
         divider + self.spacing[axis]
     }
 
+    /// The room between the edge of a grid and its cells, on each side.
+    pub fn inset(&self, axis: usize) -> usize {
+        usize::from(self.border.is_some()) + self.padding[axis]
+    }
+
+    /// What a grid needs around `tracks` along `axis`.
+    pub fn framed(&self, axis: usize, tracks: Claim, context: &Context) -> Claim {
+        if self.border.is_none() && tracks.nat == 0 {
+            return tracks;
+        }
+        let title = [&self.header, &self.footer]
+            .into_iter()
+            .flatten()
+            .filter(|_| axis == 0 && self.border.is_some())
+            .map(|source| source.width(context).0)
+            .max()
+            .filter(|width| *width > 0);
+        // A corner, a piece of line and a space on both sides.
+        let title = title.map_or(0, |width| width + 6);
+        let around = 2 * self.inset(axis);
+        let nat = (tracks.nat + around).max(title);
+        Claim {
+            min: tracks.min + around,
+            nat,
+            max: tracks.max.saturating_add(around).max(nat),
+            grow: tracks.grow,
+        }
+    }
+
     /// What the content of an element without children needs along `axis`.
     pub fn content(&self, axis: usize, context: &Context) -> Claim {
-        let text = self.text(context);
-        let bounded = self.metrics().next().and_then(|m| type_width(m.kind));
-        let (nat, min) = match bounded {
-            _ if text.is_empty() => (0, 0),
-            _ if axis == 1 => (1, 1),
-            Some(width) => (width.natural, width.min),
-            None => (vlen(&text), 1),
+        let (nat, min) = match self.value.as_ref().map(|v| v.width(context)) {
+            None | Some((0, _)) => (0, 0),
+            Some(_) if axis == 1 => (1, 1),
+            Some(width) => width,
         };
         Claim {
             min,

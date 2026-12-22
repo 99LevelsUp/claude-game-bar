@@ -72,11 +72,16 @@ impl Skin {
 
     /// The text on the first cells of the surface, without the spaces at the end of its lines.
     pub fn drawn(&self, width: usize, height: usize) -> String {
-        let mut cells = Cells::new(width, height);
-        self.script.draw(Surface::Under, &mut cells);
-        let lines = cells.lines();
+        let lines = self.ansi(width, height);
         let plain = lines.iter().map(|l| strip_ansi(l));
         plain.map(|l| format!("{}\n", l.trim_end())).collect()
+    }
+
+    /// The first cells of the surface as they go to the terminal.
+    pub fn ansi(&self, width: usize, height: usize) -> Vec<String> {
+        let mut cells = Cells::new(width, height);
+        self.script.draw(Surface::Under, &mut cells);
+        cells.lines()
     }
 
     pub fn error(&self) -> String {

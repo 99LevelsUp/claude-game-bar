@@ -541,7 +541,6 @@ impl Script {
         let lines = b.placed.as_ref()?.iter().map(|p| {
             let what = match p.what {
                 What::Element(id) => tree.path(id),
-                What::Divider(id) => format!("{} divider", tree.path(id)),
                 What::Function { .. } => "function".into(),
             };
             let Rect {

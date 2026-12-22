@@ -122,11 +122,7 @@ fn nothing_leaves_a_surface_however_small() {
                 let number = |s: &str| s.parse::<usize>().unwrap();
                 let (w, h) = size.split_once('x').unwrap();
                 let (x, y) = at.split_once(',').unwrap();
-                let is_text = line.contains("divider");
-                assert!(
-                    is_text || number(x) + number(w) <= width,
-                    "{width}x{height}: {line}"
-                );
+                assert!(number(x) + number(w) <= width, "{width}x{height}: {line}");
                 assert!(number(y) + number(h) <= height, "{width}x{height}: {line}");
             }
         }

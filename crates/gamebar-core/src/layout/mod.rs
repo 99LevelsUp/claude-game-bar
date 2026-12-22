@@ -5,6 +5,8 @@
 
 mod axis;
 mod flow;
+mod lines;
 
 pub use axis::{Axis, Claim, Item, Place, Track};
 pub use flow::{Cell, Flow, Wish, flow};
+pub use lines::{Arms, LineStyle, joint};

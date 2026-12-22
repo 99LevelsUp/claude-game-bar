@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use crate::text::{JOINER, JoinedEmoji, chain_len, joined_len};
 
-pub use color::{Rgb, Rgba};
+pub use color::{Gradient, Rgb, Rgba};
 
 /// The address of a hyperlink.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -5,7 +5,10 @@
 //! absence makes the need smaller, and what still does not fit is cut. A function in a cell is only
 //! given its place here: it is called once the size of its cell is known.
 
-use super::element::{Align, Context, Dividers, Kind, Measured, Spec};
+use std::rc::Rc;
+
+use super::decor::Frame;
+use super::element::{Align, Context, Kind, Measured, Spec};
 use super::tree::{Child, Id, Node, Tree};
 use crate::layout::{Axis, Cell, Claim, Flow, Item, Place, Track, Wish, flow};
 
@@ -30,22 +33,21 @@ pub enum What {
         grid: Id,
         number: usize,
     },
-    /// The text between two columns of a grid.
-    Divider(Id),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Placed {
     pub what: What,
     pub rect: Rect,
+    /// Where the tracks of a grid are.
+    pub frame: Option<Rc<Frame>>,
 }
 
 struct Grid {
     tracks: [Vec<Track>; 2],
     cells: Vec<Cell>,
-    /// The places of the tracks and of the gaps between them.
+    /// The places of the tracks on the surface.
     places: [Vec<Place>; 2],
-    gaps: [Vec<Place>; 2],
 }
 
 /// One element or function of the tree; they are numbered in the order they are drawn.
@@ -202,7 +204,6 @@ impl<'a> Pass<'a> {
             tracks,
             cells,
             places: Default::default(),
-            gaps: Default::default(),
         });
         Ok(index)
     }
@@ -240,12 +241,13 @@ impl<'a> Pass<'a> {
         self.work += 1 + part.children.len();
         let content = if part.grid.is_some() {
             let tracks = self.axis(index, axis);
-            Claim {
+            let tracks = Claim {
                 min: tracks.min(),
                 nat: tracks.nat(),
                 max: tracks.max(),
                 grow: 0.0,
-            }
+            };
+            self.parts[index].spec.framed(axis, tracks, self.context)
         } else if part.node.is_some() {
             part.spec.content(axis, self.context)
         } else {
@@ -348,7 +350,11 @@ impl<'a> Pass<'a> {
             return false;
         }
         let tracks = self.axis(index, axis);
-        let places = tracks.solve(place.size);
+        let inset = self.parts[index].spec.inset(axis);
+        let mut places = tracks.solve(place.size.saturating_sub(2 * inset));
+        for track in &mut places {
+            track.at += place.at + inset;
+        }
         let children = std::mem::take(&mut self.parts[index].children);
         let mut has_dropped = false;
         for (number, &child) in children.iter().enumerate() {
@@ -358,13 +364,11 @@ impl<'a> Pass<'a> {
             let grid = self.parts[index].grid.as_ref().expect("a grid");
             let (start, span) = grid.cells[number][axis];
             let cell = Axis::cell(&places, start, span);
-            let at = place.at + cell.at;
-            has_dropped |= self.place(child, axis, Place { at, ..cell });
+            has_dropped |= self.place(child, axis, cell);
         }
         let part = &mut self.parts[index];
         part.children = children;
         if let Some(grid) = &mut part.grid {
-            grid.gaps[axis] = tracks.gaps_between(&places);
             grid.places[axis] = places;
         }
         has_dropped
@@ -380,34 +384,26 @@ impl<'a> Pass<'a> {
                 continue;
             }
             next += 1;
+            let rect = Rect {
+                x: x.at,
+                y: y.at,
+                width: x.size,
+                height: y.size,
+            };
+            let frame = part.grid.as_ref().map(|grid| {
+                let children = part.children.iter().zip(&grid.cells);
+                let children = children.filter(|(child, _)| !self.parts[**child].is_dropped);
+                let children = children.map(|(child, cell)| {
+                    let tracks = cell.map(|(start, span)| start..start + span);
+                    (self.parts[*child].what, tracks)
+                });
+                Rc::new(Frame::new(part.spec, rect, &grid.places, children))
+            });
             out.push(Placed {
                 what: part.what,
-                rect: Rect {
-                    x: x.at,
-                    y: y.at,
-                    width: x.size,
-                    height: y.size,
-                },
+                rect,
+                frame,
             });
-            let (What::Element(id), Some(grid)) = (part.what, &part.grid) else {
-                continue;
-            };
-            if !matches!(part.spec.dividers, Some(Dividers::Text(_))) {
-                continue;
-            }
-            for row in grid.places[1].iter().filter(|r| r.size > 0) {
-                for gap in &grid.gaps[0] {
-                    out.push(Placed {
-                        what: What::Divider(id),
-                        rect: Rect {
-                            x: x.at + gap.at + part.spec.spacing[0] / 2,
-                            y: y.at + row.at,
-                            width: gap.size - part.spec.spacing[0],
-                            height: 1,
-                        },
-                    });
-                }
-            }
         }
         out
     }

@@ -7,6 +7,7 @@
 
 mod animate;
 mod budget;
+mod decor;
 mod element;
 mod error;
 mod layout;

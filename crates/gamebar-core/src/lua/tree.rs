@@ -10,7 +10,7 @@ use std::rc::Rc;
 use mlua::{Function, Table, Value};
 
 use super::element::{Change, Context, Kind, Measured, Prop, Spec, number, type_name};
-use super::layout::{self, Placed, Rect};
+use super::layout::{self, Placed, Rect, What};
 use crate::metrics::catalogue::Metric;
 
 /// How deep elements may nest, and how many of them one skin may show.
@@ -316,6 +316,15 @@ impl Tree {
 
     pub fn slot(&self, grid: Id, number: usize) -> Option<&Slot> {
         self.nodes.get(&grid)?.children.get(number)?.slot()
+    }
+
+    /// The properties of what is shown in a cell: a child, or what the function there returned.
+    pub fn shown_in(&self, what: What) -> Option<&Spec> {
+        let id = match what {
+            What::Element(id) => id,
+            What::Function { grid, number } => self.slot(grid, number)?.root()?,
+        };
+        self.nodes.get(&id).map(|node| &node.spec)
     }
 
     fn set_slot(&mut self, grid: Id, number: usize, slot: Slot) {

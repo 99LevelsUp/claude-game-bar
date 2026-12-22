@@ -329,19 +329,6 @@ impl Axis {
             .collect()
     }
 
-    /// The gaps between the tracks that have room, in the places that `solve` gave them.
-    pub fn gaps_between(&self, places: &[Place]) -> Vec<Place> {
-        let there = places.iter().zip(&self.tracks);
-        let there: Vec<_> = there.filter(|(_, s)| !s.is_gone).map(|(p, _)| *p).collect();
-        let pairs = there.windows(2).filter(|w| self.gap > 0 && w[1].size > 0);
-        pairs
-            .map(|w| Place {
-                at: w[0].at + w[0].size,
-                size: self.gap,
-            })
-            .collect()
-    }
-
     /// The room of the tracks from `start` on, with the gaps between them.
     pub fn cell(places: &[Place], start: usize, span: usize) -> Place {
         let tracks = &places[start..start + span];
@@ -511,15 +498,11 @@ mod tests {
             items[1].claim = None;
             let axis = Axis::new(&[Auto, track, Auto], 3, &items);
             let places = axis.solve(80);
-            (
-                places.iter().map(|p| (p.at, p.size)).collect::<Vec<_>>(),
-                axis.gaps_between(&places),
-            )
+            places.iter().map(|p| (p.at, p.size)).collect::<Vec<_>>()
         };
-        let one_gap = vec![Place { at: 2, size: 3 }];
-        assert_eq!(gone(Auto), (vec![(0, 2), (2, 0), (5, 4)], one_gap.clone()));
-        assert_eq!(gone(Fixed(6)), (vec![(0, 2), (2, 0), (5, 4)], one_gap));
-        assert_eq!(gone(Star(1.0)).0, [(0, 2), (5, 68), (76, 4)]);
+        assert_eq!(gone(Auto), [(0, 2), (2, 0), (5, 4)]);
+        assert_eq!(gone(Fixed(6)), [(0, 2), (2, 0), (5, 4)]);
+        assert_eq!(gone(Star(1.0)), [(0, 2), (5, 68), (76, 4)]);
     }
 
     #[test]
