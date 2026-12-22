@@ -432,7 +432,9 @@ pub fn stamp_readings(mine: &Value, shared: &Value, sid: &Value, now: f64) -> (V
         stamped.set(k, Value::Obj(entry.clone()));
         record.set(k, Value::Obj(carry(p, &entry, &READING_FIELDS)));
     }
-    let record = carry(&prev, &record, &["seen", WINDOWS[0], WINDOWS[1]]);
+    // A window the payload left out keeps its last record: without it the same old reading, sent
+    // again later, would look like a change and win over a newer one of another session.
+    let record = carry(&prev, &record, &["seen"]);
     sessions.set(key, Value::Obj(record));
     (Value::Obj(stamped), sessions)
 }

@@ -340,6 +340,24 @@ fn a_session_the_pool_knows_lowers_a_window_after_a_reset() {
 }
 
 #[test]
+fn a_window_left_out_once_does_not_make_its_old_reading_new() {
+    let mut h = pool_host();
+    let wn = soon(&h);
+    let r5 = wn - 3600.0;
+    frame(&mut h, "B", &rl(w(10.0, r5), w(79.0, wn)));
+    let old = rl(w(10.0, r5), w(80.0, wn));
+    frame(&mut h, "A", &old);
+    // The week is reset by hand and B sees it.
+    h.clock_ms += 5000.0;
+    assert_eq!(week(&mut h, "B", &rl(w(10.0, r5), w(30.0, wn))), 30.0);
+    h.clock_ms += 5000.0;
+    let five_only = obj! { "five_hour" => w(11.0, r5) };
+    assert_eq!(week(&mut h, "A", &five_only), 30.0);
+    h.clock_ms += 5000.0;
+    assert_eq!(week(&mut h, "A", &old), 30.0);
+}
+
+#[test]
 fn a_session_the_pool_does_not_know_cannot_lower_a_window() {
     let mut h = pool_host();
     let wn = soon(&h);
