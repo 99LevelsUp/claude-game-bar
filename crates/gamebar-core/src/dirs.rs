@@ -63,6 +63,12 @@ pub fn state_paths<H: Host + ?Sized>(host: &mut H, session_id: &Value) -> StateP
     }
 }
 
+/// The last CPU sample a process took: the use of the CPU is worked out against it.
+pub fn cpu_sample_path<H: Host + ?Sized>(host: &mut H) -> String {
+    let rt = runtime_dir(host);
+    host.paths().join(&[&rt, &format!("{FILE_PREFIX}cpu.json")])
+}
+
 /// Every per-session file the render and the hooks name, next to the checkpoint.
 pub struct SessionPaths {
     pub checkpoint: String,
@@ -73,6 +79,8 @@ pub struct SessionPaths {
     pub msys: String,
     /// The advisor consult cache.
     pub adv: String,
+    /// The last CPU sample ([`cpu_sample_path`]).
+    pub cpu: String,
 }
 
 pub fn session_paths<H: Host + ?Sized>(host: &mut H, session_id: &Value) -> SessionPaths {
@@ -87,6 +95,7 @@ pub fn session_paths<H: Host + ?Sized>(host: &mut H, session_id: &Value) -> Sess
         git: p.join(&[&dir, &format!("{FILE_PREFIX}git_{key}.json")]),
         msys: p.join(&[&dir, &format!("{FILE_PREFIX}msys_{key}.json")]),
         adv: p.join(&[&dir, &format!("{FILE_PREFIX}adv_{key}.json")]),
+        cpu: cpu_sample_path(host),
         checkpoint,
         journal,
     }

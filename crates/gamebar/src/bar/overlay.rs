@@ -1,7 +1,7 @@
 //! The session process's host: the live host with the session's own files kept in memory.
 //!
 //! Every file `session_paths` names for the session (the checkpoint, the journal, the advisor
-//! cache and the git and bash-count markers) lives in [`SessionFiles`], which the process keeps for
+//! cache, the CPU sample and the git and bash-count markers) lives in [`SessionFiles`], which the process keeps for
 //! its life, so a session leaves none of them on disk and starts empty after a restart. Every other path goes to the live host as it is, and a shared file's update
 //! goes to the live host's own update, which holds the file lock: the trait's unlocked default is
 //! never used here.
@@ -87,7 +87,7 @@ impl<'h, 's> Overlay<'h, 's> {
         hidden_dir: Option<&str>,
     ) -> Overlay<'h, 's> {
         let p = session_paths(inner, session_id);
-        let own_paths = [p.checkpoint, p.journal, p.git, p.msys, p.adv];
+        let own_paths = [p.checkpoint, p.journal, p.git, p.msys, p.adv, p.cpu];
         let own = own_paths.iter().map(|f| key_of(inner, f)).collect();
         let hidden = hidden_dir.map(|d| key_of(inner, d));
         Overlay {

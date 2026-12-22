@@ -26,7 +26,7 @@ use gamebar::install;
 use gamebar_core::dirs::{runtime_dir, session_paths, state_paths};
 use gamebar_core::host::Host;
 use gamebar_core::js::json_stringify;
-use gamebar_core::metrics::tasks;
+use gamebar_core::metrics::{system, tasks};
 use gamebar_core::render::RenderOptions;
 
 const BIN: &str = env!("CARGO_BIN_EXE_claude-game-bar");
@@ -301,9 +301,10 @@ fn a_new_site_draws_at_once_at_its_size() {
 }
 
 /// The names a session may leave in the runtime directory: the account's shared rate file and
-/// its lock, and the machine's CPU sample, which every session shares.
+/// its lock.
 fn shared_by_design(name: &str) -> bool {
-    name.starts_with("claude-game-bar-ratelimits-") || name == "gamebar_cpu.json"
+    name.starts_with("claude-game-bar-ratelimits-")
+        && (name.ends_with(".json") || name.ends_with(".json.lock"))
 }
 
 #[test]
@@ -344,6 +345,7 @@ fn closed_processes_end_within_a_second_and_leave_no_session_file() {
     let names = sb.rt_names();
     let stray: Vec<&String> = names.iter().filter(|n| !shared_by_design(n)).collect();
     assert!(stray.is_empty(), "left in the runtime directory: {stray:?}");
+    assert!(!names.is_empty(), "no rate file was written");
     assert!(
         names.iter().all(|n| !n.ends_with(".tmp")),
         "a write was left half done: {names:?}"
@@ -623,7 +625,7 @@ impl Drop for InProcess {
 /// A render that writes every file of the session, and one shared file, through its host.
 fn writes_files(host: &mut dyn Host, o: RenderOptions<'_>) -> Result<Vec<String>, String> {
     let p = session_paths(host, o.data.get("session_id"));
-    for f in [p.checkpoint, p.journal, p.git, p.msys, p.adv] {
+    for f in [p.checkpoint, p.journal, p.git, p.msys, p.adv, p.cpu] {
         host.write(&f, b"kept").unwrap();
         assert_eq!(host.read(&f).unwrap(), b"kept");
     }
@@ -644,6 +646,35 @@ fn a_sessions_own_files_stay_in_memory_and_shared_ones_reach_the_disk() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(names, ["shared.json"]);
+}
+
+/// A render that draws the CPU use alone, or a dash before there is one.
+fn cpu_use(host: &mut dyn Host, o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+    let v = system::sys_values(host, o.data.get("cwd"), o.now)?;
+    Ok(vec![match v.at("sys.cpu").as_num() {
+        Some(p) => format!("cpu {p}"),
+        None => "-".to_owned(),
+    }])
+}
+
+#[test]
+fn the_cpu_use_comes_from_a_sample_kept_in_memory() {
+    let p = InProcess::start(cpu_use);
+    let text = |within| {
+        let f = line_where(&p.lines, within, |v| v["type"] == "frame").expect("no frame");
+        f.1["text"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(
+        text(Duration::from_secs(5)),
+        "-\n",
+        "nothing to compare with"
+    );
+    let second = text(Duration::from_secs(5));
+    assert!(second.starts_with("cpu "), "{second}");
+    let names: Vec<_> = std::fs::read_dir(p.rt())
+        .map(|d| d.map(|e| e.unwrap().file_name()).collect())
+        .unwrap_or_default();
+    assert!(names.is_empty(), "on the disk: {names:?}");
 }
 
 #[test]
