@@ -514,6 +514,14 @@ fn fake_gh(dir: &Path, then: &str) -> ToolCommand {
     }
 }
 
+fn missing_tool() -> ToolCommand {
+    ToolCommand {
+        program: "gamebar-no-such-tool".into(),
+        prefix: Vec::new(),
+        env: Vec::new(),
+    }
+}
+
 /// A `gh` in `dir` that answers that the branch has a pull request in `state`.
 fn answering_gh(dir: &Path, state: &str, is_draft: bool) -> ToolCommand {
     let answer = json!({ "data": { "viewer": { "login": "me" }, "repository": {
@@ -624,8 +632,8 @@ fn a_change_while_git_runs_has_it_measured_again() {
     };
     let mut s = SharedSources::start(Tools {
         git,
-        // One that fails would be asked again soon and take git along.
-        gh: Some(answering_gh(folder.path(), "OPEN", false)),
+        // One that failed would be asked again soon and take git along.
+        gh: Some(missing_tool()),
         ..tools()
     });
     s.want(pr_wants(dir.path(), folder.path()));
@@ -663,17 +671,12 @@ fn a_count_that_fails_keeps_the_last_one() {
 #[test]
 fn no_gh_and_a_hanging_one_leave_git_as_it_is() {
     let (repo, bin) = (repo(), temp());
-    let missing = ToolCommand {
-        program: "gamebar-no-such-tool".into(),
-        prefix: Vec::new(),
-        env: Vec::new(),
-    };
     let sleep = if cfg!(windows) {
         "ping -n 20 127.0.0.1 >nul"
     } else {
         "sleep 20"
     };
-    for (gh, failures) in [(missing, 0), (fake_gh(bin.path(), sleep), 1)] {
+    for (gh, failures) in [(missing_tool(), 0), (fake_gh(bin.path(), sleep), 1)] {
         let dir = temp();
         let mut s = SharedSources::start(Tools {
             gh: Some(gh),
