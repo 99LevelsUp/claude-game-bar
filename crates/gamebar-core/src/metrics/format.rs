@@ -1,5 +1,4 @@
-//! Bounded formatters: one per formatted value type of the metric catalogue, shared by the bar's
-//! visuals and the chat's facts. Each turns a raw value into text that is never wider than its
+//! Bounded formatters: one per formatted value type of the metric catalogue. Each turns a raw value into text that is never wider than its
 //! type's natural width, and in its compact form never wider than its minimum width, so a skin can
 //! size a value by its type alone and the bar never moves when the value changes.
 //!

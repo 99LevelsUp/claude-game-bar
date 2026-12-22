@@ -1,7 +1,7 @@
 // What the status line answers from the frames the bridge relays.
 import { expect, test } from 'claude-code/testing'
 
-import { answer, fakeHost, settle, statusLine } from './fake'
+import { BRIDGE, answer, fakeHost, settle, statusLine } from './fake'
 
 const ROWS = [
   '\x1b[38;2;222;202;128mMODEL\x1b[39m Opus 5.5 \x1b]8;;https://example.com/pr/1\x1b\\#1\x1b]8;;\x1b\\',
@@ -144,5 +144,19 @@ test('a frame is drawn only while its size fits the site', async ($, on) => {
 
   // No rows to spare: an empty Box.
   expect(await answer(host, ui, { columns: 120, maxRows: 0 })).toEqual({ empty: true })
+  await ui.unmount()
+})
+
+test("the child's frame is drawn whatever a statusLine command printed", async ($, on) => {
+  const text = 'row 1\nrow 2'
+  const host = fakeHost(on, { statusLine: { type: 'command', command: `"${BRIDGE}" tick` } })
+  const target = statusLine(116, 5)
+  const ui = await $.ui.mount({ ...target, props: { ...target.props, text } })
+  await settle(host)
+  expect(await answer(host, ui, { columns: 116, maxRows: 5, text } as never)).toEqual({ empty: true })
+  host.child().hello()
+  host.child().frame('mod bar', 116, 1)
+  await settle(host)
+  expect(await answer(host, ui, { columns: 116, maxRows: 5, text } as never)).toEqual({ text: 'mod bar' })
   await ui.unmount()
 })

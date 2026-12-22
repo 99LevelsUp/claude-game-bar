@@ -1,5 +1,0 @@
-# The Minecraft game: the manifest the game registry reads. Its skin is the
-# entry of minecraft.toml.
-name = "minecraft"
-description = "the in-game look: chat, hearts, hunger, XP bar and a 9-slot hotbar"
-default_skin = "minecraft"

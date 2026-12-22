@@ -1,4 +1,0 @@
-# A test-only game with two skins (test only, never shipped).
-name = "sized"
-description = "a test-only game with two sizes"
-default_skin = "sized-full"

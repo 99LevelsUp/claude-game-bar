@@ -1,24 +1,13 @@
 //! The metrics against the recorded corpus: for every case whose render collected the session's
 //! values, `collect_values` replayed from the case must make the same outside reads and leave the
-//! metrics' own state files byte for byte as recorded. The drawing is not checked
-//! here, and neither are the state files other parts of the render write (the face cache, skins).
+//! metrics' own state files byte for byte as recorded. The other state files of a case (the face
+//! cache) are not checked here.
 
 use std::path::{Path, PathBuf};
 
-use gamebar_core::host::{DirEntry, Host};
+use gamebar_core::host::Host;
 use gamebar_core::metrics::collect_values;
-use gamebar_core::replay::{Case, CaseHost, PackageFiles};
-
-struct NoPackage;
-
-impl PackageFiles for NoPackage {
-    fn read(&self, _rel: &str) -> Option<Vec<u8>> {
-        None
-    }
-    fn read_dir(&self, _rel: &str) -> Option<Vec<DirEntry>> {
-        None
-    }
-}
+use gamebar_core::replay::{Case, CaseHost};
 
 fn corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus")
@@ -68,15 +57,16 @@ fn collected_values_replay_the_corpus_byte_for_byte() {
             continue; // a blank or fixed-session render: no values collected
         }
         ran += 1;
-        let package = NoPackage;
-        let mut host = CaseHost::new(&case, &package);
+        let mut host = CaseHost::new(&case);
         let mut data = host.expand_value(case.record.get("payload"));
         let now = case.record.get("now").as_num().unwrap_or(0.0);
         let _ = collect_values(&mut host, &mut data, now);
         let mut diffs: Vec<String> = host.diverged.clone();
         // The recorded bar looked the account up for its own file of the rate health; this one
         // keeps the health in the rate file, and needs no account when the case names that file.
-        let names_rate_file = host.env("GAMEBAR_RATELIMITS").is_some_and(|f| !f.is_empty());
+        let names_rate_file = host
+            .env("GAMEBAR_RATELIMITS")
+            .is_some_and(|f| !f.is_empty());
         for unread in host.unread() {
             if names_rate_file && unread.starts_with("account: read 0 times") {
                 continue;

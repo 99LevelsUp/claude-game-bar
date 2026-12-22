@@ -11,9 +11,7 @@ rust-version = "1.99"
 license = "MIT"
 repository = "https://github.com/99LevelsUp/claude-game-bar"
 
-# Shared dependency versions. The render core must keep key order exactly as
-# the bar reads it from TOML skins and JSON state, so both parsers keep insertion
-# order.
+# Shared dependency versions. The parser keeps insertion order, as the bar's JSON state
+# does.
 [workspace.dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
-toml = { version = "1", features = ["preserve_order"] }

@@ -1,6 +1,6 @@
 [package]
 name = "gamebar-core"
-description = "Pure render core of claude-game-bar: inputs in, frame bytes and state writes out, no I/O."
+description = "Pure core of claude-game-bar: inputs in, metric values, glyphs and state writes out, no I/O."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,5 +18,3 @@ miniz_oxide = "0.8"
 sha1 = "0.10"
 # The short SHA-256 hashes files and records are named by.
 sha2 = "0.10"
-# Skin files and game manifests, read in document order.
-toml = { workspace = true }
