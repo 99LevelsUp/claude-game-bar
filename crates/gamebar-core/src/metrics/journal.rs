@@ -4,10 +4,11 @@
 //! checkpoint (see `tasks::load_state`). This module is the fold, with one state shape (spans,
 //! squad, pending, tasks, tasks_ts, expr, ts, errors, mode, git, msys) every consumer reads.
 
-use crate::host::Host;
-use crate::js::{Obj, Value, json_parse};
+use serde_json::{Map, Value, json};
 
-use super::ops::{entries_of, js_add, nullish_or, or, order_of};
+use crate::host::Host;
+use crate::json::{id_text, is_set, num, num_text, parse, text};
+
 use super::wall_clock;
 
 /// Seconds of tool-run history kept for the sparkline.
@@ -55,15 +56,13 @@ pub fn base(tool: &str) -> String {
 }
 
 /// A task event's subject: the exact key is not documented, so the likely ones are tried.
-pub fn task_title(ev: &Value) -> Value {
-    for k in ["task_title", "task_subject", "subject", "title"] {
-        if ev.get(k).truthy() {
-            return ev.get(k).clone();
-        }
-    }
-    let ti = ev.get("tool_input");
-    let sub = if ti.truthy() { ti.get("subject") } else { ti };
-    or(sub, Value::str("task"))
+pub fn task_title(ev: &Value) -> &str {
+    ["task_title", "task_subject", "subject", "title"]
+        .into_iter()
+        .map(|k| text(&ev[k]))
+        .chain([text(&ev["tool_input"]["subject"])])
+        .find(|s| !s.is_empty())
+        .unwrap_or("task")
 }
 
 /// The face expression an event shows, or None. A read tool looks left or right by the wall
@@ -71,175 +70,141 @@ pub fn task_title(ev: &Value) -> Value {
 pub fn expression<H: Host + ?Sized>(
     host: &mut H,
     name: &str,
-    tool: &Value,
+    tool: &str,
 ) -> Result<Option<&'static str>, String> {
-    let b = base(&tool.to_js_string());
-    if ["PostToolUseFailure", "StopFailure", "PermissionDenied"].contains(&name) {
-        return Ok(Some("ouch"));
-    }
-    if ["Stop", "TaskCompleted"].contains(&name) {
-        return Ok(Some("evl"));
-    }
-    if name == "PostToolUse" {
-        if READ_TOOLS.contains(&b.as_str()) {
-            let half = ((wall_clock(host)? / 1000.0) * 2.0).floor();
-            return Ok(Some(if half % 2.0 == 0.0 { "tl" } else { "tr" }));
+    let b = base(tool);
+    Ok(match name {
+        "PostToolUseFailure" | "StopFailure" | "PermissionDenied" => Some("ouch"),
+        "Stop" | "TaskCompleted" => Some("evl"),
+        "PostToolUse" if READ_TOOLS.contains(&b.as_str()) => {
+            let half = (wall_clock(host)? / 500.0).floor();
+            Some(if half % 2.0 == 0.0 { "tl" } else { "tr" })
         }
-        if WRITE_TOOLS.contains(&b.as_str()) {
-            return Ok(Some("kill"));
-        }
-    }
-    Ok(None)
+        "PostToolUse" if WRITE_TOOLS.contains(&b.as_str()) => Some("kill"),
+        _ => None,
+    })
 }
 
-/// `st[k] ??= dflt`
-fn default_key(st: &mut Obj, k: &str, dflt: Value) {
-    if st.at(k).is_nullish() {
-        st.set(k, dflt);
+/// `st[k]` as an array to change, replaced by an empty one when it is none.
+fn arr_mut<'a>(st: &'a mut Map<String, Value>, k: &str) -> &'a mut Vec<Value> {
+    let v = st.entry(k).or_insert(Value::Null);
+    if !v.is_array() {
+        *v = json!([]);
     }
+    v.as_array_mut().expect("set to an array above")
 }
 
-/// `st[k]` as an array to change. (A state where it is no array cannot come from the fold; it is
-/// replaced by an empty one.)
-fn arr_mut<'a>(st: &'a mut Obj, k: &str) -> &'a mut Vec<Value> {
-    if !matches!(st.at(k), Value::Arr(_)) {
-        st.set(k, Value::Arr(Vec::new()));
+/// `st[k]` as an object to change, replaced by an empty one when it is none.
+fn obj_mut<'a>(st: &'a mut Map<String, Value>, k: &str) -> &'a mut Map<String, Value> {
+    let v = st.entry(k).or_insert(Value::Null);
+    if !v.is_object() {
+        *v = json!({});
     }
-    match st.get_mut(k) {
-        Some(Value::Arr(a)) => a,
-        _ => unreachable!("set to an array above"),
-    }
-}
-
-/// `st[k]` as an object to change, replaced by an empty one when it is no object.
-fn obj_mut<'a>(st: &'a mut Obj, k: &str) -> &'a mut Obj {
-    if !matches!(st.at(k), Value::Obj(_)) {
-        st.set(k, Value::Obj(Obj::new()));
-    }
-    match st.get_mut(k) {
-        Some(Value::Obj(o)) => o,
-        _ => unreachable!("set to an object above"),
-    }
+    v.as_object_mut().expect("set to an object above")
 }
 
 /// One event's effect on the activity state: run spans, the squad, pending launches, tasks and
 /// the error count.
-pub fn fold_activity(st: &mut Obj, name: &str, ev: &Value, now: f64) {
-    default_key(st, "spans", Value::Arr(Vec::new()));
-    default_key(st, "squad", Value::Obj(Obj::new()));
-    default_key(st, "pending", Value::Arr(Vec::new()));
-    default_key(st, "tasks", Value::Obj(Obj::new())); // keyed map: id -> { title, status, ts }
-    default_key(st, "errors", Value::Num(0.0));
+pub fn fold_activity(st: &mut Map<String, Value>, name: &str, ev: &Value, now: f64) {
+    arr_mut(st, "spans");
+    obj_mut(st, "squad");
+    arr_mut(st, "pending");
+    obj_mut(st, "tasks"); // id -> { title, status, ts }
+    let errors = st.get("errors").and_then(Value::as_f64).unwrap_or(0.0);
+    st.insert("errors".into(), num(errors));
 
-    let tool = base(&or(ev.get("tool_name"), Value::str("")).to_js_string());
-    if name == "PreToolUse" {
-        arr_mut(st, "spans").push(Value::Arr(vec![Value::Num(now), Value::Null])); // open a run
-        if tool == "Agent" {
-            let ti = super::ops::or_empty(ev.get("tool_input"));
-            let mut p = Obj::new();
-            p.set("type", or(ti.get("subagent_type"), Value::str("")));
-            p.set("desc", or(ti.get("description"), Value::str("")));
-            p.set("ts", Value::Num(now));
+    let tool = base(text(&ev["tool_name"]));
+    let input = &ev["tool_input"];
+    let task = |status: &str| json!({ "title": task_title(ev), "status": status, "ts": num(now) });
+    match name {
+        "PreToolUse" => {
+            arr_mut(st, "spans").push(json!([num(now), null])); // open a run
+            if tool == "Agent" {
+                let pending = arr_mut(st, "pending");
+                pending.push(json!({
+                    "type": text(&input["subagent_type"]),
+                    "desc": text(&input["description"]),
+                    "ts": num(now),
+                }));
+                pending.retain(|p| p["ts"].as_f64().is_some_and(|ts| now - ts < 60.0));
+                let from = pending.len().saturating_sub(16);
+                pending.drain(..from);
+            }
+        }
+        "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => {
+            let open = arr_mut(st, "spans")
+                .iter_mut()
+                .rev()
+                .filter_map(Value::as_array_mut)
+                .find(|s| s.len() > 1 && s[1].is_null());
+            if let Some(span) = open {
+                span[1] = num(now);
+            }
+        }
+        _ => {}
+    }
+
+    match name {
+        "PostToolUseFailure" | "StopFailure" | "PermissionDenied" => {
+            st.insert("errors".into(), num(errors + 1.0));
+        }
+        "SubagentStart" => {
+            let id = id_text(&ev["agent_id"]).filter(|id| !id.is_empty());
+            let kind = Some(text(&ev["agent_type"])).filter(|k| !k.is_empty());
+            let kind = kind.unwrap_or("agent");
+            // FIFO match of the launch by agent type; a launch that names no type starts a
+            // general-purpose agent. Only the fallback: the render takes the label from Claude
+            // Code's own record of the subagent when there is one.
             let pending = arr_mut(st, "pending");
-            pending.push(Value::Obj(p));
-            pending.retain(|p| now - p.get("ts").to_number() < 60.0);
-            let from = pending.len().saturating_sub(16);
-            pending.drain(..from);
+            let launch = pending.iter().position(|p| {
+                let launched = text(&p["type"]);
+                launched == kind || (launched.is_empty() && kind == "general-purpose")
+            });
+            let desc = launch.map(|i| pending.remove(i)["desc"].take());
+            obj_mut(st, "squad").insert(
+                id.unwrap_or_else(|| num_text(now)),
+                json!({ "type": kind, "start": num(now), "desc": desc.unwrap_or_else(|| json!("")) }),
+            );
         }
-    } else if ["PostToolUse", "PostToolUseFailure", "PermissionDenied"].contains(&name) {
-        for span in arr_mut(st, "spans").iter_mut().rev() {
-            if let Value::Arr(s) = span
-                && s.len() > 1
-                && matches!(s[1], Value::Null)
+        "SubagentStop" => {
+            let id = id_text(&ev["agent_id"]).unwrap_or_default();
+            obj_mut(st, "squad").shift_remove(&id);
+        }
+        "TaskCreated" => {
+            let id = id_text(&ev["task_id"]).unwrap_or_else(|| num_text(now));
+            obj_mut(st, "tasks").insert(id, task("pending"));
+            st.insert("tasks_ts".into(), num(now));
+        }
+        "TaskCompleted" => {
+            let id = id_text(&ev["task_id"]).unwrap_or_default();
+            match obj_mut(st, "tasks").get_mut(&id) {
+                Some(Value::Object(t)) => {
+                    t.insert("status".into(), json!("completed"));
+                }
+                _ => {
+                    obj_mut(st, "tasks").insert(id, task("completed"));
+                }
+            }
+            st.insert("tasks_ts".into(), num(now));
+        }
+        "PostToolUse" if ev["tool_name"] == "TaskUpdate" => {
+            let id = id_text(&input["taskId"]).unwrap_or_default();
+            let status = text(&input["status"]);
+            if ["pending", "in_progress", "completed", "deleted"].contains(&status)
+                && let Some(Value::Object(t)) = obj_mut(st, "tasks").get_mut(&id)
             {
-                s[1] = Value::Num(now);
-                break;
+                t.insert("status".into(), json!(status));
+                st.insert("tasks_ts".into(), num(now));
             }
         }
+        _ => {}
     }
 
-    if ["PostToolUseFailure", "StopFailure", "PermissionDenied"].contains(&name) {
-        let errors = js_add(st.at("errors"), &Value::Num(1.0));
-        st.set("errors", errors);
-    } else if name == "SubagentStart" {
-        let aid = or(ev.get("agent_id"), Value::Num(now)).to_js_string();
-        let atype = or(ev.get("agent_type"), Value::str("agent"));
-        let mut desc = Value::str("");
-        // FIFO match of the launch by agent type; a launch that names no type starts a
-        // general-purpose agent. Only the fallback: the render takes the label from Claude Code's
-        // own record of the subagent when there is one.
-        let general = atype.as_str() == Some("general-purpose");
-        let pending = arr_mut(st, "pending");
-        if let Some(i) = pending.iter().position(|p| {
-            p.get("type").strict_eq(&atype) || (p.get("type").as_str() == Some("") && general)
-        }) {
-            desc = pending[i].get("desc").clone();
-            pending.remove(i);
-        }
-        let mut a = Obj::new();
-        a.set("type", atype);
-        a.set("start", Value::Num(now));
-        a.set("desc", desc);
-        obj_mut(st, "squad").set(aid, Value::Obj(a));
-    } else if name == "SubagentStop" {
-        let aid = or(ev.get("agent_id"), Value::str("")).to_js_string();
-        obj_mut(st, "squad").remove(&aid);
-    } else if name == "TaskCreated" {
-        let id = nullish_or(ev.get("task_id"), Value::Num(now)).to_js_string();
-        let mut t = Obj::new();
-        t.set("title", task_title(ev));
-        t.set("status", Value::str("pending"));
-        t.set("ts", Value::Num(now));
-        obj_mut(st, "tasks").set(id, Value::Obj(t));
-        st.set("tasks_ts", Value::Num(now));
-    } else if name == "TaskCompleted" {
-        let id = nullish_or(ev.get("task_id"), Value::str("")).to_js_string();
-        let tasks = obj_mut(st, "tasks");
-        if tasks.at(&id).truthy() {
-            if let Some(Value::Obj(t)) = tasks.get_mut(&id) {
-                t.set("status", Value::str("completed"));
-            }
-        } else {
-            let mut t = Obj::new();
-            t.set("title", task_title(ev));
-            t.set("status", Value::str("completed"));
-            t.set("ts", Value::Num(now));
-            tasks.set(id, Value::Obj(t));
-        }
-        st.set("tasks_ts", Value::Num(now));
-    } else if name == "PostToolUse"
-        && ev.get("tool_name").as_str() == Some("TaskUpdate")
-        && ev.get("tool_input").truthy()
-    {
-        let ti = ev.get("tool_input");
-        let id = nullish_or(ti.get("taskId"), Value::str("")).to_js_string();
-        let s = ti.get("status");
-        let known = ["pending", "in_progress", "completed", "deleted"]
-            .iter()
-            .any(|k| s.as_str() == Some(k));
-        let tasks = obj_mut(st, "tasks");
-        if !id.is_empty() && tasks.at(&id).truthy() && known {
-            if let Some(Value::Obj(t)) = tasks.get_mut(&id) {
-                t.set("status", s.clone());
-            }
-            st.set("tasks_ts", Value::Num(now));
-        }
-    }
-
-    let win = now - GEIGER_WINDOW;
-    let spans = arr_mut(st, "spans");
-    spans.retain(|s| {
-        if matches!(s.idx(1), Value::Null) {
-            s.idx(0).to_number() >= now - MAX_RUN
-        } else {
-            s.idx(1).to_number() >= win
-        }
+    arr_mut(st, "spans").retain(|s| match s[1].as_f64() {
+        Some(end) => end >= now - GEIGER_WINDOW,
+        None => s[0].as_f64().is_some_and(|start| start >= now - MAX_RUN),
     });
-    let squad: Obj = entries_of(st.at("squad"))
-        .into_iter()
-        .filter(|(_, v)| now - v.get("start").to_number() < MAX_SUBAGENT)
-        .collect();
-    st.set("squad", Value::Obj(squad));
+    obj_mut(st, "squad").retain(|_, a| a["start"].as_f64().is_some_and(|s| now - s < MAX_SUBAGENT));
     // Tasks are never pruned here: the count covers the whole session. Only the task list hides
     // once everything has settled (TASK_LINGER, see `activity`).
 }
@@ -247,25 +212,25 @@ pub fn fold_activity(st: &mut Obj, name: &str, ev: &Value, now: f64) {
 /// One full event fold: activity, face expression, permission mode, git and MSYS snapshots.
 pub fn fold_event<H: Host + ?Sized>(
     host: &mut H,
-    st: &mut Obj,
+    st: &mut Map<String, Value>,
     name: &str,
     ev: &Value,
     now: f64,
 ) -> Result<(), String> {
     fold_activity(st, name, ev, now);
-    let tool = or(ev.get("tool_name"), Value::str(""));
-    if let Some(expr) = expression(host, name, &tool)? {
-        st.set("expr", Value::str(expr));
-        st.set("ts", Value::Num(now));
+    if let Some(expr) = expression(host, name, text(&ev["tool_name"]))? {
+        st.insert("expr".into(), json!(expr));
+        st.insert("ts".into(), num(now));
     }
-    if ev.get("permission_mode").truthy() {
-        st.set("mode", ev.get("permission_mode").clone());
+    if is_set(&ev["permission_mode"]) {
+        st.insert("mode".into(), ev["permission_mode"].clone());
     }
-    if name == "git" && ev.get("git").truthy() {
-        st.set("git", ev.get("git").clone()); // { br, lr, st, cwd } or { cwd } when no repo
-    }
-    if name == "msys" && ev.get("msys").truthy() {
-        st.set("msys", ev.get("msys").clone()); // { n }: the live bash.exe count (win32 only)
+    // git: { br, lr, st, cwd }, or { cwd } outside a repository. msys: { n }, the live bash.exe
+    // count (Windows only).
+    for snapshot in ["git", "msys"] {
+        if name == snapshot && is_set(&ev[snapshot]) {
+            st.insert(snapshot.into(), ev[snapshot].clone());
+        }
     }
     Ok(())
 }
@@ -274,25 +239,18 @@ pub fn fold_event<H: Host + ?Sized>(
 /// async hooks give no append-order guarantee, so a SubagentStop can land before its Start.
 pub fn fold_batch<'a, H: Host + ?Sized>(
     host: &mut H,
-    st: &mut Obj,
+    st: &mut Map<String, Value>,
     lines: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), String> {
-    let mut evs: Vec<Value> = Vec::new();
-    for ln in lines {
-        if ln.is_empty() {
-            continue;
-        }
-        let Ok(o) = json_parse(ln) else { continue }; // torn or partial line
-        if !o.truthy() || o.get("ts").as_num().is_none() || o.get("name").as_str().is_none() {
-            continue;
-        }
-        evs.push(o);
-    }
-    evs.sort_by(|a, b| order_of(a.get("ts").to_number() - b.get("ts").to_number()));
-    for o in &evs {
-        let ev = super::ops::or_empty(o.get("ev"));
-        let name = o.get("name").as_str().unwrap_or("").to_string();
-        fold_event(host, st, &name, &ev, o.get("ts").to_number())?;
+    let mut evs: Vec<(f64, Value)> = lines
+        .into_iter()
+        .filter_map(parse) // a torn or partial line is skipped
+        .filter(|o| o["name"].is_string())
+        .filter_map(|o| Some((o["ts"].as_f64()?, o)))
+        .collect();
+    evs.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+    for (ts, o) in &evs {
+        fold_event(host, st, text(&o["name"]), &o["ev"], *ts)?;
     }
     Ok(())
 }

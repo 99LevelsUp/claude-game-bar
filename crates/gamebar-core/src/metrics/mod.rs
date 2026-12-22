@@ -7,7 +7,6 @@ pub mod catalogue;
 pub mod format;
 pub mod journal;
 pub mod models;
-pub mod ops;
 pub mod ratelimits;
 #[cfg(test)]
 mod ratelimits_tests;
@@ -18,123 +17,90 @@ pub mod system;
 pub mod tasks;
 #[cfg(test)]
 pub(crate) mod testhost;
+pub mod value;
+
+use serde_json::Value;
 
 use crate::host::{Host, env_get, observe};
-use crate::js::{Obj, Value};
+use crate::json::text;
+
+use value::{Item, MetricValue, Values, put};
 
 /// What a session's payload, journal and outside reads give.
 pub struct Collected {
-    /// The metric values by catalogue key.
-    pub values: Obj,
+    pub values: Values,
     /// The folded session state (the checkpoint's contents).
     pub st: Value,
-    /// Until when the "god mode" face holds, or undefined.
-    pub god_until: Value,
+    /// Until when the "god mode" face holds, 0 when it never did.
+    pub god_until: f64,
 }
 
-/// `wallClock()`: the wall clock in milliseconds, for the reads that use it instead of the
-/// render's `now` (a recorded render keeps each reading).
+/// The wall clock in milliseconds, for the reads that use it instead of the render's `now` (a
+/// recorded render keeps each reading).
 pub fn wall_clock<H: Host + ?Sized>(host: &mut H) -> Result<f64, String> {
-    observe(host, "clock.wall", |h| {
-        h.live("clock.wall", &Value::Undefined)
-    })
-    .map(|v| v.to_number())
+    observe(host, "clock.wall", |h| h.live("clock.wall", &Value::Null))?
+        .as_f64()
+        .ok_or_else(|| "clock.wall: not a number".to_owned())
 }
 
-/// A value's text: a link's text, a string as it is, anything else null.
-fn text_of(v: &Value) -> Value {
-    match v {
-        Value::Obj(_) | Value::Arr(_) => v.get("text").clone(),
-        Value::Str(_) => v.clone(),
-        _ => Value::Null,
-    }
-}
-
-/// `collectValues(data, env, now)`: the session's metric values. `data` is the render's own copy
-/// of the payload: the rate-limit share rewrites its `rate_limits`. Returns the values, the folded
-/// session state and the time the advisor's god face ends.
-///
-/// When an outside read fails (which only a replay that diverged from its case can make happen),
-/// this gives no values and a fresh state; `try_collect_values` gives the error instead.
-pub fn collect_values<H: Host + ?Sized>(host: &mut H, data: &mut Value, now: f64) -> Collected {
-    try_collect_values(host, data, now).unwrap_or_else(|_| Collected {
-        values: Obj::new(),
-        st: crate::obj! { "offset" => 0.0 },
-        god_until: Value::Num(0.0),
-    })
-}
-
-/// The metric values, or the error when an outside read failed.
-pub fn try_collect_values<H: Host + ?Sized>(
+/// The session's metric values. `data` is the render's own copy of the payload: the rate-limit
+/// share rewrites its `rate_limits`. An outside read that fails is an error.
+pub fn collect_values<H: Host + ?Sized>(
     host: &mut H,
     data: &mut Value,
     now: f64,
 ) -> Result<Collected, String> {
+    let sid = text(&data["session_id"]).to_owned();
     // Account-wide limits: the freshest reading any session of the same Claude account has seen
     // (see `ratelimits::sync_rate_limits`; the account comes from `account`). A brand-new chat that
     // has not called the API yet gets them too. GAMEBAR_RATELIMITS_SHARE=0 turns it off.
     let mut shared_rates = None;
     if env_get(host, "RATELIMITS_SHARE").as_deref() != Some("0") {
-        let mine = data.get("rate_limits").clone();
-        let sid = data.get("session_id").clone();
         // On a failure the session keeps its own.
-        if let Ok((merged, rates)) = ratelimits::sync_rate_limits(host, &mine, &sid)
-            && let Some(o) = data.as_obj_mut()
+        if let Ok((merged, rates)) = ratelimits::sync_rate_limits(host, &data["rate_limits"], &sid)
         {
-            o.set("rate_limits", merged);
+            data["rate_limits"] = merged;
             shared_rates = Some(rates);
-        }
-        let empty = match data.get("rate_limits") {
-            Value::Obj(o) => o.is_empty(),
-            Value::Arr(a) => a.is_empty(),
-            Value::Str(s) => s.is_empty(),
-            _ => true,
-        };
-        if empty && let Some(o) = data.as_obj_mut() {
-            o.remove("rate_limits");
         }
     }
     let data: &Value = data;
-    let st = tasks::load_state(host, data)?;
-    let dir = tasks::tasks_dir(host, data.get("session_id"));
-    let disk = tasks::read_disk_tasks(host, &dir)?;
+    let st = tasks::load_state(host, &sid)?;
+    let dir = tasks::tasks_dir(host, &sid);
+    let disk = tasks::read_disk_tasks(host, dir.as_deref())?;
     let st = tasks::merge_disk_tasks(st, &disk);
-    let workspace = ops::or_empty(data.get("workspace"));
-    let cwd = ops::or(data.get("cwd"), workspace.get("current_dir").clone());
 
-    let mut values = session::build_values(host, data, st.get("git"), now);
-    let transcript = data.get("transcript_path").clone();
-    let activity = activity::activity_values(&st, now, |id| {
-        subagents::subagent_meta(host, &transcript, id)
-    })?;
-    let system = system::sys_values(host, &cwd, now)?;
-    for part in [activity, system] {
-        for (k, v) in part.entries() {
-            values.set(k.clone(), v.clone());
-        }
-    }
+    let mut values = session::build_values(host, data, &st["git"], now);
+    let transcript = text(&data["transcript_path"]);
+    values.extend(activity::activity_values(&st, now, |id| {
+        subagents::subagent_meta(host, transcript, id)
+    })?);
+    values.extend(system::sys_values(host, session::folder(data), now)?);
 
-    let adv = session::advisor_info(host, &ops::or(&transcript, Value::str("")))?;
-    let (adv_model, adv_ts) = (adv.idx(0).clone(), adv.idx(1).clone());
-    if adv_model.truthy() {
-        values.set("advisor.model", adv_model);
+    let advisor = session::advisor_info(host, transcript)?;
+    let god_until = session::god_flash(host, &sid, advisor.consulted.as_deref(), now);
+    if let Some(model) = advisor.model {
+        values.insert("advisor.model", MetricValue::text(model));
     }
-    let god_until = session::god_flash(host, data, &adv_ts, now);
     // The rate-based mugshot health: when present, the health row prefers it over the snapshot
     // headroom.
-    if let Some(headroom) = ratelimits::rate_health_value(host, data, shared_rates)? {
-        values.set("health.headroom", Value::Num(headroom));
-    }
-    // The model family the chat casts from, learned from the models this session runs.
-    let seen = [
-        text_of(values.at("model.name")),
-        text_of(values.at("advisor.model")),
-    ];
-    let family = models::model_family(host, &seen);
-    values.set(
-        "model.family",
-        Value::Arr(family.into_iter().map(Value::Str).collect()),
+    let headroom = ratelimits::rate_health_value(host, data, shared_rates)?;
+    put(
+        &mut values,
+        "health.headroom",
+        MetricValue::Percent,
+        headroom,
     );
+    // The model family the chat casts from, learned from the models this session runs.
+    let seen: Vec<String> = ["model.name", "advisor.model"]
+        .into_iter()
+        .filter_map(|key| values.get(key)?.as_text().map(str::to_owned))
+        .collect();
+    let family = models::model_family(host, &seen);
+    let family = family.into_iter().map(|m| Item {
+        key: m.tier,
+        fields: vec![("name", MetricValue::text(m.name))],
+    });
+    values.insert("model.family", MetricValue::Items(family.collect()));
     Ok(Collected {
         values,
         st,
@@ -145,14 +111,14 @@ pub fn try_collect_values<H: Host + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::js::json_stringify;
-    use crate::obj;
+    use crate::json::{parse, stringify};
+    use serde_json::json;
     use testhost::MemHost;
 
     const POOL: &str = "/rt/shared.json";
 
     fn window(p: f64, r: f64) -> Value {
-        obj! { "used_percentage" => p, "resets_at" => r }
+        json!({ "used_percentage": p, "resets_at": r })
     }
 
     #[test]
@@ -160,32 +126,25 @@ mod tests {
         let mut h = MemHost::new();
         h.set_env("GAMEBAR_RATELIMITS", POOL);
         let soon = (h.clock_ms / 1000.0).floor() + 4.0 * 3600.0;
-        let pool = obj! {
-            "five_hour" => window(40.0, soon - 3600.0),
-            "seven_day" => window(16.0, soon),
-        };
-        let file = obj! { "v" => 1.0, "pool" => pool };
-        h.put(POOL, &json_stringify(&file, "").unwrap());
+        let pool = json!({
+            "five_hour": window(40.0, soon - 3600.0),
+            "seven_day": window(16.0, soon),
+        });
+        let file = json!({ "v": 1.0, "pool": pool });
+        h.put(POOL, &stringify(&file));
         let now = h.clock_ms / 1000.0;
-        let mut data = obj! { "session_id" => "new", "cwd" => "/work/p" };
-        let c = try_collect_values(&mut h, &mut data, now).unwrap();
-        assert_eq!(c.values.at("ratelimit.7d").as_num(), Some(16.0));
-        assert_eq!(c.values.at("ratelimit.5h").as_num(), Some(40.0));
+        let mut data = json!({ "session_id": "new", "cwd": "/work/p" });
+        let c = collect_values(&mut h, &mut data, now).unwrap();
+        assert_eq!(c.values["ratelimit.7d"].as_num(), Some(16.0));
+        assert_eq!(c.values["ratelimit.5h"].as_num(), Some(40.0));
         assert_eq!(
-            data.get("rate_limits")
-                .get("seven_day")
-                .get("used_percentage")
-                .as_num(),
+            data["rate_limits"]["seven_day"]["used_percentage"].as_f64(),
             Some(16.0),
             "the payload's rate limits are the pooled ones"
         );
-        let after = crate::js::json_parse(&h.text(POOL).unwrap()).unwrap();
+        let after = parse(&h.text(POOL).unwrap()).unwrap();
         assert_eq!(
-            after
-                .get("pool")
-                .get("seven_day")
-                .get("used_percentage")
-                .as_num(),
+            after["pool"]["seven_day"]["used_percentage"].as_f64(),
             Some(16.0),
             "the pool keeps its values"
         );
@@ -193,12 +152,12 @@ mod tests {
         // With sharing off a session keeps its own numbers, and one without any has none.
         h.set_env("GAMEBAR_RATELIMITS_SHARE", "0");
         let own =
-            obj! { "five_hour" => window(30.0, soon - 3600.0), "seven_day" => window(12.0, soon) };
-        let mut data = obj! { "session_id" => "idle", "rate_limits" => own };
-        let c = try_collect_values(&mut h, &mut data, now).unwrap();
-        assert_eq!(c.values.at("ratelimit.7d").as_num(), Some(12.0));
-        let mut data = obj! { "session_id" => "new" };
-        let c = try_collect_values(&mut h, &mut data, now).unwrap();
-        assert!(!c.values.has("ratelimit.7d"));
+            json!({ "five_hour": window(30.0, soon - 3600.0), "seven_day": window(12.0, soon) });
+        let mut data = json!({ "session_id": "idle", "rate_limits": own });
+        let c = collect_values(&mut h, &mut data, now).unwrap();
+        assert_eq!(c.values["ratelimit.7d"].as_num(), Some(12.0));
+        let mut data = json!({ "session_id": "new" });
+        let c = collect_values(&mut h, &mut data, now).unwrap();
+        assert!(!c.values.contains_key("ratelimit.7d"));
     }
 }

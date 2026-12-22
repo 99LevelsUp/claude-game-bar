@@ -4,174 +4,124 @@
 //! git is not spawned here: the async hook snapshots it into the journal, and `build_values` reads
 //! the folded snapshot from the state's `git`, so the render path stays free of blocking spawns.
 
+use serde_json::{Map, Value, json};
+
 use crate::ansi::pyround;
 use crate::dirs::{read_json, session_paths};
 use crate::host::{Host, observe};
-use crate::js::{Obj, Value, js_trim, json_parse, json_stringify, math_round, pad_start};
+use crate::json::{is_set, num, num_text, parse, stringify, text};
 use crate::path::Platform;
 
-use super::ops::{has, js_max, nts, num_truthy, or, or_empty};
+use super::value::{Item, MetricValue, Values, put};
 
 /// Seconds the mugshot stays god after an advisor consult lands.
 pub const GOD_FLASH: f64 = 3.0;
 
-/// A display label clipped to at most `n` code points, ending with … when cut, so an oversized
-/// repo or branch name cannot blow up a box's width.
-pub fn clip(s: &Value, n: usize) -> String {
-    let s = s.to_js_string();
-    if s.chars().count() > n {
-        let mut out: String = s.chars().take(n.saturating_sub(1)).collect();
-        out.push('…');
-        out
-    } else {
-        s
+/// The most code points a name keeps, so an oversized repo or branch name cannot blow up a box's
+/// width; whatever draws the name fits it to its place.
+const NAME_CLIP: usize = 60;
+
+/// A display label clipped to at most `n` code points, ending with … when cut.
+pub fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        return s.to_owned();
+    }
+    let mut out: String = s.chars().take(n.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// The model id without a `[...]` that ends it (`[1m]`).
+fn strip_bracket_suffix(id: &str) -> &str {
+    match id.find('[') {
+        Some(at) if id.ends_with(']') => &id[..at],
+        _ => id,
     }
 }
 
-/// A duration in seconds as `1d2h`, `3h04m`, `5m` or `6s`.
-pub fn dur(secs_f: f64) -> String {
-    let mut secs = js_max(0.0, secs_f.trunc());
-    let d = (secs / 86400.0).floor();
-    secs %= 86400.0;
-    let h = (secs / 3600.0).floor();
-    secs %= 3600.0;
-    let m = (secs / 60.0).floor();
-    let s = secs % 60.0;
-    if num_truthy(d) {
-        return format!("{}d{}h", nts(d), nts(h));
-    }
-    if num_truthy(h) {
-        return format!("{}h{}m", nts(h), pad_start(&nts(m), 2, "0"));
-    }
-    if num_truthy(m) {
-        return format!("{}m", nts(m));
-    }
-    format!("{}s", nts(s))
+/// A model id as a display name: `claude-opus-5-5[1m]` -> `Opus 5.5`. None when the id has no
+/// tier.
+fn pretty_model(id: &str) -> Option<String> {
+    let id = strip_bracket_suffix(id).replacen("claude-", "", 1);
+    let (tier, version) = id.split_once('-').unwrap_or((&id, ""));
+    let mut letters = tier.chars();
+    let first = letters.next()?.to_uppercase();
+    let name = format!("{first}{} {}", letters.as_str(), version.replace('-', "."));
+    Some(name.trim().to_owned())
 }
 
-/// Text that links somewhere travels as `{ text, url }`; whatever draws it makes the link.
-fn linked(text: Value, url: &Value) -> Value {
-    let mut o = Obj::new();
-    o.set("text", text);
-    o.set("url", or(url, Value::Null));
-    Value::Obj(o)
+/// What the transcript's tail says of the advisor.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Advisor {
+    pub model: Option<String>,
+    /// The timestamp of its last consult.
+    pub consulted: Option<String>,
 }
 
-/// `mid.replace(/\[.*?\]$/, "")`: the first `[` from which the rest, free of line terminators,
-/// ends the string with `]`, is cut off with that rest.
-fn strip_bracket_suffix(mid: &str) -> &str {
-    if !mid.ends_with(']') {
-        return mid;
-    }
-    let body_end = mid.len() - 1;
-    for (i, c) in mid.char_indices() {
-        if c != '[' || i >= body_end {
-            continue;
-        }
-        let inner = &mid[i + 1..body_end];
-        if !inner.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
-            return &mid[..i];
-        }
-    }
-    mid
+/// The advisor's model and last consult in the transcript at `p`. A recorded render keeps only
+/// these two values, never the transcript. The tail is read each time; keeping the result in memory
+/// until the transcript's size or time changed would give the same result.
+pub fn advisor_info<H: Host + ?Sized>(host: &mut H, p: &str) -> Result<Advisor, String> {
+    let read = observe(host, "advisor", |h| {
+        let a = read_advisor(h, p).unwrap_or_default();
+        Ok(json!([a.model, a.consulted]))
+    })?;
+    let field = |i: usize| Some(text(&read[i]).to_owned()).filter(|s| !s.is_empty());
+    Ok(Advisor {
+        model: field(0),
+        consulted: field(1),
+    })
 }
 
-/// A model id as a display name: `claude-opus-5-5[1m]` -> `Opus 5.5`. Fails as JavaScript does when
-/// the id's first part is empty.
-fn pretty_model(mid: &str) -> Result<String, String> {
-    let mid = strip_bracket_suffix(mid).replacen("claude-", "", 1);
-    let parts: Vec<&str> = mid.split('-').collect();
-    let first = parts[0];
-    let Some(c) = first.chars().next() else {
-        return Err("Cannot read properties of undefined (reading 'toUpperCase')".into());
-    };
-    // `parts[0][0]` is one UTF-16 unit: a character outside the BMP is left as it is.
-    let head: String = if c.len_utf16() == 1 {
-        c.to_uppercase().collect()
-    } else {
-        c.to_string()
-    };
-    let text = format!("{head}{} {}", &first[c.len_utf8()..], parts[1..].join("."));
-    Ok(js_trim(&text).to_string())
-}
-
-/// `[model, timestamp]` of the advisor's last consult in the transcript at `p`, `[null, null]`
-/// when there is none. A recorded render keeps only these two values, never the transcript.
-/// The tail is read each time; keeping the result in memory until the transcript's size or time
-/// changed would give the same result.
-pub fn advisor_info<H: Host + ?Sized>(host: &mut H, p: &Value) -> Result<Value, String> {
-    observe(host, "advisor", |h| read_advisor(h, p))
-}
-
-fn read_advisor<H: Host + ?Sized>(host: &mut H, p: &Value) -> Result<Value, String> {
-    let none = || Value::Arr(vec![Value::Null, Value::Null]);
-    let Some(p) = p.as_str() else {
-        return Ok(none());
-    };
-    let Ok(st) = host.stat(p) else {
-        return Ok(none());
-    };
-    if st.is_dir {
-        return Ok(none());
-    }
-    let Ok(bytes) = host.read(p) else {
-        return Ok(none());
-    };
+fn read_advisor<H: Host + ?Sized>(host: &mut H, p: &str) -> Option<Advisor> {
+    let st = host.stat(p).ok().filter(|st| !st.is_dir)?;
+    let bytes = host.read(p).ok()?;
     let end = (st.size as usize).min(bytes.len());
     let start = end.saturating_sub(65536);
     let chunk = String::from_utf8_lossy(&bytes[start..end]);
-    let mut model = Value::Null;
-    let mut res_ts = Value::Null;
+    let mut found = Advisor::default();
     for ln in chunk.split('\n') {
         if !ln.contains("advisorModel") && !ln.contains("advisor_tool_result") {
             continue;
         }
-        let Ok(o) = json_parse(ln) else { continue };
-        if o.get("advisorModel").truthy() {
-            model = o.get("advisorModel").clone(); // the last one wins
+        let Some(o) = parse(ln) else { continue };
+        if let Some(model) = o["advisorModel"].as_str().filter(|m| !m.is_empty()) {
+            found.model = pretty_model(model); // the last one wins
         }
-        let msg = o.get("message");
-        let c = if msg.truthy() {
-            msg.get("content")
-        } else {
-            &crate::js::UNDEFINED
-        };
-        if let Some(blocks) = c.as_arr()
-            && blocks
-                .iter()
-                .any(|b| b.get("type").as_str() == Some("advisor_tool_result"))
+        let mut blocks = o["message"]["content"].as_array().into_iter().flatten();
+        if blocks.any(|b| b["type"] == "advisor_tool_result")
+            && let Some(at) = o["timestamp"].as_str()
         {
-            res_ts = or(o.get("timestamp"), res_ts);
+            found.consulted = Some(at.to_owned());
         }
     }
-    let name = if model.truthy() {
-        Value::Str(pretty_model(&model.to_js_string())?)
-    } else {
-        Value::Null
-    };
-    Ok(Value::Arr(vec![name, res_ts]))
+    Some(found)
 }
 
 /// Until when the god face shows: a consult seen for the first time after the first scan starts a
 /// flash of `GOD_FLASH` seconds. Kept in the session's advisor file.
-pub fn god_flash<H: Host + ?Sized>(host: &mut H, data: &Value, adv_ts: &Value, now: f64) -> Value {
-    let cache = session_paths(host, data.get("session_id")).adv;
-    // (A file holding JSON that is not an object counts as empty.)
+pub fn god_flash<H: Host + ?Sized>(
+    host: &mut H,
+    session_id: &str,
+    consulted: Option<&str>,
+    now: f64,
+) -> f64 {
+    let cache = session_paths(host, session_id).adv;
     let mut c = match read_json(host, &cache) {
-        Some(Value::Obj(o)) => o,
-        _ => Obj::new(),
+        Some(Value::Object(o)) => o,
+        _ => Map::new(),
     };
-    if adv_ts.truthy() && !adv_ts.strict_eq(c.at("seen")) {
-        if c.has("seen") {
+    if let Some(at) = consulted
+        && c.get("seen").is_none_or(|seen| seen != at)
+    {
+        if c.contains_key("seen") {
             // not the first scan: a fresh consult
-            c.set("god_until", Value::Num(now + GOD_FLASH));
+            c.insert("god_until".into(), num(now + GOD_FLASH));
         }
-        c.set("seen", adv_ts.clone());
-        if let Some(text) = json_stringify(&Value::Obj(c.clone()), "") {
-            let _ = host.write(&cache, text.as_bytes());
-        }
+        c.insert("seen".into(), json!(at));
+        let _ = host.write(&cache, stringify(&Value::Object(c.clone())).as_bytes());
     }
-    or(c.at("god_until"), Value::Num(0.0))
+    c.get("god_until").and_then(Value::as_f64).unwrap_or(0.0)
 }
 
 /// Node's `url.pathToFileURL(p).href` for the render's platform, or None where it throws.
@@ -249,216 +199,172 @@ fn encode_path(path: &str, win: bool) -> String {
     out
 }
 
-/// `[label, "on" | "off"]`
-fn switch(label: &str, on: bool) -> Value {
-    Value::Arr(vec![
-        Value::str(label),
-        Value::str(if on { "on" } else { "off" }),
-    ])
-}
-
-/// `[label, value]`
-fn pair(label: &str, v: &Value) -> Value {
-    Value::Arr(vec![Value::str(label), v.clone()])
-}
-
-/// The session's values, raw: numbers, plain text, `{ text, url }` for links, lists without icons
-/// (see the catalogue). Durations are in seconds and the cost in dollars: whatever draws them
-/// formats them, so a narrow bar can choose the compact form.
-pub fn build_values<H: Host + ?Sized>(host: &H, data: &Value, git: &Value, now: f64) -> Obj {
-    let mut v = Obj::new();
-    let cw = or_empty(data.get("context_window"));
-    if has(&cw, "used_percentage") {
-        v.set(
-            "context.hp",
-            Value::Num(pyround(cw.get("used_percentage").to_number())),
-        );
-    }
-    let rl = or_empty(data.get("rate_limits"));
-    let five = rl.get("five_hour");
-    let seven = rl.get("seven_day");
-    if five.truthy() {
-        v.set(
-            "ratelimit.5h",
-            Value::Num(pyround(five.get("used_percentage").to_number())),
-        );
-    }
-    if seven.truthy() {
-        v.set(
-            "ratelimit.7d",
-            Value::Num(pyround(seven.get("used_percentage").to_number())),
-        );
-    }
-    let reset = |w: &Value| js_max(0.0, math_round(w.get("resets_at").to_number() - now));
-    if five.truthy() && five.get("resets_at").truthy() {
-        v.set("usage.reset5h", Value::Num(reset(five)));
-    }
-    if seven.truthy() && seven.get("resets_at").truthy() {
-        v.set("usage.reset7d", Value::Num(reset(seven)));
-    }
-    let cost = or_empty(data.get("cost"));
-    if let Some(usd) = cost
-        .get("total_cost_usd")
-        .as_num()
-        .filter(|n| n.is_finite())
-    {
-        v.set("cost.total", Value::Num(js_max(0.0, usd)));
-    }
-    if let Some(ms) = cost
-        .get("total_duration_ms")
-        .as_num()
-        .filter(|n| n.is_finite())
-    {
-        v.set(
-            "sys.session",
-            Value::Num(js_max(0.0, math_round(ms / 1000.0))),
-        );
-    }
-    if has(&cost, "total_lines_added") || has(&cost, "total_lines_removed") {
-        v.set(
-            "loc.added",
-            or(cost.get("total_lines_added"), Value::Num(0.0)),
-        );
-        v.set(
+/// The session's values, raw: numbers, plain text, names that may link, lists without icons.
+/// Durations are in seconds and the cost in dollars: whatever draws them formats them, so a narrow
+/// bar can choose the compact form.
+pub fn build_values<H: Host + ?Sized>(host: &H, data: &Value, git: &Value, now: f64) -> Values {
+    use MetricValue::{Count, Duration, Money, Percent};
+    let mut v = Values::new();
+    let context = &data["context_window"];
+    let used = |w: &Value| w["used_percentage"].as_f64().map(pyround);
+    put(&mut v, "context.hp", Percent, used(context));
+    let limits = &data["rate_limits"];
+    let (five, seven) = (&limits["five_hour"], &limits["seven_day"]);
+    put(&mut v, "ratelimit.5h", Percent, used(five));
+    put(&mut v, "ratelimit.7d", Percent, used(seven));
+    let reset = |w: &Value| {
+        let at = w["resets_at"].as_f64().filter(|at| *at != 0.0)?;
+        Some((at - now).round().max(0.0))
+    };
+    put(&mut v, "usage.reset5h", Duration, reset(five));
+    put(&mut v, "usage.reset7d", Duration, reset(seven));
+    let cost = &data["cost"];
+    let spent = cost["total_cost_usd"].as_f64().map(|usd| usd.max(0.0));
+    put(&mut v, "cost.total", Money, spent);
+    let ms = cost["total_duration_ms"].as_f64();
+    let secs = ms.map(|ms| (ms / 1000.0).round().max(0.0));
+    put(&mut v, "sys.session", Duration, secs);
+    let (added, removed) = (&cost["total_lines_added"], &cost["total_lines_removed"]);
+    if added.is_number() || removed.is_number() {
+        put(&mut v, "loc.added", Count, added.as_f64().unwrap_or(0.0));
+        put(
+            &mut v,
             "loc.removed",
-            or(cost.get("total_lines_removed"), Value::Num(0.0)),
+            Count,
+            removed.as_f64().unwrap_or(0.0),
         );
     }
 
-    let m = or_empty(data.get("model"));
-    let display = m.get("display_name");
-    if display.truthy() {
-        let name = display.to_js_string();
-        v.set(
-            "model.name",
-            Value::str(name.split(" (").next().unwrap_or("")),
-        );
+    let display = text(&data["model"]["display_name"]);
+    if !display.is_empty() {
+        let name = display.split(" (").next().unwrap_or("");
+        v.insert("model.name", MetricValue::text(name));
     }
-    let eff = or_empty(data.get("effort"));
-    if eff.get("level").truthy() {
-        v.set("model.effort", eff.get("level").clone());
+    let effort = text(&data["effort"]["level"]);
+    if !effort.is_empty() {
+        v.insert("model.effort", MetricValue::Enum(effort.to_owned()));
     }
-    let cwm = cw.get("context_window_size");
-    if cwm.truthy() {
-        let n = cwm.to_number();
+    if let Some(n) = context["context_window_size"].as_f64().filter(|n| *n > 0.0) {
         let window = if n >= 1_000_000.0 {
-            format!("{}M", nts((n / 1_000_000.0).floor()))
+            format!("{}M", num_text((n / 1_000_000.0).floor()))
         } else {
-            format!("{}K", nts((n / 1000.0).floor()))
+            format!("{}K", num_text((n / 1000.0).floor()))
         };
-        v.set("model.window", Value::Str(window));
+        v.insert("model.window", MetricValue::text(window));
     }
-    let th = or_empty(data.get("thinking"));
-    let mut mode = Vec::new();
-    if has(&th, "enabled") {
-        mode.push(switch("thinking", th.get("enabled").truthy()));
+    let modes: Vec<Item> = [
+        ("thinking", data["thinking"].get("enabled")),
+        ("fast", data.get("fast_mode")),
+    ]
+    .into_iter()
+    .filter_map(|(mode, on)| {
+        let state = if is_set(on?) { "on" } else { "off" };
+        Some(Item {
+            key: mode.to_owned(),
+            fields: vec![("state", MetricValue::Enum(state.to_owned()))],
+        })
+    })
+    .collect();
+    if !modes.is_empty() {
+        v.insert("model.mode", MetricValue::Items(modes));
     }
-    if has(data, "fast_mode") {
-        mode.push(switch("fast", data.get("fast_mode").truthy()));
-    }
-    if !mode.is_empty() {
-        v.set("model.mode", Value::Arr(mode));
-    }
-    let style = or_empty(data.get("output_style"));
-    if style.get("name").truthy() {
-        v.set("model.style", style.get("name").clone());
+    let style = text(&data["output_style"]["name"]);
+    if !style.is_empty() {
+        v.insert("model.style", MetricValue::Enum(style.to_owned()));
     }
 
-    let workspace = or_empty(data.get("workspace"));
-    let repo = or_empty(workspace.get("repo"));
-    let mut repo_url = String::new();
-    if repo.get("host").truthy() && repo.get("owner").truthy() && repo.get("name").truthy() {
-        repo_url = format!(
-            "https://{}/{}/{}",
-            repo.get("host").to_js_string(),
-            repo.get("owner").to_js_string(),
-            repo.get("name").to_js_string()
+    // The name is set only by /rename or --name.
+    let (name, id) = (text(&data["session_name"]), text(&data["session_id"]));
+    if !name.is_empty() {
+        let name = MetricValue::text(clip(name, NAME_CLIP));
+        v.insert("session.name", name.clone());
+        v.insert("session.title", name);
+    } else if !id.is_empty() {
+        v.insert("session.name", MetricValue::text(clip(id, NAME_CLIP)));
+    }
+
+    let workspace = &data["workspace"];
+    let cwd = folder(data);
+    if !cwd.is_empty() {
+        let base = host.paths().basename(cwd.trim_end_matches(['/', '\\']));
+        let name = if base.is_empty() { cwd } else { &base };
+        v.insert(
+            "loc.cwd",
+            MetricValue::Text {
+                text: clip(name, NAME_CLIP),
+                url: file_url(host, cwd),
+            },
         );
+        git_values(git, &workspace["repo"], &mut v);
     }
 
-    // session_name is set only by /rename or --name. Clipped generously, not to a box's width:
-    // the renderer fits each field to its box.
-    let sname = or(data.get("session_name"), data.get("session_id").clone());
-    if sname.truthy() {
-        v.set("session.name", Value::Str(clip(&sname, 60)));
-    }
-    if data.get("session_name").truthy() {
-        v.set(
-            "session.title",
-            Value::Str(clip(data.get("session_name"), 60)),
+    let pr = &data["pr"];
+    let url = Some(text(&pr["url"])).filter(|u| !u.is_empty());
+    let number = pr["number"].as_u64().filter(|n| *n > 0);
+    if number.is_some() || url.is_some() {
+        let state = Some(text(&pr["review_state"])).filter(|s| !s.is_empty());
+        let label = match number {
+            Some(n) => format!("#{n}"),
+            None => state.unwrap_or("PR").to_owned(),
+        };
+        v.insert(
+            "pr.state",
+            MetricValue::Text {
+                text: label,
+                url: url.map(str::to_owned),
+            },
         );
-    }
-
-    let cwd = or(data.get("cwd"), workspace.get("current_dir").clone());
-    if cwd.truthy() {
-        let text = cwd.to_js_string();
-        let trimmed = text.trim_end_matches(['/', '\\']);
-        let base = host.paths().basename(trimmed);
-        let name = if base.is_empty() {
-            clip(&cwd, 60)
-        } else {
-            clip(&Value::Str(base), 60)
-        };
-        let url = match cwd.as_str().and_then(|p| file_url(host, p)) {
-            Some(u) => Value::Str(u),
-            None => Value::Null,
-        };
-        v.set("loc.cwd", linked(Value::Str(name), &url));
-        // The git fields come from the folded snapshot the async hook wrote.
-        let g = or_empty(git);
-        let field = |k: &str| match g.get(k) {
-            Value::Undefined => Value::Null,
-            x => x.clone(),
-        };
-        let (br, lr, st) = (field("br"), field("lr"), field("st"));
-        if br.truthy() {
-            let url = if repo_url.is_empty() {
-                Value::Null
-            } else {
-                Value::Str(format!("{repo_url}/tree/{}", br.to_js_string()))
-            };
-            v.set("git.branch", linked(Value::Str(clip(&br, 60)), &url));
-        }
-        if let Some(lr) = lr.as_str()
-            && lr.contains('\t')
-        {
-            let mut parts = lr.split('\t');
-            let behind = parts.next().unwrap_or("");
-            let ahead = parts.next().unwrap_or("");
-            v.set(
-                "git.behind",
-                Value::Num(crate::js::string_to_number(behind)),
-            );
-            v.set("git.ahead", Value::Num(crate::js::string_to_number(ahead)));
-        }
-        if let Some(st) = st.as_str() {
-            let n = st.split('\n').filter(|l| !js_trim(l).is_empty()).count();
-            v.set("git.status", Value::Num(n as f64));
-        }
-        // The changed-file count and pull/push on one line: files first, then pull/push.
-        let mut work = Vec::new();
-        if v.has("git.status") {
-            work.push(pair("changed", v.at("git.status")));
-        }
-        if v.has("git.behind") {
-            work.push(pair("behind", v.at("git.behind")));
-            work.push(pair("ahead", v.at("git.ahead")));
-        }
-        if !work.is_empty() {
-            v.set("git.work", Value::Arr(work));
-        }
-    }
-
-    let pr = or_empty(data.get("pr"));
-    if pr.get("number").truthy() || pr.get("url").truthy() {
-        let label = if pr.get("number").truthy() {
-            Value::Str(format!("#{}", pr.get("number").to_js_string()))
-        } else {
-            or(pr.get("review_state"), Value::str("PR"))
-        };
-        v.set("pr.state", linked(label, pr.get("url")));
     }
     v
+}
+
+/// The session's working directory, "" when the payload names none.
+pub fn folder(data: &Value) -> &str {
+    match text(&data["cwd"]) {
+        "" => text(&data["workspace"]["current_dir"]),
+        cwd => cwd,
+    }
+}
+
+/// The git values of the folded snapshot `{ br, lr, st }`, which is probed off the render path;
+/// the branch links to `repo`'s host.
+fn git_values(git: &Value, repo: &Value, v: &mut Values) {
+    use MetricValue::{Count, Counts};
+    let branch = text(&git["br"]);
+    if !branch.is_empty() {
+        let parts = [&repo["host"], &repo["owner"], &repo["name"]].map(text);
+        let known = parts.iter().all(|p| !p.is_empty());
+        let [site, owner, name] = parts;
+        v.insert(
+            "git.branch",
+            MetricValue::Text {
+                text: clip(branch, NAME_CLIP),
+                url: known.then(|| format!("https://{site}/{owner}/{name}/tree/{branch}")),
+            },
+        );
+    }
+    let upstream = text(&git["lr"])
+        .split_once('\t')
+        .and_then(|(behind, ahead)| {
+            let commits = |s: &str| s.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+            Some((commits(behind)?, commits(ahead)?))
+        });
+    if let Some((behind, ahead)) = upstream {
+        v.insert("git.behind", Count(behind));
+        v.insert("git.ahead", Count(ahead));
+    }
+    let lines = git["st"].as_str().map(str::lines);
+    let changed = lines.map(|l| l.filter(|l| !l.trim().is_empty()).count() as f64);
+    put(v, "git.status", Count, changed);
+    // The changed-file count and pull/push on one line: files first, then pull/push.
+    let mut work = Vec::new();
+    work.extend(changed.map(|n| ("changed", n)));
+    if let Some((behind, ahead)) = upstream {
+        work.extend([("behind", behind), ("ahead", ahead)]);
+    }
+    if !work.is_empty() {
+        v.insert("git.work", Counts(work));
+    }
 }
 
 #[cfg(test)]
@@ -466,20 +372,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn durations_read_as_3x_prints_them() {
-        assert_eq!(dur(5.9), "5s");
-        assert_eq!(dur(125.0), "2m");
-        assert_eq!(dur(3600.0 + 240.0), "1h04m");
-        assert_eq!(dur(90000.0), "1d1h");
-        assert_eq!(dur(-3.0), "0s");
-        assert_eq!(dur(f64::NAN), "NaNs");
-    }
-
-    #[test]
     fn labels_clip_by_code_point() {
-        assert_eq!(clip(&Value::str("abcdef"), 4), "abc…");
-        assert_eq!(clip(&Value::str("abcd"), 4), "abcd");
-        assert_eq!(clip(&Value::str("😀😀😀"), 2), "😀…");
+        assert_eq!(clip("abcdef", 4), "abc…");
+        assert_eq!(clip("abcd", 4), "abcd");
+        assert_eq!(clip("😀😀😀", 2), "😀…");
     }
 
     #[test]
@@ -536,9 +432,7 @@ mod tests {
                 vec![r#"{"advisorModel":"claude-haiku-4-5","timestamp":"t0"}"#.to_string()];
             for i in 0..70 {
                 let pad = format!("{}{i}", "é".repeat(499));
-                lines.push(
-                    json_stringify(&crate::obj! { "type" => "x", "pad" => pad }, "").unwrap(),
-                );
+                lines.push(stringify(&json!({ "type": "x", "pad": pad })));
             }
             lines.join("\n") + "\n" + tail
         };
@@ -556,16 +450,20 @@ mod tests {
         h.put("/t/b.jsonl", &transcript(""));
         assert_eq!(h.text("/t/b.jsonl").unwrap().len(), 71583);
         let info = |h: &mut MemHost, p: &str| {
-            json_stringify(&advisor_info(h, &Value::str(p)).unwrap(), "").unwrap()
+            let a = advisor_info(h, p).unwrap();
+            (a.model, a.consulted)
         };
         // The expected results for these files.
         assert_eq!(
             info(&mut h, "/t/a.jsonl"),
-            r#"["Sonnet 5.5","2026-11-01T10:06:00.000Z"]"#
+            (
+                Some("Sonnet 5.5".to_owned()),
+                Some("2026-11-01T10:06:00.000Z".to_owned())
+            )
         );
-        assert_eq!(info(&mut h, "/t/b.jsonl"), "[null,null]");
-        assert_eq!(info(&mut h, "/t/missing.jsonl"), "[null,null]");
-        assert_eq!(info(&mut h, ""), "[null,null]");
+        assert_eq!(info(&mut h, "/t/b.jsonl"), (None, None));
+        assert_eq!(info(&mut h, "/t/missing.jsonl"), (None, None));
+        assert_eq!(info(&mut h, ""), (None, None));
     }
 
     #[test]
@@ -574,6 +472,6 @@ mod tests {
         assert_eq!(pretty_model("claude-fable-5-2").unwrap(), "Fable 5.2");
         assert_eq!(pretty_model("sonnet").unwrap(), "Sonnet");
         assert_eq!(pretty_model("x[a][b]").unwrap(), "X");
-        assert!(pretty_model("-opus").is_err());
+        assert_eq!(pretty_model("-opus"), None);
     }
 }

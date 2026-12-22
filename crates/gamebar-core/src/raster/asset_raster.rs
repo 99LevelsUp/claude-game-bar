@@ -16,14 +16,16 @@
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
+use serde_json::{Map, Value, json};
 use sha1::{Digest, Sha1};
 
 use super::glyph_render::convert_image;
 use super::png::{Image, MAX_SIDE, alloc, decode_png};
 use crate::ansi::{RESET, sgr_bg, sgr_fg};
-use crate::dirs::{FACES_PREFIX, runtime_dir, write_atomic};
+use crate::dirs::{FACES_PREFIX, read_json, runtime_dir, write_atomic};
 use crate::host::{Host, observe};
-use crate::js::{Obj, Value, hex_lower, json_parse, json_stringify, math_round, num_to_string};
+use crate::js::{hex_lower, math_round, num_to_string};
+use crate::json::{num, stringify, text};
 
 /// One drawn cell: its glyph, foreground and background (None where transparent).
 pub type Cell = (String, Option<[f64; 3]>, Option<[f64; 3]>);
@@ -45,7 +47,7 @@ pub enum Background {
 /// An image's stamp: its size and modification time, or Null when it is not a file.
 fn stamp_of<H: Host + ?Sized>(host: &mut H, file: &str) -> Value {
     match host.stat(file) {
-        Ok(st) if !st.is_dir => Value::Str(format!(
+        Ok(st) if !st.is_dir => json!(format!(
             "{}@{}",
             st.size,
             num_to_string(math_round(st.mtime_ms))
@@ -73,10 +75,10 @@ fn converter_stamp() -> String {
 }
 
 /// The disk cache's entries, or none when the file is missing, unreadable or not an object.
-fn read_disk<H: Host + ?Sized>(host: &mut H, file: &str) -> Obj {
-    match host.read_text(file).map(|t| json_parse(&t)) {
-        Ok(Ok(Value::Obj(o))) => o,
-        _ => Obj::new(),
+fn read_disk<H: Host + ?Sized>(host: &mut H, file: &str) -> Map<String, Value> {
+    match read_json(host, file) {
+        Some(Value::Object(o)) => o,
+        _ => Map::new(),
     }
 }
 
@@ -84,13 +86,10 @@ fn read_disk<H: Host + ?Sized>(host: &mut H, file: &str) -> Obj {
 /// converts each image once instead of on every tick. The file name carries the converter's
 /// stamp, a recorded read, so a replay in another checkout names the same file. It is only a
 /// cache: a missing, unreadable or lost-in-a-race file just means converting again.
-fn face_cache<H: Host + ?Sized>(host: &mut H) -> Option<(String, Obj)> {
-    let stamp = observe(host, "faces.converter", |_| {
-        Ok(Value::Str(converter_stamp()))
-    })
-    .ok()?;
+fn face_cache<H: Host + ?Sized>(host: &mut H) -> Option<(String, Map<String, Value>)> {
+    let stamp = observe(host, "faces.converter", |_| Ok(json!(converter_stamp()))).ok()?;
     let dir = runtime_dir(host);
-    let name = format!("{FACES_PREFIX}{}.json", stamp.to_js_string());
+    let name = format!("{FACES_PREFIX}{}.json", text(&stamp));
     let file = host.paths().join(&[&dir, &name]);
     let disk = read_disk(host, &file);
     Some((file, disk))
@@ -125,7 +124,7 @@ fn drop_stale_caches<H: Host + ?Sized>(host: &mut H, own_file: &str) {
         };
         let cut = match cutoff {
             Some(c) => c,
-            None => match host.live("clock.wall", &Value::Null).map(|v| v.as_num()) {
+            None => match host.live("clock.wall", &Value::Null).map(|v| v.as_f64()) {
                 Ok(Some(now)) => *cutoff.insert(now - STALE_CACHE_MS),
                 _ => return,
             },
@@ -169,20 +168,20 @@ pub fn on_canvas(img: &Image, canvas: Option<Canvas>) -> Option<Cow<'_, Image>> 
 
 fn colour_value(c: Option<[f64; 3]>) -> Value {
     match c {
-        Some(c) => Value::Arr(c.iter().map(|&n| Value::Num(n)).collect()),
+        Some(c) => Value::Array(c.iter().map(|&n| num(n)).collect()),
         None => Value::Null,
     }
 }
 
 fn cells_value(rows: &[Vec<Cell>]) -> Value {
-    Value::Arr(
+    Value::Array(
         rows.iter()
             .map(|row| {
-                Value::Arr(
+                Value::Array(
                     row.iter()
                         .map(|(ch, fg, bg)| {
-                            Value::Arr(vec![
-                                Value::str(ch.clone()),
+                            Value::Array(vec![
+                                json!(ch.clone()),
                                 colour_value(*fg),
                                 colour_value(*bg),
                             ])
@@ -198,19 +197,19 @@ fn cells_value(rows: &[Vec<Cell>]) -> Value {
 /// not three numbers is none.
 fn cells_of(rows: &[Value]) -> Vec<Vec<Cell>> {
     let colour = |v: &Value| -> Option<[f64; 3]> {
-        let a = v.as_arr()?;
+        let a = v.as_array()?;
         match a.as_slice() {
-            [r, g, b] => Some([r.as_num()?, g.as_num()?, b.as_num()?]),
+            [r, g, b] => Some([r.as_f64()?, g.as_f64()?, b.as_f64()?]),
             _ => None,
         }
     };
     rows.iter()
         .map(|row| {
-            row.as_arr()
+            row.as_array()
                 .map(|cells| {
                     cells
                         .iter()
-                        .map(|c| (c.idx(0).to_js_string(), colour(c.idx(1)), colour(c.idx(2))))
+                        .map(|c| (text(&c[0]).to_owned(), colour(&c[1]), colour(&c[2])))
                         .collect()
                 })
                 .unwrap_or_default()
@@ -232,7 +231,7 @@ fn convert<H: Host + ?Sized>(
     let (cache_file, mut disk) = face_cache(host)?;
     let own = format!("{file}|{stamp}|");
     let entry = format!("{own}{key}");
-    if let Some(Value::Arr(cells)) = disk.get(&entry) {
+    if let Some(Value::Array(cells)) = disk.get(&entry) {
         return Some(cells_of(cells));
     }
     let image = decode_png(&host.read(file).ok()?).ok()?;
@@ -240,19 +239,10 @@ fn convert<H: Host + ?Sized>(
     let cells = convert_image(&image, rows, step, background).ok()?.rows;
     // The file's entries from an earlier version of it are never read again.
     let prefix = format!("{file}|");
-    let old: Vec<String> = disk
-        .keys()
-        .into_iter()
-        .filter(|k| k.starts_with(&prefix) && !k.starts_with(&own))
-        .cloned()
-        .collect();
-    for k in old {
-        disk.remove(&k);
-    }
-    disk.set(entry, cells_value(&cells));
-    if let Some(text) = json_stringify(&Value::Obj(disk), "") {
-        let _ = write_atomic(host, &cache_file, &text); // a cache that cannot be written is skipped
-    }
+    disk.retain(|k, _| !k.starts_with(&prefix) || k.starts_with(&own));
+    disk.insert(entry, cells_value(&cells));
+    // A cache that cannot be written is skipped.
+    let _ = write_atomic(host, &cache_file, &stringify(&Value::Object(disk)));
     drop_stale_caches(host, &cache_file);
     Some(cells)
 }
@@ -271,24 +261,13 @@ pub fn rasterize<H: Host + ?Sized>(
 ) -> Option<Vec<Vec<Cell>>> {
     // The stamp is a recorded read: its time is the checkout's.
     let stamp = observe(host, "image.stamp", |h| Ok(stamp_of(h, file))).ok()?;
-    if !stamp.truthy() {
-        return None;
-    }
+    let stamp = stamp.as_str().filter(|s| !s.is_empty())?;
     let bg: Vec<String> = background.iter().map(|&n| num_to_string(n)).collect();
     let mut key = format!("{rows}@{step}@{}", bg.join(","));
     if let Some(c) = canvas {
         key += &format!("@{}x{}", num_to_string(c.width), num_to_string(c.height));
     }
-    convert(
-        host,
-        file,
-        &stamp.to_js_string(),
-        &key,
-        rows,
-        step,
-        background,
-        canvas,
-    )
+    convert(host, file, stamp, &key, rows, step, background, canvas)
 }
 
 const PNG_SIGNATURE: [u8; 8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -382,6 +361,7 @@ pub fn raster_line(cells: &[Cell], width: i64, background: Background) -> String
 mod tests {
     use super::super::test_host::MemHost;
     use super::*;
+    use crate::json::parse;
     use crate::path::Platform;
     use crate::text::strip_ansi;
 
@@ -477,13 +457,11 @@ mod tests {
             "a recent one is kept"
         );
         let cache = own[0].clone();
-        let stored =
-            json_parse(&String::from_utf8(h.get(&cache).unwrap().clone()).unwrap()).unwrap();
-        let stored = stored.as_obj().unwrap().clone();
+        let stored = parse(&String::from_utf8(h.get(&cache).unwrap().clone()).unwrap()).unwrap();
+        let stored = stored.as_object().unwrap().clone();
         let keys_of = |f: &str| -> Vec<String> {
             stored
                 .keys()
-                .into_iter()
                 .filter(|k| k.starts_with(&format!("{f}|")))
                 .cloned()
                 .collect()
@@ -502,11 +480,11 @@ mod tests {
             .unwrap();
         let mut with = stored.clone();
         let sentinel = r#"[[["X",[1,2,3],null]],[],[],[],[],[],[],[]]"#;
-        with.set(key, json_parse(sentinel).unwrap());
-        let text = json_stringify(&Value::Obj(with), "").unwrap();
+        with.insert(key, parse(sentinel).unwrap());
+        let text = stringify(&Value::Object(with));
         h.put(&cache, text.as_bytes());
         let got = rasterize(&mut h, a, 8, "octant", BLACK, None).unwrap();
-        assert_eq!(json_stringify(&cells_value(&got), "").unwrap(), sentinel);
+        assert_eq!(stringify(&cells_value(&got)), sentinel);
         h.put(&cache, b"{not json");
         let redrawn = rasterize(&mut h, a, 8, "octant", BLACK, None).unwrap();
         assert!(
@@ -540,8 +518,8 @@ mod tests {
     fn replayed_stamps_name_the_entry_and_the_file() {
         let mut h = sandbox();
         h.put("/sb/a.png", &sprite("STFST01.png"));
-        h.replay("image.stamp", Value::str("7@42"));
-        h.replay("faces.converter", Value::str("abcdefabcdef"));
+        h.replay("image.stamp", json!("7@42"));
+        h.replay("faces.converter", json!("abcdefabcdef"));
         let cells = rasterize(
             &mut h,
             "/sb/a.png",
@@ -612,19 +590,19 @@ mod tests {
             ("█".into(), Some([0.0, 255.0, 0.0]), Some([0.0, 0.0, 255.0])),
         ];
         for line in LINES_3X.lines() {
-            let v = json_parse(line).unwrap();
-            let width = v.idx(0).as_num().unwrap() as i64;
-            let bg = match v.idx(1).as_arr() {
+            let v = parse(line).unwrap();
+            let width = v[0].as_f64().unwrap() as i64;
+            let bg = match v[1].as_array() {
                 Some(a) => Background::Rgb([
-                    a[0].as_num().unwrap(),
-                    a[1].as_num().unwrap(),
-                    a[2].as_num().unwrap(),
+                    a[0].as_f64().unwrap(),
+                    a[1].as_f64().unwrap(),
+                    a[2].as_f64().unwrap(),
                 ]),
                 None => Background::TermBg,
             };
             assert_eq!(
                 raster_line(&cells, width, bg),
-                v.idx(2).as_str().unwrap(),
+                v[2].as_str().unwrap(),
                 "{line}"
             );
         }
@@ -768,12 +746,11 @@ mod tests {
                 let before_keys: Vec<String> = match &before {
                     Some(b) => {
                         h.put(&file, b.as_bytes());
-                        json_parse(b)
+                        parse(b)
                             .unwrap()
-                            .as_obj()
+                            .as_object()
                             .unwrap()
                             .keys()
-                            .into_iter()
                             .cloned()
                             .collect()
                     }
@@ -782,8 +759,8 @@ mod tests {
                 let hash = name
                     .trim_start_matches(FACES_PREFIX)
                     .trim_end_matches(".json");
-                let all = json_parse(&after).unwrap();
-                for key in all.as_obj().unwrap().keys() {
+                let all = parse(&after).unwrap();
+                for key in all.as_object().unwrap().keys() {
                     if before_keys.contains(key) {
                         continue;
                     }
@@ -803,8 +780,8 @@ mod tests {
                             height: hh.parse().unwrap(),
                         }
                     });
-                    h.replay("image.stamp", Value::str(stamp));
-                    h.replay("faces.converter", Value::str(hash));
+                    h.replay("image.stamp", json!(stamp));
+                    h.replay("faces.converter", json!(hash));
                     rasterize(
                         &mut h,
                         img,
@@ -853,7 +830,7 @@ mod tests {
                 for (rows, bg, cv) in [(3, BLACK, None), (6, blue, canvas), (9, blue, None)] {
                     let on = on_canvas(&img, cv).unwrap();
                     let out = convert_image(&on, rows, step, bg).unwrap();
-                    cells.update(json_stringify(&cells_value(&out.rows), "").unwrap() + "\n");
+                    cells.update(stringify(&cells_value(&out.rows)) + "\n");
                     errors.push(num_to_string(out.error));
                 }
             }

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gamebar::host::LiveHost;
 use gamebar_core::host::{DirEntry, FsError, Host};
-use gamebar_core::js::Value;
+use serde_json::{Value, json};
 
 fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
     pairs
@@ -204,8 +204,8 @@ fn the_home_and_runtime_directories_come_from_the_host_env() {
 #[test]
 fn the_wall_clock_is_now() {
     let mut h = host(&[], &[]);
-    let wall = h.live("clock.wall", &Value::Undefined).unwrap();
-    let wall = wall.as_num().expect("a number");
+    let wall = h.live("clock.wall", &Value::Null).unwrap();
+    let wall = wall.as_f64().expect("a number");
     assert!((wall - now_ms()).abs() < 1000.0, "{wall}");
     assert_eq!(wall.fract(), 0.0, "whole milliseconds, as Date.now()");
 }
@@ -214,15 +214,15 @@ fn the_wall_clock_is_now() {
 fn the_clock_is_the_local_time_of_day() {
     let mut h = host(&[], &[]);
     let now = now_ms() / 1000.0;
-    let clock = h.live("sys.clock", &Value::Num(now)).unwrap();
-    let clock = clock.as_num().expect("a number");
+    let clock = h.live("sys.clock", &json!(now)).unwrap();
+    let clock = clock.as_f64().expect("a number");
     assert!((0.0..86400.0).contains(&clock), "{clock}");
     assert_eq!(clock.fract(), 0.0);
     // Worked out apart from the offset, the two must agree.
     let offset = h.utc_offset();
     let expect = (now.floor() as i64 + offset).rem_euclid(86400);
     assert_eq!(clock as i64, expect, "offset {offset}");
-    assert!(h.live("sys.clock", &Value::Undefined).is_err());
+    assert!(h.live("sys.clock", &Value::Null).is_err());
 }
 
 #[test]
@@ -251,26 +251,21 @@ fn the_offset_is_a_real_time_zone() {
 #[test]
 fn memory_has_free_within_total() {
     let mut h = host(&[], &[]);
-    let ram = h.live("sys.ram", &Value::Undefined).unwrap();
+    let ram = h.live("sys.ram", &Value::Null).unwrap();
     let (free, total) = (
-        ram.get("free").as_num().unwrap(),
-        ram.get("total").as_num().unwrap(),
+        ram["free"].as_f64().unwrap(),
+        ram["total"].as_f64().unwrap(),
     );
     assert!(0.0 < free && free <= total, "free {free}, total {total}");
     assert!(total > 64.0 * 1024.0 * 1024.0, "bytes, not kB: {total}");
 }
 
 fn cpu(h: &mut LiveHost) -> Vec<(f64, f64)> {
-    let v = h.live("sys.cpu", &Value::Undefined).unwrap();
-    v.as_arr()
+    let v = h.live("sys.cpu", &Value::Null).unwrap();
+    v.as_array()
         .expect("an array")
         .iter()
-        .map(|c| {
-            (
-                c.get("total").as_num().unwrap(),
-                c.get("idle").as_num().unwrap(),
-            )
-        })
+        .map(|c| (c["total"].as_f64().unwrap(), c["idle"].as_f64().unwrap()))
         .collect()
 }
 
@@ -306,25 +301,22 @@ fn each_core_has_its_times() {
 fn a_disk_has_free_blocks_within_its_blocks() {
     let tmp = tempfile::tempdir().unwrap();
     let mut h = host(&[], &[]);
-    for arg in [Value::str(s(tmp.path())), Value::Undefined] {
+    for arg in [json!(s(tmp.path())), Value::Null] {
         let d = h.live("sys.disk", &arg).unwrap();
-        let (blocks, bfree) = (
-            d.get("blocks").as_num().unwrap(),
-            d.get("bfree").as_num().unwrap(),
-        );
+        let (blocks, bfree) = (d["blocks"].as_f64().unwrap(), d["bfree"].as_f64().unwrap());
         assert!(
             blocks >= bfree && bfree > 0.0,
             "blocks {blocks}, bfree {bfree}"
         );
     }
     let missing = s(&tmp.path().join("no-such-dir"));
-    assert!(h.live("sys.disk", &Value::str(missing)).is_err());
+    assert!(h.live("sys.disk", &json!(missing)).is_err());
 }
 
 #[test]
 fn an_unknown_read_fails() {
     let mut h = host(&[], &[]);
-    let e = h.live("sys.nope", &Value::Undefined).unwrap_err();
+    let e = h.live("sys.nope", &Value::Null).unwrap_err();
     assert!(e.contains("sys.nope"), "{e}");
     assert!(h.replayed("sys.ram").is_none());
 }

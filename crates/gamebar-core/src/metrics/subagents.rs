@@ -11,8 +11,10 @@
 //! Each file is read every time; keeping its result in memory until the file changed would give
 //! the same result.
 
+use serde_json::{Value, json};
+
+use crate::dirs::read_json;
 use crate::host::{Host, observe};
-use crate::js::{Obj, Value, js_trim, json_parse};
 
 /// `^[A-Za-z0-9_-]{1,64}$`
 fn plain_id(id: &str) -> bool {
@@ -23,167 +25,146 @@ fn plain_id(id: &str) -> bool {
 }
 
 /// The record file of subagent `id` of the session whose transcript is `transcript`, or None.
-pub fn meta_file<H: Host + ?Sized>(host: &H, transcript: &Value, id: &str) -> Option<String> {
-    let t = transcript.as_str()?;
-    if !t.ends_with(".jsonl") || !plain_id(id) {
+pub fn meta_file<H: Host + ?Sized>(host: &H, transcript: &str, id: &str) -> Option<String> {
+    let paths = host.paths();
+    let base = paths.basename(transcript);
+    let stem = base.strip_suffix(".jsonl").filter(|s| !s.is_empty())?;
+    if !plain_id(id) {
         return None;
     }
-    let paths = host.paths();
-    let base = paths.basename(t);
-    // path.basename(t, ".jsonl"): the extension is cut unless it is the whole name.
-    let stem = if base != ".jsonl" {
-        base.strip_suffix(".jsonl").unwrap_or(&base).to_string()
-    } else {
-        base.clone()
-    };
-    let dir = paths.join(&[&paths.dirname(t), &stem, "subagents"]);
+    let dir = paths.join(&[&paths.dirname(transcript), stem, "subagents"]);
     Some(paths.join(&[&dir, &format!("agent-{id}.meta.json")]))
 }
 
-/// `{ description, finished }` of subagent `id`, or null when Claude Code has no file for it. A
-/// recorded render keeps only these.
-pub fn subagent_meta<H: Host + ?Sized>(
-    host: &mut H,
-    transcript: &Value,
-    id: &str,
-) -> Result<Value, String> {
-    observe(host, "subagent", |h| Ok(read_meta(h, transcript, id)))
+/// What Claude Code's file says of a subagent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Meta {
+    pub description: Option<String>,
+    pub finished: bool,
 }
 
-fn read_meta<H: Host + ?Sized>(host: &mut H, transcript: &Value, id: &str) -> Value {
-    let Some(file) = meta_file(host, transcript, id) else {
-        return Value::Null;
-    };
-    if host.stat(&file).is_err() {
-        return Value::Null;
-    }
+/// The record of subagent `id`, or None when Claude Code has no file for it. A recorded render
+/// keeps only the two fields of [`Meta`].
+pub fn subagent_meta<H: Host + ?Sized>(
+    host: &mut H,
+    transcript: &str,
+    id: &str,
+) -> Result<Option<Meta>, String> {
+    let doc = observe(host, "subagent", |h| {
+        Ok(read_meta(h, transcript, id).unwrap_or_default())
+    })?;
+    Ok((!doc.is_null()).then(|| Meta {
+        description: doc["description"].as_str().map(str::to_owned),
+        finished: doc["finished"] == true,
+    }))
+}
+
+fn read_meta<H: Host + ?Sized>(host: &mut H, transcript: &str, id: &str) -> Option<Value> {
+    let file = meta_file(host, transcript, id)?;
     // A half-written file: the next render reads it again.
-    let Ok(m) = host
-        .read_text(&file)
-        .map_err(|_| ())
-        .and_then(|t| json_parse(&t).map_err(|_| ()))
-    else {
-        return Value::Null;
-    };
-    if m.is_nullish() {
-        return Value::Null; // a null file has no properties to read
-    }
-    let description = match m.get("description").as_str() {
-        Some(d) if !js_trim(d).is_empty() => Value::str(js_trim(d)),
-        _ => Value::Null,
-    };
-    let mut o = Obj::new();
-    o.set("description", description);
-    o.set(
-        "finished",
-        Value::Bool(matches!(m.get("finished"), Value::Bool(true))),
-    );
-    Value::Obj(o)
+    let doc = read_json(host, &file).filter(|d| !d.is_null())?;
+    let description = doc["description"].as_str().map(str::trim);
+    Some(json!({
+        "description": description.filter(|d| !d.is_empty()),
+        "finished": doc["finished"] == true,
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::js::json_stringify;
+    use crate::json::stringify;
     use crate::metrics::activity::activity_values;
     use crate::metrics::journal::fold_batch;
     use crate::metrics::testhost::MemHost;
-    use crate::obj;
+    use crate::metrics::value::Values;
+    use serde_json::Map;
 
     const TRANSCRIPT: &str = "/sb/project/sess-1.jsonl";
     const DIR: &str = "/sb/project/sess-1/subagents";
 
     fn line(name: &str, ev: Value, ts: f64) -> String {
-        json_stringify(&obj! { "name" => name, "ev" => ev, "ts" => ts }, "").unwrap()
+        stringify(&json!({ "name": name, "ev": ev, "ts": ts }))
     }
     fn launch(desc: &str, kind: Option<&str>, ts: f64) -> String {
-        let mut input = Obj::new();
-        input.set("description", Value::str(desc));
+        let mut input = Map::new();
+        input.insert("description".into(), json!(desc));
         if let Some(k) = kind {
-            input.set("subagent_type", Value::str(k));
+            input.insert("subagent_type".into(), json!(k));
         }
         line(
             "PreToolUse",
-            obj! { "tool_name" => "Agent", "tool_input" => Value::Obj(input) },
+            json!({ "tool_name": "Agent", "tool_input": Value::Object(input) }),
             ts,
         )
     }
     fn start(id: &str, ts: f64) -> String {
-        let ev = obj! { "agent_id" => id, "agent_type" => "general-purpose" };
+        let ev = json!({ "agent_id": id, "agent_type": "general-purpose" });
         line("SubagentStart", ev, ts)
     }
     fn stop(id: &str, ts: f64) -> String {
-        let ev = obj! { "agent_id" => id, "agent_type" => "general-purpose" };
+        let ev = json!({ "agent_id": id, "agent_type": "general-purpose" });
         line("SubagentStop", ev, ts)
     }
     fn meta(h: &mut MemHost, id: &str, description: &str, finished: bool) {
-        let m = obj! {
-            "agentType" => "general-purpose",
-            "description" => description,
-            "toolUseId" => format!("toolu_{id}"),
-            "finished" => finished,
-        };
-        h.put(
-            &format!("{DIR}/agent-{id}.meta.json"),
-            &json_stringify(&m, "").unwrap(),
-        );
+        let m = json!({
+            "agentType": "general-purpose",
+            "description": description,
+            "toolUseId": format!("toolu_{id}"),
+            "finished": finished,
+        });
+        h.put(&format!("{DIR}/agent-{id}.meta.json"), &stringify(&m));
     }
-    fn fold(h: &mut MemHost, st: &mut Obj, lines: &[String]) {
+    fn fold(h: &mut MemHost, st: &mut Map<String, Value>, lines: &[String]) {
         fold_batch(h, st, lines.iter().map(String::as_str)).unwrap();
     }
-    fn labels(v: &Obj) -> Vec<String> {
-        v.at("act.subagents")
-            .as_arr()
+    fn labels(v: &Values) -> Vec<String> {
+        v["act.subagents"]
+            .as_items()
             .unwrap()
             .iter()
-            .map(|a| a.idx(0).to_js_string())
+            .map(|a| a.get("label").unwrap().as_text().unwrap().to_owned())
             .collect()
     }
-    fn with_meta(h: &mut MemHost, st: &Obj, now: f64) -> Obj {
-        let st = Value::Obj(st.clone());
-        let t = Value::str(TRANSCRIPT);
-        activity_values(&st, now, |id| subagent_meta(h, &t, id)).unwrap()
+    fn with_meta(h: &mut MemHost, st: &Map<String, Value>, now: f64) -> Values {
+        let st = Value::Object(st.clone());
+        activity_values(&st, now, |id| subagent_meta(h, TRANSCRIPT, id)).unwrap()
     }
-    fn without_meta(st: &Obj, now: f64) -> Obj {
-        activity_values(&Value::Obj(st.clone()), now, |_| Ok(Value::Null)).unwrap()
+    fn without_meta(st: &Map<String, Value>, now: f64) -> Values {
+        activity_values(&Value::Object(st.clone()), now, |_| Ok(None)).unwrap()
     }
 
     #[test]
     fn claude_codes_record_of_a_subagent() {
         let mut h = MemHost::new();
         h.put(TRANSCRIPT, "");
-        let t = Value::str(TRANSCRIPT);
+        let t = TRANSCRIPT;
         assert_eq!(
-            meta_file(&h, &t, "a1b2").as_deref(),
+            meta_file(&h, t, "a1b2").as_deref(),
             Some("/sb/project/sess-1/subagents/agent-a1b2.meta.json")
         );
-        assert!(meta_file(&h, &t, "../x").is_none());
-        assert!(meta_file(&h, &t, "").is_none());
-        assert!(meta_file(&h, &Value::str("t.txt"), "a1").is_none());
-        assert!(meta_file(&h, &Value::Null, "a1").is_none());
-        assert!(matches!(
-            subagent_meta(&mut h, &t, "nope").unwrap(),
-            Value::Null
-        ));
+        assert!(meta_file(&h, t, "../x").is_none());
+        assert!(meta_file(&h, t, "").is_none());
+        assert!(meta_file(&h, "t.txt", "a1").is_none());
+        assert!(meta_file(&h, "", "a1").is_none());
+        assert_eq!(subagent_meta(&mut h, t, "nope").unwrap(), None);
         meta(&mut h, "a1", "Simplify review: test value", false);
-        assert_eq!(
-            json_stringify(&subagent_meta(&mut h, &t, "a1").unwrap(), "").unwrap(),
-            r#"{"description":"Simplify review: test value","finished":false}"#
-        );
+        let known = |finished| {
+            Some(Meta {
+                description: Some("Simplify review: test value".to_owned()),
+                finished,
+            })
+        };
+        assert_eq!(subagent_meta(&mut h, t, "a1").unwrap(), known(false));
         meta(&mut h, "a1", "Simplify review: test value", true);
-        assert!(
-            subagent_meta(&mut h, &t, "a1")
-                .unwrap()
-                .get("finished")
-                .truthy()
-        );
+        assert_eq!(subagent_meta(&mut h, t, "a1").unwrap(), known(true));
     }
 
     #[test]
     fn labels_come_from_the_record() {
         let mut h = MemHost::new();
         // Two parallel launches of one type, started in the other order.
-        let mut st = Obj::new();
+        let mut st = Map::new();
         let lines = [
             launch(
                 "Simplify review: test value",
@@ -199,18 +180,18 @@ mod tests {
         meta(&mut h, "b2", "Simplify review: comments", false);
         let v = with_meta(&mut h, &st, 110.0);
         let got = labels(&v);
-        assert_eq!(v.at("act.agents").as_num(), Some(2.0));
+        assert_eq!(v["act.agents"].as_num(), Some(2.0));
         assert!(got.contains(&"Simplify review: test value".to_string()));
         assert!(got.contains(&"Simplify review: comments".to_string()));
         assert_ne!(got[0], got[1]);
 
         // Without a record the launches matched by type still label them.
         let v = without_meta(&st, 110.0);
-        assert_eq!(v.at("act.agents").as_num(), Some(2.0));
+        assert_eq!(v["act.agents"].as_num(), Some(2.0));
         assert!(labels(&v).iter().all(|l| l.starts_with("Simplify review")));
 
         // A launch that names no type matches a general-purpose start.
-        let mut untyped = Obj::new();
+        let mut untyped = Map::new();
         let lines = [
             launch("Adversarial review", None, 200.0),
             start("c1", 201.0),
@@ -225,7 +206,7 @@ mod tests {
     #[test]
     fn a_subagent_counts_while_it_runs() {
         let mut h = MemHost::new();
-        let mut long = Obj::new();
+        let mut long = Map::new();
         let lines = [
             launch("Long review", Some("general-purpose"), 1000.0),
             start("d1", 1001.0),
@@ -234,19 +215,19 @@ mod tests {
         fold(
             &mut h,
             &mut long,
-            &[line("PreToolUse", obj! { "tool_name" => "Read" }, 1531.0)],
+            &[line("PreToolUse", json!({ "tool_name": "Read" }), 1531.0)],
         );
         assert_eq!(
-            without_meta(&long, 1531.0).at("act.agents").as_num(),
+            without_meta(&long, 1531.0)["act.agents"].as_num(),
             Some(1.0)
         );
         fold(&mut h, &mut long, &[stop("d1", 1600.0)]);
         assert_eq!(
-            without_meta(&long, 1600.0).at("act.agents").as_num(),
+            without_meta(&long, 1600.0)["act.agents"].as_num(),
             Some(0.0)
         );
         // One Claude Code marks finished is gone without its SubagentStop.
-        let mut lost = Obj::new();
+        let mut lost = Map::new();
         let lines = [
             launch("Lost stop", Some("general-purpose"), 2000.0),
             start("e1", 2001.0),
@@ -254,7 +235,7 @@ mod tests {
         fold(&mut h, &mut lost, &lines);
         meta(&mut h, "e1", "Lost stop", true);
         assert_eq!(
-            with_meta(&mut h, &lost, 2100.0).at("act.agents").as_num(),
+            with_meta(&mut h, &lost, 2100.0)["act.agents"].as_num(),
             Some(0.0)
         );
     }

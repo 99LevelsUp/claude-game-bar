@@ -27,7 +27,7 @@ use gamebar::install;
 use gamebar::lock::FileLock;
 use gamebar_core::dirs::{runtime_dir, session_paths, state_paths};
 use gamebar_core::host::Host;
-use gamebar_core::js::json_stringify;
+use gamebar_core::json::{stringify, text};
 use gamebar_core::metrics::{ratelimits, system, tasks};
 
 const BIN: &str = env!("CARGO_BIN_EXE_claude-game-bar");
@@ -626,7 +626,7 @@ impl Drop for InProcess {
 
 /// A render that writes every file of the session, and one shared file, through its host.
 fn writes_files(host: &mut dyn Host, o: RenderInput) -> Result<Vec<String>, String> {
-    let p = session_paths(host, o.data.get("session_id"));
+    let p = session_paths(host, text(&o.data["session_id"]));
     for f in [p.checkpoint, p.journal, p.git, p.msys, p.adv, p.cpu] {
         host.write(&f, b"kept").unwrap();
         assert_eq!(host.read(&f).unwrap(), b"kept");
@@ -652,8 +652,8 @@ fn a_sessions_own_files_stay_in_memory_and_shared_ones_reach_the_disk() {
 
 /// A render that draws the CPU use alone, or a dash before there is one.
 fn cpu_use(host: &mut dyn Host, o: RenderInput) -> Result<Vec<String>, String> {
-    let v = system::sys_values(host, o.data.get("cwd"), o.now)?;
-    Ok(vec![match v.at("sys.cpu").as_num() {
+    let v = system::sys_values(host, text(&o.data["cwd"]), o.now)?;
+    Ok(vec![match v.get("sys.cpu").and_then(|v| v.as_num()) {
         Some(p) => format!("cpu {p}"),
         None => "-".to_owned(),
     }])
@@ -853,12 +853,12 @@ static POOLING: Mutex<Vec<Duration>> = Mutex::new(Vec::new());
 fn pools_a_reading(host: &mut dyn Host, o: RenderInput) -> Result<Vec<String>, String> {
     let started = Instant::now();
     let before = POOLING.lock().unwrap().len();
-    let mine = gamebar_core::obj! {
-        "five_hour" => gamebar_core::obj! { "used_percentage" => 10.0 + before as f64 },
-        "seven_day" => gamebar_core::obj! { "used_percentage" => 30.0 },
-    };
-    let (merged, rates) = ratelimits::sync_rate_limits(host, &mine, o.data.get("session_id"))?;
-    let data = gamebar_core::obj! { "rate_limits" => merged };
+    let mine = json!({
+        "five_hour": { "used_percentage": 10.0 + before as f64 },
+        "seven_day": { "used_percentage": 30.0 },
+    });
+    let (merged, rates) = ratelimits::sync_rate_limits(host, &mine, text(&o.data["session_id"]))?;
+    let data = json!({ "rate_limits": merged });
     ratelimits::rate_health_value(host, &data, Some(rates))?;
     let mut took = POOLING.lock().unwrap();
     took.push(started.elapsed());
@@ -914,11 +914,12 @@ fn a_held_rate_lock_stalls_no_frame_and_the_reading_lands_with_its_first_time() 
 /// A render that draws the session's folded state as one JSON line: the journal folded into the
 /// checkpoint, with the task list on disk laid over it, as the metrics read it.
 fn state_dump(host: &mut dyn Host, o: RenderInput) -> Result<Vec<String>, String> {
-    let st = tasks::load_state(host, &o.data)?;
-    let dir = tasks::tasks_dir(&*host, o.data.get("session_id"));
-    let disk = tasks::read_disk_tasks(host, &dir)?;
+    let sid = text(&o.data["session_id"]);
+    let st = tasks::load_state(host, sid)?;
+    let dir = tasks::tasks_dir(&*host, sid);
+    let disk = tasks::read_disk_tasks(host, dir.as_deref())?;
     let st = tasks::merge_disk_tasks(st, &disk);
-    Ok(vec![json_stringify(&st, "").unwrap_or_default()])
+    Ok(vec![stringify(&st)])
 }
 
 impl InProcess {
@@ -1270,11 +1271,9 @@ fn fold_journal(rt: &Path, journal: &[u8]) -> Value {
     )]
     .into();
     let mut host = gamebar::host::LiveHost::new(Arc::new(HashMap::new()), env);
-    let data = gamebar_core::obj! { "session_id" => "s" };
-    let file = state_paths(&mut host, data.get("session_id")).journal;
+    let file = state_paths(&mut host, "s").journal;
     std::fs::write(file, journal).unwrap();
-    let st = tasks::load_state(&mut host, &data).unwrap();
-    let mut st: Value = serde_json::from_str(&json_stringify(&st, "").unwrap()).unwrap();
+    let mut st = tasks::load_state(&mut host, "s").unwrap();
     st.as_object_mut().unwrap().remove("offset");
     st
 }

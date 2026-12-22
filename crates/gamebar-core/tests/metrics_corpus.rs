@@ -1,15 +1,18 @@
 //! The metrics against the recorded corpus: for every case whose render collected the session's
-//! values, `collect_values` replayed from the case must make the same outside reads and leave the
+//! values, `collect_values` replayed from the case must make the same outside reads, leave the
 //! metrics' own state files byte for byte as recorded, and give the values in the case's
-//! `values.json`, recorded from this crate when the metrics still used JavaScript values. The other state files of a case (the face
-//! cache) are not checked here.
+//! `values.json`, recorded from this crate before the values were typed. The other state files of a
+//! case (the face cache) are not checked here.
 
 use std::path::{Path, PathBuf};
 
 use gamebar_core::host::Host;
-use gamebar_core::js::{Value, json_stringify};
+use gamebar_core::json::{num, stringify};
+use gamebar_core::metrics::format::format_value;
+use gamebar_core::metrics::value::{Item, MetricValue};
 use gamebar_core::metrics::{Collected, collect_values};
 use gamebar_core::replay::{Case, CaseHost};
+use serde_json::{Value, json};
 
 fn corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus")
@@ -38,31 +41,58 @@ fn metrics_file(alias: &str) -> bool {
     !name.starts_with("gamebar_faces_")
 }
 
-/// The collected values as `values.json` holds them: one metric a line.
+/// The collected values as `values.json` holds them: one metric a line, in the shape the metrics
+/// had before their values were typed, so an entry's key is not there and a subagent's time is
+/// text.
 fn values_json(c: &Collected) -> String {
     let mut lines: Vec<String> = c
         .values
-        .entries()
-        .into_iter()
-        .map(|(k, v)| format!("  \"{k}\": {}", json(v)))
+        .iter()
+        .map(|(k, v)| format!("  \"{k}\": {}", stringify(&recorded(k, v))))
         .collect();
-    lines.push(format!("  \"god_until\": {}", json(&c.god_until)));
+    lines.push(format!(
+        "  \"god_until\": {}",
+        stringify(&finite(c.god_until))
+    ));
     format!("{{\n{}\n}}\n", lines.join(",\n"))
 }
 
-fn json(v: &Value) -> String {
-    all_finite(v);
-    json_stringify(v, "").expect("a value")
+/// JSON would write a number that is not finite as null.
+fn finite(n: f64) -> Value {
+    assert!(n.is_finite(), "{n}");
+    num(n)
 }
 
-/// JSON would write a number that is not finite as null.
-fn all_finite(v: &Value) {
+fn recorded(key: &str, v: &MetricValue) -> Value {
     match v {
-        Value::Num(n) => assert!(n.is_finite(), "{n}"),
-        Value::Undefined => panic!("undefined"),
-        Value::Arr(a) => a.iter().for_each(all_finite),
-        Value::Obj(o) => o.values().into_iter().for_each(all_finite),
-        _ => {}
+        MetricValue::Percent(n)
+        | MetricValue::Count(n)
+        | MetricValue::Money(n)
+        | MetricValue::Duration(n)
+        | MetricValue::Time(n) => finite(*n),
+        MetricValue::Ratio { done, total } => json!([finite(*done), finite(*total)]),
+        MetricValue::Text { text, url } => match key {
+            "loc.cwd" | "git.branch" | "pr.state" => json!({ "text": text, "url": url }),
+            _ => json!(text),
+        },
+        MetricValue::Enum(name) => json!(name),
+        MetricValue::Counts(counts) => counts.iter().map(|(k, n)| json!([k, finite(*n)])).collect(),
+        MetricValue::Series(s) => s.iter().map(|n| finite(*n)).collect(),
+        MetricValue::Items(items) => items.iter().map(|i| recorded_item(key, i)).collect(),
+    }
+}
+
+fn recorded_item(key: &str, item: &Item) -> Value {
+    let field = |name: &str| recorded("", item.get(name).expect("a field"));
+    match key {
+        "model.mode" => json!([item.key, field("state")]),
+        "act.subagents" => {
+            let elapsed = item.get("elapsed").expect("a start");
+            json!([field("label"), format_value(elapsed, false)])
+        }
+        "act.tasklist" => json!({ "status": field("status"), "text": field("text") }),
+        "model.family" => field("name"),
+        _ => panic!("{key} holds no items"),
     }
 }
 
@@ -82,21 +112,17 @@ fn collected_values_replay_the_corpus_byte_for_byte() {
     for name in &names {
         let case_dir = dir.join(name);
         let case = Case::load(|rel| std::fs::read(case_dir.join(rel)).ok()).expect("a case");
-        let observed = case.record.get("observed");
-        if observed.get("tasks").is_undefined() {
+        if case.record["observed"].get("tasks").is_none() {
             continue; // a blank or fixed-session render: no values collected
         }
         ran += 1;
         let mut host = CaseHost::new(&case);
-        let mut data = host.expand_value(case.record.get("payload"));
-        let now = case.record.get("now").as_num().unwrap_or(0.0);
-        let collected = collect_values(&mut host, &mut data, now);
+        let mut data = host.expand_value(&case.record["payload"]);
+        let now = case.record["now"].as_f64().unwrap_or(0.0);
+        let collected = collect_values(&mut host, &mut data, now).expect("values");
         let mut diffs: Vec<String> = host.diverged.clone();
         let got = values_json(&collected);
         let file = case_dir.join("values.json");
-        if std::env::var("RECORD_VALUES").is_ok() {
-            std::fs::write(&file, &got).unwrap();
-        }
         match std::fs::read_to_string(&file) {
             Ok(want) if want == got => {}
             Ok(want) => diffs.push(format!("values: want {want} got {got}")),

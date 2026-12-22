@@ -9,14 +9,16 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use serde_json::Value;
+
 use crate::host::{DirEntry, FileStat, FsError, Host};
-use crate::js::{Obj, Value, json_parse, json_stringify};
+use crate::json::{is_set, parse, stringify, text};
 use crate::path::{Paths, Platform};
 
 /// A case as read from its directory.
 #[derive(Clone, Debug)]
 pub struct Case {
-    /// `case.json`, decoded.
+    /// `case.json`.
     pub record: Value,
     /// State files before the render, by alias (`runtime/<path>`, `user/<path>`).
     pub before: BTreeMap<String, Vec<u8>>,
@@ -24,60 +26,23 @@ pub struct Case {
     pub after: BTreeMap<String, Vec<u8>>,
 }
 
-/// The recorder's JSON, decoded: JSON in which `{"$number": "Infinity"}` and
-/// `{"$undefined": true}` stand for the values plain JSON cannot hold.
-pub fn decode(text: &str) -> Result<Value, String> {
-    Ok(revive(json_parse(text)?))
-}
-
-fn revive(v: Value) -> Value {
-    match v {
-        Value::Arr(a) => Value::Arr(a.into_iter().map(revive).collect()),
-        Value::Obj(o) => {
-            let keys = o.keys();
-            if keys.len() == 1 {
-                match keys[0].as_str() {
-                    "$number" => {
-                        let s = o.at("$number").to_js_string();
-                        return Value::Num(match s.as_str() {
-                            "Infinity" => f64::INFINITY,
-                            "-Infinity" => f64::NEG_INFINITY,
-                            "NaN" => f64::NAN,
-                            other => crate::js::string_to_number(other),
-                        });
-                    }
-                    "$undefined" => return Value::Undefined,
-                    _ => {}
-                }
-            }
-            Value::Obj(
-                o.entries()
-                    .into_iter()
-                    .map(|(k, v)| (k.clone(), revive(v.clone())))
-                    .collect(),
-            )
-        }
-        other => other,
-    }
-}
-
 impl Case {
     /// Reads a case through `read`, which returns the bytes of a file of the case directory by
     /// its path relative to the directory (forward slashes), or None when it is missing.
     pub fn load(read: impl Fn(&str) -> Option<Vec<u8>>) -> Result<Case, String> {
-        let text = read("case.json").ok_or("case.json is missing")?;
-        let record = decode(&String::from_utf8_lossy(&text))?;
+        let json = read("case.json").ok_or("case.json is missing")?;
+        let record = parse(&String::from_utf8_lossy(&json)).ok_or("case.json does not parse")?;
         let mut before = BTreeMap::new();
         let mut after = BTreeMap::new();
-        if let Some(files) = record.get("files").as_obj() {
-            for (alias, f) in files.entries() {
-                if f.get("before").truthy() {
+        if let Some(files) = record["files"].as_object() {
+            for (alias, f) in files {
+                if is_set(&f["before"]) {
                     before.insert(
                         alias.clone(),
                         read(&format!("state/before/{alias}")).unwrap_or_default(),
                     );
                 }
-                if f.get("after").truthy() {
+                if is_set(&f["after"]) {
                     after.insert(
                         alias.clone(),
                         read(&format!("state/after/{alias}")).unwrap_or_default(),
@@ -93,12 +58,12 @@ impl Case {
     }
 
     pub fn platform(&self) -> Platform {
-        Platform::from_name(self.record.get("platform").as_str().unwrap_or("linux"))
+        Platform::from_name(self.record["platform"].as_str().unwrap_or("linux"))
     }
 
     /// Does the state file `alias` hold the bar's directories as roots (the face cache)?
     fn named(&self, alias: &str) -> bool {
-        self.record.get("files").get(alias).get("roots").truthy()
+        is_set(&self.record["files"][alias]["roots"])
     }
 }
 
@@ -120,7 +85,7 @@ pub fn replay_roots(platform: Platform) -> [(&'static str, String); 3] {
 
 /// The JSON form of a directory, as it appears inside a JSON file's bytes.
 fn json_form(dir: &str) -> String {
-    let q = json_stringify(&Value::str(dir), "").unwrap_or_default();
+    let q = stringify(&Value::from(dir));
     q[1..q.len() - 1].to_string()
 }
 
@@ -179,7 +144,7 @@ impl CaseHost {
         let mut host = CaseHost {
             paths,
             roots,
-            utc_offset: case.record.get("utcOffset").as_num().unwrap_or(0.0) as i64,
+            utc_offset: case.record["utcOffset"].as_f64().unwrap_or(0.0) as i64,
             env: HashMap::new(),
             observed: HashMap::new(),
             at: HashMap::new(),
@@ -187,8 +152,8 @@ impl CaseHost {
             dirs: BTreeSet::new(),
             diverged: Vec::new(),
         };
-        if let Some(env) = host.expand_value(case.record.get("env")).as_obj() {
-            for (k, v) in env.entries() {
+        if let Some(env) = host.expand_value(&case.record["env"]).as_object() {
+            for (k, v) in env {
                 if let Some(s) = v.as_str() {
                     host.env.insert(k.clone(), s.to_string());
                 }
@@ -201,10 +166,10 @@ impl CaseHost {
         host.env.insert("GAMEBAR_USER_DIR".into(), user.clone());
         host.dirs.insert(runtime);
         host.dirs.insert(user);
-        if let Some(obs) = host.expand_value(case.record.get("observed")).as_obj() {
-            for (k, v) in obs.entries() {
+        if let Some(obs) = host.expand_value(&case.record["observed"]).as_object() {
+            for (k, v) in obs {
                 host.observed
-                    .insert(k.clone(), v.as_arr().cloned().unwrap_or_default());
+                    .insert(k.clone(), v.as_array().cloned().unwrap_or_default());
             }
         }
         for (alias, bytes) in &case.before {
@@ -229,9 +194,9 @@ impl CaseHost {
             .observed
             .get("account")
             .and_then(|l| l.first())
-            .map(|e| e.get("value").clone())
-            .filter(Value::truthy)
-            .map_or("global".to_owned(), |k| k.to_js_string());
+            .map(|e| text(&e["value"]))
+            .filter(|k| !k.is_empty())
+            .unwrap_or("global");
         let name = format!("gamebar_ratehealth_{account}.json");
         let health = self.paths.join(&[&self.root("runtime"), &name]);
         Some((pool.clone(), health))
@@ -359,7 +324,7 @@ impl CaseHost {
     pub fn after(&self, case: &Case) -> BTreeMap<String, Option<Vec<u8>>> {
         let mut out = BTreeMap::new();
         let rates = self.rates_view();
-        if let Some(files) = case.record.get("files").as_obj() {
+        if let Some(files) = case.record["files"].as_object() {
             for alias in files.keys() {
                 let file = self.file_of(alias);
                 if let Some(r) = &rates {
@@ -393,11 +358,8 @@ impl CaseHost {
     fn rates_view(&self) -> Option<RatesView> {
         let (pool_file, health_file) = self.rate_files()?;
         let bytes = self.files.get(self.find_file(&pool_file)?)?;
-        let doc = json_parse(&String::from_utf8_lossy(bytes)).ok()?;
-        let part = |k: &str| match doc.get(k) {
-            v @ Value::Obj(_) => json_stringify(v, "").map(String::into_bytes),
-            _ => None,
-        };
+        let doc = parse(&String::from_utf8_lossy(bytes))?;
+        let part = |k: &str| doc[k].is_object().then(|| stringify(&doc[k]).into_bytes());
         Some(RatesView {
             pool: part("pool"),
             health: part("health"),
@@ -428,14 +390,9 @@ impl CaseHost {
 /// Every string inside `v`, keys included, mapped through `f`.
 pub fn map_strings(v: &Value, f: &dyn Fn(&str) -> String) -> Value {
     match v {
-        Value::Str(s) => Value::Str(f(s)),
-        Value::Arr(a) => Value::Arr(a.iter().map(|x| map_strings(x, f)).collect()),
-        Value::Obj(o) => Value::Obj(
-            o.entries()
-                .into_iter()
-                .map(|(k, x)| (f(k), map_strings(x, f)))
-                .collect::<Obj>(),
-        ),
+        Value::String(s) => Value::String(f(s)),
+        Value::Array(a) => a.iter().map(|x| map_strings(x, f)).collect(),
+        Value::Object(o) => o.iter().map(|(k, x)| (f(k), map_strings(x, f))).collect(),
         other => other.clone(),
     }
 }
@@ -473,12 +430,10 @@ impl Host for CaseHost {
             ));
             return Some(Err(format!("replay diverged at {name}")));
         };
-        if let Some(o) = entry.as_obj()
-            && o.has("throws")
-        {
-            return Some(Err(o.at("throws").to_js_string()));
+        if let Some(error) = entry.get("throws") {
+            return Some(Err(text(error).to_owned()));
         }
-        Some(Ok(entry.get("value").clone()))
+        Some(Ok(entry["value"].clone()))
     }
 
     fn live(&mut self, name: &str, _args: &Value) -> Result<Value, String> {

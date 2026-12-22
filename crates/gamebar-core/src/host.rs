@@ -6,7 +6,8 @@
 
 use std::sync::Arc;
 
-use crate::js::Value;
+use serde_json::Value;
+
 use crate::path::{Paths, Platform};
 
 /// What a file system call failed with.

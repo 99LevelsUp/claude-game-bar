@@ -49,7 +49,8 @@ use std::time::{Duration, Instant};
 
 use gamebar_core::dirs::{runtime_dir, state_paths};
 use gamebar_core::host::Host;
-use gamebar_core::js::{Value, json_parse};
+use gamebar_core::json::{parse, text};
+use serde_json::Value;
 
 use crate::host::{FORWARDED_ENV, LiveHost};
 use crate::rates_writer::RatesWriter;
@@ -680,10 +681,9 @@ impl Bar {
         rows: u32,
         now_s: f64,
     ) -> Result<DrawnFrame, String> {
-        let data = match json_parse(payload) {
-            Ok(v @ Value::Obj(_)) => v,
-            _ => return Err("the payload is not a JSON object".to_owned()),
-        };
+        let data = parse(payload)
+            .filter(Value::is_object)
+            .ok_or("the payload is not a JSON object")?;
         let now = Instant::now();
         let env = self.session_env();
         let count = self.bash_count(now);
@@ -703,7 +703,7 @@ impl Bar {
             if !private {
                 hidden_dir = Some(rt);
             }
-            let sid = data.get("session_id").clone();
+            let sid = text(&data["session_id"]).to_owned();
             if let Some(n) = count
                 && *bash != Some(n)
             {
@@ -821,9 +821,8 @@ mod tests {
         )]
         .into();
         let mut host = LiveHost::new(Arc::new(HashMap::new()), env);
-        let data = gamebar_core::obj! { "session_id" => "s" };
-        let st = gamebar_core::metrics::tasks::load_state(&mut host, &data).unwrap();
-        assert_eq!(st.get("msys").get("n").as_num(), Some(4.0));
+        let st = gamebar_core::metrics::tasks::load_state(&mut host, "s").unwrap();
+        assert_eq!(st["msys"]["n"], 4);
     }
 
     #[test]

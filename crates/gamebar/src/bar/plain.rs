@@ -2,36 +2,35 @@
 //! two rate limits, cut to the status line's width.
 
 use gamebar_core::host::Host;
-use gamebar_core::js::{Obj, Value};
+use gamebar_core::metrics::collect_values;
 use gamebar_core::metrics::format::format_value;
-use gamebar_core::metrics::try_collect_values;
+use gamebar_core::metrics::value::Values;
 use gamebar_core::text::marquee;
 
 use super::RenderInput;
 
-/// The metrics drawn, in order: the text before the value, its key and its type.
-const PARTS: [(&str, &str, &str); 4] = [
-    ("", "model.name", "label"),
-    ("context ", "context.hp", "percent"),
-    ("5h limit ", "ratelimit.5h", "percent"),
-    ("7d limit ", "ratelimit.7d", "percent"),
+/// The metrics drawn, in order: the text before the value and its key.
+const PARTS: [(&str, &str); 4] = [
+    ("", "model.name"),
+    ("context ", "context.hp"),
+    ("5h limit ", "ratelimit.5h"),
+    ("7d limit ", "ratelimit.7d"),
 ];
 
 /// Collects the session's values and draws them.
 pub fn render(host: &mut dyn Host, input: RenderInput) -> Result<Vec<String>, String> {
     let mut data = input.data;
-    let values = try_collect_values(host, &mut data, input.now)?.values;
+    let values = collect_values(host, &mut data, input.now)?.values;
     Ok(line(&values, input.columns).into_iter().collect())
 }
 
 /// The line at `columns`, a value that is missing left out; None when all of them are.
-fn line(values: &Obj, columns: u32) -> Option<String> {
+fn line(values: &Values, columns: u32) -> Option<String> {
     let parts: Vec<String> = PARTS
         .iter()
-        .filter(|(_, key, _)| values.has(key))
-        .map(|(label, key, kind)| {
-            let value: &Value = values.at(key);
-            format!("{label}{}", format_value(kind, value, false))
+        .filter_map(|(label, key)| {
+            let value = values.get(key)?;
+            Some(format!("{label}{}", format_value(value, false)))
         })
         .collect();
     if parts.is_empty() {
@@ -44,21 +43,17 @@ fn line(values: &Obj, columns: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gamebar_core::obj;
+    use gamebar_core::metrics::value::MetricValue;
     use gamebar_core::text::vlen;
-
-    fn values(v: Value) -> Obj {
-        v.as_obj().cloned().unwrap()
-    }
 
     #[test]
     fn the_line_holds_every_value_and_is_cut_to_the_width() {
-        let all = values(obj! {
-            "model.name" => "Opus 5.5",
-            "context.hp" => 40.0,
-            "ratelimit.5h" => 30.0,
-            "ratelimit.7d" => 16.0,
-        });
+        let all = Values::from_iter([
+            ("model.name", MetricValue::text("Opus 5.5")),
+            ("context.hp", MetricValue::Percent(40.0)),
+            ("ratelimit.5h", MetricValue::Percent(30.0)),
+            ("ratelimit.7d", MetricValue::Percent(16.0)),
+        ]);
         assert_eq!(
             line(&all, 80).unwrap(),
             "Opus 5.5 · context 40% · 5h limit 30% · 7d limit 16%"
@@ -71,8 +66,8 @@ mod tests {
 
     #[test]
     fn a_missing_value_leaves_its_part_out() {
-        let some = values(obj! { "context.hp" => 7.0 });
+        let some = Values::from_iter([("context.hp", MetricValue::Percent(7.0))]);
         assert_eq!(line(&some, 80).unwrap(), "context 7%");
-        assert_eq!(line(&Obj::new(), 80), None);
+        assert_eq!(line(&Values::new(), 80), None);
     }
 }

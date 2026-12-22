@@ -22,8 +22,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gamebar_core::host::{DirEntry, FileStat, FsError, Host, SharedUpdate};
-use gamebar_core::js::Value;
+use gamebar_core::json::num;
 use gamebar_core::path::{Paths, Platform};
+use serde_json::{Value, json};
 
 use crate::rates_writer::RatesWriter;
 
@@ -110,7 +111,7 @@ fn ms_since_epoch(t: SystemTime) -> f64 {
 }
 
 fn core_times(c: machine::CoreTimes) -> Value {
-    gamebar_core::obj! { "total" => c.total, "idle" => c.idle }
+    json!({ "total": c.total, "idle": c.idle })
 }
 
 /// Node's `os.tmpdir()` drops a trailing separator; the temp directory keeps one on Windows.
@@ -163,25 +164,21 @@ impl Host for LiveHost<'_> {
     fn live(&mut self, name: &str, args: &Value) -> Result<Value, String> {
         let err = |e: std::io::Error| format!("{name}: {e}");
         match name {
-            "clock.wall" => Ok(Value::Num(crate::assets::now_ms() as f64)),
+            "clock.wall" => Ok(json!(crate::assets::now_ms())),
             "sys.clock" => {
-                let now = args.as_num().ok_or("sys.clock: no time given")?;
-                if !now.is_finite() {
-                    return Ok(Value::Num(f64::NAN));
-                }
-                // `new Date(now * 1000)` keeps whole milliseconds; its seconds are whole too.
-                let secs = ((now * 1000.0).trunc() as i64).div_euclid(1000);
+                let now = args.as_f64().ok_or("sys.clock: no time given")?;
+                let secs = now.floor() as i64;
                 machine::time_of_day(secs)
-                    .map(|s| Value::Num(s as f64))
+                    .map(|s| num(s as f64))
                     .map_err(err)
             }
             "sys.cpu" => {
                 let cores = machine::cpu_times().map_err(err)?;
-                Ok(Value::Arr(cores.into_iter().map(core_times).collect()))
+                Ok(cores.into_iter().map(core_times).collect())
             }
             "sys.ram" => {
                 let (free, total) = machine::memory().map_err(err)?;
-                Ok(gamebar_core::obj! { "free" => free, "total" => total })
+                Ok(json!({ "free": free, "total": total }))
             }
             "sys.disk" => {
                 let dir = match args.as_str() {
@@ -189,7 +186,7 @@ impl Host for LiveHost<'_> {
                     None => std::env::current_dir().map_err(err)?,
                 };
                 let (blocks, bfree) = machine::disk(&dir).map_err(err)?;
-                Ok(gamebar_core::obj! { "blocks" => blocks, "bfree" => bfree })
+                Ok(json!({ "blocks": blocks, "bfree": bfree }))
             }
             _ => Err(format!("no live read {name}")),
         }

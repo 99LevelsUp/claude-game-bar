@@ -4,8 +4,9 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
+use serde_json::{Value, json};
+
 use crate::host::{DirEntry, FileStat, FsError, Host, SharedUpdate, update_now};
-use crate::js::Value;
 use crate::path::{Paths, Platform};
 
 pub struct MemHost {
@@ -121,10 +122,10 @@ impl Host for MemHost {
             return Ok(v);
         }
         if name == "clock.wall" {
-            return Ok(Value::Num(self.clock_ms));
+            return Ok(json!(self.clock_ms));
         }
         if name == "sys.clock" {
-            return Ok(Value::Num(0.0));
+            return Ok(json!(0));
         }
         Err(format!("no canned reading for {name}"))
     }

@@ -167,6 +167,8 @@ dependencies = [
  "indexmap",
  "miniz_oxide 0.8.9",
  "ryu-js",
+ "serde",
+ "serde_json",
  "sha1",
  "sha2",
 ]
