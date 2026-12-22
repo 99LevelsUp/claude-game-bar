@@ -14,5 +14,5 @@ repository = "https://github.com/99LevelsUp/claude-game-bar"
 # Shared dependency versions. The parser keeps insertion order, as the bar's JSON state
 # does.
 [workspace.dependencies]
-serde = "1"
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }

@@ -320,3 +320,18 @@ fn an_unknown_read_fails() {
     assert!(e.contains("sys.nope"), "{e}");
     assert!(h.replayed("sys.ram").is_none());
 }
+
+#[test]
+fn a_files_tail_is_its_last_bytes_and_no_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = s(&dir.path().join("t"));
+    std::fs::write(&file, "0123456789").unwrap();
+    let mut host = host(&[], &[]);
+    assert_eq!(host.read_tail(&file, 4).unwrap(), b"6789");
+    assert_eq!(host.read_tail(&file, 10).unwrap(), b"0123456789");
+    assert_eq!(host.read_tail(&file, 99).unwrap(), b"0123456789");
+    assert_eq!(
+        host.read_tail(&format!("{file}x"), 4),
+        Err(FsError::NotFound)
+    );
+}

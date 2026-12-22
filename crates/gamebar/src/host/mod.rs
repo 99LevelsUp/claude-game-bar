@@ -17,6 +17,7 @@ pub mod machine;
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -194,6 +195,19 @@ impl Host for LiveHost<'_> {
 
     fn read(&mut self, path: &str) -> Result<Vec<u8>, FsError> {
         std::fs::read(path).map_err(fs_error)
+    }
+
+    fn read_tail(&mut self, path: &str, most: usize) -> Result<Vec<u8>, FsError> {
+        let mut bytes = Vec::new();
+        let mut read = || {
+            let mut file = std::fs::File::open(path)?;
+            let start = file.metadata()?.len().saturating_sub(most as u64);
+            file.seek(SeekFrom::Start(start))?;
+            // Not more than asked for of a file that grows meanwhile.
+            file.take(most as u64).read_to_end(&mut bytes)
+        };
+        read().map_err(fs_error)?;
+        Ok(bytes)
     }
 
     fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), FsError> {

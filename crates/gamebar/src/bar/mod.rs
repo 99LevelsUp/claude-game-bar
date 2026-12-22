@@ -52,7 +52,7 @@ use std::time::{Duration, Instant};
 
 use gamebar_core::dirs::{runtime_dir, state_paths};
 use gamebar_core::host::Host;
-use gamebar_core::json::{parse, text};
+use gamebar_core::json::text;
 use gamebar_core::metrics::catalogue::Source;
 use gamebar_core::metrics::registry::Registry;
 use serde_json::Value;
@@ -657,7 +657,7 @@ impl Bar {
                 rows,
             })
         } else {
-            self.draw(&payload.to_string(), columns, rows, second)
+            self.draw(payload, columns, rows, second)
         };
         match outcome {
             Ok(frame) => {
@@ -679,14 +679,11 @@ impl Bar {
     /// One render of the session's `payload` at `columns` and `rows`, at `now_s`.
     fn draw(
         &mut self,
-        payload: &str,
+        payload: Value,
         columns: u32,
         rows: u32,
         now_s: f64,
     ) -> Result<DrawnFrame, String> {
-        let data = parse(payload)
-            .filter(Value::is_object)
-            .ok_or("the payload is not a JSON object")?;
         let env = self.session_env();
         let base = Arc::clone(&self.config.base_env);
         let render = self.config.render;
@@ -706,7 +703,7 @@ impl Bar {
             } else {
                 hidden_dir = Some(rt);
             }
-            let sid = text(&data["session_id"]).to_owned();
+            let sid = text(&payload["session_id"]).to_owned();
             if !lines_in.is_empty() {
                 let journal = state_paths(&mut live, &sid).journal;
                 for line in lines_in.drain(..) {
@@ -716,7 +713,7 @@ impl Bar {
             let mut host = Overlay::new(&mut live, files, &sid, hidden_dir.as_deref());
             let input = RenderInput {
                 metrics,
-                data,
+                data: payload,
                 now: now_s,
                 columns,
             };

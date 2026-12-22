@@ -111,6 +111,13 @@ pub trait Host {
             .map(|b| String::from_utf8_lossy(&b).into_owned())
     }
 
+    /// The last `most` bytes of a file, or all of a shorter one.
+    fn read_tail(&mut self, path: &str, most: usize) -> Result<Vec<u8>, FsError> {
+        let mut bytes = self.read(path)?;
+        bytes.drain(..bytes.len().saturating_sub(most));
+        Ok(bytes)
+    }
+
     fn exists(&mut self, path: &str) -> bool {
         self.stat(path).is_ok()
     }

@@ -167,6 +167,15 @@ impl Host for Overlay<'_, '_> {
         self.inner.read(path)
     }
 
+    fn read_tail(&mut self, path: &str, most: usize) -> Result<Vec<u8>, FsError> {
+        if self.own_key(path).is_none() && !self.is_hidden(path) {
+            return self.inner.read_tail(path, most);
+        }
+        let mut bytes = self.read(path)?;
+        bytes.drain(..bytes.len().saturating_sub(most));
+        Ok(bytes)
+    }
+
     fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), FsError> {
         if let Some(key) = self.own_key(path) {
             let file = MemFile {

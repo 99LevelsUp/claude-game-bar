@@ -11,13 +11,13 @@
 //! then uses its one shared pool, as before accounts were told apart. A session left open across an
 //! account switch pools under the new account until it restarts.
 //!
-//! The file is read on every render; keeping the key in memory until the file's size or
-//! modification time changes would give the same result within one render.
+//! The file is read on every render and can be hundreds of kilobytes, so only the id is taken out
+//! of it and the rest skipped.
 
+use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::dirs::read_json;
 use crate::host::{Host, observe};
 use crate::text::hex;
 
@@ -49,8 +49,20 @@ pub fn account_key<H: Host + ?Sized>(host: &mut H) -> Result<Option<String>, Str
     Ok(key.as_str().filter(|k| !k.is_empty()).map(str::to_owned))
 }
 
+#[derive(Deserialize)]
+struct Config {
+    #[serde(rename = "oauthAccount")]
+    account: Account,
+}
+
+#[derive(Deserialize)]
+struct Account {
+    #[serde(rename = "accountUuid")]
+    id: String,
+}
+
 fn read_account_key<H: Host + ?Sized>(host: &mut H) -> Option<String> {
     let file = claude_config_file(host);
-    let config = read_json(host, &file)?;
-    key_of_account(config["oauthAccount"]["accountUuid"].as_str()?)
+    let config: Config = serde_json::from_slice(&host.read(&file).ok()?).ok()?;
+    key_of_account(&config.account.id)
 }

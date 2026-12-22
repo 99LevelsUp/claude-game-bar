@@ -72,11 +72,8 @@ pub fn advisor_info<H: Host + ?Sized>(host: &mut H, p: &str) -> Result<Advisor, 
 }
 
 fn read_advisor<H: Host + ?Sized>(host: &mut H, p: &str) -> Option<Advisor> {
-    let st = host.stat(p).ok().filter(|st| !st.is_dir)?;
-    let bytes = host.read(p).ok()?;
-    let end = (st.size as usize).min(bytes.len());
-    let start = end.saturating_sub(65536);
-    let chunk = String::from_utf8_lossy(&bytes[start..end]);
+    let bytes = host.read_tail(p, 65536).ok()?;
+    let chunk = String::from_utf8_lossy(&bytes);
     let mut found = Advisor::default();
     for ln in chunk.split('\n') {
         if !ln.contains("advisorModel") && !ln.contains("advisor_tool_result") {
