@@ -29,35 +29,36 @@ pub fn real_dir(dir: &Path) -> io::Result<Option<Metadata>> {
 }
 
 /// The real path of `relative` inside `root`, resolved now. Refuses a `relative` that is not made
-/// of plain names alone (absolute, with a drive, with `.` or `..`, or naming a stream of a file)
-/// and any link between `root` and the file, wherever it leads. `root` itself may be reached
+/// of plain names alone (absolute, with `..`, or with a `:`, which on Windows names a drive or a
+/// stream of a file and is refused everywhere, so a package works on every system or on none) and
+/// any link between `root` and the file, wherever it leads. `root` itself may be reached
 /// through a link.
 pub fn resolve_inside(root: &Path, relative: &Path) -> io::Result<PathBuf> {
     let root = root.canonicalize()?;
     let mut path = root.clone();
     for part in relative.components() {
         let Component::Normal(name) = part else {
-            return Err(outside());
+            return Err(refusal());
         };
-        if cfg!(windows) && name.to_string_lossy().contains(':') {
-            return Err(outside());
+        if name.to_string_lossy().contains(':') {
+            return Err(refusal());
         }
         path.push(name);
         if is_link(&fs::symlink_metadata(&path)?) {
-            return Err(outside());
+            return Err(refusal());
         }
     }
     let path = path.canonicalize()?;
     if path == root || !path.starts_with(&root) {
-        return Err(outside());
+        return Err(refusal());
     }
     Ok(path)
 }
 
-fn outside() -> io::Error {
+fn refusal() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
-        "the path leads outside its folder",
+        "the path is not one of plain names inside its folder",
     )
 }
 
@@ -115,15 +116,16 @@ mod tests {
         refused(&root, "./a/b.luau");
         refused(&root, "");
         refused(&root, &tmp.path().join("x").to_string_lossy());
-        #[cfg(windows)]
-        for path in [
-            r"C:\Windows\win.ini",
-            "C:a",
-            r"\a\b.luau",
-            "a/b.luau:stream",
-        ] {
-            refused(&root, path);
+        // Elsewhere than on Windows these are names a file can have.
+        #[cfg(not(windows))]
+        for name in ["C:a", r"C:\Windows\win.ini"] {
+            fs::write(root.join(name), "").unwrap();
         }
+        refused(&root, "C:a");
+        refused(&root, r"C:\Windows\win.ini");
+        refused(&root, "a/b.luau:stream");
+        #[cfg(windows)]
+        refused(&root, r"\a\b.luau");
     }
 
     #[test]
