@@ -5,8 +5,8 @@
 //! lock file is separate from the data it guards, so readers of that data never meet the lock.
 //!
 //! On Unix the lock belongs to the open file, and a child the process spawns while it holds the
-//! lock shares that file from its fork until its exec, so a release can come that much after the
-//! drop. The waits other holders allow cover it.
+//! lock shares that file from its fork until its exec. So the drop unlocks the file: closing it
+//! would leave the lock to the child for that long.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
@@ -18,7 +18,7 @@ const RETRY: Duration = Duration::from_millis(10);
 /// A held file lock, released when dropped.
 #[derive(Debug)]
 pub struct FileLock {
-    _file: File,
+    file: File,
 }
 
 impl FileLock {
@@ -37,7 +37,7 @@ impl FileLock {
         let until = Instant::now() + wait;
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(FileLock { _file: file }),
+                Ok(()) => return Ok(FileLock { file }),
                 Err(TryLockError::WouldBlock) => {
                     if Instant::now() >= until {
                         return Err(io::Error::new(
@@ -50,5 +50,30 @@ impl FileLock {
                 Err(TryLockError::Error(e)) => return Err(e),
             }
         }
+    }
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        // Closing the file releases the lock too, if later.
+        let _ = self.file.unlock();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dropped_lock_is_free_though_a_child_still_shares_its_file() {
+        let dir = tempfile::Builder::new()
+            .prefix("gamebar-lock-test-")
+            .tempdir()
+            .unwrap();
+        let path = dir.path().join("x.lock");
+        let lock = FileLock::acquire(&path, Duration::ZERO).unwrap();
+        let _shared = lock.file.try_clone().unwrap();
+        drop(lock);
+        FileLock::acquire(&path, Duration::ZERO).unwrap();
     }
 }
