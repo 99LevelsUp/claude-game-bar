@@ -44,26 +44,35 @@ fn metrics_file(alias: &str) -> bool {
     !name.starts_with("gamebar_faces_")
 }
 
-/// A state file without the times events set its tasks' statuses at.
-/// The rest of its bytes stays as written.
+/// A state file without the times events set its tasks' statuses at. One that is not written the way
+/// the bar writes JSON stays as it is, so a difference in its bytes is not lost.
 fn without_changed(file: &[u8]) -> Vec<u8> {
-    let Ok(file) = std::str::from_utf8(file) else {
+    let state = std::str::from_utf8(file).ok().and_then(parse);
+    let Some(mut state) = state.filter(|s| stringify(s).as_bytes() == file) else {
         return file.to_vec();
     };
-    let start = file.find("\"tasks\":{").unwrap_or(file.len());
-    let (before, rest) = file.split_at(start);
-    let (tasks, after) = rest.split_at(rest.find("\"errors\":").unwrap_or(rest.len()));
-    let mut parts = tasks.split(",\"changed\":");
-    let mut out = [before, parts.next().unwrap_or_default()].concat();
-    for part in parts {
-        let after = part.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
-        // It is the last member of its task; one anywhere else is a difference.
-        let is_a_tasks = after.starts_with('}');
-        out.push_str(if is_a_tasks { "" } else { ",\"changed\":" });
-        out.push_str(if is_a_tasks { after } else { part });
+    if let Some(Value::Object(tasks)) = state.get_mut("tasks") {
+        for task in tasks.values_mut().filter_map(Value::as_object_mut) {
+            task.shift_remove("changed");
+        }
     }
-    out.push_str(after);
-    out.into_bytes()
+    stringify(&state).into_bytes()
+}
+
+#[test]
+fn only_a_tasks_own_event_time_is_left_out_of_the_comparison() {
+    let left = |s: &str| String::from_utf8(without_changed(s.as_bytes())).unwrap();
+    let written = r#"{"tasks":{"1":{"title":"a","changed":5}},"errors":0}"#;
+    assert_eq!(left(written), r#"{"tasks":{"1":{"title":"a"}},"errors":0}"#);
+    for other in [
+        r#"{"tasks":{},"changed":42,"errors":0}"#,
+        r#"{"tasks":{"changed":42},"errors":0}"#,
+        r#"{"tasks":{"1":{"by":{"changed":42}}},"errors":0}"#,
+        r#"{"offset":10,"changed":42}"#,
+        r#"{"tasks": {"1":{"title":"a","changed":5}},"errors":0}"#,
+    ] {
+        assert_eq!(left(other), other);
+    }
 }
 
 /// The collected values as `values.json` holds them: one metric a line, in the catalogue's order.
