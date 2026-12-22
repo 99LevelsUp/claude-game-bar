@@ -82,6 +82,14 @@ mod tests {
     }
 
     #[test]
+    fn a_joined_emoji_takes_the_columns_it_is_counted_for() {
+        let name = MetricValue::text("👨\u{200d}👩");
+        let odd = Values::from_iter([("model.name", name)]);
+        assert_eq!(line(&odd, 80).unwrap(), "👨👩");
+        assert_eq!(line(&odd, 3).unwrap(), "👨…");
+    }
+
+    #[test]
     fn a_missing_value_leaves_its_part_out() {
         let some = Values::from_iter([("context.used", MetricValue::Percent(7.0))]);
         assert_eq!(line(&some, 80).unwrap(), "context 7%");
