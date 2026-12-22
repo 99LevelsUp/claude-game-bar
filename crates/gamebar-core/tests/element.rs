@@ -290,10 +290,11 @@ fn a_wrong_element_stays_wrong_until_it_is_mended() {
 #[test]
 fn a_tree_has_a_limit_to_its_depth_and_size() {
     let nested = |depth: usize| {
-        let tree = format!(
-            "(function() local t = text {{ value = 'x' }} for _ = 2, {depth} do t = grid {{ t }} end return t end)()"
-        );
-        let skin = Skin::showing(&tree);
+        // Made while the skin loads: a surface function has less time than a busy machine needs.
+        let skin = Skin::new(&format!(
+            "local t = text {{ value = 'x' }} for _ = 2, {depth} do t = grid {{ t }} end
+            surfaces.under = function() return t end"
+        ));
         skin.frame(None);
         skin.error()
     };
@@ -301,10 +302,10 @@ fn a_tree_has_a_limit_to_its_depth_and_size() {
     assert!(nested(DEPTH + 1).contains("nest deeper"));
     assert!(nested(5000).contains("nest deeper"));
     let wide = |count: usize| {
-        let tree = format!(
-            "(function() local t = grid {{}} for i = 2, {count} do t[i - 1] = text {{}} end return t end)()"
-        );
-        let skin = Skin::showing(&tree);
+        let skin = Skin::new(&format!(
+            "local t = grid {{}} for i = 2, {count} do t[i - 1] = text {{}} end
+            surfaces.under = function() return t end"
+        ));
         skin.frame(None);
         skin.error()
     };
