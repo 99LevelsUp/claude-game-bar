@@ -30,7 +30,9 @@ impl Link {
             .iter()
             .any(|s| scheme.eq_ignore_ascii_case(s));
         let is_plain = !url.chars().any(|c| is_unsafe(c) || c.is_whitespace());
-        let has_host = !rest.is_empty() && !rest.starts_with(['/', '?', '#']);
+        let site = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let host = site.rsplit('@').next().unwrap_or_default();
+        let has_host = !host.is_empty() && !host.starts_with(':');
         (is_web && is_plain && has_host).then(|| Link(url.into()))
     }
 

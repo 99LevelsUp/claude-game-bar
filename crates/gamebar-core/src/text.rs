@@ -98,9 +98,28 @@ pub(crate) fn rides(c: char) -> bool {
         | 0xe0020..=0xe007f)
 }
 
-/// Whether `c` can be a part of a joined emoji: an emoji, or a sign such as a heart or an arrow.
-fn is_symbol(c: char) -> bool {
-    matches!(u32::from(c), 0x2190..=0x2bff | 0x1f000..=0x1faff)
+/// Whether `c` can be a part of a joined emoji: an emoji, or one of the older signs the joined ones
+/// are made with (a heart, the two sexes, an arrow, ...).
+fn is_joinable(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x1f300
+            ..=0x1faff
+                | 0x2194
+                | 0x2195
+                | 0x2620
+                | 0x2640
+                | 0x2642
+                | 0x2695
+                | 0x2696
+                | 0x26a7
+                | 0x26d3
+                | 0x26f9
+                | 0x2708
+                | 0x2764
+                | 0x27a1
+                | 0x2b1b
+    )
 }
 
 fn is_flag_half(c: char) -> bool {
@@ -119,10 +138,10 @@ pub fn glyphs(text: &str) -> impl Iterator<Item = (&str, usize)> {
         if is_flag_half(first) && chars.next_if(|(_, c)| is_flag_half(*c)).is_some() {
             width = 2;
         }
-        while let Some((_, c)) = chars
-            .next_if(|(_, c)| rides(*c) || (last == JOINER && is_symbol(first) && is_symbol(*c)))
-        {
-            if c == EMOJI_FORM {
+        while let Some((_, c)) = chars.next_if(|(_, c)| {
+            rides(*c) || (last == JOINER && is_joinable(first) && is_joinable(*c))
+        }) {
+            if c == EMOJI_FORM || !rides(c) {
                 width = 2;
             }
             last = c;
@@ -334,6 +353,9 @@ mod tests {
         // Only emoji join; any other character keeps its own columns.
         assert_eq!(of("a\u{200d}漢"), [("a\u{200d}", 1), ("漢", 2)]);
         assert_eq!(of("👨\u{200d}ab").len(), 3);
+        assert_eq!(of("─\u{200d}─").len(), 2);
+        assert_eq!(of("∑\u{200d}🖤"), [("∑\u{200d}", 1), ("🖤", 2)]);
+        assert_eq!(of("❤\u{200d}🔥"), [("❤\u{200d}🔥", 2)]);
         assert_eq!(of(""), []);
         assert_eq!(marquee("👍🏽👍🏽", 3, 0.0, "clip"), "👍🏽…");
     }

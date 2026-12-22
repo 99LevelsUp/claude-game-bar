@@ -230,6 +230,8 @@ fn only_a_plain_web_address_is_a_link() {
         "https:example.com",
         "https://",
         "http:///a",
+        "https://:443/a",
+        "https://user@/a",
     ] {
         assert_eq!(Link::new(url), None, "{url:?}");
     }
