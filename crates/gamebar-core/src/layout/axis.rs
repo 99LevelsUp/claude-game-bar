@@ -75,6 +75,8 @@ pub struct Axis {
 
 /// More room than any surface has; needs are not added up beyond it.
 const MOST: usize = 10_000;
+/// How many sizes of the tracks beside the shares are tried at most.
+const TRIES: usize = 32;
 
 /// `room` divided by weight, rounded down, with what remains going to the first ones.
 fn shares(room: usize, weights: &[f64]) -> Vec<usize> {
@@ -329,8 +331,50 @@ impl Axis {
 
     /// The least room in which nothing is cut.
     pub fn min(&self) -> usize {
-        // Shares of what lies over other tracks too can need less when those are larger.
-        self.total(|c| c.min).min(self.nat())
+        let mut room = self.total(|c| c.min).min(self.nat());
+        if self.spans.is_empty() {
+            return room;
+        }
+        // Shares need less for what lies over other tracks too when those are larger than they must.
+        let fits = |room: usize| {
+            let inner = room.checked_sub(self.gaps());
+            inner.is_some_and(|inner| self.fit(inner).is_some())
+        };
+        let mut less = 0;
+        while room - less > 1 {
+            let middle = less.midpoint(room);
+            if fits(middle) {
+                room = middle;
+            } else {
+                less = middle;
+            }
+        }
+        room
+    }
+
+    /// The sizes of the tracks that are no shares, by their numbers among all: the largest that
+    /// leave the shares enough of `room`. None when there are no such sizes.
+    fn fit(&self, room: usize) -> Option<Vec<usize>> {
+        let (plain, claims): (Vec<_>, Vec<_>) = self.plain().map(|(i, s)| (i, s.claim)).unzip();
+        let least: usize = claims.iter().map(|c| c.min).sum();
+        let mut most = room;
+        for _ in 0..TRIES {
+            let mut sizes = vec![0; self.tracks.len()];
+            for (&i, size) in plain.iter().zip(shrink(&claims, most)) {
+                sizes[i] = size;
+            }
+            let stars = self.stars(&sizes, |c| c.min);
+            if sizes.iter().sum::<usize>() + stars <= room {
+                return Some(sizes);
+            }
+            // Smaller ones leave the shares more to give, so nothing over this fits.
+            let next = room.checked_sub(stars)?;
+            if next < least || next >= most {
+                return None;
+            }
+            most = next;
+        }
+        None
     }
 
     pub fn nat(&self) -> usize {
@@ -357,29 +401,22 @@ impl Axis {
             .filter(|&i| matches!(self.tracks[i].track, Track::Star(_)))
             .collect();
         let mut sizes = vec![0; self.tracks.len()];
-        // The larger the other tracks, the less the shares must give to what lies over both. So the
-        // others get their natural sizes if that will do, or else as much as leaves enough.
-        let stars_for = |shrunk: &[usize]| {
-            let mut all = vec![0; self.tracks.len()];
-            for (&i, size) in plain.iter().zip(shrunk) {
-                all[i] = *size;
-            }
-            self.stars(&all, |c| c.min)
-        };
-        let mut shrunk = shrink(&claims, inner);
-        if !stars.is_empty() && shrunk.iter().sum::<usize>() + stars_for(&shrunk) > inner {
-            let least = shrink(&claims, 0);
-            shrunk = shrink(&claims, inner.saturating_sub(stars_for(&least)));
-        }
-        let mut left = inner.saturating_sub(shrunk.iter().sum());
-        for (&i, size) in plain.iter().zip(&shrunk) {
-            sizes[i] = *size;
-        }
+        let mut left;
         if stars.is_empty() {
-            for (&i, more) in plain.iter().zip(grow(&claims, &shrunk, left)) {
-                sizes[i] += more;
+            let shrunk = shrink(&claims, inner);
+            left = inner.saturating_sub(shrunk.iter().sum());
+            for ((&i, size), more) in plain.iter().zip(&shrunk).zip(grow(&claims, &shrunk, left)) {
+                sizes[i] = size + more;
             }
         } else {
+            if let Some(found) = self.fit(inner) {
+                sizes = found;
+            } else {
+                for (&i, claim) in plain.iter().zip(&claims) {
+                    sizes[i] = claim.min;
+                }
+            }
+            left = inner.saturating_sub(sizes.iter().sum());
             let weights: Vec<_> = stars
                 .iter()
                 .map(|&i| match self.tracks[i].track {
@@ -637,6 +674,22 @@ mod tests {
         assert_eq!(room_for(&[(1.0, 0); 3], &[(1..3, 3)]), 5);
         assert_eq!(room_for(&[(1.0, 0); 12], &[(10..12, 1)]), 11);
         assert_eq!(room_for(&[(1.0, 0); 10], &[(5..10, 6)]), 16);
+    }
+
+    #[test]
+    fn a_track_takes_what_the_share_beside_it_need_not_give() {
+        let tracks = [Auto, Star(1.0), Star(1.0)];
+        let item = |start, span, (min, nat)| Item {
+            start,
+            span,
+            claim: Some(claim(min, nat)),
+        };
+        let items = [item(0, 1, (1, 10)), item(0, 2, (9, 9)), item(2, 1, (2, 2))];
+        let axis = Axis::new(&tracks, 0, &items);
+        assert_eq!(axis.min(), 11);
+        assert_eq!(sizes(&axis, 11), [7, 2, 2]);
+        // In less the track keeps to its minimum.
+        assert_eq!(sizes(&axis, 10), [1, 5, 4]);
     }
 
     /// What is wrong with a grid that has two items.
