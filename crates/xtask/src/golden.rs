@@ -63,13 +63,18 @@ fn difference(file: &Path, now: &str) -> Option<String> {
     if golden == now {
         return None;
     }
-    let line = |text: &str, n: usize| text.lines().nth(n).unwrap_or("nothing").to_owned();
-    let n = (0..).find(|n| line(&golden, *n) != line(now, *n) || *n > golden.len())?;
-    let (was, is) = (line(&golden, n), line(now, n));
-    Some(format!(
-        "line {}\n  was {was}\x1b[0m\n  is  {is}\x1b[0m",
-        n + 1
-    ))
+    let mut was = golden.split_inclusive('\n');
+    let mut is = now.split_inclusive('\n');
+    let (n, (was, is)) = (1..)
+        .map(|n| (n, (was.next(), is.next())))
+        .find(|(_, (was, is))| was != is)?;
+    let text = |line: Option<&str>| line.map(|l| l.trim_end_matches(['\r', '\n']).to_owned());
+    let (was, is) = (text(was), text(is));
+    if was == is {
+        return Some(format!("line {n}: only how it ends"));
+    }
+    let [was, is] = [was, is].map(|line| line.unwrap_or("nothing".into()));
+    Some(format!("line {n}\n  was {was}\x1b[0m\n  is  {is}\x1b[0m"))
 }
 
 fn write(file: &Path, text: &str) -> Result<(), String> {

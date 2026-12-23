@@ -59,8 +59,8 @@ fn sweep(skin: &Skin, sizes: RangeInclusive<usize>) -> BTreeMap<(usize, String),
     for height in HEIGHTS {
         for width in sizes.clone() {
             let shown = show(skin, width, height, None);
-            let error = shown.error.map(|e| format!("error: {e}"));
-            for what in wrong(&shown.all_rects).chain(error) {
+            let errors = shown.all_errors.iter().map(|e| format!("error: {e}"));
+            for what in wrong(&shown.all_rects).chain(errors) {
                 let widths = found.entry((height, what)).or_default();
                 if widths.last() != Some(&width) {
                     widths.push(width);
@@ -124,6 +124,21 @@ mod tests {
         assert_eq!(wrong(&shown.rects).count(), 0, "{shown:?}");
         let found = sweep(&skin, 58..=58);
         assert_eq!(found.len(), HEIGHTS.count(), "{found:?}");
+    }
+
+    #[test]
+    fn what_fails_hides_nothing_else() {
+        let skin = skin(
+            "surfaces.under = function()
+                animate(function() error('one') end)
+                animate(function() wait(1) error('two') end)
+                return text { value = string.rep('a', 60), min_ch_width = 60 } end",
+        );
+        let found = sweep(&skin, 58..=58);
+        for part in ["one", "two", "text, cut"] {
+            let is_it = |(height, what): &(usize, String)| *height == 1 && what.contains(part);
+            assert!(found.keys().any(is_it), "{part}: {found:?}");
+        }
     }
 
     #[test]

@@ -55,7 +55,10 @@ fn alike(names: &[String]) -> Option<(&str, &str)> {
     for name in names {
         let ends = name.match_indices('/').map(|(at, _)| at);
         for path in ends.chain([name.len()]).map(|end| &name[..end]) {
-            let other = *seen.entry(path.to_lowercase()).or_insert(path);
+            // Two small letters can have one capital, and the other way round.
+            let other = *seen
+                .entry(path.to_uppercase().to_lowercase())
+                .or_insert(path);
             if other != path {
                 return Some((other, path));
             }
@@ -250,6 +253,8 @@ mod tests {
         assert!(alike(&["Img/a", "img/b"]));
         assert!(alike(&["A/x", "a"]));
         assert!(alike(&["\u{c9}", "\u{e9}"]));
+        // The two small forms of the Greek sigma.
+        assert!(alike(&["\u{3c3}.png", "\u{3c2}.png"]));
         assert!(!alike(&["img/a", "img/b", "imga", "a/img/a"]));
     }
 

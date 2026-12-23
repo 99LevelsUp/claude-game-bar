@@ -36,12 +36,16 @@ pub struct Shown {
     /// The lines as they go to the terminal.
     pub cells: String,
     pub error: Option<String>,
+    /// What failed in any refresh.
+    pub all_errors: Vec<String>,
 }
 
 impl Shown {
     fn failed(error: String) -> Shown {
+        let error = clean(&error);
         Shown {
-            error: Some(clean(&error)),
+            error: Some(error.clone()),
+            all_errors: vec![error],
             ..Shown::default()
         }
     }
@@ -201,6 +205,7 @@ fn try_show(skin: &Skin, width: usize, height: usize, without: Option<&str>) -> 
     let line = |line: String| line + "\n";
     let mut rects = String::new();
     let mut all_rects = String::new();
+    let mut all_errors = Vec::new();
     for n in 1..=REFRESHES {
         script.frame(&Frame {
             now: f64::from(n),
@@ -210,14 +215,25 @@ fn try_show(skin: &Skin, width: usize, height: usize, without: Option<&str>) -> 
             joined: JoinedEmoji::default(),
         });
         if let Some(e) = script.error(Surface::Under) {
-            return (e.kind != ErrorKind::Budget).then(|| Shown {
-                all_rects,
-                ..Shown::failed(e.message)
-            });
+            if e.kind == ErrorKind::Budget {
+                return None;
+            }
+            let error = clean(&e.message);
+            if !all_errors.contains(&error) {
+                all_errors.push(error);
+            }
         }
         let lines = script.layout(Surface::Under).into_iter();
         rects = lines.map(|l| line(clean(&l))).collect();
         all_rects += &rects;
+    }
+    if let Some(error) = all_errors.first() {
+        return Some(Shown {
+            error: Some(error.clone()),
+            all_rects,
+            all_errors,
+            ..Shown::default()
+        });
     }
     let mut cells = Cells::new(width, height);
     script.draw(Surface::Under, &mut cells);
@@ -226,5 +242,6 @@ fn try_show(skin: &Skin, width: usize, height: usize, without: Option<&str>) -> 
         all_rects,
         cells: cells.lines().into_iter().map(line).collect(),
         error: None,
+        all_errors,
     })
 }
