@@ -1,16 +1,16 @@
-//! A skin's package on disk, as its scripts read it.
+//! A skin's package on disk, as its scripts read it and, in the user's own skin, write it.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use gamebar_core::host::FsError;
 use gamebar_core::lua::{ENTRY, Package};
 
 use crate::files::write_atomic_bytes;
-use crate::fsx::{is_link, read_file, refusal, resolve_inside};
+use crate::fsx::{is_link, plain_name, read_file, refusal, resolve_inside};
 use crate::host::fs_error;
 use crate::skins::folder::MANIFEST;
 
@@ -22,7 +22,7 @@ pub struct SkinPackage {
     root: PathBuf,
     /// Whether it is the user's own, whose scripts may write.
     is_own: bool,
-    /// The files that were asked for, as they were then.
+    /// The files that an own skin asked for, as they were then.
     seen: RefCell<BTreeMap<PathBuf, Stamp>>,
 }
 
@@ -45,12 +45,15 @@ impl SkinPackage {
     }
 
     fn note(&self, path: &str) {
-        let path = self.root.join(path);
-        let now = stamp(&path);
-        self.seen.borrow_mut().entry(path).or_insert(now);
+        // A downloaded skin is replaced as a whole, so nobody asks about its files.
+        if self.is_own {
+            let mut seen = self.seen.borrow_mut();
+            let entry = seen.entry(self.root.join(path));
+            entry.or_insert_with_key(|path| stamp(path));
+        }
     }
 
-    /// Whether a file that the skin asked for is another one now.
+    /// Whether a file that the user's own skin asked for is another one now.
     pub fn has_changed(&self) -> bool {
         let seen = self.seen.borrow();
         seen.iter().any(|(path, before)| stamp(path) != *before)
@@ -66,12 +69,8 @@ impl SkinPackage {
 
     fn write_file(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
         let path = Path::new(path);
-        let Some(Component::Normal(name)) = path.components().next_back() else {
-            return Err(refusal());
-        };
-        if name.to_string_lossy().contains(':') {
-            return Err(refusal());
-        }
+        let last = path.components().next_back();
+        let name = plain_name(last.ok_or_else(refusal)?)?;
         let folder = match path.parent().filter(|p| !p.as_os_str().is_empty()) {
             Some(folder) => resolve_inside(&self.root, folder)?,
             None => self.root.canonicalize()?,

@@ -18,8 +18,8 @@ use super::command::{Again, clean, pin, select, with_names};
 use super::lines::BarLine;
 use crate::settings::{self, Settings, SettingsFile};
 use crate::skins::download::Server;
-use crate::skins::folder::{Downloaded, downloaded, skins_dir};
-use crate::skins::source::{Offer, Source};
+use crate::skins::folder::{Downloaded, downloaded, is_own};
+use crate::skins::source::{Offer, Source, newest};
 use crate::skins::store::{Confirmed, How, Outcome, Store, known_offers};
 use crate::skins::update::{self, Wish};
 
@@ -271,21 +271,21 @@ impl Work {
                         (self.again)();
                         Ok(said)
                     }
-                    Then::Pin => Ok(pin(&dir, &name, &offer.version)?.join("; ")),
+                    Then::Pin => pin(&dir, &name, &offer.version),
                 }
             }
             Errand::Update { name, is_confirmed } => {
                 let mut said = Vec::new();
+                let mut asked = BTreeMap::new();
                 for skin in downloaded(&dir) {
                     let is_wanted = match &name {
                         Some(name) => skin.name == *name,
                         None => {
-                            !settings.pins.contains_key(&skin.name)
-                                && !skins_dir(&dir).join(&skin.name).is_dir()
+                            !settings.pins.contains_key(&skin.name) && !is_own(&dir, &skin.name)
                         }
                     };
                     if is_wanted {
-                        let done = self.update(&skin, &settings, is_confirmed);
+                        let done = self.update(&skin, &settings, is_confirmed, &mut asked);
                         said.push(done.unwrap_or_else(|why| why));
                     }
                 }
@@ -297,28 +297,29 @@ impl Work {
         }
     }
 
+    /// `asked` keeps what each source answered, so that it is asked once for all its skins.
     fn update(
         &mut self,
         skin: &Downloaded,
         settings: &Settings,
         is_confirmed: bool,
+        asked: &mut BTreeMap<Source, Result<Vec<Offer>, String>>,
     ) -> Result<String, String> {
         let (name, from) = (&skin.name, &skin.marker.source);
-        let source = settings.sources.iter().find(|s| s.as_str() == from);
-        let wish = Wish {
-            name,
-            source: Some(source.ok_or(format!(
-                "{name} is from {from}, which is no source of yours"
-            ))?),
-            version: None,
-        };
+        let source = skin.source_in(&settings.sources);
+        let source = source.ok_or(format!(
+            "{name} is from {from}, which is no source of yours"
+        ))?;
         let now = self.now();
-        let offer = update::find_offer(&self.store, &settings.sources, wish, now, true)?;
+        let offers = asked.entry(source.clone());
+        let offers = offers.or_insert_with(|| self.store.offers(source, now, true));
+        let offers = offers.as_ref().map_err(String::clone)?;
+        let offer = newest(offers, name).map_err(|why| format!("{source}: {why}"))?;
         if offer.version <= skin.version {
             return Ok(format!("{name} {} is the newest version", skin.version));
         }
-        let how = self.how(&offer, is_confirmed);
-        self.install(&offer, &how, &update::confirm_command(name))?;
+        let how = self.how(offer, is_confirmed);
+        self.install(offer, &how, &update::confirm_command(name))?;
         Ok(format!(
             "{name} is {} now, after {}",
             offer.version, skin.version

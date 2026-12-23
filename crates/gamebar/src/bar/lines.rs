@@ -46,9 +46,9 @@
 //! A keepalive says for how long the render in progress has been running, 0 when none is: a mod
 //! takes a process whose render does not end for a silent one. A frame carries the size it was
 //! drawn for. `restart` names the binary to start in this process's place; the process ends right
-//! after it. `chosen` says that the user chose another skin, so the hangs that were counted are of one
-//! that is gone. The shim's `hello` names the plugin's version, the version it wants, and says how
-//! often this session's process was ended because a render did not end.
+//! after it. `chosen` says that another skin is drawn from now on, or the same one anew, so the hangs
+//! that were counted no longer count. The shim's `hello` names the plugin's version, the version it
+//! wants, and says how often this session's process was ended because a render did not end.
 
 use std::collections::HashMap;
 
@@ -243,7 +243,7 @@ pub enum BarLine<'a> {
     Warning(&'a str),
     Error(&'a str),
     Restart(&'a str),
-    /// The user chose another skin.
+    /// Another skin is drawn from now on, or the same one anew.
     Chosen,
     /// The answer to the command `id`.
     Reply {

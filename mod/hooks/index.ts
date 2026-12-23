@@ -635,7 +635,7 @@ async function onLine($: EngineInterface, b: Bar, text: string) {
       if (typeof line.path === 'string' && line.path !== '') await onRestart($, b, line.path)
       return
     case 'chosen':
-      // The skin that hung is no longer the one that is drawn.
+      // Another skin is drawn now, or the same one starts anew and gets another try.
       hangs = 0
       break
     case 'reply':

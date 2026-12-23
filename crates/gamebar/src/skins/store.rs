@@ -8,6 +8,7 @@
 //! - `.retry.json` says until when a download that failed is not tried again by itself, and why;
 //! - `.offers.json` has the skins that each source had when it was last asked, so that they can be
 //!   listed without asking;
+//! - `.update.json` is the daily look's ([`super::update`]), with a lock of its own beside it;
 //! - `.tmp-…/` is a folder on its way in or out. Only the holder of the lock has any, so whoever
 //!   takes the lock removes those that are left.
 //!

@@ -11,9 +11,7 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use gamebar::bar::show::MINIMAL;
 use gamebar::skins::download::sha256_of;
-use gamebar::skins::folder;
-use gamebar::skins::source::{Source, offers};
-use gamebar_core::lua::{Script, Vars};
+use gamebar::skins::source::{INDEX_FILE, Offer, SCHEMA, Source, offers, package_file};
 use serde_json::{Value, json};
 use tar::{Builder, EntryType, Header};
 
@@ -68,7 +66,7 @@ fn pack(dir: &Path) -> Result<Vec<u8>, String> {
 /// Packs the skins in `skins` that `index` lacks into `out`. Returns the names of the packages.
 fn publish(skins: &Path, index: Option<&[u8]>, out: &Path) -> Result<Vec<String>, String> {
     let source = Source::parse("this/repository").expect("it is one");
-    let empty = json!({ "schema": 1, "skins": [] });
+    let empty = json!({ "schema": SCHEMA, "skins": [] });
     let (old, mut index): (_, Value) = match index {
         Some(bytes) => {
             let old = offers(&source, bytes).map_err(|why| format!("the index: {why}"))?;
@@ -89,26 +87,19 @@ fn publish(skins: &Path, index: Option<&[u8]>, out: &Path) -> Result<Vec<String>
         if skin.name == MINIMAL {
             continue; // a part of the program
         }
-        let vars = Vars {
-            params: skin.params.clone(),
-            ..Vars::default()
-        };
-        Script::load(skin.package, vars).map_err(|e| format!("{}: {e}", skin.name))?;
-        let manifest = folder::load(&skin.name, dir.clone(), None)?.manifest;
-        let version = manifest.version;
-        if old
-            .iter()
-            .any(|o| o.name == skin.name && o.version == version)
-        {
+        skin.load().map_err(|e| format!("{}: {e}", skin.name))?;
+        let version = &skin.manifest.version;
+        let is_it = |o: &Offer| o.name == skin.name && o.version == *version;
+        if old.iter().any(is_it) {
             continue;
         }
         let bytes = pack(&dir)?;
-        let name = format!("{}-{version}.tar.gz", skin.name);
+        let name = package_file(&skin.name, version);
         fs::write(out.join(&name), &bytes).map_err(failed)?;
         let entry = json!({
             "name": skin.name,
             "version": version.to_string(),
-            "contract": manifest.contract,
+            "contract": skin.manifest.contract,
             "sha256": sha256_of(&bytes),
         });
         let all = index["skins"].as_array_mut().ok_or("the index: no list")?;
@@ -117,7 +108,7 @@ fn publish(skins: &Path, index: Option<&[u8]>, out: &Path) -> Result<Vec<String>
     }
     let text = format!("{index:#}\n");
     offers(&source, text.as_bytes()).map_err(|why| format!("the new index: {why}"))?;
-    fs::write(out.join("skins.json"), text).map_err(failed)?;
+    fs::write(out.join(INDEX_FILE), text).map_err(failed)?;
     Ok(names)
 }
 
@@ -139,6 +130,7 @@ pub fn run(argv: &[String]) -> Result<ExitCode, String> {
 
 #[cfg(test)]
 mod tests {
+    use gamebar::skins::folder;
     use gamebar::skins::unpack::{measure, unpack};
 
     use super::*;

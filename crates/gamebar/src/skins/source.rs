@@ -27,7 +27,14 @@ pub const TAG: &str = "skins";
 pub const INDEX: u64 = 1024 * 1024;
 /// The most entries of an index.
 const ENTRIES: usize = 1000;
-const SCHEMA: u64 = 1;
+pub const SCHEMA: u64 = 1;
+/// The file with the index.
+pub const INDEX_FILE: &str = "skins.json";
+
+/// The file of a package.
+pub fn package_file(name: &str, version: &Version) -> String {
+    format!("{name}-{version}.tar.gz")
+}
 
 /// A repository, as `owner/name`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -59,7 +66,7 @@ impl Source {
     }
 
     pub fn index_path(&self) -> String {
-        self.path("skins.json")
+        self.path(INDEX_FILE)
     }
 }
 
@@ -86,8 +93,7 @@ impl Offer {
     }
 
     pub fn path(&self) -> String {
-        self.source
-            .path(&format!("{}-{}.tar.gz", self.name, self.version))
+        self.source.path(&package_file(&self.name, &self.version))
     }
 }
 

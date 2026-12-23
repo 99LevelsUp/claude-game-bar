@@ -3,8 +3,9 @@
 //! Once a day one session looks for all: the time of the look is a shared measurement
 //! ([`crate::lease`]) in the skins folder, `.update.json`, so it survives the runtime directory. A
 //! downloaded skin is updated only from the source it came from, and only while the user has that
-//! source; one that is pinned is not. A source that did not answer is asked again after [`AGAIN`],
-//! the others not before the next day. The same look removes what nobody used for long.
+//! source; one that is pinned is not. A source that did not answer, or whose update found the folder
+//! locked, is asked again after [`AGAIN`], the others not before the next day. The same look removes
+//! what nobody used for long.
 //!
 //! The file also remembers the updates that wait for the user's word because of their size, so that
 //! each is told of once, by one session, and can be agreed to in any.
@@ -17,7 +18,7 @@ use gamebar_core::contract;
 use semver::Version;
 use serde_json::{Value, json};
 
-use super::folder::{Downloaded, downloaded, skins_dir};
+use super::folder::{Downloaded, downloaded, downloaded_as, skins_dir};
 use super::source::{Offer, Source, newest};
 use super::store::{Confirmed, How, Outcome, Store};
 use super::unpack::Size;
@@ -63,9 +64,8 @@ pub fn find_offer(
     now: i64,
     is_asked: bool,
 ) -> Result<Offer, String> {
-    let there = downloaded(store.user_dir());
-    let from = there.iter().find(|d| d.name == wish.name);
-    let from = from.and_then(|d| sources.iter().find(|s| s.as_str() == d.marker.source));
+    let from = downloaded_as(store.user_dir(), wish.name);
+    let from = from.and_then(|d| d.source_in(sources));
     let asked: Vec<&Source> = match wish.source.or(from) {
         Some(source) => vec![source],
         None => sources.iter().collect(),
@@ -126,11 +126,12 @@ fn key(source: &str, name: &str) -> String {
 /// What the last look left.
 #[derive(Default)]
 struct Memory {
-    /// When each source last answered, in milliseconds since the epoch.
+    /// When each source last answered, in milliseconds since the epoch; not there when an update from
+    /// it found the skins folder locked.
     answered: BTreeMap<String, i64>,
     /// The updates that wait, each with the skin it is for and its version.
     waiting: BTreeMap<String, (String, Confirmed)>,
-    /// Whether a source did not answer.
+    /// Whether a source did not answer, or an update found the skins folder locked.
     is_partial: bool,
 }
 

@@ -14,6 +14,7 @@ use gamebar_core::skin_manifest::{LONGEST, Manifest, is_name, version_of};
 use semver::Version;
 use serde_json::{Value, json};
 
+use super::source::Source;
 use crate::files::write_atomic;
 use crate::fsx::{read_file, real_dir};
 
@@ -82,6 +83,11 @@ impl Downloaded {
             marker,
         })
     }
+
+    /// The one of `sources` that it is from.
+    pub fn source_in<'a>(&self, sources: &'a [Source]) -> Option<&'a Source> {
+        sources.iter().find(|s| s.as_str() == self.marker.source)
+    }
 }
 
 /// A skin that can be drawn.
@@ -104,10 +110,26 @@ fn entries(skins: &Path) -> Vec<String> {
     names.collect()
 }
 
+/// Whether the user has an own skin `name`, which stands before a downloaded one.
+pub fn is_own(user_dir: &Path, name: &str) -> bool {
+    skins_dir(user_dir).join(name).is_dir()
+}
+
 /// The folders that the bar made, the newest version of a skin first.
 pub fn downloaded(user_dir: &Path) -> Vec<Downloaded> {
+    downloaded_of(user_dir, |_| true)
+}
+
+/// The newest downloaded version of the skin `name`.
+pub fn downloaded_as(user_dir: &Path, name: &str) -> Option<Downloaded> {
+    downloaded_of(user_dir, |n| n == name).into_iter().next()
+}
+
+/// The same as [`downloaded`], of the names that `is_wanted`: the others are not even read.
+fn downloaded_of(user_dir: &Path, is_wanted: impl Fn(&str) -> bool) -> Vec<Downloaded> {
     let skins = skins_dir(user_dir);
     let names = entries(&skins).into_iter();
+    let names = names.filter(|n| n.split_once('@').is_some_and(|(name, _)| is_wanted(name)));
     let mut all: Vec<Downloaded> = names.filter_map(|n| Downloaded::of(&skins, &n)).collect();
     all.sort_by(|a, b| (&a.name, &b.version).cmp(&(&b.name, &a.version)));
     all
@@ -154,7 +176,7 @@ pub fn find(user_dir: &Path, name: &str) -> Result<SkinFolder, String> {
         return load(name, own, None).map_err(failed);
     }
     let mut first = None;
-    for one in downloaded(user_dir).into_iter().filter(|d| d.name == name) {
+    for one in downloaded_of(user_dir, |n| n == name) {
         match load(name, one.path, Some(one.marker)) {
             Ok(skin) => return Ok(skin),
             Err(why) => first = first.or(Some(why)),

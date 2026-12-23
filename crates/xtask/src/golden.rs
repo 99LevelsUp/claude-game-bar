@@ -148,7 +148,8 @@ mod tests {
         }
     }
 
-    /// The test skin, whose elements note their properties in a file that it cannot write.
+    /// The test skin, whose elements call `write` with the name of each property they get. The names
+    /// are kept in `noted`, and nothing is written.
     struct Noting {
         inner: Rc<dyn Package>,
         noted: RefCell<BTreeSet<String>>,

@@ -12,6 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use gamebar_core::skin_manifest::toml;
 use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
 use crate::files::write_atomic;
@@ -85,11 +86,9 @@ fn text(dir: &Path) -> Result<Option<String>, String> {
     Ok(Some(text))
 }
 
-fn parse(text: &str) -> Result<DocumentMut, String> {
-    // The first line says what and where; the rest is a drawing of it.
-    let first = |e: toml_edit::TomlError| e.to_string().lines().next().map(str::to_owned);
-    text.parse()
-        .map_err(|e| first(e).unwrap_or_else(|| "it is no TOML".into()))
+/// Whether the entry `value` names `source`, however it is written.
+fn names(value: &Value, source: &Source) -> bool {
+    value.as_str().and_then(Source::parse).as_ref() == Some(source)
 }
 
 /// The settings as one session sees them.
@@ -147,7 +146,7 @@ impl SettingsFile {
             return Ok(());
         };
         if self.last.as_ref() != Some(&text) {
-            self.settings = Settings::of(&parse(&text)?);
+            self.settings = Settings::of(&toml(&text)?);
             self.last = Some(text);
         }
         Ok(())
@@ -156,7 +155,7 @@ impl SettingsFile {
 
 /// The settings in the user directory `dir` as they are now.
 pub fn read(dir: &Path) -> Result<Settings, String> {
-    let text = text(dir).and_then(|text| parse(&text.unwrap_or_default()));
+    let text = text(dir).and_then(|text| toml(&text.unwrap_or_default()));
     let failed = |why| format!("{} is not used: {why}", dir.join(FILE).display());
     text.map(|doc| Settings::of(&doc)).map_err(failed)
 }
@@ -168,8 +167,7 @@ pub fn add_source(dir: &Path, source: &Source) -> Result<(), String> {
             doc["sources"] = Item::Value(Array::new().into());
         }
         let sources = doc["sources"].as_array_mut().expect("it was put there");
-        let is_it = |v: &Value| v.as_str().and_then(Source::parse).as_ref() == Some(source);
-        if !sources.iter().any(is_it) {
+        if !sources.iter().any(|v| names(v, source)) {
             sources.push(source.as_str());
         }
     })
@@ -178,7 +176,7 @@ pub fn add_source(dir: &Path, source: &Source) -> Result<(), String> {
 pub fn remove_source(dir: &Path, source: &Source) -> Result<(), String> {
     change(dir, |doc| {
         if let Some(sources) = doc.get_mut("sources").and_then(Item::as_array_mut) {
-            sources.retain(|v| v.as_str().and_then(Source::parse).as_ref() != Some(source));
+            sources.retain(|v| !names(v, source));
         }
     })
 }
@@ -214,7 +212,7 @@ pub fn change(dir: &Path, edit: impl FnOnce(&mut DocumentMut)) -> Result<(), Str
     fs::create_dir_all(dir).map_err(io_failed)?;
     let _lock = FileLock::acquire(&dir.join(LOCK), WAIT).map_err(io_failed)?;
     let old = text(dir).map_err(failed)?.unwrap_or_default();
-    let mut doc = parse(&old).map_err(failed)?;
+    let mut doc = toml(&old).map_err(failed)?;
     edit(&mut doc);
     let new = doc.to_string();
     if new.len() > MOST {

@@ -137,14 +137,19 @@ fn declared(name: &str, item: &Item) -> Result<Declared, String> {
     })
 }
 
+/// The TOML document `source`. The error is the first line of the parser's: it says what and where,
+/// and the rest is a drawing of it.
+pub fn toml(source: &str) -> Result<DocumentMut, String> {
+    source.parse().map_err(|e: toml_edit::TomlError| {
+        let message = e.to_string();
+        message.lines().next().unwrap_or("it is no TOML").to_owned()
+    })
+}
+
 impl Manifest {
     /// Reads a manifest; the error says what is wrong with it.
     pub fn parse(source: &str) -> Result<Manifest, String> {
-        let doc: DocumentMut = source.parse().map_err(|e: toml_edit::TomlError| {
-            // The first line says what and where; the rest is a drawing of it.
-            let message = e.to_string();
-            message.lines().next().unwrap_or("it is no TOML").to_owned()
-        })?;
+        let doc = toml(source)?;
         // First of all: a manifest for a later contract may hold what is not known here.
         let contract = doc.get("contract").ok_or("it has no contract")?;
         let contract = contract.as_integer();

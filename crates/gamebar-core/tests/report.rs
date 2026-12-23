@@ -59,7 +59,7 @@ fn calls_are_told_with_their_part_of_the_time() {
             .find(|l| l.starts_with(&format!("  {what} took")));
         let line = line.unwrap_or_else(|| panic!("{what}: {text}"));
         assert!(line.ends_with(&format!(" % of its {limit} ms")), "{line}");
-        assert!(line.contains("1x)"), "{line}");
+        assert!(line.contains(", 1x)"), "{line}");
     }
     assert!(text.contains("  a layout took "), "{text}");
 }

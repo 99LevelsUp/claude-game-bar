@@ -27,7 +27,7 @@ use super::lines::BarLine;
 use super::show::MINIMAL;
 use crate::fsx::real_dir;
 use crate::settings::{self, Settings};
-use crate::skins::folder::{Downloaded, SkinFolder, downloaded, find, list, skins_dir};
+use crate::skins::folder::{Downloaded, SkinFolder, downloaded, downloaded_as, find, is_own, list};
 use crate::skins::source::Source;
 use crate::skins::store::known_offers;
 use crate::skins::{data_folder, dev};
@@ -160,14 +160,6 @@ pub fn select(user_dir: &Path, name: &str, own: Option<&str>) -> Result<String, 
     })
 }
 
-fn is_own(user_dir: &Path, name: &str) -> bool {
-    skins_dir(user_dir).join(name).is_dir()
-}
-
-fn there(user_dir: &Path, name: &str) -> Option<Downloaded> {
-    downloaded(user_dir).into_iter().find(|d| d.name == name)
-}
-
 /// The skin `name` as it is drawn; the error names the others when there is no such one.
 fn skin(user_dir: &Path, settings: &Settings, name: &str) -> Result<SkinFolder, String> {
     if name == MINIMAL {
@@ -176,7 +168,7 @@ fn skin(user_dir: &Path, settings: &Settings, name: &str) -> Result<SkinFolder, 
         ));
     }
     find(user_dir, name).map_err(|why| {
-        let is_there = is_own(user_dir, name) || there(user_dir, name).is_some();
+        let is_there = is_own(user_dir, name) || downloaded_as(user_dir, name).is_some();
         if is_there || !is_name(name) {
             why
         } else if names(user_dir, settings).contains(name) {
@@ -195,7 +187,7 @@ fn not_own(user_dir: &Path, settings: &Settings, name: &str) -> Result<Downloade
         ));
     }
     // One that is there and cannot be drawn is as good as any.
-    let one = there(user_dir, name).ok_or_else(|| skin(user_dir, settings, name).err());
+    let one = downloaded_as(user_dir, name).ok_or_else(|| skin(user_dir, settings, name).err());
     one.map_err(|why| why.unwrap_or_else(|| format!("{name} is not installed")))
 }
 
@@ -206,10 +198,7 @@ fn from_source(
     name: &str,
 ) -> Result<(Downloaded, Source), String> {
     let one = not_own(user_dir, settings, name)?;
-    let source = settings
-        .sources
-        .iter()
-        .find(|s| s.as_str() == one.marker.source);
+    let source = one.source_in(&settings.sources);
     let source = source.cloned().ok_or_else(|| {
         let from = &one.marker.source;
         format!("{name} is from {from}, which is no source of yours; /game-bar skin add {from}")
@@ -289,7 +278,7 @@ impl Desk {
             ["update", name, "confirm"] => self.update_one(dir, &settings, name, true),
             ["pin", name] => {
                 let one = not_own(dir, &settings, name)?;
-                pin(dir, name, &one.version)
+                pin(dir, name, &one.version).and_then(say)
             }
             ["pin", name, version] => self.pin(dir, &settings, name, version, false),
             ["pin", name, version, "confirm"] => self.pin(dir, &settings, name, version, true),
@@ -315,7 +304,7 @@ impl Desk {
                 set(dir, &settings, name, variable, rest)
             }
             ["dev", name] => {
-                if there(dir, name).is_none() {
+                if downloaded_as(dir, name).is_none() {
                     skin(dir, &settings, name)?;
                 }
                 dev::start(dir, name)?;
@@ -425,7 +414,7 @@ impl Desk {
             }
             return self.select(dir, name, own);
         }
-        let there = there(dir, name).filter(|d| {
+        let there = downloaded_as(dir, name).filter(|d| {
             let is_from = |s: &Source| s.as_str() == d.marker.source;
             source.as_ref().is_none_or(is_from)
         });
@@ -498,8 +487,8 @@ impl Desk {
     ) -> Lines {
         let wanted = version_of(version);
         let wanted = wanted.ok_or_else(|| format!("{version:?} is not a version like 1.2.3"))?;
-        if there(dir, name).is_some_and(|d| d.version == wanted) && !is_own(dir, name) {
-            return pin(dir, name, &wanted);
+        if downloaded_as(dir, name).is_some_and(|d| d.version == wanted) && !is_own(dir, name) {
+            return pin(dir, name, &wanted).and_then(say);
         }
         let (_, source) = from_source(dir, settings, name)?;
         let errand = Errand::Get {
@@ -525,9 +514,9 @@ fn source_of(text: &str) -> Result<Source, String> {
 }
 
 /// Pins the skin `name` to `version`, which is there.
-pub fn pin(dir: &Path, name: &str, version: &Version) -> Lines {
+pub fn pin(dir: &Path, name: &str, version: &Version) -> Result<String, String> {
     settings::pin(dir, name, Some(&version.to_string()))?;
-    say(format!("{name} stays at {version} until it is unpinned"))
+    Ok(format!("{name} stays at {version} until it is unpinned"))
 }
 
 fn remove(dir: &Path, settings: &Settings, text: &str) -> Lines {

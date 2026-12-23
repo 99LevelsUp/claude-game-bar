@@ -75,7 +75,7 @@ impl User {
             .to_string()
     }
 
-    /// The requests since this was last asked that hold `what`.
+    /// How many requests there were so far that hold `what`.
     fn asked(&self, what: &str) -> usize {
         let all = self.server.requests();
         all.iter().filter(|r| r.contains(what)).count()

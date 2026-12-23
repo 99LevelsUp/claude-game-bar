@@ -2,8 +2,8 @@
 //! memory has a cap.
 //!
 //! The state holds a chosen part of Luau's library and nothing that reaches out of it; a script
-//! reads files of its own package only, through [`Package`]. A script that breaks a rule fails
-//! its call, never the bar.
+//! reads and writes files of its own package only, through [`Package`]. A script that breaks a rule
+//! fails its call, never the bar.
 
 mod animate;
 mod budget;

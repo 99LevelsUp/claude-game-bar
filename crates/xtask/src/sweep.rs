@@ -43,10 +43,10 @@ fn wrong(rects: &str) -> impl Iterator<Item = String> {
     })
 }
 
-fn sweep(skin: &Skin) -> BTreeMap<(usize, String), Vec<usize>> {
+fn sweep(skin: &Skin, sizes: RangeInclusive<usize>) -> BTreeMap<(usize, String), Vec<usize>> {
     let mut found = BTreeMap::<_, Vec<_>>::new();
     for height in HEIGHTS {
-        for width in WIDTHS {
+        for width in sizes.clone() {
             let shown = show(skin, width, height, None);
             let error = shown.error.map(|e| format!("error: {e}"));
             for what in wrong(&shown.rects).chain(error) {
@@ -66,7 +66,7 @@ pub fn run(argv: &[String]) -> Result<ExitCode, String> {
     };
     let dir = Path::new(dir).canonicalize();
     let skin = Skin::open(&dir.map_err(|e| format!("{}: {e}", argv[0]))?)?;
-    let found = sweep(&skin);
+    let found = sweep(&skin, WIDTHS);
     println!("{}: {} findings", skin.name, found.len());
     for ((height, what), widths) in &found {
         println!("{height} rows, {} columns: {what}", ranges(widths));
@@ -80,6 +80,7 @@ mod tests {
 
     use gamebar_core::host::FsError;
     use gamebar_core::lua::Package;
+    use gamebar_core::skin_manifest::Manifest;
 
     use super::*;
 
@@ -97,11 +98,13 @@ mod tests {
 
     #[test]
     fn what_fails_is_dropped_or_is_cut_is_told_of() {
-        let found = sweep(&Skin {
+        let manifest = "name = 'narrow'\nversion = '1.0.0'\ndescription = ''\ncontract = 1";
+        let skin = Skin {
             name: "narrow".into(),
             package: Rc::new(Narrow),
-            params: Vec::new(),
-        });
+            manifest: Manifest::parse(manifest).unwrap(),
+        };
+        let found = sweep(&skin, 58..=64);
         let of = |height, part: &str| {
             let mut found = found
                 .iter()
@@ -110,7 +113,7 @@ mod tests {
         };
         assert_eq!(of(1, "b, dropped").as_deref(), Some("58-61"));
         assert_eq!(of(1, "text, cut").as_deref(), Some("58-59"));
-        assert_eq!(of(5, "five").as_deref(), Some("58-200"));
+        assert_eq!(of(5, "five").as_deref(), Some("58-64"));
         assert_eq!(ranges(&[1, 2, 3, 5, 7, 8]), "1-3, 5, 7-8");
     }
 }

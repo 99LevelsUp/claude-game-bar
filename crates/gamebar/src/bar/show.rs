@@ -29,14 +29,14 @@ use super::RenderInput;
 use super::render::rows_to_draw;
 use crate::settings::SettingsFile;
 use crate::skin_package::SkinPackage;
-use crate::skins::folder::{SkinFolder, skins_dir};
+use crate::skins::folder::{SkinFolder, is_own};
 use crate::skins::{self, store};
 use crate::vars_store::VarsStore;
 use crate::vars_sync::VarsSync;
 
 /// The name of the skin that is a part of the program.
 pub const MINIMAL: &str = "minimal";
-/// The time between two looks at the settings.
+/// The time between two looks at the settings and at the skin's files.
 const LOOK: Duration = Duration::from_secs(1);
 
 struct Embedded;
@@ -80,7 +80,7 @@ impl Chosen {
             return self.package.has_changed();
         }
         // An own skin stands before it from the moment it is there.
-        !store::note_use(&self.path) || skins_dir(user_dir).join(&self.name).is_dir()
+        !store::note_use(&self.path) || is_own(user_dir, &self.name)
     }
 }
 
@@ -146,8 +146,7 @@ fn find(user_dir: &Path, names: &Names) -> Found {
             }
             Err(why) => found.wrong.push(why),
         }
-        let is_own = || skins_dir(user_dir).join(name).is_dir();
-        if found.missing.is_none() && is_name(name) && !is_own() {
+        if found.missing.is_none() && is_name(name) && !is_own(user_dir, name) {
             found.missing = Some(name.clone());
         }
     }

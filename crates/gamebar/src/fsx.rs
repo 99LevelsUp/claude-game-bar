@@ -2,6 +2,7 @@
 //!
 //! For folders others can plant files in: a link there must not lead out of the folder.
 
+use std::ffi::OsStr;
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
@@ -57,13 +58,7 @@ pub fn resolve_inside(root: &Path, relative: &Path) -> io::Result<PathBuf> {
     let root = root.canonicalize()?;
     let mut path = root.clone();
     for part in relative.components() {
-        let Component::Normal(name) = part else {
-            return Err(refusal());
-        };
-        if name.to_string_lossy().contains(':') {
-            return Err(refusal());
-        }
-        path.push(name);
+        path.push(plain_name(part)?);
         if is_link(&fs::symlink_metadata(&path)?) {
             return Err(refusal());
         }
@@ -73,6 +68,14 @@ pub fn resolve_inside(root: &Path, relative: &Path) -> io::Result<PathBuf> {
         return Err(refusal());
     }
     Ok(path)
+}
+
+/// The name that `part` of a path is; what is no plain name, or has a `:`, is refused.
+pub(crate) fn plain_name(part: Component<'_>) -> io::Result<&OsStr> {
+    match part {
+        Component::Normal(name) if !name.to_string_lossy().contains(':') => Ok(name),
+        _ => Err(refusal()),
+    }
 }
 
 pub(crate) fn refusal() -> io::Error {

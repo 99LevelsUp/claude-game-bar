@@ -7,12 +7,13 @@ use gamebar::skin_package::SkinPackage;
 use gamebar::skins::folder;
 use gamebar_core::cells::Cells;
 use gamebar_core::glyph_sets::GlyphSets;
-use gamebar_core::lua::{ErrorKind, Frame, Package, Param, Script, Surface, Vars};
+use gamebar_core::lua::{ErrorKind, Frame, Package, Script, ScriptError, Surface, Vars};
 use gamebar_core::metrics::catalogue::CATALOGUE;
 use gamebar_core::metrics::value::MetricValue::{
     Count, Counts, Duration, Enum, Items, Money, Percent, Ratio, Series, Time,
 };
 use gamebar_core::metrics::value::{Item, MetricValue, Values};
+use gamebar_core::skin_manifest::Manifest;
 use gamebar_core::text::JoinedEmoji;
 
 /// How many refreshes there are, a second apart. The histories and trends need more than one.
@@ -21,7 +22,7 @@ const REFRESHES: u32 = 4;
 const TRIES: usize = 20;
 
 /// What a skin shows under the prompt.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Shown {
     /// Each element's column, row, width and height, and what there was no room for.
     pub rects: String,
@@ -30,11 +31,20 @@ pub struct Shown {
     pub error: Option<String>,
 }
 
+impl Shown {
+    fn failed(error: String) -> Shown {
+        Shown {
+            error: Some(error),
+            ..Shown::default()
+        }
+    }
+}
+
 /// The skin in a folder that has its name.
 pub struct Skin {
     pub name: String,
     pub package: Rc<dyn Package>,
-    pub params: Vec<Param>,
+    pub manifest: Manifest,
 }
 
 impl Skin {
@@ -45,8 +55,16 @@ impl Skin {
         Ok(Skin {
             name: name.into(),
             package: Rc::new(SkinPackage::new(dir.into(), false)),
-            params: folder.manifest.params(),
+            manifest: folder.manifest,
         })
+    }
+
+    pub fn load(&self) -> Result<Script, ScriptError> {
+        let vars = Vars {
+            params: self.manifest.params(),
+            ..Vars::default()
+        };
+        Script::load(self.package.clone(), vars)
     }
 }
 
@@ -160,34 +178,17 @@ fn values(n: u32, without: Option<&str>) -> Values {
 
 /// What `skin` shows in a room of `width` times `height` cells, without the metric `without`.
 pub fn show(skin: &Skin, width: usize, height: usize, without: Option<&str>) -> Shown {
-    let mut shown = try_show(skin, width, height, without);
-    for _ in 1..TRIES {
-        match shown {
-            Some(shown) => return shown,
-            None => shown = try_show(skin, width, height, without),
-        }
-    }
-    shown.unwrap_or_else(|| Shown {
-        rects: String::new(),
-        cells: String::new(),
-        error: Some("the scripts ran out of time each time they were tried".into()),
+    let shown = (0..TRIES).find_map(|_| try_show(skin, width, height, without));
+    shown.unwrap_or_else(|| {
+        Shown::failed("the scripts ran out of time each time they were tried".into())
     })
 }
 
 /// None when a script ran out of time, which another try may not do.
 fn try_show(skin: &Skin, width: usize, height: usize, without: Option<&str>) -> Option<Shown> {
-    let vars = Vars {
-        params: skin.params.clone(),
-        ..Vars::default()
-    };
-    let failed = |error: String| Shown {
-        rects: String::new(),
-        cells: String::new(),
-        error: Some(error),
-    };
-    let script = match Script::load(skin.package.clone(), vars) {
+    let script = match skin.load() {
         Ok(script) => script,
-        Err(e) => return (e.kind != ErrorKind::Budget).then(|| failed(e.message)),
+        Err(e) => return (e.kind != ErrorKind::Budget).then(|| Shown::failed(e.message)),
     };
     for n in 1..=REFRESHES {
         script.frame(&Frame {
@@ -198,7 +199,7 @@ fn try_show(skin: &Skin, width: usize, height: usize, without: Option<&str>) -> 
             joined: JoinedEmoji::default(),
         });
         if let Some(e) = script.error(Surface::Under) {
-            return (e.kind != ErrorKind::Budget).then(|| failed(e.message));
+            return (e.kind != ErrorKind::Budget).then(|| Shown::failed(e.message));
         }
     }
     let mut cells = Cells::new(width, height);
