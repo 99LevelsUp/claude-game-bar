@@ -20,7 +20,7 @@ use gamebar_core::lua::{
     parse, vars_over, vars_text,
 };
 
-use crate::assets::write_atomic_bytes;
+use crate::files::write_atomic_bytes;
 use crate::fsx::read_file;
 use crate::lock::FileLock;
 

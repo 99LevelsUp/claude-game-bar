@@ -86,7 +86,7 @@ impl Config {
         if !exe.is_file() {
             return Err(format!("no binary at {}; pass --exe", exe.display()));
         }
-        let started = gamebar::assets::now_ms();
+        let started = gamebar::now_ms();
         let out = args.str("out").map_or_else(
             || {
                 repo.join("target")
@@ -145,8 +145,7 @@ pub fn run(argv: &[String]) -> Result<ExitCode, String> {
     let Some(cfg) = Config::parse(argv)? else {
         return Ok(ExitCode::SUCCESS);
     };
-    let sandbox =
-        std::env::temp_dir().join(format!("gamebar-measure-bar-{}", gamebar::assets::now_ms()));
+    let sandbox = std::env::temp_dir().join(format!("gamebar-measure-bar-{}", gamebar::now_ms()));
     // The runtime directory is left to the bars, which make it private.
     for d in ["user", "home"] {
         std::fs::create_dir_all(sandbox.join(d)).map_err(|e| format!("sandbox: {e}"))?;
@@ -352,7 +351,7 @@ fn event(n: u64) -> Value {
 
 /// A usage line whose readings the rate pool takes: windows that reset within their length.
 fn usage(percent: u64) -> Value {
-    let now = (gamebar::assets::now_ms() / 1000) as i64;
+    let now = (gamebar::now_ms() / 1000) as i64;
     json!({ "type": "usage", "usage": {
         "context": { "window": 1_000_000, "percent": percent, "tokens": percent * 10_000 },
         "rateLimits": [

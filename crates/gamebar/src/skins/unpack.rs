@@ -1,4 +1,4 @@
-//! Unpacking a verified package archive, a gzipped tarball, into a folder of the store.
+//! Unpacking a verified package, a gzipped tarball.
 //!
 //! The archive keeps its files under `package/`; that prefix is stripped. Only plain files and
 //! folders are taken. Anything else fails the whole tarball, and the caller discards the folder:
@@ -6,20 +6,92 @@
 //! more than a name (a drive or stream colon, a backslash, a Windows device name), a symbolic or
 //! hard link, a device or a FIFO. Each file is created new, so nothing is written through anything
 //! that was there before.
+//!
+//! How much there is in it is counted while it is read, for what an archive says of itself need not
+//! be so.
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::Path;
 
 use flate2::read::GzDecoder;
 use tar::{Archive, EntryType};
 
-/// Unpacks the gzipped tarball `tgz` into `dest`, which must exist. Returns the number of files
-/// written, or why the tarball was refused.
-pub fn unpack(tgz: &[u8], dest: &Path) -> Result<usize, String> {
-    let unreadable = |e: io::Error| format!("the tarball cannot be read ({e})");
+/// The largest package that is measured to its end. What is over it is never installed.
+const MEASURED: Size = Size {
+    bytes: 8 << 30,
+    files: 1_000_000,
+};
+/// The largest header with a long name or other facts of an entry; it is held in memory.
+const HEADER: u64 = 64 * 1024;
+
+/// What a package takes: the bytes of its files, and how many files and folders it has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Size {
+    pub bytes: u64,
+    pub files: u64,
+}
+
+impl Size {
+    /// Whether it is no more than `most`.
+    pub fn is_within(self, most: Size) -> bool {
+        self.bytes <= most.bytes && self.files <= most.files
+    }
+
+    /// Counts one more entry, whose content goes to `out`.
+    fn add(&mut self, entry: &mut impl Read, out: &mut impl Write, most: Size) -> Result<(), Stop> {
+        self.files += 1;
+        // The bytes before it are within the most.
+        let left = most.bytes - self.bytes;
+        self.bytes += io::copy(&mut entry.take(left + 1), out)?;
+        if self.is_within(most) {
+            Ok(())
+        } else {
+            Err(Stop::Large)
+        }
+    }
+}
+
+enum Stop {
+    Io(io::Error),
+    Large,
+}
+
+impl From<io::Error> for Stop {
+    fn from(e: io::Error) -> Stop {
+        Stop::Io(e)
+    }
+}
+
+fn unreadable(e: io::Error) -> String {
+    format!("the tarball cannot be read ({e})")
+}
+
+/// The size of the gzipped tarball `tgz`, without writing or holding any of it.
+pub fn measure(tgz: &[u8]) -> Result<Size, String> {
     let mut archive = Archive::new(GzDecoder::new(tgz));
-    let mut files = 0;
+    let mut size = Size::default();
+    // Raw: entries that only describe the next one come as they are, and are not read into memory.
+    for entry in archive.entries().map_err(unreadable)?.raw(true) {
+        let mut entry = entry.map_err(unreadable)?;
+        let kind = entry.header().entry_type();
+        if !matches!(kind, EntryType::Regular | EntryType::Directory) && entry.size() > HEADER {
+            return Err("it holds a header that is too large".into());
+        }
+        match size.add(&mut entry, &mut io::sink(), MEASURED) {
+            Ok(()) => {}
+            Err(Stop::Io(e)) => return Err(unreadable(e)),
+            Err(Stop::Large) => return Err("it is far too large".into()),
+        }
+    }
+    Ok(size)
+}
+
+/// Unpacks the gzipped tarball `tgz`, which [`measure`] went through, into `dest`, which must exist.
+/// Returns its size, or why it was refused; it stops as soon as it is over `most`.
+pub fn unpack(tgz: &[u8], dest: &Path, most: Size) -> Result<Size, String> {
+    let mut archive = Archive::new(GzDecoder::new(tgz));
+    let mut size = Size::default();
     for entry in archive.entries().map_err(unreadable)? {
         let mut entry = entry.map_err(unreadable)?;
         let raw = entry.path_bytes().into_owned();
@@ -27,7 +99,7 @@ pub fn unpack(tgz: &[u8], dest: &Path) -> Result<usize, String> {
         match kind {
             // Extended headers carry metadata of the entries around them, nothing to write.
             EntryType::XGlobalHeader | EntryType::XHeader => continue,
-            EntryType::Regular | EntryType::Continuous | EntryType::Directory => {}
+            EntryType::Regular | EntryType::Directory => {}
             _ => {
                 return Err(format!(
                     "it holds a link or a special file ({})",
@@ -36,23 +108,26 @@ pub fn unpack(tgz: &[u8], dest: &Path) -> Result<usize, String> {
             }
         }
         let segments = package_path(&raw)?;
-        if segments.is_empty() {
+        if segments.is_empty() && kind == EntryType::Directory {
             continue; // `package/` itself
         }
         let target = segments.iter().fold(dest.to_path_buf(), |p, s| p.join(s));
-        let written = |e: io::Error| format!("{} cannot be written ({e})", shown(&raw));
-        if kind == EntryType::Directory {
-            fs::create_dir_all(&target).map_err(written)?;
-            continue;
-        }
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(written)?;
-        }
-        let mut file = File::create_new(&target).map_err(written)?;
-        io::copy(&mut entry, &mut file).map_err(written)?;
-        files += 1;
+        let mut write = || -> Result<(), Stop> {
+            if kind == EntryType::Directory {
+                fs::create_dir_all(&target)?;
+                return size.add(&mut io::empty(), &mut io::sink(), most);
+            }
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            size.add(&mut entry, &mut File::create_new(&target)?, most)
+        };
+        write().map_err(|stop| match stop {
+            Stop::Io(e) => format!("{} cannot be written ({e})", shown(&raw)),
+            Stop::Large => "there is more in it than was said".into(),
+        })?;
     }
-    Ok(files)
+    Ok(size)
 }
 
 /// The segments of an entry's path below `package/`, or why the path is refused.
@@ -91,7 +166,7 @@ fn plain_segment(s: &str) -> bool {
     !device
 }
 
-/// An entry's path as a retry marker's reason may show it: printable and short.
+/// An entry's path as a message may show it: printable and short.
 fn shown(raw: &[u8]) -> String {
     let text: String = String::from_utf8_lossy(raw)
         .chars()

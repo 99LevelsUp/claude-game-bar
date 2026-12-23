@@ -25,7 +25,7 @@ impl Record {
     /// Reads the record of `install_dir`. Missing, unreadable or malformed reads as the empty
     /// record: nothing current.
     pub fn read(install_dir: &Path) -> Record {
-        crate::assets::read_json(&install_dir.join(RECORD_FILE))
+        crate::files::read_json(&install_dir.join(RECORD_FILE))
             .map(|v| Record::from_json(&v))
             .unwrap_or_default()
     }
@@ -41,6 +41,6 @@ impl Record {
     /// Writes the record into `install_dir`; a reader never sees it half written.
     pub fn write(&self, install_dir: &Path) -> io::Result<()> {
         let record = json!({ "current": self.current, "previous": self.previous });
-        crate::assets::write_atomic(&install_dir.join(RECORD_FILE), &format!("{record:#}\n"))
+        crate::files::write_atomic(&install_dir.join(RECORD_FILE), &format!("{record:#}\n"))
     }
 }

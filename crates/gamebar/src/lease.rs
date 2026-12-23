@@ -109,7 +109,7 @@ fn write(file: &Path, r: &Reading) -> io::Result<()> {
         "failures": r.failures,
         "every": num(r.every),
     });
-    crate::assets::write_atomic(file, &stringify(&v))
+    crate::files::write_atomic(file, &stringify(&v))
 }
 
 /// A reading that is not `due`: the one in `file`, or a new one by `measure`, asked for every

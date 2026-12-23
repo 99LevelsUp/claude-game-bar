@@ -37,7 +37,7 @@ crates/gamebar-core/  the render core: metrics, reaction, games registry, skin s
                       loader, variables and expressions, nodes, fit and draw, image raster, chat
                       library, script data engine, replay of recorded cases
 crates/gamebar/       the claude-game-bar binary: the bar process (bar/), the live host (host/),
-                      the package store (assets/), the shared rate file's writer
+                      the skins and their sources (skins/), the shared rate file's writer
                       (rates_writer.rs), the file lock, the runtime directory, install
                       records (install/, identity.rs)
 crates/xtask/         developer tooling: `cargo xtask measure`
@@ -201,10 +201,13 @@ A skin names an asset as `<game>:<path>`, a file in `packages/<game>/` of the ch
 from. Without a checkout there are no assets, and each node that needs one draws its default. The
 bar downloads nothing.
 
-`crates/gamebar/src/assets/` is the package store that skins from added sources will use: it
-downloads an archive, checks the whole file against its SHA-256 before anything is
-unpacked, takes only plain files and folders, and renames the result into the store under the
-store's lock. A failed download is held back for 10 minutes. Nothing calls it yet.
+`crates/gamebar/src/skins/` finds the user's skins and installs those that a source offers. A source
+is a GitHub repository with a release tagged `skins`: an index `skins.json` and a package for each
+version of each skin (`source.rs`). An install downloads the package over HTTPS, checks the whole
+file against its SHA-256 before anything is unpacked, measures it, takes only plain files and
+folders, and renames the result into the skins folder under the store's lock (`store.rs`). A version
+must be the same package at every later download as at the first. A failed download is held back for
+10 minutes, and a package over 200 MiB or 10 000 files needs its user's word.
 
 ## Glyphs
 

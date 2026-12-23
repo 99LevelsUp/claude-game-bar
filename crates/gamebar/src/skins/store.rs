@@ -1,0 +1,360 @@
+//! Downloaded skins on disk: installing, replacing and removing them.
+//!
+//! In the skins folder, beside the skins:
+//! - `.lock` is held by whoever installs or removes something;
+//! - `.hashes.json` has the digest of every package at its first install. A later download of the
+//!   same version from the same source must have that one, whatever the source's index says by then.
+//!   Nothing removes an entry;
+//! - `.retry.json` says until when a download that failed is not tried again by itself, and why;
+//! - `.tmp-…/` is a folder on its way in or out. Only the holder of the lock has any, so whoever
+//!   takes the lock removes those that are left.
+//!
+//! There is at most one downloaded folder of a name: a new one takes the place of the one before,
+//! whichever source that is from. When a skin was last used is the time of its marker.
+
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::hash::{BuildHasher, RandomState};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use serde_json::{Map, Value, json};
+
+use super::download::{PACKAGE, Server, sha256_of};
+use super::folder::{self, Downloaded, MARKER, Marker, downloaded, skins_dir};
+use super::source::{INDEX, Offer, Source, offers};
+use super::unpack::{Size, measure, unpack};
+use crate::files::write_atomic;
+use crate::fsx::read_file;
+use crate::lock::FileLock;
+
+/// A package over this is installed only when its user says so.
+pub const ASK: Size = Size {
+    bytes: 200 << 20,
+    files: 10_000,
+};
+/// How long a failed download is not tried again by itself.
+pub const RETRY: Duration = Duration::from_secs(10 * 60);
+/// How long a downloaded skin that nobody uses is kept.
+pub const KEPT: Duration = Duration::from_secs(30 * 24 * 3600);
+/// The time of use is noted no more often than this.
+const NOTED: Duration = Duration::from_secs(24 * 3600);
+/// The largest of the store's own files.
+const RECORD: usize = 16 << 20;
+
+const LOCK: &str = ".lock";
+const HASHES: &str = ".hashes.json";
+const RETRIES: &str = ".retry.json";
+const TMP: &str = ".tmp-";
+
+/// What the user agreed to: the package with this digest and this size.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Confirmed {
+    pub sha256: String,
+    pub size: Size,
+}
+
+/// How something is installed.
+#[derive(Clone, Debug, Default)]
+pub struct How {
+    /// The user asked for it: it is tried even shortly after it failed, and waits for others.
+    pub is_asked: bool,
+    pub confirmed: Option<Confirmed>,
+}
+
+/// What came of an install.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Installed,
+    /// It was there already.
+    Present,
+    /// It is so large that the user has to agree.
+    Large(Confirmed),
+    /// Another process installs something.
+    Busy,
+    /// It failed a short while ago, for this reason.
+    Held(String),
+    Failed(String),
+    /// Nothing is downloaded here.
+    Inert,
+}
+
+/// The store of one user.
+#[derive(Clone, Debug)]
+pub struct Store {
+    user_dir: PathBuf,
+    server: Server,
+    /// Nothing is fetched and nothing written.
+    is_inert: bool,
+}
+
+/// The object in the store's own file `path`; none when there is no file. A file that is there and
+/// cannot be read is an error, for what it knew must not be forgotten.
+fn record(path: &Path) -> Result<Map<String, Value>, String> {
+    let bytes = match read_file(path, RECORD) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(Value::Object(map)) => Ok(map),
+        _ => Err(format!("{} cannot be read", path.display())),
+    }
+}
+
+fn write_record(path: &Path, map: Map<String, Value>) -> Result<(), String> {
+    let text = format!("{:#}\n", Value::Object(map));
+    write_atomic(path, &text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Notes that the downloaded skin in `folder` is used. Returns whether it is still there.
+pub fn note_use(folder: &Path) -> bool {
+    let marker = folder.join(MARKER);
+    let Ok(modified) = fs::metadata(&marker).and_then(|m| m.modified()) else {
+        return false;
+    };
+    let now = SystemTime::now();
+    // One from after now was noted before the clock was set back.
+    if now.duration_since(modified).is_ok_and(|age| age >= NOTED) {
+        let marker = File::options().write(true).open(marker);
+        // The next look tries again.
+        let _ = marker.and_then(|file| file.set_modified(now));
+    }
+    true
+}
+
+impl Store {
+    pub fn new(user_dir: impl Into<PathBuf>, server: Server, is_inert: bool) -> Store {
+        Store {
+            user_dir: user_dir.into(),
+            server,
+            is_inert,
+        }
+    }
+
+    pub fn is_inert(&self) -> bool {
+        self.is_inert
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        skins_dir(&self.user_dir).join(name)
+    }
+
+    /// Takes the store's lock and removes what a process that ended in the middle left.
+    fn lock(&self, wait: Duration) -> io::Result<FileLock> {
+        fs::create_dir_all(skins_dir(&self.user_dir))?;
+        let lock = FileLock::acquire(&self.at(LOCK), wait)?;
+        for entry in fs::read_dir(skins_dir(&self.user_dir))?.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(TMP) {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+        Ok(lock)
+    }
+
+    /// The name of a new folder that is on its way.
+    fn tmp(&self) -> PathBuf {
+        let random = RandomState::new().hash_one(std::process::id());
+        self.at(&format!("{TMP}{random:016x}"))
+    }
+
+    /// Why the download `key` is not tried again at `now` (milliseconds since the epoch).
+    fn held(&self, key: &str, now: i64) -> Option<String> {
+        // One that cannot be read holds nothing back.
+        let retries = record(&self.at(RETRIES)).ok()?;
+        let entry = retries.get(key)?;
+        let until = entry.get("until")?.as_i64()?;
+        let is_held = now < until && until <= now.saturating_add(RETRY.as_millis() as i64);
+        is_held.then(|| entry["reason"].as_str().unwrap_or("it failed").to_owned())
+    }
+
+    /// Notes at `now` that the download `key` failed, or that it did not. The caller has the lock.
+    fn note(&self, key: &str, failed: Option<&str>, now: i64) {
+        let old = record(&self.at(RETRIES)).unwrap_or_default();
+        let mut new = old.clone();
+        new.retain(|k, v| k != key && v["until"].as_i64().is_some_and(|until| until > now));
+        if let Some(reason) = failed {
+            let until = now.saturating_add(RETRY.as_millis() as i64);
+            new.insert(key.into(), json!({ "until": until, "reason": reason }));
+        }
+        if new != old {
+            // What cannot be noted is tried again sooner.
+            let _ = write_record(&self.at(RETRIES), new);
+        }
+    }
+
+    /// What `source` offers at `now`.
+    pub fn offers(&self, source: &Source, now: i64, is_asked: bool) -> Result<Vec<Offer>, String> {
+        if self.is_inert {
+            return Err("nothing is downloaded here".into());
+        }
+        let key = format!("{source} index");
+        if let Some(why) = self.held(&key, now).filter(|_| !is_asked) {
+            return Err(why);
+        }
+        let index = self.server.get(&source.index_path(), INDEX);
+        let found = index.and_then(|bytes| {
+            offers(source, &bytes).map_err(|why| format!("its skins.json is not used: {why}"))
+        });
+        let found = found.map_err(|why| format!("{source}: {why}"));
+        if let Ok(_lock) = self.lock(Duration::from_secs(1)) {
+            self.note(&key, found.as_ref().err().map(String::as_str), now);
+        }
+        found
+    }
+
+    /// Installs `offer` at `now`, in the place of any other downloaded skin of its name.
+    pub fn install(&self, offer: &Offer, now: i64, how: &How) -> Outcome {
+        if self.is_inert {
+            return Outcome::Inert;
+        }
+        let wait = Duration::from_secs(if how.is_asked { 10 } else { 0 });
+        let _lock = match self.lock(wait) {
+            Ok(lock) => lock,
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => return Outcome::Busy,
+            Err(e) => return Outcome::Failed(format!("the skins folder: {e}")),
+        };
+        let is_it = |d: &Downloaded| {
+            d.path == self.at(&offer.folder())
+                && d.marker.source == offer.source.as_str()
+                // One that lost a file is downloaded again.
+                && folder::load(&d.name, d.path.clone(), Some(d.marker.clone())).is_ok()
+        };
+        if downloaded(&self.user_dir).iter().any(is_it) {
+            return Outcome::Present;
+        }
+        let key = format!("{} {}", offer.source, offer.folder());
+        if let Some(why) = self.held(&key, now).filter(|_| !how.is_asked) {
+            return Outcome::Held(why);
+        }
+        let outcome = self.fetch(offer, &key, how);
+        let outcome = outcome.unwrap_or_else(|why| Outcome::Failed(format!("{key}: {why}")));
+        let failed = match &outcome {
+            Outcome::Failed(why) => Some(why.as_str()),
+            _ => None,
+        };
+        self.note(&key, failed, now);
+        outcome
+    }
+
+    /// Downloads `offer` and checks everything before it takes its place. The caller has the lock.
+    fn fetch(&self, offer: &Offer, key: &str, how: &How) -> Result<Outcome, String> {
+        let mut hashes = record(&self.at(HASHES))?;
+        let remembered = match hashes.get(key) {
+            Some(hash) => Some(hash.as_str().ok_or(format!("{HASHES} is damaged"))?),
+            None => None,
+        };
+        let bytes = self.server.get(&offer.path(), PACKAGE)?;
+        let sha256 = sha256_of(&bytes);
+        if sha256 != remembered.unwrap_or(&offer.sha256) {
+            return Err(match remembered {
+                Some(_) => "it is not the package that this version was at its first install",
+                None => "its SHA-256 is not the one in skins.json",
+            }
+            .into());
+        }
+        let size = measure(&bytes)?;
+        let agreed = how.confirmed.as_ref().filter(|c| c.sha256 == sha256);
+        let most = agreed.map_or(ASK, |c| c.size);
+        if !size.is_within(most) && !size.is_within(ASK) {
+            return Ok(Outcome::Large(Confirmed { sha256, size }));
+        }
+        let is_new = remembered.is_none();
+        let tmp = self.tmp();
+        let placed = self
+            .unpack(offer, &bytes, &sha256, size, &tmp)
+            .and_then(|()| {
+                if is_new {
+                    hashes.insert(key.into(), json!(sha256));
+                    write_record(&self.at(HASHES), hashes)?;
+                }
+                self.replace(offer, &tmp)
+            });
+        if placed.is_err() {
+            let _ = fs::remove_dir_all(&tmp);
+        }
+        placed.map(|()| Outcome::Installed)
+    }
+
+    fn unpack(
+        &self,
+        offer: &Offer,
+        bytes: &[u8],
+        sha256: &str,
+        size: Size,
+        tmp: &Path,
+    ) -> Result<(), String> {
+        fs::create_dir(tmp).map_err(|e| e.to_string())?;
+        unpack(bytes, tmp, size)?;
+        let names = fs::read_dir(tmp).map_err(|e| e.to_string())?;
+        for name in names.flatten().map(|entry| entry.file_name()) {
+            if name.to_string_lossy().eq_ignore_ascii_case(MARKER) {
+                return Err(format!("it holds a {MARKER}"));
+            }
+        }
+        let marker = Marker {
+            source: offer.source.to_string(),
+            package: offer.name.clone(),
+            version: offer.version.to_string(),
+            sha256: sha256.into(),
+        };
+        folder::load(&offer.name, tmp.into(), Some(marker.clone()))?;
+        marker.write(tmp).map_err(|e| e.to_string())
+    }
+
+    /// Puts the folder `tmp` where `offer` belongs, and removes the others of its name.
+    fn replace(&self, offer: &Offer, tmp: &Path) -> Result<(), String> {
+        let target = self.at(&offer.folder());
+        let mut others = downloaded(&self.user_dir);
+        others.retain(|d| d.name == offer.name);
+        if target.exists() && !others.iter().any(|d| d.path == target) {
+            return Err(format!(
+                "{} is there and is not the bar's",
+                target.display()
+            ));
+        }
+        // They go aside first, so that they are back when something fails.
+        let mut aside = Vec::new();
+        let moved = others.into_iter().try_for_each(|other| {
+            let to = self.tmp();
+            fs::rename(&other.path, &to)?;
+            aside.push((other.path, to));
+            Ok(())
+        });
+        if let Err(e) = moved.and_then(|()| fs::rename(tmp, &target)) {
+            for (path, at) in aside {
+                let _ = fs::rename(at, path);
+            }
+            let e: io::Error = e;
+            return Err(format!("the skin that is there cannot be replaced: {e}"));
+        }
+        for (_, at) in aside {
+            let _ = fs::remove_dir_all(at);
+        }
+        Ok(())
+    }
+
+    /// Removes the downloaded skins that nobody used for [`KEPT`], except those with a name in
+    /// `pinned`.
+    pub fn clean(&self, pinned: &BTreeSet<String>) {
+        if self.is_inert || !skins_dir(&self.user_dir).is_dir() {
+            return;
+        }
+        let Ok(_lock) = self.lock(Duration::ZERO) else {
+            return;
+        };
+        let is_old = |d: &Downloaded| {
+            let used = fs::metadata(d.path.join(MARKER)).and_then(|m| m.modified());
+            used.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > KEPT))
+        };
+        for old in downloaded(&self.user_dir) {
+            if !pinned.contains(&old.name) && is_old(&old) {
+                let aside = self.tmp();
+                if fs::rename(&old.path, &aside).is_ok() {
+                    let _ = fs::remove_dir_all(aside);
+                }
+            }
+        }
+    }
+}

@@ -183,7 +183,7 @@ fn write(path: &str, updates: &[Arc<dyn SharedUpdate>]) -> io::Result<bool> {
         }
     }
     if has_changed && let Some(bytes) = bytes {
-        crate::assets::write_atomic_bytes(Path::new(path), &bytes)?;
+        crate::files::write_atomic_bytes(Path::new(path), &bytes)?;
     }
     Ok(true)
 }

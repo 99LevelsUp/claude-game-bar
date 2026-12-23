@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 use gamebar_core::lua::{ENTRY, VARS_SIZE};
 use gamebar_core::skin_manifest::{LONGEST, Manifest, is_name, version_of};
 use semver::Version;
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use crate::files::write_atomic;
 use crate::fsx::{read_file, real_dir};
 
 pub const MANIFEST: &str = "manifest.toml";
@@ -43,6 +44,16 @@ impl Marker {
             version: text("version")?,
             sha256: text("sha256")?,
         })
+    }
+
+    pub(super) fn write(&self, folder: &Path) -> io::Result<()> {
+        let value = json!({
+            "source": self.source,
+            "package": self.package,
+            "version": self.version,
+            "sha256": self.sha256,
+        });
+        write_atomic(&folder.join(MARKER), &format!("{value:#}\n"))
     }
 }
 
@@ -103,7 +114,11 @@ pub fn downloaded(user_dir: &Path) -> Vec<Downloaded> {
 }
 
 /// The skin `name` in the folder `path`.
-fn load(name: &str, path: PathBuf, marker: Option<Marker>) -> Result<SkinFolder, String> {
+pub(super) fn load(
+    name: &str,
+    path: PathBuf,
+    marker: Option<Marker>,
+) -> Result<SkinFolder, String> {
     let bytes = read_file(&path.join(MANIFEST), VARS_SIZE).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound => format!("it has no {MANIFEST}"),
         _ => format!("{MANIFEST}: {e}"),

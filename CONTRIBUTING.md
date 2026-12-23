@@ -4,7 +4,7 @@ The repository is [99LevelsUp/claude-game-bar](https://github.com/99LevelsUp/cla
 the binary is `claude-game-bar`. Settings from the environment are named `GAMEBAR_*`.
 
 [docs/architecture.md](docs/architecture.md) explains how the bar is built: the mod, the session
-process, the render core, the games and the asset store. Read it first; this file covers how to
+process, the render core, the games and the skins. Read it first; this file covers how to
 change things.
 
 ## Ideas and bugs

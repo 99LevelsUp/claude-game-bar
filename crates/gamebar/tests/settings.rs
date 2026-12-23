@@ -111,3 +111,16 @@ fn an_entry_of_the_wrong_type_is_none() {
     let mut file = SettingsFile::new(tmp.path().to_path_buf());
     assert_eq!((file.look(), skin(&file)), (None, None));
 }
+
+#[test]
+fn sources_are_repositories() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "sources = ['a/b', 7, '../x', 'https://github.com/C/d']",
+    );
+    let mut file = SettingsFile::new(tmp.path().to_path_buf());
+    assert_eq!(file.look(), None);
+    let sources = file.settings().sources.iter().map(|s| s.as_str());
+    assert_eq!(sources.collect::<Vec<_>>(), ["a/b", "c/d"]);
+}

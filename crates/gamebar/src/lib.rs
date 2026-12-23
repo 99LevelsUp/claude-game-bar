@@ -1,9 +1,9 @@
 //! The claude-game-bar library: everything the binary's modes are built from, shared by the
 //! binary, the integration tests and the developer tooling (`xtask`).
 
-pub mod assets;
 pub mod bar;
 pub mod env;
+mod files;
 pub mod fsx;
 pub mod host;
 pub mod identity;
@@ -26,3 +26,9 @@ mod win;
 
 /// The version this binary was built as.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The time now in milliseconds since the Unix epoch.
+pub fn now_ms() -> i64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}

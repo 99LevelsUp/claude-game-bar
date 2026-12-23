@@ -13,9 +13,10 @@ use std::time::Duration;
 
 use toml_edit::{DocumentMut, Item, Value};
 
-use crate::assets::write_atomic;
+use crate::files::write_atomic;
 use crate::fsx::read_file;
 use crate::lock::FileLock;
+use crate::skins::source::Source;
 
 const FILE: &str = "settings.toml";
 const LOCK: &str = "settings.lock";
@@ -29,12 +30,19 @@ const WAIT: Duration = Duration::from_secs(1);
 pub struct Settings {
     /// The skin of every session that names none itself.
     pub skin: Option<String>,
+    /// Where skins are looked for; what names no repository is left out.
+    pub sources: Vec<Source>,
 }
 
 impl Settings {
     fn of(doc: &DocumentMut) -> Settings {
         let text = |key: &str| doc.get(key).and_then(Item::as_str).map(str::to_owned);
-        Settings { skin: text("skin") }
+        let sources = doc.get("sources").and_then(Item::as_array);
+        let sources = sources.into_iter().flatten().filter_map(Value::as_str);
+        Settings {
+            skin: text("skin"),
+            sources: sources.filter_map(Source::parse).collect(),
+        }
     }
 }
 

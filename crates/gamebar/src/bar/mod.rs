@@ -168,7 +168,7 @@ impl Config {
 
 /// The real clock: seconds since the epoch, to the millisecond.
 pub fn wall_clock() -> f64 {
-    crate::assets::now_ms() as f64 / 1000.0
+    crate::now_ms() as f64 / 1000.0
 }
 
 /// Writes whole lines to the shim, from any thread; the first failed write ends every later one.
