@@ -631,6 +631,19 @@ fn what_cannot_be_settled_is_not_installed() {
     let hashes = || fs::read(u.dir().join("skins/.hashes.json")).unwrap();
     let before = hashes();
     u.source.offer(FROM, &[("doom", "1.1.0", 1, new)]);
+    // Where nothing is there, nothing is there afterwards.
+    let other = User::new();
+    other.source.offer(FROM, &[("doom", "1.1.0", 1, new)]);
+    let fail = || Err("no".to_owned());
+    let how = How {
+        is_asked: true,
+        commit: Some(&fail),
+        ..How::default()
+    };
+    failed(other.store().install(&other.doom(FROM), NOW, &how));
+    assert!(other.skins().is_empty(), "{:?}", other.skins());
+    let record = fs::read_to_string(other.dir().join("skins/.hashes.json")).unwrap();
+    assert!(!record.contains("doom"), "{record}");
     let settings = settings::read(&u.dir()).unwrap();
     let install = |commit: &dyn Fn() -> Result<(), String>| {
         let how = How {
@@ -648,6 +661,81 @@ fn what_cannot_be_settled_is_not_installed() {
     assert_eq!(hashes(), before);
     assert_eq!(install(&|| Ok(())), Outcome::Installed);
     assert_eq!(u.skins(), ["doom@1.1.0"]);
+}
+
+/// Windows renames no folder with an open file in it.
+#[cfg(windows)]
+#[test]
+fn what_cannot_be_put_back_stays_and_is_told_of() {
+    let u = User::new();
+    let archive = skin("doom", "1.0.0", "x", vec![]);
+    u.source.offer(FROM, &[("doom", "1.0.0", 1, &archive)]);
+    let held = std::cell::RefCell::new(None);
+    let commit = || {
+        let path = u.dir().join("skins/doom@1.0.0/manifest.toml");
+        *held.borrow_mut() = Some(fs::File::open(path).unwrap());
+        Err("the settings are locked".to_owned())
+    };
+    let how = How {
+        is_asked: true,
+        commit: Some(&commit),
+        ..How::default()
+    };
+    let why = failed(u.store().install(&u.doom(FROM), NOW, &how));
+    let end = "the settings are locked; doom@1.0.0 is there all the same";
+    assert!(why.ends_with(end), "{why}");
+    find(&u.dir(), "doom").unwrap();
+    // It is installed, so what its first install was is remembered.
+    let record = fs::read_to_string(u.dir().join("skins/.hashes.json")).unwrap();
+    assert!(record.contains("doom@1.0.0"), "{record}");
+}
+
+#[test]
+fn what_is_asked_for_may_come_by_itself_meanwhile() {
+    let u = User::new();
+    let archive = skin("doom", "1.0.0", "x", vec![]);
+    u.source.offer(FROM, &[("doom", "1.0.0", 1, &archive)]);
+    let settings = settings::read(&u.dir()).unwrap();
+    let basis = Basis::of(&u.dir(), &settings, "doom", true);
+    let by_itself = How {
+        over: Over::Nothing,
+        ..How::default()
+    };
+    let offer = u.doom(FROM);
+    let outcome = u.store().install(&offer, NOW, &by_itself);
+    assert_eq!(outcome, Outcome::Installed);
+    let is_done = std::cell::Cell::new(false);
+    let commit = || {
+        is_done.set(true);
+        Ok(())
+    };
+    let asked = How {
+        is_asked: true,
+        over: Over::Asked(basis),
+        commit: Some(&commit),
+        ..How::default()
+    };
+    assert_eq!(u.store().install(&offer, NOW, &asked), Outcome::Present);
+    assert!(is_done.get());
+}
+
+#[test]
+fn a_chosen_skin_comes_only_in_the_version_that_it_is_pinned_to() {
+    let u = User::new();
+    let archive = skin("doom", "1.1.0", "x", vec![]);
+    u.source.offer(FROM, &[("doom", "1.1.0", 1, &archive)]);
+    settings::pin(&u.dir(), "doom", Some("1.0.0")).unwrap();
+    let settings = settings::read(&u.dir()).unwrap();
+    let install = |is_choice| {
+        let how = How {
+            is_asked: true,
+            over: Over::Asked(Basis::of(&u.dir(), &settings, "doom", is_choice)),
+            ..How::default()
+        };
+        u.store().install(&u.doom(FROM), NOW, &how)
+    };
+    assert_eq!(install(true), Outcome::Changed(PINNED));
+    assert_eq!(install(false), Outcome::Installed);
 }
 
 #[test]

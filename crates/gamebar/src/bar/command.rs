@@ -41,7 +41,7 @@ const LINES: usize = 400;
 pub const REPORT: usize = 5000;
 const BYTES: usize = 1 << 20;
 /// Room for the longest names together with what to write next, which is at the end.
-const WIDTH: usize = 600;
+const WIDTH: usize = 700;
 /// How long the mod waits for an answer, less the way to it.
 const WAIT: Duration = Duration::from_millis(2800);
 /// How often a change of a variable is tried while other processes save theirs, and how long after
@@ -256,7 +256,7 @@ fn skin(user_dir: &Path, settings: &Settings, name: &str) -> Result<SkinFolder, 
 
 /// The downloaded skin `name`; the user's own one is refused.
 fn not_own(user_dir: &Path, settings: &Settings, name: &str) -> Result<Downloaded, String> {
-    if is_name(name) && is_own(user_dir, name) {
+    if is_own(user_dir, name) {
         return Err(format!(
             "{name} is your own skin, which the bar leaves as it is"
         ));
@@ -538,7 +538,14 @@ impl Desk {
             let why = format!("there is no skin {name:?}");
             return Err(with_names(&why, dir, settings));
         }
-        let version = settings.pins.get(name).and_then(|v| version_of(v));
+        let pinned = settings.pins.get(name).map(|pin| {
+            version_of(pin).ok_or_else(|| {
+                format!(
+                    "{name} is pinned to {pin:?}, which is no version; /game-bar skin unpin {name}"
+                )
+            })
+        });
+        let version = pinned.transpose()?;
         let errand = Errand::Get {
             source,
             name: name.into(),

@@ -74,8 +74,9 @@ impl Large {
     }
 }
 
+/// So long that no source can make two packages with the same one.
 fn code(sha256: &str) -> &str {
-    sha256.get(..12).unwrap_or(sha256)
+    sha256.get(..32).unwrap_or(sha256)
 }
 
 /// What was so when the user asked for a skin. When another session changed any of it since, that was
@@ -126,6 +127,18 @@ pub struct How<'a> {
     pub wanted: Option<&'a dyn Fn() -> bool>,
     /// What is done with it once it is there, before anybody else can decide anything.
     pub commit: Option<&'a dyn Fn() -> Result<(), String>>,
+}
+
+/// Renames a folder. On Windows that fails while anybody has a file in it open, which is mostly over
+/// at once.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    for _ in 0..5 {
+        if fs::rename(from, to).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    fs::rename(from, to)
 }
 
 /// Where a folder was, and where it is.
@@ -439,7 +452,13 @@ impl Store {
         };
         let is_based = match &how.over {
             Over::Asked(was) => {
-                *was == Basis::of(&self.user_dir, &settings, &offer.name, was.chosen.is_some())
+                let is_choice = was.chosen.is_some();
+                let mut now = Basis::of(&self.user_dir, &settings, &offer.name, is_choice);
+                // One from the source that they asked for speaks for it, whoever got it.
+                if there.as_ref().is_some_and(is_from) {
+                    now.from.clone_from(&was.from);
+                }
+                *was == now
             }
             _ => true,
         };
@@ -510,20 +529,22 @@ impl Store {
                 new.insert(key.into(), json!(sha256));
                 write_record(&self.at(HASHES), new)?;
             }
-            let replaced = self.replace(offer, &tmp).and_then(|aside| {
-                let committed = how.commit.map_or(Ok(()), |commit| commit());
-                if let Err(why) = committed {
-                    self.put_back(offer, &tmp, aside);
-                    return Err(why);
-                }
-                Ok(aside)
-            });
-            let aside = replaced.inspect_err(|_| {
+            let forget = || {
                 if is_new {
                     // It was no install, so the next one is the first.
                     let _ = write_record(&self.at(HASHES), hashes.clone());
                 }
-            })?;
+            };
+            let aside = self.replace(offer, &tmp).inspect_err(|_| forget())?;
+            let committed = how.commit.map_or(Ok(()), |commit| commit());
+            if let Err(why) = committed {
+                if self.put_back(offer, &tmp, &aside) {
+                    forget();
+                    return Err(why);
+                }
+                gone = aside.into_iter().map(|(_, at)| at).collect();
+                return Err(format!("{why}; {} is there all the same", offer.folder()));
+            }
             gone = aside.into_iter().map(|(_, at)| at).collect();
             Ok(Outcome::Installed)
         };
@@ -590,14 +611,16 @@ impl Store {
         Ok(aside)
     }
 
-    /// Undoes [`Store::replace`], as far as the system lets it.
-    fn put_back(&self, offer: &Offer, tmp: &Path, aside: Vec<Moved>) {
-        // Two folders of one name are worse than the new one.
-        if fs::rename(self.at(&offer.folder()), tmp).is_ok() {
-            for (path, at) in aside {
-                let _ = fs::rename(at, path);
-            }
+    /// Undoes [`Store::replace`]. When the system does not let it, the new folder stays, and this is
+    /// false.
+    fn put_back(&self, offer: &Offer, tmp: &Path, aside: &[Moved]) -> bool {
+        let target = self.at(&offer.folder());
+        if rename(&target, tmp).is_err() {
+            return false;
         }
+        let back = aside.iter().filter(|(path, at)| rename(at, path).is_ok());
+        // With none of them there, the new one is better than nothing.
+        back.count() > 0 || aside.is_empty() || rename(tmp, &target).is_err()
     }
 
     /// Removes the downloaded skins that nobody used for [`KEPT`], except those that are pinned.

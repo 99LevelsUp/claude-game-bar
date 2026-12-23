@@ -129,7 +129,7 @@ fn entries(skins: &Path) -> Vec<String> {
 
 /// Whether the user has an own skin `name`, which stands before a downloaded one.
 pub fn is_own(user_dir: &Path, name: &str) -> bool {
-    skins_dir(user_dir).join(name).is_dir()
+    is_name(name) && skins_dir(user_dir).join(name).is_dir()
 }
 
 /// The folders that the bar made, the newest version of a skin first.

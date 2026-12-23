@@ -164,6 +164,9 @@ fn a_pinned_skin_stays_and_an_unpinned_one_is_updated() {
     assert_eq!(s.ask("unpin doom"), "doom is not pinned");
     let said = s.ask("unpin typo");
     assert_eq!(said, "typo is not pinned; there are doom, minimal");
+    // It is no name, so nobody looks what is there.
+    let said = s.ask("unpin ..");
+    assert_eq!(said, ".. is not pinned; there are doom, minimal");
     s.ask("update doom");
     assert_eq!(s.result(), "doom is 1.1.0 now, after 1.0.0");
     s.ask("update");
@@ -186,7 +189,7 @@ fn a_large_skin_is_installed_only_after_a_yes_to_that_very_package() {
     u.add_source("a/skins");
     let mut s = u.session();
     // A yes that does not say to which package agrees to none.
-    let code = sha256_of(&archive)[..12].to_owned();
+    let code = sha256_of(&archive)[..32].to_owned();
     let yes = format!("use doom confirm {code}");
     for command in [
         "use doom",
@@ -204,6 +207,18 @@ fn a_large_skin_is_installed_only_after_a_yes_to_that_very_package() {
     s.ask(&yes);
     assert_eq!(s.result(), "doom is the skin now");
     assert!(find(&u.dir(), "doom").is_ok());
+}
+
+#[test]
+fn a_pin_that_is_no_version_is_told_of() {
+    let u = User::new();
+    u.offer("a/skins", &[("doom", "1.0.0")]);
+    u.add_source("a/skins");
+    settings::pin(&u.dir(), "doom", Some("1.0")).unwrap();
+    let mut s = u.session();
+    let said = s.ask("use doom");
+    let why = r#"doom is pinned to "1.0", which is no version; /game-bar skin unpin doom"#;
+    assert_eq!(said, why);
 }
 
 #[test]
