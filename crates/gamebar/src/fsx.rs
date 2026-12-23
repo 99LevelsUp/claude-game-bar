@@ -29,22 +29,25 @@ pub fn real_dir(dir: &Path) -> io::Result<Option<Metadata>> {
 }
 
 /// The content of the file `path`, at most one byte over `most` of it, so that the caller can tell
-/// that it is too large. Anything but a file is refused before it is opened: opening it could wait
-/// for a writer that never comes.
+/// that it is too large. Anything but a file is refused, without waiting: a pipe has no end before
+/// somebody writes into it.
 pub fn read_file(path: &Path, most: usize) -> io::Result<Vec<u8>> {
-    if !fs::metadata(path)?.is_file() {
-        return Err(io::Error::other("not a file"));
-    }
+    let refused = || io::Error::other("not a file");
     let mut options = OpenOptions::new();
     options.read(true);
-    // Something else may have come in its place since then.
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    // Windows does not open a folder and says only that access is denied.
+    #[cfg(windows)]
+    if !fs::metadata(path)?.is_file() {
+        return Err(refused());
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(refused());
+    }
     let mut bytes = Vec::new();
-    options
-        .open(path)?
-        .take(most as u64 + 1)
-        .read_to_end(&mut bytes)?;
+    file.take(most as u64 + 1).read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
