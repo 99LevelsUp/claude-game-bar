@@ -11,9 +11,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use gamebar_core::cells::printable;
@@ -31,6 +30,7 @@ use crate::settings::{self, Settings};
 use crate::skins::folder::{Downloaded, SkinFolder, downloaded, downloaded_as, find, is_own, list};
 use crate::skins::source::Source;
 use crate::skins::store::{known_offers, turn};
+use crate::skins::update::waiting_for;
 use crate::skins::{data_folder, dev};
 use crate::vars_store::{self, VarsStore};
 
@@ -84,22 +84,52 @@ pub struct Commands(Option<Sender<Asked>>);
 struct Desk {
     keeper: Keeper,
     again: Again,
-    /// How many skins were chosen in this session.
-    choices: Arc<AtomicU64>,
+    choices: Choices,
 }
 
-/// A choice of a skin that is first to be downloaded.
+/// What a session decides on: which skin is drawn, or how the skin of a name is pinned.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Matter {
+    Skin,
+    Pin(String),
+}
+
+/// How often each matter was decided on in this session.
+#[derive(Clone, Default)]
+struct Choices(Arc<Mutex<BTreeMap<Matter, u64>>>);
+
+impl Choices {
+    fn all(&self) -> MutexGuard<'_, BTreeMap<Matter, u64>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes that `matter` is decided on.
+    fn choose(&self, matter: Matter) -> Choice {
+        let number = {
+            let mut all = self.all();
+            let number = all.entry(matter.clone()).or_default();
+            *number += 1;
+            *number
+        };
+        Choice {
+            matter,
+            number,
+            choices: self.clone(),
+        }
+    }
+}
+
+/// A decision that something is first to be downloaded for.
 pub struct Choice {
+    matter: Matter,
     number: u64,
-    choices: Arc<AtomicU64>,
-    /// The skin that the session's `GAMEBAR_SKIN` names.
-    pub own: Option<String>,
+    choices: Choices,
 }
 
 impl Choice {
-    /// Whether nothing else was chosen in the session since.
+    /// Whether the session decided nothing else of the matter since.
     pub fn is_last(&self) -> bool {
-        self.choices.load(Ordering::SeqCst) == self.number
+        self.choices.all().get(&self.matter) == Some(&self.number)
     }
 }
 
@@ -141,7 +171,7 @@ impl Commands {
         let desk = Desk {
             keeper,
             again,
-            choices: Arc::default(),
+            choices: Choices::default(),
         };
         let run = move || {
             for one in asked {
@@ -317,6 +347,7 @@ impl Desk {
             ["remove", source] => remove(dir, &settings, source),
             ["update"] => self.update(dir, None, false),
             ["update", "auto", is @ ("on" | "off")] => {
+                let _turn = turn(dir)?;
                 settings::change(dir, |doc| settings::put(doc, "auto_update", *is == "on"))?;
                 say(format!("automatic updates of skins are {is}"))
             }
@@ -325,6 +356,7 @@ impl Desk {
             ["pin", name] => {
                 let _turn = turn(dir)?;
                 let one = not_own(dir, &settings, name)?;
+                self.choices.choose(Matter::Pin((*name).into()));
                 pin(dir, name, &one.version).and_then(say)
             }
             ["pin", name, version] => self.pin(dir, &settings, name, version, false),
@@ -333,6 +365,8 @@ impl Desk {
                 if !settings.pins.contains_key(*name) {
                     return Err(format!("{name} is not pinned"));
                 }
+                let _turn = turn(dir)?;
+                self.choices.choose(Matter::Pin((*name).into()));
                 settings::pin(dir, name, None)?;
                 say(format!("{name} is updated again"))
             }
@@ -427,11 +461,6 @@ impl Desk {
         out
     }
 
-    /// Notes that a skin is chosen, and returns the number of that choice.
-    fn count(&self) -> u64 {
-        self.choices.fetch_add(1, Ordering::SeqCst) + 1
-    }
-
     fn select(&self, dir: &Path, name: &str, own: Option<&str>) -> Lines {
         let _turn = turn(dir)?;
         self.select_now(dir, name, own)
@@ -439,7 +468,7 @@ impl Desk {
 
     /// The caller has the turn.
     fn select_now(&self, dir: &Path, name: &str, own: Option<&str>) -> Lines {
-        self.count();
+        self.choices.choose(Matter::Skin);
         let said = select(dir, name, own)?;
         (self.again)();
         say(said)
@@ -478,8 +507,12 @@ impl Desk {
             let is_from = |s: &Source| s.as_str() == d.marker.source;
             source.as_ref().is_none_or(is_from)
         });
-        if there.is_some() && find(dir, name).is_ok() {
-            return self.select_now(dir, name, own);
+        if let Some(there) = there.filter(|_| find(dir, name).is_ok()) {
+            let mut said = self.select_now(dir, name, own)?;
+            if !settings.pins.contains_key(name) {
+                said.extend(waiting_for(dir, &there));
+            }
+            return Ok(said);
         }
         if settings.sources.is_empty() {
             let why = format!("there is no skin {name:?}");
@@ -492,11 +525,10 @@ impl Desk {
             version,
             is_confirmed,
             command: format!("/game-bar skin use {what} confirm"),
-            then: Then::Use(Choice {
-                number: self.count(),
-                choices: Arc::clone(&self.choices),
+            then: Then::Use {
+                choice: self.choices.choose(Matter::Skin),
                 own: asked.own.clone(),
-            }),
+            },
         };
         self.send(
             dir,
@@ -554,6 +586,7 @@ impl Desk {
         {
             let _turn = turn(dir)?;
             if downloaded_as(dir, name).is_some_and(|d| d.version == wanted) && !is_own(dir, name) {
+                self.choices.choose(Matter::Pin(name.into()));
                 return pin(dir, name, &wanted).and_then(say);
             }
         }
@@ -564,7 +597,10 @@ impl Desk {
             command: format!("/game-bar skin pin {name} {wanted} confirm"),
             version: Some(wanted),
             is_confirmed,
-            then: Then::Pin,
+            then: Then::Pin {
+                choice: self.choices.choose(Matter::Pin(name.into())),
+                was: settings.pins.get(name).cloned(),
+            },
         };
         self.send(dir, errand, format!("downloading {name} {version}"))
     }
@@ -598,6 +634,7 @@ fn remove(dir: &Path, settings: &Settings, text: &str) -> Lines {
             ),
         });
     }
+    let _turn = turn(dir)?;
     settings::remove_source(dir, &source)?;
     say(format!(
         "{source} is no longer a source; the skins from it stay, without updates"

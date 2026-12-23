@@ -7,6 +7,7 @@ use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gamebar::lease::{self, Measured};
 use gamebar::settings;
 use gamebar::skins::folder::find;
 use serde_json::json;
@@ -154,6 +155,10 @@ fn a_pinned_skin_stays_and_an_unpinned_one_is_updated() {
     assert!(why.contains("doom is pinned to 1.0.0"), "{why}");
     s.ask("update");
     assert_eq!(s.result(), "there is no skin to update");
+    s.ask("pin doom 1.1.0");
+    assert_eq!(s.result(), "doom stays at 1.1.0 until it is unpinned");
+    s.ask("pin doom 1.0.0");
+    assert_eq!(s.result(), "doom stays at 1.0.0 until it is unpinned");
     assert_eq!(s.ask("unpin doom"), "doom is updated again");
     assert_eq!(s.ask("unpin doom"), "doom is not pinned");
     s.ask("update doom");
@@ -229,10 +234,8 @@ fn a_skin_that_comes_late_does_not_take_the_place_of_a_later_choice() {
     s.ask("use doom");
     assert_eq!(s.ask("use minimal"), "minimal is the skin now");
     let said = s.result();
-    assert_eq!(
-        said,
-        "doom is not installed, as you chose another skin meanwhile"
-    );
+    let why = "doom@1.0.0 is not installed: you asked for something else meanwhile";
+    assert_eq!(said, why);
     let chosen = settings::read(&u.dir()).unwrap().skin;
     assert_eq!(chosen.as_deref(), Some("minimal"));
     assert!(find(&u.dir(), "doom").is_err());
@@ -252,9 +255,72 @@ fn a_skin_that_comes_late_does_not_take_the_place_of_a_later_choice() {
     u.server.reply(&asset("b/skins", "doom", "1.0.0"), slow);
     s.ask("use b/skins/doom");
     assert_eq!(s.ask("use a/skins/doom"), "doom is the skin now");
-    assert!(s.result().contains("you chose another skin meanwhile"));
+    assert_eq!(s.result(), why);
     let from = find(&u.dir(), "doom").unwrap().marker.unwrap().source;
     assert_eq!(from, "a/skins");
+}
+
+#[test]
+fn what_is_asked_for_last_counts_for_a_pin_and_a_source_too() {
+    let u = User::new();
+    u.offer("a/skins", &[("doom", "1.0.0"), ("doom", "1.1.0")]);
+    u.add_source("a/skins");
+    let mut s = u.session();
+    s.ask("use doom");
+    s.result();
+    let slow = Reply::Slow(
+        Duration::from_secs(1),
+        Arc::new(skin("doom", "1.0.0", "a/skins", vec![])),
+    );
+    u.server.reply(&asset("a/skins", "doom", "1.0.0"), slow);
+    s.ask("pin doom 1.0.0");
+    let said = s.ask("pin doom 1.1.0");
+    assert_eq!(said, "doom stays at 1.1.0 until it is unpinned");
+    let why = "doom@1.0.0 is not installed: you asked for something else meanwhile";
+    assert_eq!(s.result(), why);
+    let pin = || settings::read(&u.dir()).unwrap().pins.get("doom").cloned();
+    assert_eq!(pin().as_deref(), Some("1.1.0"));
+    let version = || find(&u.dir(), "doom").unwrap().manifest.version.to_string();
+    assert_eq!(version(), "1.1.0");
+
+    // A source that is removed while something else downloads is not asked any more.
+    u.offer("b/skins", &[("plain", "1.0.0")]);
+    u.add_source("b/skins");
+    s.ask("pin doom 1.0.0");
+    s.ask("use b/skins/plain");
+    assert!(s.ask("remove b/skins").contains("no longer a source"));
+    assert_eq!(s.result(), "doom stays at 1.0.0 until it is unpinned");
+    let why = s.result();
+    assert!(why.contains("b/skins is no source of yours"), "{why}");
+    let is_b = |r: &String| r.contains("/b/skins/");
+    assert!(!u.server.requests().iter().any(is_b));
+}
+
+#[test]
+fn the_next_use_asks_of_a_large_update() {
+    let u = User::new();
+    u.offer("a/skins", &[("doom", "1.0.0")]);
+    u.add_source("a/skins");
+    let mut s = u.session();
+    s.ask("use doom");
+    s.result();
+    // As the daily look of some session noted it.
+    let file = u.dir().join("skins/.update.json");
+    let note = |version: &str| {
+        let key = format!("a/skins doom {version}");
+        let one = json!({ "sha256": "0", "bytes": 300 << 20, "files": 5 });
+        let look = || Measured::Value(json!({ "waiting": { key: one } }));
+        lease::take(Some(&file), None, 1.0, || 1.0, |_| true, look);
+    };
+    note("1.1.0");
+    let said = s.ask("use doom");
+    let lines: Vec<_> = said.lines().collect();
+    assert_eq!(lines[0], "doom is the skin now");
+    let ask = "doom@1.1.0 from a/skins takes 300 MiB in 5 files and folders; \
+        to install it all the same: /game-bar skin update doom confirm";
+    assert_eq!(lines[1..], [ask]);
+    note("1.0.0");
+    assert_eq!(s.ask("use doom"), "doom is the skin now");
 }
 
 #[test]

@@ -28,9 +28,19 @@ const LOOK: Duration = Duration::from_secs(10 * 60);
 
 /// What follows once a skin is there.
 pub enum Then {
-    /// It becomes the skin of every session, unless another one was chosen by then.
-    Use(Choice),
-    Pin,
+    /// It becomes the skin of every session, unless another one was chosen by then. `own` is the skin
+    /// that the session's `GAMEBAR_SKIN` names.
+    Use { choice: Choice, own: Option<String> },
+    /// It is pinned, unless its pin `was` changed by then.
+    Pin { choice: Choice, was: Option<String> },
+}
+
+impl Then {
+    fn is_wanted(&self) -> bool {
+        match self {
+            Then::Use { choice, .. } | Then::Pin { choice, .. } => choice.is_last(),
+        }
+    }
 }
 
 /// What the user asked for. Each says in the end what came of it.
@@ -164,7 +174,8 @@ impl Work {
 
     /// Notes that `offer` waits for the user's word, and returns what to say of it.
     fn ask(&mut self, offer: &Offer, large: Confirmed, command: &str) -> String {
-        let ask = update::ask(offer, large.size, command);
+        let source = offer.source.as_str();
+        let ask = update::ask(&offer.folder(), source, large.size, command);
         let key = (offer.source.clone(), offer.folder());
         self.waiting.insert(key, large);
         ask
@@ -176,10 +187,7 @@ impl Work {
             Outcome::Installed | Outcome::Present => Ok(()),
             Outcome::Large(large) => Err(self.ask(offer, large, command)),
             Outcome::Busy => Err("another session is installing a skin; try it again".into()),
-            Outcome::Changed => Err(format!(
-                "{} is another one now or was pinned; it stays as it is",
-                offer.name
-            )),
+            Outcome::Changed(why) => Err(format!("{} is not installed: {why}", offer.folder())),
             Outcome::Held(why) | Outcome::Failed(why) => Err(why),
             Outcome::Inert => Err("nothing is downloaded here".into()),
         }
@@ -207,7 +215,7 @@ impl Work {
             over: Over::Nothing,
             ..How::default()
         };
-        match self.store.install(&offer, now, &how) {
+        match self.store.install(&offer, self.now(), &how) {
             Outcome::Large(large) => {
                 let ask = self.ask(&offer, large, &command);
                 self.warn(&ask);
@@ -237,7 +245,7 @@ impl Work {
         let settings = settings::read(&dir)?;
         match errand {
             Errand::Add(source) => {
-                let offers = self.store.offers(&source, self.now(), true);
+                let offers = self.store.offers_of_any(&source, self.now(), true);
                 offers.map_err(|why| format!("{why}; it is not added"))?;
                 settings::add_source(&dir, &source)?;
                 let skins = known_offers(&dir).remove(source.as_str());
@@ -272,36 +280,30 @@ impl Work {
                         false => with_names(&why, &dir, &settings),
                     }
                 })?;
-                let is_wanted = || match &then {
-                    Then::Use(choice) => choice.is_last(),
-                    Then::Pin => true,
-                };
+                let is_wanted = || then.is_wanted();
                 let how = How {
                     over: match &then {
-                        Then::Use(_) => Over::Any,
-                        Then::Pin => Over::Pinned,
+                        Then::Use { .. } => Over::Any,
+                        Then::Pin { was, .. } => Over::Pinned(was.clone()),
                     },
                     wanted: Some(&is_wanted),
                     ..self.how(&offer, is_confirmed)
                 };
-                let installed = self.install(&offer, &how, &command);
-                if installed.is_err() && !is_wanted() {
-                    return Ok(vec![format!(
-                        "{name} is not installed, as you chose another skin meanwhile"
-                    )]);
-                }
-                installed?;
+                self.install(&offer, &how, &command)?;
                 let _turn = turn(&dir)?;
+                if !then.is_wanted() {
+                    let folder = offer.folder();
+                    return Err(format!(
+                        "{folder} is there, but you asked for something else meanwhile"
+                    ));
+                }
                 match then {
-                    Then::Use(choice) if !choice.is_last() => Ok(vec![format!(
-                        "{name} is there; you chose another skin meanwhile, which stays"
-                    )]),
-                    Then::Use(choice) => {
-                        let said = select(&dir, &name, choice.own.as_deref())?;
+                    Then::Use { own, .. } => {
+                        let said = select(&dir, &name, own.as_deref())?;
                         (self.again)();
                         Ok(vec![said])
                     }
-                    Then::Pin => {
+                    Then::Pin { .. } => {
                         let there = downloaded_as(&dir, &name).map(|d| d.version);
                         if there.as_ref() != Some(&offer.version) {
                             return Err(format!("{name} was replaced meanwhile; it is not pinned"));

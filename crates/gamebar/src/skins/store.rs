@@ -66,17 +66,17 @@ pub struct Confirmed {
     pub size: Size,
 }
 
-/// What a new folder may take the place of. Whatever it is, one that the user pinned to another
-/// version stays.
+/// What a new folder may take the place of. One that the user pinned to another version stays, and
+/// nothing comes from a source that is none of theirs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Over {
     #[default]
     Any,
-    /// Whatever is there, also a pinned one: the pin is to be another one now.
-    Pinned,
-    /// This one, which it updates.
+    /// Whatever is there, for the pin is to be another one now. This is the pin that it had.
+    Pinned(Option<String>),
+    /// This one, which it updates. By itself, that is only done while the user lets it.
     This(Downloaded),
-    /// Nothing that can be drawn.
+    /// Nothing that can be drawn. Where there is a damaged one, only its own source may mend it.
     Nothing,
 }
 
@@ -101,8 +101,8 @@ pub enum Outcome {
     Large(Confirmed),
     /// Another process installs something.
     Busy,
-    /// What is there by now stays ([`Over`]), or it is no longer wanted.
-    Changed,
+    /// What is there stays as it is, for this reason.
+    Changed(&'static str),
     /// It failed a short while ago, for this reason.
     Held(String),
     Failed(String),
@@ -153,7 +153,7 @@ pub fn known_offers(user_dir: &Path) -> BTreeMap<String, BTreeMap<String, Versio
 }
 
 /// The time now, when it was `now` at `start`.
-fn after(now: i64, start: Instant) -> i64 {
+pub(super) fn after(now: i64, start: Instant) -> i64 {
     now.saturating_add(start.elapsed().as_millis() as i64)
 }
 
@@ -210,6 +210,15 @@ pub fn note_use(folder: &Path) -> bool {
     true
 }
 
+/// Notes the last use of the skin in `old` as that of the one in `new`: an update by itself is none.
+fn keep_use(old: &Path, new: &Path) {
+    let used = fs::metadata(old.join(MARKER)).and_then(|m| m.modified());
+    let marker = File::options().write(true).open(new.join(MARKER));
+    if let (Ok(used), Ok(marker)) = (used, marker) {
+        let _ = marker.set_modified(used);
+    }
+}
+
 impl Store {
     pub fn new(user_dir: impl Into<PathBuf>, server: Server, is_inert: bool) -> Store {
         Store {
@@ -264,8 +273,21 @@ impl Store {
         }
     }
 
-    /// What `source` offers at `now`.
+    /// What `source`, one of the user's, offers at `now`.
     pub fn offers(&self, source: &Source, now: i64, is_asked: bool) -> Result<Vec<Offer>, String> {
+        if !settings::read(&self.user_dir)?.sources.contains(source) {
+            return Err(format!("{source} is no source of yours"));
+        }
+        self.offers_of_any(source, now, is_asked)
+    }
+
+    /// What `source` offers at `now`, also when the user is only about to add it.
+    pub fn offers_of_any(
+        &self,
+        source: &Source,
+        now: i64,
+        is_asked: bool,
+    ) -> Result<Vec<Offer>, String> {
         if self.is_inert {
             return Err("nothing is downloaded here".into());
         }
@@ -324,9 +346,9 @@ impl Store {
             return Outcome::Present;
         }
         // Before anything is downloaded; what counts is the look before it takes its place.
-        match self.may_place(offer, how) {
-            Ok(true) => {}
-            Ok(false) => return Outcome::Changed,
+        match self.against(offer, how) {
+            Ok(None) => {}
+            Ok(Some(why)) => return Outcome::Changed(why),
             Err(why) => return Outcome::Failed(why),
         }
         let key = format!("{} {}", offer.source, offer.folder());
@@ -346,30 +368,41 @@ impl Store {
         outcome
     }
 
-    /// Whether `offer` may take its place now.
-    fn may_place(&self, offer: &Offer, how: &How) -> Result<bool, String> {
-        if how.wanted.is_some_and(|is_wanted| !is_wanted()) {
-            return Ok(false);
-        }
-        let pins = settings::read(&self.user_dir)?.pins;
-        let pin = pins.get(&offer.name);
-        if how.over != Over::Pinned
-            && pin.is_some_and(|v| version_of(v).as_ref() != Some(&offer.version))
-        {
-            return Ok(false);
-        }
-        Ok(match &how.over {
-            Over::Any | Over::Pinned => true,
-            Over::This(it) => {
-                folder::downloaded_as(&self.user_dir, &offer.name).as_ref() == Some(it)
-            }
-            Over::Nothing => folder::find(&self.user_dir, &offer.name).is_err(),
+    /// What speaks against `offer` taking its place now. Everything that does is here.
+    fn against(&self, offer: &Offer, how: &How) -> Result<Option<&'static str>, String> {
+        let settings = settings::read(&self.user_dir)?;
+        let pin = settings.pins.get(&offer.name);
+        let there = folder::downloaded_as(&self.user_dir, &offer.name);
+        let is_from = |d: &Downloaded| d.marker.source == offer.source.as_str();
+        let is_drawn = || folder::find(&self.user_dir, &offer.name).is_ok();
+        let is_by_itself = !how.is_asked && matches!(how.over, Over::This(_));
+        let is_pinned_so = match &how.over {
+            Over::Pinned(was) => pin == was.as_ref(),
+            _ => pin.is_none_or(|v| version_of(v).as_ref() == Some(&offer.version)),
+        };
+        let is_there_so = match &how.over {
+            Over::Any | Over::Pinned(_) => true,
+            Over::This(it) => there.as_ref() == Some(it),
+            Over::Nothing => there.as_ref().is_none_or(is_from) && !is_drawn(),
+        };
+        Ok(if how.wanted.is_some_and(|is_wanted| !is_wanted()) {
+            Some("you asked for something else meanwhile")
+        } else if !settings.sources.contains(&offer.source) {
+            Some("its source is none of yours any more")
+        } else if is_by_itself && !settings.auto_update {
+            Some("automatic updates are off")
+        } else if !is_pinned_so {
+            Some("it was pinned or unpinned meanwhile")
+        } else if !is_there_so {
+            Some("another one is there by now")
+        } else {
+            None
         })
     }
 
     /// Downloads `offer` and checks everything before it takes its place. The caller has the lock.
     fn fetch(&self, offer: &Offer, key: &str, how: &How) -> Result<Outcome, String> {
-        let mut hashes = record(&self.at(HASHES))?;
+        let hashes = record(&self.at(HASHES))?;
         let remembered = match hashes.get(key) {
             Some(hash) => Some(hash.as_str().ok_or(format!("{HASHES} is damaged"))?),
             None => None,
@@ -391,7 +424,8 @@ impl Store {
         }
         let is_new = remembered.is_none();
         let tmp = self.tmp();
-        let place = || {
+        let mut gone = Vec::new();
+        let mut place = || {
             // With the folders that only the paths in it name.
             let size = self.unpack(offer, &bytes, &sha256, size, &tmp)?;
             if !size.is_within(ASK) && !is_agreed {
@@ -399,25 +433,33 @@ impl Store {
                 return Ok(Outcome::Large(Confirmed { sha256, size }));
             }
             let _turn = turn(&self.user_dir)?;
-            if !self.may_place(offer, how)? {
-                return Ok(Outcome::Changed);
+            if let Some(why) = self.against(offer, how)? {
+                return Ok(Outcome::Changed(why));
+            }
+            if let (Over::This(old), false) = (&how.over, how.is_asked) {
+                keep_use(&old.path, &tmp);
             }
             if is_new {
                 let old = hashes.clone();
-                hashes.insert(key.into(), json!(sha256));
-                write_record(&self.at(HASHES), hashes)?;
-                self.replace(offer, &tmp).inspect_err(|_| {
+                let mut new = old.clone();
+                new.insert(key.into(), json!(sha256));
+                write_record(&self.at(HASHES), new)?;
+                gone = self.replace(offer, &tmp).inspect_err(|_| {
                     // It was no install, so the next one is the first.
                     let _ = write_record(&self.at(HASHES), old);
                 })?;
             } else {
-                self.replace(offer, &tmp)?;
+                gone = self.replace(offer, &tmp)?;
             }
             Ok(Outcome::Installed)
         };
         let placed = place();
         if placed != Ok(Outcome::Installed) {
-            let _ = fs::remove_dir_all(&tmp);
+            gone.push(tmp);
+        }
+        // That can take long, so nobody else waits for it.
+        for folder in gone {
+            let _ = fs::remove_dir_all(folder);
         }
         placed
     }
@@ -444,9 +486,9 @@ impl Store {
         Ok(size)
     }
 
-    /// Puts the folder `tmp` where `offer` belongs, and removes the others of its name. The caller
-    /// has the turn.
-    fn replace(&self, offer: &Offer, tmp: &Path) -> Result<(), String> {
+    /// Puts the folder `tmp` where `offer` belongs, and the others of its name aside. Returns these,
+    /// which are to be deleted. The caller has the turn.
+    fn replace(&self, offer: &Offer, tmp: &Path) -> Result<Vec<PathBuf>, String> {
         let target = self.at(&offer.folder());
         let mut others = downloaded(&self.user_dir);
         others.retain(|d| d.name == offer.name);
@@ -471,10 +513,7 @@ impl Store {
             let e: io::Error = e;
             return Err(format!("the skin that is there cannot be replaced: {e}"));
         }
-        for (_, at) in aside {
-            let _ = fs::remove_dir_all(at);
-        }
-        Ok(())
+        Ok(aside.into_iter().map(|(_, at)| at).collect())
     }
 
     /// Removes the downloaded skins that nobody used for [`KEPT`], except those that are pinned.

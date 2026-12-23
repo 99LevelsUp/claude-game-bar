@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gamebar_core::contract;
 use gamebar_core::skin_manifest::version_of;
@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use super::folder::{Downloaded, downloaded, downloaded_as, skins_dir};
 use super::source::{Offer, Source, newer, newest};
-use super::store::{Confirmed, How, Outcome, Over, Store};
+use super::store::{Confirmed, How, Outcome, Over, Store, after};
 use super::unpack::Size;
 use crate::lease::{self, Measured, Reading};
 use crate::settings::Settings;
@@ -32,6 +32,8 @@ pub const EVERY: Duration = Duration::from_secs(24 * 3600);
 pub const AGAIN: Duration = Duration::from_secs(3600);
 
 const FILE: &str = ".update.json";
+/// The most updates that are remembered as told of; the file is read up to a size.
+const WAITING: usize = 100;
 
 /// A skin that somebody wants.
 #[derive(Clone, Copy, Debug)]
@@ -65,8 +67,15 @@ pub fn find_offer(
     now: i64,
     is_asked: bool,
 ) -> Result<Offer, String> {
-    let from = downloaded_as(store.user_dir(), wish.name);
-    let from = from.and_then(|d| d.source_in(sources));
+    let there = downloaded_as(store.user_dir(), wish.name);
+    let from = there.as_ref().and_then(|d| d.source_in(sources));
+    if let (Some(there), None, None) = (&there, from, wish.source) {
+        let from = &there.marker.source;
+        return Err(format!(
+            "{} is from {from}, which is no source of yours",
+            wish.name
+        ));
+    }
     let asked: Vec<&Source> = match wish.source.or(from) {
         Some(source) => vec![source],
         None => sources.iter().collect(),
@@ -102,13 +111,10 @@ pub fn find_offer(
     found.pop().ok_or_else(|| wrong.join("; "))
 }
 
-/// What to say of a package that waits for the user's word; `command` is what agrees to it.
-pub fn ask(offer: &Offer, size: Size, command: &str) -> String {
-    format!(
-        "{} from {} takes {size}; to install it all the same: {command}",
-        offer.folder(),
-        offer.source
-    )
+/// What to say of the package of the skin `folder` from `source` that waits for the user's word;
+/// `command` is what agrees to it.
+pub fn ask(folder: &str, source: &str, size: Size, command: &str) -> String {
+    format!("{folder} from {source} takes {size}; to install it all the same: {command}")
 }
 
 /// The command that agrees to an update of the skin `name`.
@@ -171,7 +177,7 @@ impl Memory {
     }
 
     fn value(&self) -> Value {
-        let waiting = self.waiting.iter().map(|(k, c)| {
+        let waiting = self.waiting.iter().rev().take(WAITING).map(|(k, c)| {
             let v = json!({
                 "sha256": c.sha256,
                 "bytes": c.size.bytes,
@@ -195,6 +201,22 @@ pub fn asked_of(user_dir: &Path, offer: &Offer) -> Option<Confirmed> {
     memory.waiting.remove(&key)
 }
 
+/// What the user was asked of an update of `skin`, for as long as they did not say yes.
+pub fn waiting_for(user_dir: &Path, skin: &Downloaded) -> Option<String> {
+    let memory = Memory::of(&lease::read(&file(user_dir))?.value);
+    let (name, source) = (&skin.name, &skin.marker.source);
+    let of = |(key, asked): (&String, &Confirmed)| {
+        let version = version_of(key.strip_prefix(&format!("{source} {name} "))?)?;
+        Some((version, asked.size))
+    };
+    let all = memory.waiting.iter().filter_map(of);
+    let (version, size) = all
+        .filter(|(version, _)| *version > skin.version)
+        .max_by(|a, b| a.0.cmp(&b.0))?;
+    let folder = format!("{name}@{version}");
+    Some(ask(&folder, source, size, &confirm_command(name)))
+}
+
 /// Looks for updates at `now` (milliseconds since the epoch) when that is due and no other session
 /// does. Returns what the user should know.
 pub fn check(store: &Store, settings: &Settings, now: i64) -> Vec<String> {
@@ -211,20 +233,17 @@ pub fn check(store: &Store, settings: &Settings, now: i64) -> Vec<String> {
         !(0.0..every.as_secs_f64()).contains(&(seconds - r.tried))
     };
     let mut told = Vec::new();
+    let start = Instant::now();
     let look = || {
         let old = lease::read(&file).map(|r| Memory::of(&r.value));
-        let mut memory = update(
-            store,
-            settings,
-            now,
-            there,
-            old.unwrap_or_default(),
-            &mut told,
-        );
+        let mut memory = old.unwrap_or_default();
+        // First, so that nothing is downloaded for a skin that nobody uses.
         if is_due(memory.cleaned.as_ref(), now) {
             store.clean();
             memory.cleaned = Some(now);
         }
+        let there = downloaded(store.user_dir());
+        let memory = update(store, settings, (now, start), there, memory, &mut told);
         Measured::Value(memory.value())
     };
     lease::take(
@@ -238,11 +257,12 @@ pub fn check(store: &Store, settings: &Settings, now: i64) -> Vec<String> {
     told
 }
 
-/// Updates the skins of `there` that may be, and returns what to remember.
+/// Updates the skins of `there` that may be, and returns what to remember. The look is that of
+/// `now`, which was at `start`.
 fn update(
     store: &Store,
     settings: &Settings,
-    now: i64,
+    (now, start): (i64, Instant),
     there: Vec<Downloaded>,
     mut memory: Memory,
     told: &mut Vec<String>,
@@ -269,7 +289,7 @@ fn update(
         if skins.peek().is_none() || !is_due(memory.answered.get(source.as_str()), now) {
             continue;
         }
-        let Ok(offers) = store.offers(source, now, false) else {
+        let Ok(offers) = store.offers(source, after(now, start), false) else {
             // Without a network there is nothing to say.
             memory.is_partial = true;
             continue;
@@ -289,9 +309,11 @@ fn update(
                 over: Over::This(skin.clone()),
                 ..How::default()
             };
-            match store.install(offer, now, &how) {
+            match store.install(offer, after(now, start), &how) {
                 Outcome::Large(large) => {
-                    told.push(ask(offer, large.size, &confirm_command(&skin.name)));
+                    let command = confirm_command(&skin.name);
+                    let folder = offer.folder();
+                    told.push(ask(&folder, source.as_str(), large.size, &command));
                     memory.waiting.insert(key, large);
                 }
                 Outcome::Failed(why) => told.push(why),
@@ -304,4 +326,32 @@ fn update(
         }
     }
     memory
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_remembered_can_be_read_again() {
+        let one = Confirmed {
+            sha256: "0".repeat(64),
+            size: Size {
+                bytes: u64::MAX,
+                files: u64::MAX,
+            },
+        };
+        let names = (0..400).map(|n| (format!("{}{n:03}", "x".repeat(250)), one.clone()));
+        let memory = Memory {
+            waiting: names.collect(),
+            ..Memory::default()
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let file = file(tmp.path());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let look = || Measured::Value(memory.value());
+        lease::take(Some(&file), None, 1.0, || 1.0, |_| true, look);
+        let read = Memory::of(&lease::read(&file).unwrap().value);
+        assert_eq!(read.waiting.len(), WAITING);
+    }
 }

@@ -139,6 +139,17 @@ impl User {
     }
 }
 
+impl Drop for User {
+    /// A bar that ended leaves its threads to the end of the process, which is not the end of a
+    /// test: they can still write something.
+    fn drop(&mut self) {
+        for _ in 0..10 {
+            let _ = fs::remove_dir_all(self.tmp.path());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
 impl Session {
     fn send(&mut self, line: Value) {
         writeln!(self.input.as_mut().unwrap(), "{line}").unwrap();

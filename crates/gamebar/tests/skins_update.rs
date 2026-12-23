@@ -37,6 +37,9 @@ impl User {
             server: SourceServer::start(),
             settings,
         };
+        for source in &u.settings.sources {
+            settings::add_source(&u.dir(), source).unwrap();
+        }
         u.offer("a/skins", "1.0.0");
         u.offer("b/skins", "0.1.0");
         let a = source("a/skins");
@@ -268,6 +271,50 @@ fn a_look_removes_what_nobody_used_for_long_once_a_day() {
 }
 
 #[test]
+fn an_update_is_no_use_of_a_skin() {
+    let u = User::new();
+    let marker = |version: &str| {
+        let folder = u.dir().join(format!("skins/doom@{version}"));
+        folder.join("skin-marker.json")
+    };
+    let age = |file: &PathBuf| {
+        let at = fs::metadata(file).unwrap().modified().unwrap();
+        at.elapsed().unwrap()
+    };
+    let day = Duration::from_secs(24 * 3600);
+    let set = |file: &PathBuf, age| {
+        let file = fs::File::options().write(true).open(file).unwrap();
+        file.set_modified(SystemTime::now() - age).unwrap();
+    };
+    set(&marker("1.0.0"), 20 * day);
+    u.offer("a/skins", "1.1.0");
+    u.check(NOW);
+    assert_eq!(u.version(), "1.1.0");
+    assert!(age(&marker("1.1.0")) >= 20 * day);
+    // One that nobody uses is not updated first.
+    set(&marker("1.1.0"), KEPT + day);
+    u.offer("a/skins", "1.2.0");
+    u.check(NOW + DAY);
+    assert_eq!(u.asked("doom-1.2.0"), 0);
+    assert!(find(&u.dir(), "doom").is_err());
+}
+
+#[test]
+fn a_download_that_fails_waits_from_when_it_failed() {
+    let u = User::new();
+    let index = r#"{"schema":1,"skins":[{"name":"doom","version":"1.1.0","contract":1,"sha256":"#;
+    let index = format!("{index}\"{}\"}}]}}", "0".repeat(64)).into_bytes();
+    let slow = Duration::from_millis(1500);
+    u.server.reply(INDEX, Reply::Slow(slow, index.into()));
+    assert_eq!(u.check(NOW).len(), 1);
+    let retries = fs::read(u.dir().join("skins/.retry.json")).unwrap();
+    let retries: serde_json::Value = serde_json::from_slice(&retries).unwrap();
+    let until = retries["a/skins doom@1.1.0"]["until"].as_i64();
+    let until = until.unwrap_or_else(|| panic!("{retries}"));
+    assert!(until >= NOW + 600_000 + 1500, "{until}");
+}
+
+#[test]
 fn who_tries_a_version_out_gets_the_next_one_like_it() {
     let u = User::new();
     let offer = |versions: &[&str]| {
@@ -321,6 +368,16 @@ fn a_name_that_several_sources_have_needs_its_source() {
     };
     let there = find(None, None).unwrap();
     assert_eq!(there.source, source("a/skins"), "it is from there");
+    // One from a source that is none any more is not taken from another one unasked.
+    let others = &u.settings.sources[1..];
+    let wish = |source| Wish {
+        name: "doom",
+        source,
+        version: None,
+    };
+    let why = find_offer(&u.store(), others, wish(None), NOW, true).unwrap_err();
+    assert_eq!(why, "doom is from a/skins, which is no source of yours");
+    find_offer(&u.store(), others, wish(Some(&others[0])), NOW, true).unwrap();
     fs::remove_dir_all(u.dir().join("skins/doom@1.0.0")).unwrap();
     let why = find(None, None).unwrap_err();
     assert!(why.contains("a/skins/doom, b/skins/doom"), "{why}");

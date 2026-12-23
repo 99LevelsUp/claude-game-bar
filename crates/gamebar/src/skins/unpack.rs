@@ -10,6 +10,7 @@
 //! How much there is in it is counted while it is read, for what an archive says of itself need not
 //! be so.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -24,7 +25,7 @@ const MEASURED: Size = Size {
     files: 1_000_000,
 };
 /// The most folders that are only in the paths of the files, so that measuring did not count them.
-const UNLISTED: u64 = 10_000;
+const UNLISTED: usize = 10_000;
 /// The largest header with a long name or other facts of an entry; it is held in memory.
 const HEADER: u64 = 64 * 1024;
 
@@ -130,7 +131,7 @@ fn special(path: &[u8]) -> String {
 pub fn unpack(tgz: &[u8], dest: &Path, most: Size) -> Result<Size, String> {
     let mut archive = Archive::new(GzDecoder::new(tgz));
     let mut size = Size::default();
-    let mut unlisted = 0;
+    let mut unlisted = BTreeSet::new();
     for entry in archive.entries().map_err(unreadable)? {
         let mut entry = entry.map_err(unreadable)?;
         let raw = entry.path_bytes().into_owned();
@@ -151,15 +152,17 @@ pub fn unpack(tgz: &[u8], dest: &Path, most: Size) -> Result<Size, String> {
             for folder in folders {
                 target.push(folder);
                 if !target.is_dir() {
-                    unlisted += 1;
-                    if unlisted > UNLISTED {
+                    if unlisted.len() >= UNLISTED {
                         return Err(Stop::Large);
                     }
                     fs::create_dir(&target)?;
+                    unlisted.insert(target.clone());
                 }
             }
             target.push(last);
             if kind == EntryType::Directory {
+                // It can come after what is in it.
+                unlisted.remove(&target);
                 if !target.is_dir() {
                     fs::create_dir(&target)?;
                 }
@@ -172,7 +175,7 @@ pub fn unpack(tgz: &[u8], dest: &Path, most: Size) -> Result<Size, String> {
             Stop::Large => "there is more in it than was said".into(),
         })?;
     }
-    size.files += unlisted;
+    size.files += unlisted.len() as u64;
     Ok(size)
 }
 

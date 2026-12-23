@@ -19,6 +19,9 @@ use tar::EntryType;
 const NOW: i64 = 1_800_000_000_000;
 const MINUTE: i64 = 60 * 1000;
 const FROM: &str = "a/skins";
+const ANOTHER: &str = "another one is there by now";
+const PINNED: &str = "it was pinned or unpinned meanwhile";
+const UNWANTED: &str = "you asked for something else meanwhile";
 
 struct User {
     tmp: tempfile::TempDir,
@@ -27,10 +30,14 @@ struct User {
 
 impl User {
     fn new() -> User {
-        User {
+        let user = User {
             tmp: tempfile::tempdir().unwrap(),
             source: SourceServer::start(),
+        };
+        for source in [FROM, "b/skins"] {
+            settings::add_source(&user.dir(), &Source::parse(source).unwrap()).unwrap();
         }
+        user
     }
 
     fn dir(&self) -> PathBuf {
@@ -225,7 +232,7 @@ fn an_update_takes_the_place_only_of_what_it_was_made_for() {
     assert_eq!(u.install(&u.doom("b/skins")), Outcome::Installed);
     u.source.offer(FROM, &[("doom", "1.1.0", 1, new)]);
     let update = || u.store().install(&u.doom(FROM), NOW, &how);
-    assert_eq!(update(), Outcome::Changed);
+    assert_eq!(update(), Outcome::Changed(ANOTHER));
     assert_eq!(
         find(&u.dir(), "doom").unwrap().marker.unwrap().source,
         "b/skins"
@@ -235,7 +242,7 @@ fn an_update_takes_the_place_only_of_what_it_was_made_for() {
     assert_eq!(u.install(&u.doom(FROM)), Outcome::Installed);
     u.source.offer(FROM, &[("doom", "1.1.0", 1, new)]);
     settings::pin(&u.dir(), "doom", Some("1.0.0")).unwrap();
-    assert_eq!(update(), Outcome::Changed);
+    assert_eq!(update(), Outcome::Changed(PINNED));
     assert_eq!(u.skins(), ["doom@1.0.0"]);
     settings::pin(&u.dir(), "doom", None).unwrap();
     assert_eq!(update(), Outcome::Installed);
@@ -274,14 +281,14 @@ fn what_is_decided_while_a_package_comes_stays() {
         until(|| is_unpacked(&u));
         settings::pin(&u.dir(), "doom", Some("1.0.0")).unwrap();
         drop(turn);
-        assert_eq!(updated.join().unwrap(), Outcome::Changed);
+        assert_eq!(updated.join().unwrap(), Outcome::Changed(PINNED));
     });
     assert_eq!(u.skins(), ["doom@1.0.0"]);
 
     // One that was missing, and another session installed it from elsewhere.
     let missing = || u.store().install(&offer, NOW, &over(Over::Nothing));
     settings::pin(&u.dir(), "doom", None).unwrap();
-    assert_eq!(missing(), Outcome::Changed);
+    assert_eq!(missing(), Outcome::Changed(ANOTHER));
     // One that cannot be drawn is as good as none.
     fs::remove_file(u.dir().join("skins/doom@1.0.0/skin.luau")).unwrap();
     assert_eq!(missing(), Outcome::Installed);
@@ -303,9 +310,78 @@ fn what_is_decided_while_a_package_comes_stays() {
         until(|| is_unpacked(&u));
         is_wanted.store(false, Ordering::SeqCst);
         drop(turn);
-        assert_eq!(used.join().unwrap(), Outcome::Changed);
+        assert_eq!(used.join().unwrap(), Outcome::Changed(UNWANTED));
     });
     assert_eq!(u.skins(), ["doom@1.1.0"]);
+}
+
+#[test]
+fn an_update_by_itself_comes_only_while_the_user_lets_it() {
+    let u = User::new();
+    let archives = ["1.0.0", "1.1.0"].map(|v| skin("doom", v, "x", vec![]));
+    let [old, new] = &archives;
+    u.source.offer(FROM, &[("doom", "1.0.0", 1, old)]);
+    assert_eq!(u.install(&u.doom(FROM)), Outcome::Installed);
+    u.source.offer(FROM, &[("doom", "1.1.0", 1, new)]);
+    let offer = u.doom(FROM);
+    let there = downloaded_as(&u.dir(), "doom").unwrap();
+    let how = |is_asked| How {
+        is_asked,
+        over: Over::This(there.clone()),
+        ..How::default()
+    };
+    let changed_while_it_comes = |change: &dyn Fn()| {
+        std::thread::scope(|scope| {
+            let turn = turn(&u.dir()).unwrap();
+            let updated = scope.spawn(|| u.store().install(&offer, NOW, &how(false)));
+            until(|| u.skins().iter().any(|n| n.starts_with(".tmp-")));
+            change();
+            drop(turn);
+            updated.join().unwrap()
+        })
+    };
+    let switch = |is_on: bool| {
+        settings::change(&u.dir(), |doc| settings::put(doc, "auto_update", is_on)).unwrap();
+    };
+    let outcome = changed_while_it_comes(&|| switch(false));
+    assert_eq!(outcome, Outcome::Changed("automatic updates are off"));
+    switch(true);
+    let from = Source::parse(FROM).unwrap();
+    let outcome = changed_while_it_comes(&|| settings::remove_source(&u.dir(), &from).unwrap());
+    let why = "its source is none of yours any more";
+    assert_eq!(outcome, Outcome::Changed(why));
+    assert_eq!(u.skins(), ["doom@1.0.0"]);
+
+    // Neither is that source asked for anything.
+    let asked = u.source.requests().len();
+    u.store().offers(&from, NOW, true).unwrap_err();
+    let outcome = u.store().install(&offer, NOW, &how(true));
+    assert_eq!(outcome, Outcome::Changed(why));
+    assert_eq!(u.source.requests().len(), asked);
+
+    // Whoever asks for the update themselves gets it with the switch off.
+    settings::add_source(&u.dir(), &from).unwrap();
+    switch(false);
+    let outcome = u.store().install(&offer, NOW, &how(true));
+    assert_eq!(outcome, Outcome::Installed);
+}
+
+#[test]
+fn a_damaged_skin_is_mended_only_from_where_it_is() {
+    let u = User::new();
+    let archive = skin("doom", "1.0.0", "x", vec![]);
+    for source in [FROM, "b/skins"] {
+        u.source.offer(source, &[("doom", "1.0.0", 1, &archive)]);
+    }
+    assert_eq!(u.install(&u.doom(FROM)), Outcome::Installed);
+    fs::remove_file(u.dir().join("skins/doom@1.0.0/skin.luau")).unwrap();
+    let how = How {
+        over: Over::Nothing,
+        ..How::default()
+    };
+    let mend = |source| u.store().install(&u.doom(source), NOW, &how);
+    assert_eq!(mend("b/skins"), Outcome::Changed(ANOTHER));
+    assert_eq!(mend(FROM), Outcome::Installed);
 }
 
 #[test]
@@ -485,6 +561,17 @@ fn folders_that_only_the_paths_name_are_bounded_too() {
         panic!("it was not asked about");
     };
     assert!(large.size.files > 10_200, "{}", large.size);
+    // A folder that is listed after what is in it is one all the same.
+    let names: Vec<_> = (0..4_000).map(|n| format!("package/{n}/")).collect();
+    let inner: Vec<_> = names.iter().map(|n| format!("{n}a")).collect();
+    let files_first = inner.iter().map(|n| file(n, b""));
+    let folders = names
+        .iter()
+        .map(|n| Entry(n, EntryType::Directory, "", b""));
+    let late = skin("doom", "1.0.0", "x", files_first.chain(folders).collect());
+    let u2 = User::new();
+    u2.source.offer("b/skins", &[("doom", "1.0.0", 1, &late)]);
+    assert_eq!(u2.install(&u2.doom("b/skins")), Outcome::Installed);
     let deep: Vec<_> = (0..5_100).map(|n| format!("package/{n}/b/a")).collect();
     let many = files(&deep);
     u.source.offer("b/skins", &[("doom", "1.0.0", 1, &many)]);
