@@ -127,6 +127,24 @@ pub fn known_offers(user_dir: &Path) -> BTreeMap<String, BTreeMap<String, Versio
     all.into_iter().filter_map(skins).collect()
 }
 
+/// Takes the lock of the skins folder and removes what a process that ended in the middle left.
+pub(super) fn lock(skins: &Path, wait: Duration) -> io::Result<FileLock> {
+    fs::create_dir_all(skins)?;
+    let lock = FileLock::acquire(&skins.join(LOCK), wait)?;
+    for entry in fs::read_dir(skins)?.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(TMP) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+    Ok(lock)
+}
+
+/// The name of a new folder that is on its way.
+pub(super) fn tmp(skins: &Path) -> PathBuf {
+    let random = RandomState::new().hash_one(std::process::id());
+    skins.join(format!("{TMP}{random:016x}"))
+}
+
 /// Notes that the downloaded skin in `folder` is used. Returns whether it is still there.
 pub fn note_use(folder: &Path) -> bool {
     let marker = folder.join(MARKER);
@@ -164,22 +182,12 @@ impl Store {
         skins_dir(&self.user_dir).join(name)
     }
 
-    /// Takes the store's lock and removes what a process that ended in the middle left.
     fn lock(&self, wait: Duration) -> io::Result<FileLock> {
-        fs::create_dir_all(skins_dir(&self.user_dir))?;
-        let lock = FileLock::acquire(&self.at(LOCK), wait)?;
-        for entry in fs::read_dir(skins_dir(&self.user_dir))?.flatten() {
-            if entry.file_name().to_string_lossy().starts_with(TMP) {
-                let _ = fs::remove_dir_all(entry.path());
-            }
-        }
-        Ok(lock)
+        lock(&skins_dir(&self.user_dir), wait)
     }
 
-    /// The name of a new folder that is on its way.
     fn tmp(&self) -> PathBuf {
-        let random = RandomState::new().hash_one(std::process::id());
-        self.at(&format!("{TMP}{random:016x}"))
+        tmp(&skins_dir(&self.user_dir))
     }
 
     /// Why the download `key` is not tried again at `now` (milliseconds since the epoch).

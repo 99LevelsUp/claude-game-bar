@@ -1,194 +1,17 @@
 //! `/game-bar skin …`, asked as the mod asks it: a line on a session's stdin, answered on its stdout.
 
+mod session;
 mod source_server;
 
-use std::collections::HashMap;
 use std::fs;
-use std::io::{BufRead, BufReader, PipeWriter, Write};
-use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use gamebar::bar::lines::PROTOCOL;
-use gamebar::bar::{Config, Out, SHARED_TTL, render, serve, wall_clock};
 use gamebar::settings;
 use gamebar::skins::folder::find;
-use gamebar::tool::ToolCommand;
-use gamebar_core::text::strip_ansi;
-use serde_json::{Value, json};
-use source_server::{Reply, SourceServer, file, manifest, skin};
-
-/// How long the mod waits for an answer.
-const REPLY: Duration = Duration::from_secs(3);
-/// Long enough for anything on a busy machine.
-const LONG: Duration = Duration::from_secs(30);
-
-struct User {
-    tmp: tempfile::TempDir,
-    server: SourceServer,
-}
-
-/// A session's bar in this process.
-struct Session {
-    input: Option<PipeWriter>,
-    lines: Receiver<Value>,
-    served: Option<JoinHandle<()>>,
-    asked: u32,
-}
-
-impl User {
-    fn new() -> User {
-        let user = User {
-            tmp: tempfile::Builder::new()
-                .prefix("gamebar-command-test-")
-                .tempdir()
-                .unwrap(),
-            server: SourceServer::start(),
-        };
-        fs::create_dir_all(user.dir().join("skins")).unwrap();
-        user
-    }
-
-    fn dir(&self) -> PathBuf {
-        self.tmp.path().join("user")
-    }
-
-    fn offer(&self, source: &str, skins: &[(&str, &str)]) {
-        let of = |(name, version): &(&str, &str)| skin(name, version, source, vec![]);
-        let archives: Vec<Vec<u8>> = skins.iter().map(of).collect();
-        let all = skins.iter().zip(&archives);
-        let all: Vec<_> = all.map(|((n, v), a)| (*n, *v, 1, a.as_slice())).collect();
-        self.server.offer(source, &all);
-    }
-
-    /// Makes the user's own skin `name`, which draws `text`.
-    fn own(&self, name: &str, text: &str, vars: &str) {
-        let folder = self.dir().join("skins").join(name);
-        fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("manifest.toml"), manifest(name, "0.1.0") + vars).unwrap();
-        let script = format!("surfaces.under = function() return text {{ value = '{text}' }} end");
-        fs::write(folder.join("skin.luau"), script).unwrap();
-    }
-
-    fn session(&self) -> Session {
-        self.session_with(&[], true)
-    }
-
-    fn session_with(&self, env: &[(&str, &str)], has_network: bool) -> Session {
-        let (in_read, input) = std::io::pipe().unwrap();
-        let (out_read, out_write) = std::io::pipe().unwrap();
-        let at = |name: &str| self.tmp.path().join(name).to_string_lossy().into_owned();
-        let mut vars: HashMap<String, String> = [
-            ("GAMEBAR_RUNTIME_DIR".to_owned(), at("rt")),
-            ("GAMEBAR_USER_DIR".to_owned(), at("user")),
-            ("CLAUDE_CONFIG_DIR".to_owned(), at("config")),
-        ]
-        .into();
-        vars.extend(env.iter().map(|(k, v)| ((*k).into(), (*v).into())));
-        let config = Config {
-            base_env: Arc::new(vars),
-            render: render::render,
-            clock: wall_clock,
-            git: ToolCommand::git(),
-            gh: None,
-            skins: has_network.then(|| self.server.server()),
-            count_bash: None,
-            git_ttl: SHARED_TTL,
-            msys_ttl: SHARED_TTL,
-            version: "test".into(),
-            placed: None,
-            recheck: Duration::from_secs(60),
-            lower_priority: false,
-        };
-        let served = std::thread::spawn(move || {
-            let input = Box::new(BufReader::new(in_read));
-            serve(input, Out::new(Box::new(out_write)), config);
-        });
-        let (tell, lines) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(out_read).lines().map_while(Result::ok) {
-                if tell.send(serde_json::from_str(&line).unwrap()).is_err() {
-                    return;
-                }
-            }
-        });
-        let mut session = Session {
-            input: Some(input),
-            lines,
-            served: Some(served),
-            asked: 0,
-        };
-        session.send(json!({ "type": "hello", "protocol": PROTOCOL, "version": "test" }));
-        session.site(80);
-        session.send(json!({ "type": "session", "id": "s", "model": "Opus" }));
-        session
-    }
-}
-
-impl Session {
-    fn send(&mut self, line: Value) {
-        writeln!(self.input.as_mut().unwrap(), "{line}").unwrap();
-    }
-
-    fn site(&mut self, columns: u32) {
-        self.send(json!({ "type": "site", "columns": columns, "maxRows": 3 }));
-    }
-
-    /// The next line for which `is_it` holds.
-    fn line(&self, within: Duration, is_it: impl Fn(&Value) -> bool) -> Option<Value> {
-        let end = Instant::now() + within;
-        loop {
-            let left = end.saturating_duration_since(Instant::now());
-            let line = self.lines.recv_timeout(left).ok()?;
-            if is_it(&line) {
-                return Some(line);
-            }
-        }
-    }
-
-    /// The answer to `/game-bar <args>`.
-    fn ask_all(&mut self, args: &str) -> String {
-        self.asked += 1;
-        let id = self.asked;
-        self.send(json!({ "type": "command", "id": id, "args": args }));
-        let reply = self.line(REPLY, |l| l["type"] == "reply");
-        let reply = reply.unwrap_or_else(|| panic!("no answer to {args}"));
-        assert_eq!(reply["id"], id);
-        reply["text"].as_str().unwrap().to_owned()
-    }
-
-    /// The answer to `/game-bar skin <args>`.
-    fn ask(&mut self, args: &str) -> String {
-        self.ask_all(&format!("skin {args}"))
-    }
-
-    /// What came of a command that was answered before it was done.
-    fn result(&self) -> String {
-        let line = self.line(LONG, |l| l["type"] == "result");
-        line.expect("no result")["text"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    }
-
-    fn shows(&self, text: &str) -> bool {
-        self.line(LONG, |l| {
-            l["type"] == "frame" && strip_ansi(l["text"].as_str().unwrap()).contains(text)
-        })
-        .is_some()
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        self.input = None;
-        if let Some(served) = self.served.take() {
-            let _ = served.join();
-        }
-    }
-}
+use serde_json::json;
+use session::{LONG, REPLY, User};
+use source_server::{Reply, file, skin};
 
 const FACES: &str = "[vars.faces]\ntype = 'number'\ndescription = 'How many.'\ndefault = 3\n\
     [vars.title]\ntype = 'string'\ndescription = 'Above.'\n\
@@ -237,7 +60,7 @@ fn a_name_that_two_sources_have_needs_the_source() {
     let u = User::new();
     for source in ["a/skins", "b/skins"] {
         u.offer(source, &[("doom", "1.0.0")]);
-        settings::add_source(&u.dir(), &source_of(source)).unwrap();
+        u.add_source(source);
     }
     let mut s = u.session();
     s.ask("use doom");
@@ -256,10 +79,6 @@ fn a_name_that_two_sources_have_needs_the_source() {
     assert_eq!(s.ask("use doom"), "doom is the skin now");
     let why = s.ask("use c/skins/doom");
     assert!(why.starts_with("c/skins is no source of yours"), "{why}");
-}
-
-fn source_of(text: &str) -> gamebar::skins::source::Source {
-    gamebar::skins::source::Source::parse(text).unwrap()
 }
 
 #[test]
@@ -307,7 +126,7 @@ fn a_declared_variable_is_set_and_a_wrong_value_changes_nothing() {
 fn a_pinned_skin_stays_and_an_unpinned_one_is_updated() {
     let u = User::new();
     u.offer("a/skins", &[("doom", "1.0.0"), ("doom", "1.1.0")]);
-    settings::add_source(&u.dir(), &source_of("a/skins")).unwrap();
+    u.add_source("a/skins");
     let mut s = u.session();
     s.ask("use doom");
     s.result();
@@ -341,7 +160,7 @@ fn a_large_skin_is_installed_only_after_a_yes_to_that_very_package() {
     let big = vec![0; 201 << 20];
     let archive = skin("doom", "1.0.0", "x", vec![file("package/big", &big)]);
     u.server.offer("a/skins", &[("doom", "1.0.0", 1, &archive)]);
-    settings::add_source(&u.dir(), &source_of("a/skins")).unwrap();
+    u.add_source("a/skins");
     let mut s = u.session();
     // Nobody was asked yet, so there is nothing to agree to.
     for command in ["use doom confirm", "use doom"] {
@@ -419,7 +238,7 @@ fn debug_tells_of_the_skin_and_of_its_variables_by_name_only() {
 #[test]
 fn what_is_no_command_and_no_name_is_refused_before_it_is_a_path() {
     let u = User::new();
-    let victim = u.tmp.path().join("victim");
+    let victim = u.root().join("victim");
     fs::create_dir_all(&victim).unwrap();
     fs::write(victim.join("vars.luau"), "return 1").unwrap();
     let mut s = u.session();
@@ -455,7 +274,7 @@ fn what_is_no_command_and_no_name_is_refused_before_it_is_a_path() {
 fn the_users_own_skin_is_marked_and_left_alone() {
     let u = User::new();
     u.offer("a/skins", &[("mine", "9.0.0")]);
-    settings::add_source(&u.dir(), &source_of("a/skins")).unwrap();
+    u.add_source("a/skins");
     u.own("mine", "own", "");
     let before = fs::read_to_string(u.dir().join("skins/mine/manifest.toml")).unwrap();
     let mut s = u.session();

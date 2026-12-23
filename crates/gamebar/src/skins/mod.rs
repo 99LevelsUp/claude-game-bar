@@ -1,6 +1,7 @@
 //! The skins of a user: a folder each in `skins` of the user directory, and what each keeps in
 //! `skin-data`, where updates and removals do not reach it.
 
+pub mod dev;
 pub mod download;
 pub mod folder;
 pub mod source;

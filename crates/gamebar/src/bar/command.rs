@@ -13,7 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gamebar_core::cells::printable;
 use gamebar_core::lua::{Key, Literal, ParamKind, VARS_ENTRIES, VARS_LEVELS, parse};
@@ -27,15 +27,17 @@ use super::lines::BarLine;
 use super::show::MINIMAL;
 use crate::fsx::real_dir;
 use crate::settings::{self, Settings};
-use crate::skins::data_folder;
 use crate::skins::folder::{Downloaded, SkinFolder, downloaded, find, list, skins_dir};
 use crate::skins::source::Source;
 use crate::skins::store::known_offers;
+use crate::skins::{data_folder, dev};
 use crate::vars_store::{self, VarsStore};
 
 /// The most lines of an answer, and characters of a line.
 const LINES: usize = 400;
 const WIDTH: usize = 300;
+/// How long the mod waits for an answer, less the way to it.
+const WAIT: Duration = Duration::from_millis(2800);
 /// How often a change of a variable is tried while other processes save theirs, and how long after
 /// one another.
 const TRIES: usize = 20;
@@ -54,6 +56,7 @@ const USAGE: &str = "\
 /game-bar skin params [<skin>]
 /game-bar skin set <skin> <variable> <value>
 /game-bar skin forget <skin>
+/game-bar skin dev <skin>
 /game-bar skin debug";
 
 /// A command, and what the session that it was given in knows.
@@ -63,6 +66,7 @@ pub struct Asked {
     pub user_dir: PathBuf,
     /// The skin that the session's `GAMEBAR_SKIN` names.
     pub own: Option<String>,
+    pub at: Instant,
 }
 
 /// Lets the session look at once which skin it shows.
@@ -105,7 +109,11 @@ impl Commands {
             for one in asked {
                 let lines = desk.answer(&one).unwrap_or_else(|why| vec![why]);
                 let text = &clean(&lines);
-                out.say(&BarLine::Reply { id: one.id, text });
+                out.say(&match one.at.elapsed() < WAIT {
+                    true => BarLine::Reply { id: one.id, text },
+                    // Nobody waits for the answer any more.
+                    false => BarLine::Result(text),
+                });
             }
         };
         let started = std::thread::Builder::new()
@@ -164,7 +172,7 @@ fn there(user_dir: &Path, name: &str) -> Option<Downloaded> {
 fn skin(user_dir: &Path, settings: &Settings, name: &str) -> Result<SkinFolder, String> {
     if name == MINIMAL {
         return Err(format!(
-            "{MINIMAL} is a part of the bar and has nothing to set"
+            "{MINIMAL} is a part of the bar, without a folder and with nothing to set"
         ));
     }
     find(user_dir, name).map_err(|why| {
@@ -305,6 +313,13 @@ impl Desk {
                     rest = rest[end..].trim_start();
                 }
                 set(dir, &settings, name, variable, rest)
+            }
+            ["dev", name] => {
+                if there(dir, name).is_none() {
+                    skin(dir, &settings, name)?;
+                }
+                dev::start(dir, name)?;
+                self.select(dir, name, own)
             }
             ["forget", name] => forget(dir, &settings, name),
             _ => usage(),

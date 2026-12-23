@@ -14,12 +14,21 @@ const SOURCE: usize = 1 << 20;
 /// The longest path in bytes, so that a message about it has room for the reason.
 const PATH: usize = 200;
 
-/// The files of one skin, read-only.
+/// The files of one skin.
 pub trait Package {
     /// The bytes of the file at `path`, plain names joined with `/`. Fails when the file has more
     /// than `most` bytes, and when anything on the way to it is a link: what is read lies inside
     /// the package at that moment.
     fn read(&self, path: &str, most: usize) -> Result<Vec<u8>, FsError>;
+
+    /// Makes `bytes` the file at `path`, under the same conditions, in a folder that is there. Only
+    /// a skin in development may.
+    fn write(&self, path: &str, bytes: &[u8]) -> Result<(), FsError> {
+        let _ = (path, bytes);
+        Err(FsError::Other(
+            "only a skin in development writes files".into(),
+        ))
+    }
 }
 
 /// Whether `path` is made of plain names. What it names on one system it names on all.
@@ -44,11 +53,16 @@ fn check(lua: &Lua, path: &str) -> mlua::Result<()> {
     ))
 }
 
-fn read_file(lua: &Lua, package: &dyn Package, path: &str, most: usize) -> mlua::Result<Vec<u8>> {
-    package.read(path, most).map_err(|e| match e {
+fn failed(lua: &Lua, path: &str, e: FsError) -> mlua::Error {
+    match e {
         FsError::NotFound => fail(lua, format_args!("{path}: no such file in the skin")),
         FsError::Other(why) => fail(lua, format_args!("{path}: {why}")),
-    })
+    }
+}
+
+fn read_file(lua: &Lua, package: &dyn Package, path: &str, most: usize) -> mlua::Result<Vec<u8>> {
+    let bytes = package.read(path, most);
+    bytes.map_err(|e| failed(lua, path, e))
 }
 
 /// The file at `path` as a function. Only source text runs, never compiled code.
@@ -64,6 +78,15 @@ pub(super) fn read(lua: &Lua, package: Rc<dyn Package>) -> mlua::Result<Function
     lua.create_function(move |lua, path: String| {
         check(lua, &path)?;
         lua.create_string(read_file(lua, package.as_ref(), &path, MOST)?)
+    })
+}
+
+/// `write(path, bytes)`: makes a string the content of a file.
+pub(super) fn write(lua: &Lua, package: Rc<dyn Package>) -> mlua::Result<Function> {
+    lua.create_function(move |lua, (path, bytes): (String, mlua::LuaString)| {
+        check(lua, &path)?;
+        let written = package.write(&path, &bytes.as_bytes());
+        written.map_err(|e| failed(lua, &path, e))
     })
 }
 

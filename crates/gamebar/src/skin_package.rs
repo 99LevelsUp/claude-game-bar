@@ -3,13 +3,14 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use gamebar_core::host::FsError;
 use gamebar_core::lua::{ENTRY, Package};
 
-use crate::fsx::{read_file, resolve_inside};
+use crate::files::write_atomic_bytes;
+use crate::fsx::{is_link, read_file, refusal, resolve_inside};
 use crate::host::fs_error;
 use crate::skins::folder::MANIFEST;
 
@@ -19,6 +20,8 @@ type Stamp = Option<(SystemTime, u64)>;
 /// The folder of one skin.
 pub struct SkinPackage {
     root: PathBuf,
+    /// Whether it is the user's own, whose scripts may write.
+    is_own: bool,
     /// The files that were asked for, as they were then.
     seen: RefCell<BTreeMap<PathBuf, Stamp>>,
 }
@@ -29,9 +32,10 @@ fn stamp(path: &Path) -> Stamp {
 }
 
 impl SkinPackage {
-    pub fn new(root: PathBuf) -> Self {
+    pub fn new(root: PathBuf, is_own: bool) -> Self {
         let package = Self {
             root,
+            is_own,
             seen: RefCell::default(),
         };
         // Whatever becomes of the skin, these two decide what it is.
@@ -59,12 +63,48 @@ impl SkinPackage {
         }
         Ok(bytes)
     }
+
+    fn write_file(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
+        let path = Path::new(path);
+        let Some(Component::Normal(name)) = path.components().next_back() else {
+            return Err(refusal());
+        };
+        if name.to_string_lossy().contains(':') {
+            return Err(refusal());
+        }
+        let folder = match path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            Some(folder) => resolve_inside(&self.root, folder)?,
+            None => self.root.canonicalize()?,
+        };
+        let file = folder.join(name);
+        match std::fs::symlink_metadata(&file) {
+            Ok(meta) if is_link(&meta) => return Err(refusal()),
+            Ok(meta) if !meta.is_file() => return Err(io::Error::other("not a file")),
+            _ => {}
+        }
+        write_atomic_bytes(&file, bytes)
+    }
 }
 
 impl Package for SkinPackage {
     fn read(&self, path: &str, most: usize) -> Result<Vec<u8>, FsError> {
         self.note(path);
         self.read_file(path, most).map_err(fs_error)
+    }
+
+    fn write(&self, path: &str, bytes: &[u8]) -> Result<(), FsError> {
+        if !self.is_own {
+            return Err(FsError::Other(
+                "only a skin in development writes files".into(),
+            ));
+        }
+        self.write_file(path, bytes).map_err(fs_error)?;
+        // What the skin wrote itself does not start it anew.
+        let path = self.root.join(path);
+        if let Some(seen) = self.seen.borrow_mut().get_mut(&path) {
+            *seen = stamp(&path);
+        }
+        Ok(())
     }
 }
 
@@ -91,7 +131,7 @@ mod tests {
         link_dir(&root.join("lib"), &root.join("in"));
         #[cfg(unix)]
         std::os::unix::fs::symlink("../outside/x.luau", root.join("file.luau")).unwrap();
-        Script::load(Rc::new(SkinPackage::new(root)), Vars::default()).map_err(|e| e.message)
+        Script::load(Rc::new(SkinPackage::new(root, false)), Vars::default()).map_err(|e| e.message)
     }
 
     #[test]
@@ -122,9 +162,47 @@ mod tests {
         assert_eq!(error, "skin.luau:1: lib: not a file");
         let tmp = tempfile::tempdir().unwrap();
         fs::write(tmp.path().join("a"), "12345").unwrap();
-        let package = SkinPackage::new(tmp.path().to_path_buf());
+        let package = SkinPackage::new(tmp.path().to_path_buf(), false);
         assert_eq!(package.read("a", 5).unwrap(), b"12345");
         assert!(matches!(package.read("a", 4), Err(FsError::Other(_))));
         assert_eq!(package.read("b", 4), Err(FsError::NotFound));
+    }
+
+    #[test]
+    fn an_own_skin_writes_inside_its_folder_without_starting_anew() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("skin");
+        fs::create_dir_all(root.join("lib")).unwrap();
+        let package = SkinPackage::new(root.clone(), true);
+        for path in ["a", "lib/a"] {
+            assert_eq!(package.read(path, 9), Err(FsError::NotFound));
+            package.write(path, b"1").unwrap();
+            package.write(path, b"\xff\0").unwrap();
+            assert_eq!(package.read(path, 9).unwrap(), b"\xff\0");
+        }
+        assert!(!package.has_changed());
+        assert_eq!(package.write("none/a", b""), Err(FsError::NotFound));
+        link_dir(&root.join("lib"), &root.join("in"));
+        fs::write(tmp.path().join("outside"), "x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("../outside", root.join("file")).unwrap();
+        #[cfg(unix)]
+        assert!(package.write("file", b"").is_err());
+        for path in [
+            "in/a",
+            "in",
+            "lib",
+            "..",
+            "../outside",
+            "lib/../a",
+            "a:b",
+            "",
+        ] {
+            assert!(package.write(path, b"").is_err(), "{path}");
+        }
+        assert_eq!(fs::read(tmp.path().join("outside")).unwrap(), b"x");
+        assert_eq!(fs::read_dir(root.join("lib")).unwrap().count(), 1);
+        fs::write(root.join("a"), "by hand").unwrap();
+        assert!(package.has_changed());
     }
 }

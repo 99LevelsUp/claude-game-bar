@@ -685,6 +685,7 @@ impl Bar {
             args,
             user_dir: user_dir(&mut host).into(),
             own: env_get(&host, "SKIN").filter(|name| !name.is_empty()),
+            at: Instant::now(),
         });
     }
 

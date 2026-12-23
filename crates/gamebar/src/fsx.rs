@@ -75,7 +75,7 @@ pub fn resolve_inside(root: &Path, relative: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-fn refusal() -> io::Error {
+pub(crate) fn refusal() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
         "the path is not one of plain names inside its folder",

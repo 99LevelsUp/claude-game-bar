@@ -386,6 +386,8 @@ declare function wait(seconds: number): ()
 declare function refresh(surface: ("under" | "above" | "pane" | "underlay")?): ()
 --- The bytes of a file of the skin.
 declare function read(path: string): string
+--- Makes `bytes` the content of a file of the skin, in a folder that is there. Only your own skin may; in a downloaded one it is an error.
+declare function write(path: string, bytes: string): ()
 
 --- Everything the bar knows. The groups and names are those of the metric catalogue.
 declare metrics: {

@@ -302,7 +302,7 @@ impl Show {
                     .warnings
                     .push(format!("the variables of {name} are not saved: {e}")),
             }
-            let package = Rc::new(SkinPackage::new(skin.path.clone()));
+            let package = Rc::new(SkinPackage::new(skin.path.clone(), skin.marker.is_none()));
             playing.chosen = Some(Chosen {
                 name: name.clone(),
                 path: skin.path,

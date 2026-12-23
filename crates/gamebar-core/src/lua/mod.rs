@@ -258,6 +258,7 @@ impl Script {
         }
         globals.raw_set("require", package::require(&lua, package.clone())?)?;
         globals.raw_set("read", package::read(&lua, package.clone())?)?;
+        globals.raw_set("write", package::write(&lua, package.clone())?)?;
         let math: Table = globals.raw_get("math")?;
         math.raw_get::<Function>("randomseed")?.call::<()>(SEED)?;
         lua.sandbox(true)?;

@@ -816,7 +816,7 @@ export const register: Register = on => {
       $.command.register({
         name: 'game-bar',
         description: 'Choose, download and set up the skins of the bar',
-        argumentHint: 'skin list|use|next|add|remove|update|pin|unpin|params|set|forget|debug',
+        argumentHint: 'skin list|use|next|add|remove|update|pin|unpin|params|set|forget|dev|debug',
         immediate: true,
       }),
     )
