@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gamebar::skin_package::SkinPackage;
 use gamebar::skins::folder;
-use gamebar_core::cells::Cells;
+use gamebar_core::cells::{Cells, printable};
 use gamebar_core::glyph_sets::GlyphSets;
 use gamebar_core::lua::{ErrorKind, Frame, Package, Script, ScriptError, Surface, Vars};
 use gamebar_core::metrics::catalogue::CATALOGUE;
@@ -21,6 +21,11 @@ const REFRESHES: u32 = 4;
 /// How often it is tried on a machine so busy that a script runs out of its time.
 const TRIES: usize = 20;
 
+/// What a skin says, as it may be printed.
+fn clean(text: &str) -> String {
+    printable(text, JoinedEmoji::Together).into_owned()
+}
+
 /// What a skin shows under the prompt.
 #[derive(Debug, Default, PartialEq)]
 pub struct Shown {
@@ -34,13 +39,13 @@ pub struct Shown {
 impl Shown {
     fn failed(error: String) -> Shown {
         Shown {
-            error: Some(error),
+            error: Some(clean(&error)),
             ..Shown::default()
         }
     }
 }
 
-/// The skin in a folder that has its name.
+/// The skin in a folder that has its name, or its name and version.
 pub struct Skin {
     pub name: String,
     pub package: Rc<dyn Package>,
@@ -50,6 +55,7 @@ pub struct Skin {
 impl Skin {
     pub fn open(dir: &Path) -> Result<Skin, String> {
         let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        let name = name.split('@').next().unwrap_or_default();
         let failed = |why| format!("{}: {why}", dir.display());
         let folder = folder::load(name, dir.into(), None).map_err(failed)?;
         Ok(Skin {
@@ -205,12 +211,9 @@ fn try_show(skin: &Skin, width: usize, height: usize, without: Option<&str>) -> 
     let mut cells = Cells::new(width, height);
     script.draw(Surface::Under, &mut cells);
     let line = |line: String| line + "\n";
+    let rects = script.layout(Surface::Under).into_iter();
     Some(Shown {
-        rects: script
-            .layout(Surface::Under)
-            .into_iter()
-            .map(line)
-            .collect(),
+        rects: rects.map(|l| line(clean(&l))).collect(),
         cells: cells.lines().into_iter().map(line).collect(),
         error: None,
     })

@@ -91,7 +91,7 @@ mod tests {
             let script = "surfaces.under = function(room)
                 if room.ch_height == 5 then error('five') end
                 return row { text { value = string.rep('a', 60), min_ch_width = 60 },
-                    text { value = 'bb', name = 'b', min_ch_width = 2, priority = 1 } } end";
+                    text { value = 'bb', name = 'b\\27', min_ch_width = 2, priority = 1 } } end";
             Ok(script.into())
         }
     }
@@ -111,9 +111,22 @@ mod tests {
                 .filter(|((h, what), _)| *h == height && what.contains(part));
             found.next().map(|(_, widths)| ranges(widths))
         };
-        assert_eq!(of(1, "b, dropped").as_deref(), Some("58-61"));
+        assert_eq!(of(1, ", dropped").as_deref(), Some("58-61"));
         assert_eq!(of(1, "text, cut").as_deref(), Some("58-59"));
         assert_eq!(of(5, "five").as_deref(), Some("58-64"));
         assert_eq!(ranges(&[1, 2, 3, 5, 7, 8]), "1-3, 5, 7-8");
+        let is_clean = |(_, what): &(usize, String)| !what.contains(char::is_control);
+        assert!(found.keys().all(is_clean), "{found:?}");
+    }
+
+    #[test]
+    fn a_downloaded_folder_is_opened_by_the_name_in_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("doom@1.0.0");
+        std::fs::create_dir(&dir).unwrap();
+        let manifest = "name = 'doom'\nversion = '1.0.0'\ndescription = ''\ncontract = 1";
+        std::fs::write(dir.join("manifest.toml"), manifest).unwrap();
+        std::fs::write(dir.join("skin.luau"), "").unwrap();
+        assert_eq!(Skin::open(&dir).unwrap().name, "doom");
     }
 }

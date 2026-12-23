@@ -1,7 +1,8 @@
 //! Small files that a reader never sees half written.
 
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::hash::{BuildHasher, RandomState};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -12,18 +13,23 @@ pub(crate) fn write_atomic(file: &Path, text: &str) -> io::Result<()> {
     write_atomic_bytes(file, text.as_bytes())
 }
 
-/// [`write_atomic`] for bytes. The temporary file is named for this process (`<file>.<pid>.tmp`),
-/// so writers on several threads take turns: two at once would
-/// share it and one could publish the other's half-written bytes.
+/// [`write_atomic`] for bytes. The temporary file has a name that nobody can know before and is
+/// made new, so nothing is written through a link or over a file that was there. Writers on several
+/// threads take turns, for on Windows two that replace a file at once can fail.
 pub(crate) fn write_atomic_bytes(file: &Path, bytes: &[u8]) -> io::Result<()> {
     static WRITING: Mutex<()> = Mutex::new(());
     let _turn = WRITING
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut tmp = file.as_os_str().to_owned();
-    tmp.push(format!(".{}.tmp", std::process::id()));
+    let random = RandomState::new().hash_one(std::process::id());
+    tmp.push(format!(".{random:016x}.tmp"));
     let tmp = PathBuf::from(tmp);
-    let result = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, file));
+    let mut new = File::create_new(&tmp)?;
+    let written = new.write_all(bytes);
+    // Windows renames no file that is open.
+    drop(new);
+    let result = written.and_then(|()| fs::rename(&tmp, file));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }

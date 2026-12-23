@@ -10,8 +10,10 @@ use std::process::ExitCode;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use gamebar::bar::show::MINIMAL;
-use gamebar::skins::download::sha256_of;
+use gamebar::skins::download::{PACKAGE, sha256_of};
+use gamebar::skins::folder::{self, MARKER};
 use gamebar::skins::source::{INDEX_FILE, Offer, SCHEMA, Source, offers, package_file};
+use gamebar::skins::unpack::{measure, unpack};
 use serde_json::{Value, json};
 use tar::{Builder, EntryType, Header};
 
@@ -63,6 +65,24 @@ fn pack(dir: &Path) -> Result<Vec<u8>, String> {
     gz.finish().map_err(|e| e.to_string())
 }
 
+/// Refuses the package `bytes` of the skin `name` when a bar would. It is unpacked into the new
+/// folder `at`, which is gone afterwards.
+fn check(bytes: &[u8], name: &str, at: &Path) -> Result<(), String> {
+    if bytes.len() as u64 > PACKAGE {
+        return Err(format!("its package is over {} MiB", PACKAGE >> 20));
+    }
+    fs::create_dir(at).map_err(|e| format!("{}: {e}", at.display()))?;
+    let checked = measure(bytes).and_then(|size| {
+        unpack(bytes, at, size)?;
+        if at.join(MARKER).exists() {
+            return Err(format!("it holds a {MARKER}"));
+        }
+        folder::load(name, at.into(), None).map(|_| ())
+    });
+    fs::remove_dir_all(at).map_err(|e| format!("{}: {e}", at.display()))?;
+    checked
+}
+
 /// Packs the skins in `skins` that `index` lacks into `out`. Returns the names of the packages.
 fn publish(skins: &Path, index: Option<&[u8]>, out: &Path) -> Result<Vec<String>, String> {
     let source = Source::parse("this/repository").expect("it is one");
@@ -94,6 +114,8 @@ fn publish(skins: &Path, index: Option<&[u8]>, out: &Path) -> Result<Vec<String>
             continue;
         }
         let bytes = pack(&dir)?;
+        check(&bytes, &skin.name, &out.join("checked"))
+            .map_err(|why| format!("{}: {why}", skin.name))?;
         let name = package_file(&skin.name, version);
         fs::write(out.join(&name), &bytes).map_err(failed)?;
         let entry = json!({
@@ -130,9 +152,6 @@ pub fn run(argv: &[String]) -> Result<ExitCode, String> {
 
 #[cfg(test)]
 mod tests {
-    use gamebar::skins::folder;
-    use gamebar::skins::unpack::{measure, unpack};
-
     use super::*;
 
     const SCRIPT: &str = "surfaces.under = function() return nil end";
@@ -193,7 +212,12 @@ mod tests {
         fs::write(skins.join("mine/skin.luau"), "surfaces.under = ").unwrap();
         let why = publish(&skins, None, &out).unwrap_err();
         assert!(why.starts_with("mine: skin.luau:1"), "{why}");
-        assert!(!out.join("skins.json").exists());
+        // What a bar draws from a folder and refuses as a package.
+        skin(&skins, "1.0.0");
+        fs::write(skins.join("mine").join(MARKER), "{}").unwrap();
+        let why = publish(&skins, None, &out).unwrap_err();
+        assert_eq!(why, "mine: it holds a skin-marker.json");
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
     }
 
     #[test]

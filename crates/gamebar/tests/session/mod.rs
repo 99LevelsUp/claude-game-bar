@@ -1,7 +1,8 @@
 //! A user with skins and sources of their own, and sessions of theirs, served in this process.
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, PipeWriter, Write};
 use std::path::{Path, PathBuf};
@@ -36,6 +37,8 @@ pub struct Session {
     lines: Receiver<Value>,
     served: Option<JoinHandle<()>>,
     asked: u32,
+    /// The results that came while something else was waited for.
+    results: RefCell<VecDeque<Value>>,
 }
 
 impl User {
@@ -127,6 +130,7 @@ impl User {
             lines,
             served: Some(served),
             asked: 0,
+            results: RefCell::default(),
         };
         session.send(json!({ "type": "hello", "protocol": PROTOCOL, "version": "test" }));
         session.site(80);
@@ -153,6 +157,9 @@ impl Session {
             if is_it(&line) {
                 return Some(line);
             }
+            if line["type"] == "result" {
+                self.results.borrow_mut().push_back(line);
+            }
         }
     }
 
@@ -174,7 +181,8 @@ impl Session {
 
     /// What came of a command that was answered before it was done.
     pub fn result(&self) -> String {
-        let line = self.line(LONG, |l| l["type"] == "result");
+        let early = self.results.borrow_mut().pop_front();
+        let line = early.or_else(|| self.line(LONG, |l| l["type"] == "result"));
         line.expect("no result")["text"]
             .as_str()
             .unwrap()

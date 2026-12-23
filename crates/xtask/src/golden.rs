@@ -155,22 +155,32 @@ mod tests {
         noted: RefCell<BTreeSet<String>>,
     }
 
+    /// Each function that makes an element, with the type of what it takes.
+    fn elements() -> Vec<(&'static str, &'static str)> {
+        let one = |line: &'static str| {
+            let (name, rest) = line.strip_prefix("declare function ")?.split_once("(p: ")?;
+            let (kind, _) = rest.split_once("): ")?;
+            (rest == format!("{kind}): {kind} & Element")).then_some((name, kind))
+        };
+        TYPES.lines().filter_map(one).collect()
+    }
+
     /// Stands before the script, on its first line.
-    const NOTE: &str = "local function noted(kind, build) return function(p) \
-        for key in p do if type(key) == 'string' then pcall(write, kind .. '/' .. key, '') end end \
-        for _, span in p.spans or {} do for key in span do pcall(write, 'Span/' .. key, '') end end \
-        return build(p) end end \
-        local grid, row, column = noted('Grid', grid), noted('Grid', row), noted('Grid', column) \
-        local box, stack = noted('Grid', box), noted('Grid', stack) \
-        local text, bar, meter = noted('Text', text), noted('Bar', bar), noted('Meter', meter) \
-        local graph, sparkline = noted('Graph', graph), noted('Graph', sparkline) \
-        local columns, list = noted('Graph', columns), noted('List', list) ";
+    fn note() -> String {
+        let start = "local function noted(name, kind, build) return function(p) \
+            pcall(write, 'call/' .. name, '') \
+            for key in p do if type(key) == 'string' then pcall(write, kind .. '/' .. key, '') end end \
+            for _, span in p.spans or {} do for key in span do pcall(write, 'Span/' .. key, '') end end \
+            return build(p) end end ";
+        let one = |(name, kind)| format!("local {name} = noted('{name}', '{kind}', {name}) ");
+        start.to_owned() + &elements().into_iter().map(one).collect::<String>()
+    }
 
     impl Package for Noting {
         fn read(&self, path: &str, most: usize) -> Result<Vec<u8>, FsError> {
             let mut bytes = self.inner.read(path, most)?;
             if path == ENTRY {
-                bytes.splice(0..0, NOTE.bytes());
+                bytes.splice(0..0, note().into_bytes());
             }
             Ok(bytes)
         }
@@ -183,7 +193,7 @@ mod tests {
 
     /// The names of the properties in each `export type` of an element.
     fn properties() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
-        let kinds = ["Grid", "Text", "Bar", "Meter", "Graph", "List", "Span"];
+        let kinds = elements().into_iter().map(|(_, kind)| kind);
         let of = |kind| {
             let start = TYPES.find(&format!("export type {kind} = {{")).unwrap();
             let names = TYPES[start..]
@@ -194,7 +204,7 @@ mod tests {
             let is_name = |n: &&str| n.chars().all(|c| c.is_ascii_lowercase() || c == '_');
             (kind, names.filter(is_name).collect())
         };
-        kinds.map(of).into()
+        kinds.chain(["Span"]).map(of).collect()
     }
 
     #[test]
@@ -214,8 +224,11 @@ mod tests {
         let noted = noting.noted.borrow();
         let all = properties();
         assert!(all.values().all(|names| names.len() > 8), "{all:?}");
+        assert!(elements().len() > 10, "{:?}", elements());
+        let called = |name: &str| noted.contains(&format!("call/{name}"));
+        let names = elements().into_iter().map(|(name, _)| name);
+        let mut missing: Vec<String> = names.filter(|n| !called(n)).map(str::to_owned).collect();
         let elements = || all.iter().filter(|(kind, _)| **kind != "Span");
-        let mut missing = Vec::new();
         for (kind, names) in &all {
             for name in names {
                 // One that every element has need not be tried with each of them.

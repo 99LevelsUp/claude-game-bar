@@ -17,6 +17,9 @@ use crate::skins::folder::MANIFEST;
 /// When a file was last written and how large it is; None when there is none.
 type Stamp = Option<(SystemTime, u64)>;
 
+/// The most files of an own skin that are looked at each second; changes of the others are not seen.
+const WATCHED: usize = 500;
+
 /// The folder of one skin.
 pub struct SkinPackage {
     root: PathBuf,
@@ -48,8 +51,11 @@ impl SkinPackage {
         // A downloaded skin is replaced as a whole, so nobody asks about its files.
         if self.is_own {
             let mut seen = self.seen.borrow_mut();
-            let entry = seen.entry(self.root.join(path));
-            entry.or_insert_with_key(|path| stamp(path));
+            let path = self.root.join(path);
+            if seen.len() < WATCHED && !seen.contains_key(&path) {
+                let stamp = stamp(&path);
+                seen.insert(path, stamp);
+            }
         }
     }
 
@@ -165,6 +171,18 @@ mod tests {
         assert_eq!(package.read("a", 5).unwrap(), b"12345");
         assert!(matches!(package.read("a", 4), Err(FsError::Other(_))));
         assert_eq!(package.read("b", 4), Err(FsError::NotFound));
+    }
+
+    #[test]
+    fn a_skin_that_asks_for_ever_more_files_is_watched_in_part() {
+        let tmp = tempfile::tempdir().unwrap();
+        let package = SkinPackage::new(tmp.path().to_path_buf(), true);
+        for n in 0..2 * WATCHED {
+            assert_eq!(package.read(&n.to_string(), 1), Err(FsError::NotFound));
+        }
+        assert_eq!(package.seen.borrow().len(), WATCHED);
+        fs::write(tmp.path().join(ENTRY), "").unwrap();
+        assert!(package.has_changed());
     }
 
     #[test]

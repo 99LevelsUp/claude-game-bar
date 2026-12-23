@@ -24,6 +24,8 @@ pub const DEPTH: usize = 32;
 pub const ELEMENTS: usize = 2000;
 /// The most bytes of text in their properties. A layout reads all of it, more than once.
 pub const TEXT: usize = 256 * 1024;
+/// The most characters of an element's name in a message.
+const NAME: usize = 40;
 
 /// An element's identity: the address of its table, which cannot be used again while the node
 /// holds the table.
@@ -450,12 +452,18 @@ impl Tree {
         Ok(laid)
     }
 
-    /// Where the element is, from the root of its tree on: `grid[2] text`.
+    /// Where the element is, from the root of its tree on: `grid[2] text`. Of a name it has the
+    /// start: one is in the paths of all that is in it.
     pub fn path(&self, id: Id) -> String {
         let mut path = String::new();
         let mut below = None;
         for (id, node) in self.up(Some(id)) {
             let name = node.spec.name.as_deref().unwrap_or(node.kind.name());
+            let end = name
+                .char_indices()
+                .nth(NAME)
+                .map_or(name.len(), |(at, _)| at);
+            let name = &name[..end];
             path = match below {
                 None => name.into(),
                 Some(_) => {

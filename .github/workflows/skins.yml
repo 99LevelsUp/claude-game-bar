@@ -12,10 +12,11 @@ on:
 permissions:
   contents: read
 
-# One after another, for each adds to the index that the one before left.
+# One after another, for each adds to the index that the one before left; none is left out.
 concurrency:
   group: skins
   cancel-in-progress: false
+  queue: max
 
 env:
   CARGO_TERM_COLOR: always
@@ -34,16 +35,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Only a release that is not there may be made; any other error ends the run, for an index
-          # that was not read must not be replaced by a new one.
+          # Only a release that is not there may be made, with an empty index. From then on an index
+          # that cannot be read ends the run: a new one in its place would forget what is published.
+          # Should it ever be gone, skins.previous.json is the one before the last change.
           if ! gh release view skins --json tagName > view.txt 2> why.txt; then
             grep -q "release not found" why.txt || { cat why.txt; exit 1; }
-            gh release create skins --prerelease --title "Skins" \
+            echo '{ "schema": 1, "skins": [] }' > skins.json
+            gh release create skins skins.json --prerelease --title "Skins" \
               --notes "The packages of the skins, and their index. The bar downloads them by itself."
           fi
-          if gh release view skins --json assets --jq '.assets[].name' | grep -qx skins.json; then
-            gh release download skins --pattern skins.json --output old.json
-          fi
+          gh release download skins --pattern skins.json --output old.json
           cargo xtask skins old.json out > new.txt
           cat new.txt
           if [ ! -s new.txt ]; then
@@ -54,4 +55,6 @@ jobs:
           while read -r name; do
             gh release upload skins "out/$name" --clobber
           done < new.txt
+          cp old.json skins.previous.json
+          gh release upload skins skins.previous.json --clobber
           gh release upload skins out/skins.json --clobber
