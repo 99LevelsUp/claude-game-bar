@@ -175,7 +175,7 @@ fn a_responsive_function_picks_by_the_width() {
     skin.frame_on(&[(Surface::Above, 20, 1)], None);
     let tree = skin.script.outline(Surface::Above).unwrap();
     assert!(tree.contains("s20"), "{tree}");
-    for wrong in ["{}", "{ [0] = 1 }", "{ wide = print }", "5"] {
+    for wrong in ["{}", "{ [0] = 1 }", "{ wide = tostring }", "5"] {
         let wrong = error(&format!("responsive({wrong})"));
         assert!(
             wrong.starts_with("skin.luau:1: responsive takes "),
@@ -301,4 +301,36 @@ fn the_sample_skin_draws() {
 └───────────────────────────────────┘
 "
     );
+}
+
+#[test]
+fn the_sides_of_an_anchor_may_be_functions() {
+    let tree = "anchor { left = text { value = 'l' }, center = text { value = 'c' },
+        right = function(s) return text { value = 'r', align = 'end' } end }";
+    assert_eq!(show(&Skin::showing(tree), 7, 1), "l  c  r");
+    let wrong = error("anchor { center = function() return nil end }");
+    assert_eq!(
+        wrong,
+        "skin.luau:1: anchor takes an element as center, for its column is as wide as that"
+    );
+}
+
+#[test]
+fn everything_the_types_declare_is_there() {
+    let types = include_str!("../../../skin-lib/types.d.luau");
+    let names = types.lines().filter_map(|line| {
+        let line = line.strip_prefix("declare ")?;
+        let name = line.strip_prefix("function ").unwrap_or(line);
+        name.split(['(', ':', '<'])
+            .next()
+            .filter(|n| !n.contains(' '))
+    });
+    let names: Vec<_> = names.collect();
+    assert!(
+        names.contains(&"grid") && names.contains(&"vars"),
+        "{names:?}"
+    );
+    for name in names {
+        Skin::new(&format!("assert({name} ~= nil, '{name}')"));
+    }
 }

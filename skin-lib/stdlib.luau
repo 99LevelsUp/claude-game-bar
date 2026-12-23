@@ -33,6 +33,10 @@ end)
 
 -- One cell as a child of its own, so that the properties of what is in it stay as they are.
 local function cell(child, align)
+	if type(child) == "function" then
+		-- It gets the size of the whole cell and aligns what it returns itself.
+		align = nil
+	end
 	return grid { column_defs = { "*" }, row_defs = { "*" }, align = align, child }
 end
 
@@ -57,6 +61,9 @@ local anchor = named("anchor", function(p)
 		error("anchor takes left, center and right, not children", 3)
 	end
 	local left, center, right = p.left, p.center, p.right
+	if type(center) == "function" then
+		error("anchor takes an element as center, for its column is as wide as that", 3)
+	end
 	p.left, p.center, p.right = nil, nil, nil
 	p.column_defs = { "*", "auto", "*" }
 	p.row_defs = p.row_defs or { "*" }

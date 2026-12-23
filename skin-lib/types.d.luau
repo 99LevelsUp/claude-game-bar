@@ -12,7 +12,7 @@ export type Spacing = number | { ch_width: number?, ch_height: number? }
 --- One field of an item in a list. Placed in an element it is kept fresh; `value` is what it is now.
 export type Field<T> = { read value: T? }
 --- A metric. Placed in an element it is kept fresh; `value` is what it is now, for a decision, and
---- nil while there is none. `every` is the number of seconds between two readings.
+--- nil while there is none; what reads it runs again when that changes. `every` is the number of seconds between two readings.
 export type Metric<T> = { read value: T?, every: number }
 export type Ratio = { done: number, total: number }
 --- What `history` returns: a series for a graph, or one number for anything else.
@@ -50,7 +50,8 @@ export type Room = {
 		wedge: boolean?,
 	},
 }
---- What a grid holds: elements, and functions that are given the size of their cell.
+--- What a grid holds: elements, and functions that are given the size of their cell, whose column
+--- and row are therefore not `auto`.
 export type Child = Element | (room: Room) -> Element?
 
 --- A piece of a text with properties of its own.
@@ -143,7 +144,7 @@ export type Text = {
 	colors: { [number]: Color }?,
 	--- Texts by the value each stands for.
 	map: { [string]: string }?,
-	--- Whether an arrow says which way the value last changed.
+	--- Whether an arrow says which way the number last changed.
 	trend: boolean?,
 	--- Pieces with properties of their own, instead of `value`.
 	spans: { Span }?,
@@ -192,8 +193,9 @@ export type Bar = {
 	high: Amount?,
 	--- What is shown while the value is absent.
 	fallback: number?,
-	--- The end that a value counts from.
+	--- `left` and `up` fill from `min` to the value, `right` and `down` from the value to `max`.
 	direction: ("left" | "right" | "up" | "down")?,
+	--- From 0..1 to 0..1, and always the same for the same number.
 	scale: ((x: number) -> number)?,
 	--- Colours by the least number each is for.
 	colors: { [number]: Color }?,
@@ -236,8 +238,9 @@ export type Meter = {
 	high: Amount?,
 	--- What is shown while the value is absent.
 	fallback: number?,
-	--- The end that a value counts from.
+	--- `left` and `up` fill from `min` to the value, `right` and `down` from the value to `max`.
 	direction: ("left" | "right" | "up" | "down")?,
+	--- From 0..1 to 0..1, and always the same for the same number.
 	scale: ((x: number) -> number)?,
 	--- Colours by the least number each is for.
 	colors: { [number]: Color }?,
@@ -280,6 +283,7 @@ export type Graph = {
 	max: Amount?,
 	--- What is drawn in a gap.
 	fallback: number?,
+	--- From 0..1 to 0..1, and always the same for the same number.
 	scale: ((x: number) -> number)?,
 	--- Colours by the least number each is for.
 	colors: { [number]: Color }?,
@@ -353,7 +357,8 @@ declare function box(p: Grid): Grid & Element
 --- Children over each other, the later ones on top.
 declare function stack(p: Grid): Grid & Element
 --- `left`, `center` and `right`, the centre exactly in the middle. It takes what a grid does besides.
-declare function anchor(p: { left: Child?, center: Child?, right: Child?, [string]: any }): Grid & Element
+--- The centre is no function, for its column is as wide as what is in it.
+declare function anchor(p: { left: Child?, center: Element?, right: Child?, [string]: any }): Grid & Element
 --- A series as a filled curve.
 declare function sparkline(p: Graph): Graph & Element
 --- A series as a bar for each number.
@@ -369,8 +374,8 @@ declare function linear(x: number): number
 --- The scale on which equal steps are equal ratios. It needs a `min` above 0.
 declare function log(x: number): number
 
---- What `metric` was in the last `seconds`. Without `aggregate` it depends on the metric.
-declare function history(metric: Field<any>, seconds: number, aggregate: ("sum" | "avg" | "max" | "last")?): History
+--- What `metric`, a number or a ratio, was in the last `seconds`. Without `aggregate` it depends on the metric.
+declare function history(metric: Field<number> | Field<Ratio>, seconds: number, aggregate: ("sum" | "avg" | "max" | "last")?): History
 
 --- Runs `run` beside the surface; it changes elements and calls `wait` in between.
 declare function animate(run: () -> ()): ()
