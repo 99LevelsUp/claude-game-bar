@@ -214,9 +214,11 @@ impl Taker {
             let taken = match key {
                 Err(TooLarge) => Err(TooLarge),
                 Ok(Some(key)) => self.take(&value).map(|value| Some(key).zip(value)),
-                Ok(None) => self
-                    .skip("a key that is neither a string nor a whole number")
-                    .map(|_| None),
+                // Reading it takes as long as another, so it is not for nothing.
+                Ok(None) => self.pay(LEAST).and_then(|()| {
+                    self.skip("a key that is neither a string nor a whole number")
+                        .map(|_| None)
+                }),
             };
             match taken {
                 Ok(entry) => {
@@ -360,9 +362,11 @@ impl State {
         }
         self.refused.retain(|key, _| keys.contains_key(key));
         self.waiting.retain(|key, _| keys.contains_key(key));
-        // Those that were too large before come last, or the others would never have their turn.
+        // Whoever waited longest since the last try comes first, those without one before all, or
+        // some that are too large would always be in the way.
         let mut keys: Vec<_> = keys.into_iter().collect();
-        keys.sort_by_key(|(key, _)| self.refused.contains_key(key));
+        let tried = |key: &Key| self.refused.get(key).copied().unwrap_or(f64::NEG_INFINITY);
+        keys.sort_by(|(a, _), (b, _)| tried(a).total_cmp(&tried(b)));
         let mut room = PASS;
         let mut is_more = false;
         for (key, name) in keys {
@@ -374,21 +378,35 @@ impl State {
                 }
                 continue;
             }
-            // A later time would let it win over what another session changed since.
-            let now = self.waiting.remove(&key).unwrap_or(now);
             let value: Value = self.table.raw_get(name)?;
-            if value.is_nil() {
-                if self.stored.remove(&key) {
-                    self.note(&key, None, now);
-                }
-                let default = self.default_of(&key);
-                self.put(lua, &key, default)?;
-            } else if is_all || self.refused.get(&key).is_none_or(|again| now >= *again) {
-                self.refused.remove(&key);
-                self.change(lua, &key, &value, now, &mut room)?;
+            let is_due = self.refused.get(&key).is_none_or(|again| now >= *again);
+            if is_all || is_due || value.is_nil() {
+                self.read(lua, &key, &value, now, &mut room)?;
             }
         }
         Ok(is_more)
+    }
+
+    /// Takes in the variable `key`, which is `value` in the script's table.
+    fn read(
+        &mut self,
+        lua: &Lua,
+        key: &Key,
+        value: &Value,
+        now: f64,
+        room: &mut usize,
+    ) -> mlua::Result<()> {
+        // A later time would let it win over what another session changed since.
+        let now = self.waiting.remove(key).unwrap_or(now);
+        if !value.is_nil() {
+            self.refused.remove(key);
+            return self.change(lua, key, value, now, room);
+        }
+        if self.stored.remove(key) {
+            self.note(key, None, now);
+        }
+        let default = self.default_of(key);
+        self.put(lua, key, default)
     }
 
     fn note(&mut self, key: &Key, value: Option<Literal>, now: f64) {
@@ -472,10 +490,19 @@ impl State {
         changes: BTreeMap<Key, Option<Literal>>,
     ) -> mlua::Result<bool> {
         let mut result = Ok(false);
+        let mut room = PASS;
         for (key, value) in changes {
-            if self.edits.contains_key(&key) || self.waiting.contains_key(&key) {
+            // The script's own change counts only if it can be kept.
+            if room > 0
+                && let Some(at) = self.waiting.get(&key).copied()
+            {
+                let own: Value = self.table.raw_get(key_to_lua(lua, &key)?)?;
+                self.read(lua, &key, &own, at, &mut room)?;
+            }
+            if self.edits.contains_key(&key) {
                 continue;
             }
+            self.waiting.remove(&key);
             let value = value.filter(|value| self.fits(&key, value));
             if value.is_some() {
                 self.stored.insert(key.clone());

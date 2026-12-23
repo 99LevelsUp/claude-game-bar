@@ -166,6 +166,56 @@ fn a_change_that_had_to_wait_keeps_its_time() {
     assert_eq!(edits[0].value, Some(Literal::Number(1.0)));
 }
 
+#[test]
+fn a_variable_that_became_small_is_kept_beside_others_that_did_not() {
+    let skin = Skin::new(
+        "surfaces.under = function() return text { value = 'x' } end
+        animate(function()
+            local big = string.rep('k', 1100000)
+            for i = 1, 6 do vars['a' .. i] = big end
+            wait(9)
+            vars.a6 = 1
+        end)",
+    );
+    for _ in 0..20 {
+        skin.frame(None);
+    }
+    let edits = skin.script.take_edits();
+    let keys: Vec<_> = edits.iter().map(|e| e.key.to_string()).collect();
+    assert_eq!(keys, ["a6"]);
+}
+
+#[test]
+fn what_others_changed_replaces_a_waiting_value_that_cannot_be_kept() {
+    let skin = Skin::new(
+        "local big = string.rep('k', 1100000)
+        surfaces.under = function()
+            if big then
+                for i = 1, 20 do vars['a' .. i] = big end
+                vars.z = big
+                big = nil
+            end
+            return text { value = vars.z == 7 and 'theirs' or 'ours' }
+        end",
+    );
+    skin.frame(None);
+    let other = Some(Literal::Number(7.0));
+    skin.script.take_over([(Key::from("z"), other)].into());
+    skin.frame(None);
+    assert_eq!(skin.drawn(6, 1), "theirs\n");
+}
+
+#[test]
+fn a_table_of_wrong_keys_is_not_read_for_nothing() {
+    // Two hundred million entries, had each reference its own.
+    let shared = "local t = {} for i = 1, 20000 do t[i + 0.5] = true end
+        vars.x = table.create(10000, t)";
+    let start = std::time::Instant::now();
+    assert_eq!(notices(shared).len(), 2);
+    let took = start.elapsed();
+    assert!(took.as_secs() < 5, "{took:?}");
+}
+
 /// A package whose module is larger than a module may be.
 struct Large(&'static str);
 

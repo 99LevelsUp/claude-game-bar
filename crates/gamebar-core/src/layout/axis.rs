@@ -135,7 +135,8 @@ fn room_for(needs: &[(f64, usize)], spans: &[Span]) -> usize {
     if is_enough(least) {
         return least;
     }
-    // Neither is `least` enough nor, but for the limit, is `room` too little.
+    // Neither is `least` enough nor, but for the limit, is `room` too little. One more can take a
+    // cell from a later share, so a room a little smaller may do too.
     while room - least > 1 {
         let middle = least.midpoint(room);
         if is_enough(middle) {
@@ -233,6 +234,14 @@ impl Axis {
             }
             return;
         }
+        // A track that is still empty takes its gap with it.
+        let is_there = |s: &&State| s.track != Track::Auto || s.claim.nat > 0;
+        let there = tracks.iter().filter(is_there).count();
+        let gaps = if shares_in.is_empty() {
+            gaps
+        } else {
+            self.gap * (there - 1)
+        };
         // The shares take all of what the other tracks lack.
         let lacking = |need: usize, of: fn(&Claim) -> usize| {
             let plain = tracks.iter().filter(|s| !matches!(s.track, Track::Star(_)));
@@ -260,8 +269,6 @@ impl Axis {
                 .max(if claim.grow > 0.0 { claim.max } else { 0 });
             c.grow = c.grow.max(claim.grow);
         }
-        // A track that is still empty takes its gap with it.
-        let is_there = |s: &&State| s.track != Track::Auto || s.claim.nat > 0;
         let there = tracks.iter().filter(is_there).count();
         let gaps = self.gap * there.saturating_sub(1);
         let have = |of: fn(&Claim) -> usize| tracks.iter().fold(gaps, |a, s| a + of(&s.claim));
@@ -560,6 +567,24 @@ mod tests {
         assert_eq!(gone(Auto), [(0, 2), (2, 0), (5, 4)]);
         assert_eq!(gone(Fixed(6)), [(0, 2), (2, 0), (5, 4)]);
         assert_eq!(gone(Star(1.0)), [(0, 2), (5, 68), (76, 4)]);
+    }
+
+    #[test]
+    fn a_span_over_a_share_and_an_empty_track_has_no_gap_for_it() {
+        let claim = Claim {
+            min: 5,
+            nat: 5,
+            max: 5,
+            grow: 0.0,
+        };
+        let item = Item {
+            start: 0,
+            span: 2,
+            claim: Some(claim),
+        };
+        let axis = Axis::new(&[Track::Auto, Track::Star(1.0)], 1, &[item]);
+        assert_eq!((axis.min(), axis.nat()), (5, 5));
+        assert_eq!(axis.solve(5)[1].size, 5);
     }
 
     #[test]
