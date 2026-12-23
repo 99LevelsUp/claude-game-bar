@@ -1,0 +1,214 @@
+//! The skins of this repository as packages, for the release that other bars download them from.
+//!
+//! A version that the index has already is never packed again: what was once published under a
+//! version stays what it was. So a skin is published by raising the version in its manifest.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use gamebar::bar::show::MINIMAL;
+use gamebar::skins::download::sha256_of;
+use gamebar::skins::folder;
+use gamebar::skins::source::{Source, offers};
+use gamebar_core::lua::{Script, Vars};
+use serde_json::{Value, json};
+use tar::{Builder, EntryType, Header};
+
+use crate::frames::Skin;
+use crate::golden::repository;
+
+const USAGE: &str = "usage: cargo xtask skins <index> <folder>
+  packs into <folder> each skin whose version <index>, a skins.json, does not have, and writes
+  there the new index; without a file <index> there was none before";
+
+/// Every file under `dir`, as its path from there with `/`, in the order of the paths.
+fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    let failed = |e| format!("{}: {e}", dir.display());
+    let mut all = Vec::new();
+    for entry in fs::read_dir(dir).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        let path = entry.path();
+        let name = entry.file_name().into_string();
+        let name = name.map_err(|_| format!("{}: its name is no text", path.display()))?;
+        let kind = entry.file_type().map_err(failed)?;
+        if kind.is_dir() {
+            let inner = files(&path)?.into_iter();
+            all.extend(inner.map(|(inner, path)| (format!("{name}/{inner}"), path)));
+        } else if kind.is_file() {
+            all.push((name, path));
+        } else {
+            return Err(format!("{} is no plain file", path.display()));
+        }
+    }
+    all.sort();
+    Ok(all)
+}
+
+/// The folder `dir` as a package. The same files always give the same bytes.
+fn pack(dir: &Path) -> Result<Vec<u8>, String> {
+    let mut tar = Builder::new(GzEncoder::new(Vec::new(), Compression::best()));
+    for (name, path) in files(dir)? {
+        let failed = |e| format!("{}: {e}", path.display());
+        let bytes = fs::read(&path).map_err(failed)?;
+        let mut header = Header::new_gnu();
+        header.set_entry_type(EntryType::Regular);
+        header.set_mode(0o644);
+        header.set_size(bytes.len() as u64);
+        let name = format!("package/{name}");
+        tar.append_data(&mut header, name, &bytes[..])
+            .map_err(failed)?;
+    }
+    let gz = tar.into_inner().map_err(|e| e.to_string())?;
+    gz.finish().map_err(|e| e.to_string())
+}
+
+/// Packs the skins in `skins` that `index` lacks into `out`. Returns the names of the packages.
+fn publish(skins: &Path, index: Option<&[u8]>, out: &Path) -> Result<Vec<String>, String> {
+    let source = Source::parse("this/repository").expect("it is one");
+    let empty = json!({ "schema": 1, "skins": [] });
+    let (old, mut index): (_, Value) = match index {
+        Some(bytes) => {
+            let old = offers(&source, bytes).map_err(|why| format!("the index: {why}"))?;
+            let index = serde_json::from_slice(bytes);
+            (old, index.map_err(|e| e.to_string())?)
+        }
+        None => (Vec::new(), empty),
+    };
+    let failed = |e| format!("{}: {e}", out.display());
+    fs::create_dir_all(out).map_err(failed)?;
+    let mut names = Vec::new();
+    let dirs = fs::read_dir(skins).map_err(|e| format!("{}: {e}", skins.display()))?;
+    let mut dirs: Vec<PathBuf> = dirs.flatten().map(|entry| entry.path()).collect();
+    dirs.sort();
+    for dir in dirs {
+        // It opens only what a bar would draw.
+        let skin = Skin::open(&dir)?;
+        if skin.name == MINIMAL {
+            continue; // a part of the program
+        }
+        let vars = Vars {
+            params: skin.params.clone(),
+            ..Vars::default()
+        };
+        Script::load(skin.package, vars).map_err(|e| format!("{}: {e}", skin.name))?;
+        let manifest = folder::load(&skin.name, dir.clone(), None)?.manifest;
+        let version = manifest.version;
+        if old
+            .iter()
+            .any(|o| o.name == skin.name && o.version == version)
+        {
+            continue;
+        }
+        let bytes = pack(&dir)?;
+        let name = format!("{}-{version}.tar.gz", skin.name);
+        fs::write(out.join(&name), &bytes).map_err(failed)?;
+        let entry = json!({
+            "name": skin.name,
+            "version": version.to_string(),
+            "contract": manifest.contract,
+            "sha256": sha256_of(&bytes),
+        });
+        let all = index["skins"].as_array_mut().ok_or("the index: no list")?;
+        all.push(entry);
+        names.push(name);
+    }
+    let text = format!("{index:#}\n");
+    offers(&source, text.as_bytes()).map_err(|why| format!("the new index: {why}"))?;
+    fs::write(out.join("skins.json"), text).map_err(failed)?;
+    Ok(names)
+}
+
+pub fn run(argv: &[String]) -> Result<ExitCode, String> {
+    let [index, out] = argv else {
+        return Err(USAGE.into());
+    };
+    let index = match fs::read(index) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{index}: {e}")),
+    };
+    let skins = repository().join("skins");
+    for name in publish(&skins, index.as_deref(), Path::new(out))? {
+        println!("{name}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use gamebar::skins::unpack::{measure, unpack};
+
+    use super::*;
+
+    const SCRIPT: &str = "surfaces.under = function() return nil end";
+
+    fn skin(skins: &Path, version: &str) {
+        let dir = skins.join("mine");
+        fs::create_dir_all(dir.join("img")).unwrap();
+        fs::write(dir.join("skin.luau"), SCRIPT).unwrap();
+        fs::write(dir.join("img/a.png"), b"\0PNG").unwrap();
+        let manifest =
+            format!("name = 'mine'\nversion = '{version}'\ndescription = ''\ncontract = 1\n");
+        fs::write(dir.join("manifest.toml"), manifest).unwrap();
+    }
+
+    #[test]
+    fn a_new_version_is_packed_and_an_old_one_stays_as_it_was() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (skins, out) = (tmp.path().join("skins"), tmp.path().join("out"));
+        skin(&skins, "1.0.0");
+        assert_eq!(publish(&skins, None, &out).unwrap(), ["mine-1.0.0.tar.gz"]);
+        let first = fs::read(out.join("skins.json")).unwrap();
+        let bytes = fs::read(out.join("mine-1.0.0.tar.gz")).unwrap();
+        let source = Source::parse("a/b").unwrap();
+        let offer = offers(&source, &first).unwrap().remove(0);
+        assert_eq!(offer.sha256, sha256_of(&bytes));
+        assert_eq!(
+            offer.path(),
+            "/a/b/releases/download/skins/mine-1.0.0.tar.gz"
+        );
+        assert_eq!(pack(&skins.join("mine")).unwrap(), bytes, "packed again");
+
+        // It is what a bar unpacks and draws.
+        let there = tmp.path().join("mine");
+        fs::create_dir(&there).unwrap();
+        unpack(&bytes, &there, measure(&bytes).unwrap()).unwrap();
+        assert_eq!(fs::read(there.join("img/a.png")).unwrap(), b"\0PNG");
+        folder::load("mine", there, None).unwrap();
+
+        // Without a new version nothing is published, whatever is in the folder.
+        fs::write(skins.join("mine/more.txt"), "x").unwrap();
+        assert!(publish(&skins, Some(&first), &out).unwrap().is_empty());
+        assert_eq!(fs::read(out.join("skins.json")).unwrap(), first);
+        skin(&skins, "1.1.0");
+        let names = publish(&skins, Some(&first), &out).unwrap();
+        assert_eq!(names, ["mine-1.1.0.tar.gz"]);
+        let both = fs::read(out.join("skins.json")).unwrap();
+        let both = offers(&source, &both).unwrap();
+        assert_eq!(both[0], offer);
+        assert_eq!(both[1].version.to_string(), "1.1.0");
+    }
+
+    #[test]
+    fn what_no_bar_would_draw_is_not_published() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (skins, out) = (tmp.path().join("skins"), tmp.path().join("out"));
+        skin(&skins, "1.0.0");
+        assert!(publish(&skins, Some(b"[]"), &out).is_err());
+        fs::write(skins.join("mine/skin.luau"), "surfaces.under = ").unwrap();
+        let why = publish(&skins, None, &out).unwrap_err();
+        assert!(why.starts_with("mine: skin.luau:1"), "{why}");
+        assert!(!out.join("skins.json").exists());
+    }
+
+    #[test]
+    fn the_skins_of_this_repository_can_be_published() {
+        let tmp = tempfile::tempdir().unwrap();
+        let names = publish(&repository().join("skins"), None, tmp.path()).unwrap();
+        assert!(names.iter().any(|n| n.starts_with("test-")), "{names:?}");
+        assert!(!names.iter().any(|n| n.starts_with(MINIMAL)), "{names:?}");
+    }
+}

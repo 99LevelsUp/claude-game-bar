@@ -114,11 +114,7 @@ pub fn downloaded(user_dir: &Path) -> Vec<Downloaded> {
 }
 
 /// The skin `name` in the folder `path`.
-pub(super) fn load(
-    name: &str,
-    path: PathBuf,
-    marker: Option<Marker>,
-) -> Result<SkinFolder, String> {
+pub fn load(name: &str, path: PathBuf, marker: Option<Marker>) -> Result<SkinFolder, String> {
     let bytes = read_file(&path.join(MANIFEST), VARS_SIZE).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound => format!("it has no {MANIFEST}"),
         _ => format!("{MANIFEST}: {e}"),

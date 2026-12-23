@@ -1,0 +1,57 @@
+name: Skins
+
+# Publishes the skins of this repository: a merge that raises the version in a skin's manifest adds
+# its package to the release `skins`, which every bar that has this repository as a source reads. A
+# version that is there already is never replaced. The review of the pull request is the gate.
+
+on:
+  push:
+    branches: [master]
+    paths: ["skins/**"]
+
+permissions:
+  contents: read
+
+# One after another, for each adds to the index that the one before left.
+concurrency:
+  group: skins
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Publish the new versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Only a release that is not there may be made; any other error ends the run, for an index
+          # that was not read must not be replaced by a new one.
+          if ! gh release view skins --json tagName > view.txt 2> why.txt; then
+            grep -q "release not found" why.txt || { cat why.txt; exit 1; }
+            gh release create skins --prerelease --title "Skins" \
+              --notes "The packages of the skins, and their index. The bar downloads them by itself."
+          fi
+          if gh release view skins --json assets --jq '.assets[].name' | grep -qx skins.json; then
+            gh release download skins --pattern skins.json --output old.json
+          fi
+          cargo xtask skins old.json out > new.txt
+          cat new.txt
+          if [ ! -s new.txt ]; then
+            exit 0
+          fi
+          # The packages first, so that the index never names one that is not there. A package that a
+          # run left without its entry is replaced: no bar could know it.
+          while read -r name; do
+            gh release upload skins "out/$name" --clobber
+          done < new.txt
+          gh release upload skins out/skins.json --clobber

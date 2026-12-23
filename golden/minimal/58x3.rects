@@ -1,0 +1,20 @@
+under 58x3
+  column 0,0 58x3, shrunk from 77 columns
+  column[1] row 0,0 58x1
+  column[1] row[1] text 0,0 13x1
+  column[1] row[2] text 50,0 8x1
+  column[2] row 0,1 58x1, shrunk from 77 columns
+  column[2] row[1] row 0,1 17x1, shrunk from 23 columns
+  column[2] row[1] row[1] text 0,1 7x1
+  column[2] row[1] row[2] bar 8,1 4x1, shrunk from 10 columns
+  column[2] row[1] row[3] text 13,1 4x1
+  column[2] row[2] row 20,1 18x1, shrunk from 24 columns
+  column[2] row[2] row[1] text 20,1 2x1
+  column[2] row[2] row[2] bar 23,1 4x1, shrunk from 10 columns
+  column[2] row[2] row[3] text 28,1 4x1
+  column[2] row[2] row[4] text 33,1 5x1
+  column[2] row[3] row 41,1 17x1, shrunk from 24 columns
+  column[2] row[3] row[1] text 41,1 2x1
+  column[2] row[3] row[2] bar 44,1 3x1, shrunk from 10 columns
+  column[2] row[3] row[3] text 48,1 4x1
+  column[2] row[3] row[4] text 53,1 5x1

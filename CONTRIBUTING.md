@@ -60,6 +60,29 @@ claude plugin test mod
 `cargo xtask measure` starts a number of `claude-game-bar bar` processes fed by a fake mod and
 reports what they cost in CPU and memory.
 
+## The skins of this repository
+
+`skins/minimal/` is compiled into the binary. `skins/test/` uses every element, every property and
+every metric, and a test fails when it misses one: whoever adds an element, a property or a metric
+adds it there too.
+
+`golden/` holds what the two show at some sizes, drawn from fixed metrics:
+
+- `<skin>/<size>.rects` says where each element is and what there was no room for. The rules of the
+  layout are a part of the contract with every skin, so `cargo test` compares these files exactly.
+  They change only together with the skins themselves: `cargo xtask golden rects`.
+- `<skin>/<size>.cells` has the lines with their characters and colours, which a better drawing may
+  change. No test compares them. `cargo xtask golden check` says what is another one now,
+  `cargo xtask golden show` prints the frames, and once the maintainer accepts them
+  `cargo xtask golden accept` writes them.
+
+`cargo xtask sweep <the folder of a skin>` draws any skin at every size from 58×1 to 200×5 and says
+where it fails, what is dropped and what is cut. It judges nothing.
+
+A skin is published by a merge that raises the version in its `manifest.toml`: the `Skins` workflow
+(`.github/workflows/skins.yml`) packs it into the release `skins` and adds it to the index there. A
+version that is published never changes, so a change without a new version reaches nobody.
+
 ## The corpus
 
 `corpus/` holds recorded render cases: each case is one render with everything it read from outside

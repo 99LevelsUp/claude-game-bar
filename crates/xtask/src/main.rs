@@ -1,14 +1,24 @@
 //! Developer and release helpers for claude-game-bar, run as `cargo xtask <command>`.
 //!
 //! - `measure`: what N per-session bar processes cost in CPU and memory.
+//! - `golden`: what the skins of this repository show, compared with what they showed.
+//! - `sweep`: a skin at every size.
+//! - `skins`: the packages of the skins, for their release.
 
 use std::process::ExitCode;
 
 mod args;
+mod frames;
+mod golden;
 mod measure_bar;
+mod skins;
+mod sweep;
 
-const USAGE: &str = "usage: cargo xtask measure [options]
-  measure  per-session bar processes' cost; `cargo xtask measure --help` lists its options";
+const USAGE: &str = "usage: cargo xtask measure|golden|sweep|skins [options]
+  measure  per-session bar processes' cost; `cargo xtask measure --help` lists its options
+  golden   the golden frames: check, show, accept or rects
+  sweep    a skin at every size
+  skins    packs the skins that are not published yet";
 
 fn main() -> ExitCode {
     let mut argv = std::env::args().skip(1);
@@ -16,6 +26,9 @@ fn main() -> ExitCode {
     let rest: Vec<String> = argv.collect();
     let result = match cmd.as_deref() {
         Some("measure") => measure_bar::run(&rest),
+        Some("golden") => golden::run(&rest),
+        Some("sweep") => sweep::run(&rest),
+        Some("skins") => skins::run(&rest),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

@@ -1,0 +1,258 @@
+//! Golden frames: what the minimal and the test skin show at some sizes.
+//!
+//! For each skin and size `golden/<skin>/` has two files. `<size>.rects` says where each element is
+//! and what there was no room for. That is a part of the contract with the skins, so a test compares
+//! it exactly, and it changes only together with the skin. `<size>.cells` has the lines as they go
+//! to the terminal; a better drawing may change them, and the owner looks at them and accepts them.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use crate::frames::{Shown, Skin, show};
+
+const USAGE: &str = "usage: cargo xtask golden check|show|accept|rects
+  check   compares the frames with the golden ones
+  show    prints the frames
+  accept  makes the cells golden, once somebody looked at them
+  rects   makes the places of the elements golden, after a change of the skins themselves";
+
+const SKINS: [&str; 2] = ["minimal", "test"];
+const SIZES: [(usize, usize); 5] = [(58, 3), (80, 5), (120, 5), (160, 5), (200, 5)];
+
+/// The top of the repository.
+pub fn repository() -> PathBuf {
+    let own = Path::new(env!("CARGO_MANIFEST_DIR"));
+    own.ancestors().nth(2).expect("it is in crates/").into()
+}
+
+struct Golden {
+    /// The path of its files, without the extension.
+    at: PathBuf,
+    title: String,
+    shown: Shown,
+}
+
+fn all() -> Result<Vec<Golden>, String> {
+    let root = repository();
+    let mut all = Vec::new();
+    for name in SKINS {
+        let skin = Skin::open(&root.join("skins").join(name))?;
+        for (width, height) in SIZES {
+            let size = format!("{width}x{height}");
+            let shown = show(&skin, width, height, None);
+            let title = format!("{name} {size}");
+            if let Some(e) = &shown.error {
+                return Err(format!("{title}: {e}"));
+            }
+            all.push(Golden {
+                at: root.join("golden").join(name).join(size),
+                title,
+                shown,
+            });
+        }
+    }
+    Ok(all)
+}
+
+/// How `now` differs from what is in `file`, by its first line that does; None when it does not.
+fn difference(file: &Path, now: &str) -> Option<String> {
+    let Ok(golden) = fs::read_to_string(file) else {
+        return Some("nothing is golden yet".into());
+    };
+    if golden == now {
+        return None;
+    }
+    let line = |text: &str, n: usize| text.lines().nth(n).unwrap_or("nothing").to_owned();
+    let n = (0..).find(|n| line(&golden, *n) != line(now, *n) || *n > golden.len())?;
+    let (was, is) = (line(&golden, n), line(now, n));
+    Some(format!(
+        "line {}\n  was {was}\x1b[0m\n  is  {is}\x1b[0m",
+        n + 1
+    ))
+}
+
+fn write(file: &Path, text: &str) -> Result<(), String> {
+    let failed = |e| format!("{}: {e}", file.display());
+    fs::create_dir_all(file.parent().expect("it is in a folder")).map_err(failed)?;
+    fs::write(file, text).map_err(failed)
+}
+
+pub fn run(argv: &[String]) -> Result<ExitCode, String> {
+    let what = match argv {
+        [what] => what.as_str(),
+        _ => return Err(USAGE.into()),
+    };
+    let mut is_same = true;
+    for golden in all()? {
+        let (rects, cells) = (
+            golden.at.with_extension("rects"),
+            golden.at.with_extension("cells"),
+        );
+        match what {
+            "check" => {
+                for (file, now) in [(&rects, &golden.shown.rects), (&cells, &golden.shown.cells)] {
+                    if let Some(how) = difference(file, now) {
+                        is_same = false;
+                        println!("{}: {how}", file.display());
+                    }
+                }
+            }
+            "show" => println!("{}\n{}\x1b[0m", golden.title, golden.shown.cells),
+            "accept" => write(&cells, &golden.shown.cells)?,
+            "rects" => write(&rects, &golden.shown.rects)?,
+            _ => return Err(USAGE.into()),
+        }
+    }
+    Ok(match is_same {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::FAILURE,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::rc::Rc;
+
+    use gamebar_core::host::FsError;
+    use gamebar_core::lua::{ENTRY, Package};
+    use gamebar_core::metrics::catalogue::CATALOGUE;
+
+    use super::*;
+
+    const TYPES: &str = include_str!("../../../skin-lib/types.d.luau");
+
+    fn test_skin() -> Skin {
+        Skin::open(&repository().join("skins/test")).unwrap()
+    }
+
+    #[test]
+    fn every_element_is_where_it_was() {
+        for golden in all().unwrap() {
+            let how = difference(&golden.at.with_extension("rects"), &golden.shown.rects);
+            assert_eq!(how, None, "{}", golden.title);
+        }
+    }
+
+    #[test]
+    fn the_test_skin_shows_every_metric() {
+        let skin = test_skin();
+        let full = show(&skin, 200, 5, None);
+        assert_eq!(full.error, None);
+        for metric in CATALOGUE {
+            let without = show(&skin, 200, 5, Some(metric.key));
+            assert_eq!(without.error, None, "without {}", metric.key);
+            assert!(without.cells != full.cells, "{} is not shown", metric.key);
+        }
+    }
+
+    /// The test skin, whose elements note their properties in a file that it cannot write.
+    struct Noting {
+        inner: Rc<dyn Package>,
+        noted: RefCell<BTreeSet<String>>,
+    }
+
+    /// Stands before the script, on its first line.
+    const NOTE: &str = "local function noted(kind, build) return function(p) \
+        for key in p do if type(key) == 'string' then pcall(write, kind .. '/' .. key, '') end end \
+        for _, span in p.spans or {} do for key in span do pcall(write, 'Span/' .. key, '') end end \
+        return build(p) end end \
+        local grid, row, column = noted('Grid', grid), noted('Grid', row), noted('Grid', column) \
+        local box, stack = noted('Grid', box), noted('Grid', stack) \
+        local text, bar, meter = noted('Text', text), noted('Bar', bar), noted('Meter', meter) \
+        local graph, sparkline = noted('Graph', graph), noted('Graph', sparkline) \
+        local columns, list = noted('Graph', columns), noted('List', list) ";
+
+    impl Package for Noting {
+        fn read(&self, path: &str, most: usize) -> Result<Vec<u8>, FsError> {
+            let mut bytes = self.inner.read(path, most)?;
+            if path == ENTRY {
+                bytes.splice(0..0, NOTE.bytes());
+            }
+            Ok(bytes)
+        }
+
+        fn write(&self, path: &str, _: &[u8]) -> Result<(), FsError> {
+            self.noted.borrow_mut().insert(path.into());
+            Ok(())
+        }
+    }
+
+    /// The names of the properties in each `export type` of an element.
+    fn properties() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
+        let kinds = ["Grid", "Text", "Bar", "Meter", "Graph", "List", "Span"];
+        let of = |kind| {
+            let start = TYPES.find(&format!("export type {kind} = {{")).unwrap();
+            let names = TYPES[start..]
+                .lines()
+                .skip(1)
+                .take_while(|l| !l.starts_with('}'));
+            let names = names.filter_map(|l| l.trim().split_once(':').map(|(name, _)| name));
+            let is_name = |n: &&str| n.chars().all(|c| c.is_ascii_lowercase() || c == '_');
+            (kind, names.filter(is_name).collect())
+        };
+        kinds.map(of).into()
+    }
+
+    #[test]
+    fn the_test_skin_uses_every_element_and_property() {
+        let skin = test_skin();
+        let noting = Rc::new(Noting {
+            inner: skin.package.clone(),
+            noted: RefCell::default(),
+        });
+        let skin = Skin {
+            package: noting.clone(),
+            ..skin
+        };
+        for (width, height) in SIZES {
+            assert_eq!(show(&skin, width, height, None).error, None);
+        }
+        let noted = noting.noted.borrow();
+        let all = properties();
+        assert!(all.values().all(|names| names.len() > 8), "{all:?}");
+        let elements = || all.iter().filter(|(kind, _)| **kind != "Span");
+        let mut missing = Vec::new();
+        for (kind, names) in &all {
+            for name in names {
+                // One that every element has need not be tried with each of them.
+                let is_common = *kind != "Span" && elements().all(|(_, n)| n.contains(name));
+                let is_noted = |kind: &str| noted.contains(&format!("{kind}/{name}"));
+                if !is_noted(kind) && !(is_common && elements().any(|(kind, _)| is_noted(kind))) {
+                    missing.push(format!("{kind}.{name}"));
+                }
+            }
+        }
+        assert_eq!(missing, Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_test_skin_uses_every_function_of_the_library() {
+        let script = skin_text();
+        let names = TYPES.lines().filter_map(|l| {
+            let name = l.strip_prefix("declare function ")?;
+            name.split(['(', '<']).next()
+        });
+        let names: Vec<_> = names.collect();
+        assert!(names.len() > 20, "{names:?}");
+        let is_part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let words: BTreeSet<_> = script.split(|c| !is_part(c)).collect();
+        // Only a skin in development writes.
+        let missing = names
+            .iter()
+            .filter(|n| **n != "write" && !words.contains(*n));
+        assert_eq!(missing.collect::<Vec<_>>(), Vec::<&&str>::new());
+    }
+
+    /// The script without its comments.
+    fn skin_text() -> String {
+        let bytes = test_skin().package.read(ENTRY, 1 << 20).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        let code = text
+            .lines()
+            .map(|l| l.split("--").next().unwrap_or_default());
+        code.collect::<Vec<_>>().join("\n")
+    }
+}

@@ -1,0 +1,12 @@
+under 58x3
+  anchor 0,0 58x3
+  anchor[1] grid 0,0 25x3
+  anchor[1] grid[1] column 0,0 25x3
+  anchor[1] grid[1] column[1] text 0,0 25x1
+  anchor[1] grid[1] column[2] text 0,1 25x1
+  anchor[1] grid[1] column[3] text 0,2 25x1
+  anchor[2] grid 25,0 8x3
+  anchor[2] grid[1] box 25,0 8x3
+  anchor[2] grid[1] box[1] text 26,1 6x1
+  anchor[3] grid 33,0 25x3
+  anchor[3] grid[1] bar 46,0 12x2

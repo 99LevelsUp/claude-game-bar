@@ -1,0 +1,116 @@
+//! A skin at every size: where it fails, and what there is no room for. It writes nothing, and what
+//! it finds is no failure: which of it matters, whoever makes the skin decides.
+
+use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
+use std::path::Path;
+use std::process::ExitCode;
+
+use crate::frames::{Skin, show};
+
+const USAGE: &str = "usage: cargo xtask sweep <the folder of a skin>
+  draws it from 58x1 to 200x5 and says what fails, is dropped or is cut";
+
+const WIDTHS: RangeInclusive<usize> = 58..=200;
+const HEIGHTS: RangeInclusive<usize> = 1..=5;
+
+/// `widths`, which are in order, as ranges.
+fn ranges(widths: &[usize]) -> String {
+    let mut all: Vec<(usize, usize)> = Vec::new();
+    for &width in widths {
+        match all.last_mut() {
+            Some((_, last)) if *last + 1 == width => *last = width,
+            _ => all.push((width, width)),
+        }
+    }
+    let text = |(first, last): &(usize, usize)| match first == last {
+        true => format!("{first}"),
+        false => format!("{first}-{last}"),
+    };
+    all.iter().map(text).collect::<Vec<_>>().join(", ")
+}
+
+/// What is wrong at a size, from the lines about its layout.
+fn wrong(rects: &str) -> impl Iterator<Item = String> {
+    rects.lines().filter_map(|line| {
+        if line.ends_with(", dropped") {
+            return Some(line.trim().to_owned());
+        }
+        // Without its place, so that the same cut at many sizes is told of once.
+        let (place, _) = line.split_once(", shrunk")?;
+        let name = place.trim().rsplitn(3, ' ').nth(2)?;
+        Some(format!("{name}, cut"))
+    })
+}
+
+fn sweep(skin: &Skin) -> BTreeMap<(usize, String), Vec<usize>> {
+    let mut found = BTreeMap::<_, Vec<_>>::new();
+    for height in HEIGHTS {
+        for width in WIDTHS {
+            let shown = show(skin, width, height, None);
+            let error = shown.error.map(|e| format!("error: {e}"));
+            for what in wrong(&shown.rects).chain(error) {
+                let widths = found.entry((height, what)).or_default();
+                if widths.last() != Some(&width) {
+                    widths.push(width);
+                }
+            }
+        }
+    }
+    found
+}
+
+pub fn run(argv: &[String]) -> Result<ExitCode, String> {
+    let [dir] = argv else {
+        return Err(USAGE.into());
+    };
+    let dir = Path::new(dir).canonicalize();
+    let skin = Skin::open(&dir.map_err(|e| format!("{}: {e}", argv[0]))?)?;
+    let found = sweep(&skin);
+    println!("{}: {} findings", skin.name, found.len());
+    for ((height, what), widths) in &found {
+        println!("{height} rows, {} columns: {what}", ranges(widths));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use gamebar_core::host::FsError;
+    use gamebar_core::lua::Package;
+
+    use super::*;
+
+    struct Narrow;
+
+    impl Package for Narrow {
+        fn read(&self, _: &str, _: usize) -> Result<Vec<u8>, FsError> {
+            let script = "surfaces.under = function(room)
+                if room.ch_height == 5 then error('five') end
+                return row { text { value = string.rep('a', 60), min_ch_width = 60 },
+                    text { value = 'bb', name = 'b', min_ch_width = 2, priority = 1 } } end";
+            Ok(script.into())
+        }
+    }
+
+    #[test]
+    fn what_fails_is_dropped_or_is_cut_is_told_of() {
+        let found = sweep(&Skin {
+            name: "narrow".into(),
+            package: Rc::new(Narrow),
+            params: Vec::new(),
+        });
+        let of = |height, part: &str| {
+            let mut found = found
+                .iter()
+                .filter(|((h, what), _)| *h == height && what.contains(part));
+            found.next().map(|(_, widths)| ranges(widths))
+        };
+        assert_eq!(of(1, "b, dropped").as_deref(), Some("58-61"));
+        assert_eq!(of(1, "text, cut").as_deref(), Some("58-59"));
+        assert_eq!(of(5, "five").as_deref(), Some("58-200"));
+        assert_eq!(ranges(&[1, 2, 3, 5, 7, 8]), "1-3, 5, 7-8");
+    }
+}

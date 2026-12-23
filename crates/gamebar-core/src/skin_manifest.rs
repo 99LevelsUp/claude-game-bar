@@ -38,6 +38,7 @@ pub struct Manifest {
     pub name: String,
     pub version: Version,
     pub description: String,
+    pub contract: i64,
     pub vars: Vec<Declared>,
 }
 
@@ -146,11 +147,9 @@ impl Manifest {
         })?;
         // First of all: a manifest for a later contract may hold what is not known here.
         let contract = doc.get("contract").ok_or("it has no contract")?;
-        contract::check(
-            contract
-                .as_integer()
-                .ok_or("its contract must be a whole number")?,
-        )?;
+        let contract = contract.as_integer();
+        let contract = contract.ok_or("its contract must be a whole number")?;
+        contract::check(contract)?;
         let name = text(&*doc, "name")?;
         if !is_name(&name) {
             return Err(format!("{name:?} is not the name of a skin"));
@@ -178,6 +177,7 @@ impl Manifest {
                 .ok_or(format!("{version:?} is not a version like 1.2.3"))?,
             name,
             description: text(&*doc, "description")?,
+            contract,
             vars,
         })
     }
@@ -208,6 +208,7 @@ mod tests {
         let manifest = Manifest::parse(&source).unwrap();
         assert_eq!(manifest.name, "doom");
         assert_eq!(manifest.version, Version::new(1, 2, 3));
+        assert_eq!(manifest.contract, 1);
         let [faces, own, none] = &manifest.vars[..] else {
             panic!("{manifest:?}");
         };

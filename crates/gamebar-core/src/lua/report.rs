@@ -54,10 +54,13 @@ fn listed(what: &str, all: Vec<String>) -> Option<String> {
 }
 
 impl Script {
-    fn report_surface(&self, surface: Surface, out: &mut Vec<String>) {
+    /// Where each element of `surface` is, and what there was no room for, in lines. Nothing in them
+    /// depends on the machine.
+    pub fn layout(&self, surface: Surface) -> Vec<String> {
+        let mut out = Vec::new();
         let built = self.built.borrow();
         let Some(b) = built.iter().find(|b| b.surface == surface) else {
-            return;
+            return out;
         };
         let (width, height) = b.size;
         out.push(format!("{} {width}x{height}", surface.name()));
@@ -80,8 +83,7 @@ impl Script {
             let lost = b.lost.iter();
             out.extend(lost.map(|what| format!("  {}, dropped", tree.name_of(*what))));
         }
-        out.extend(self.error(surface).map(|e| format!("  error: {e}")));
-        out.extend(self.timing.borrow().lines(Some(surface)));
+        out
     }
 
     /// What there is to tell of the skin, in lines. They hold the skin's own text, so they must be
@@ -90,7 +92,13 @@ impl Script {
     pub fn report(&self) -> Vec<String> {
         let mut out = Vec::new();
         for surface in Surface::ALL {
-            self.report_surface(surface, &mut out);
+            let layout = self.layout(surface);
+            if layout.is_empty() {
+                continue;
+            }
+            out.extend(layout);
+            out.extend(self.error(surface).map(|e| format!("  error: {e}")));
+            out.extend(self.timing.borrow().lines(Some(surface)));
         }
         out.push("the whole skin".into());
         let timing = self.timing.borrow();

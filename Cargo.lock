@@ -913,9 +913,13 @@ dependencies = [
 name = "xtask"
 version = "4.0.0-alpha.0"
 dependencies = [
+ "flate2",
  "gamebar",
+ "gamebar-core",
  "libc",
  "serde_json",
+ "tar",
+ "tempfile",
  "windows-sys 0.61.2",
 ]
 

@@ -15,7 +15,7 @@ end
 
 local function model()
 	-- Its width is another one with another name.
-	local _ = metrics.model.name.value, metrics.model.effort.value
+	local _ = { metrics.model.name.value, metrics.model.effort.value }
 	return whole(text {
 		spans = {
 			{ value = metrics.model.name },
