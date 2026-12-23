@@ -91,9 +91,10 @@ pub fn delete(dir: &Path) -> io::Result<()> {
     // Another process can still have the lock's file open; that one holds nothing.
     let gone = fs::remove_dir_all(dir);
     let is_left = |entry: io::Result<fs::DirEntry>| entry.map_or(true, |e| e.file_name() != LOCK);
-    match fs::read_dir(dir).is_ok_and(|mut left| left.any(is_left)) {
-        true => gone,
-        false => Ok(()),
+    match fs::read_dir(dir).map(|mut left| left.any(is_left)) {
+        Ok(true) => gone,
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
 }
 
