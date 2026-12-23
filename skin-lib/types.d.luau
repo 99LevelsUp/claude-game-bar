@@ -5,7 +5,8 @@ export type Color = string
 export type Align = "start" | "center" | "end" | "stretch"
 export type LineStyle = "single" | "double" | "heavy" | "rounded" | "ascii"
 --- `auto` is as large as the content, a number is one of cells, and `*` or `2*` is a share of what
---- is left.
+--- is left. An item over both `auto` tracks and shares can make a grid ask for a few cells more than it
+--- needs, and in less room than it asks for the `auto` tracks give way first, down to their minimum.
 export type Track = string | number
 export type Spacing = number | { ch_width: number?, ch_height: number? }
 
