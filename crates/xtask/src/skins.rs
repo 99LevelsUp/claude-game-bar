@@ -280,6 +280,7 @@ mod tests {
         // The two small forms of the Greek sigma.
         assert!(alike(&["\u{3c3}.png", "\u{3c2}.png"]));
         assert!(!alike(&["stra\u{df}e.png", "strasse.png"]));
+        assert!(!alike(&["\u{df}.png", "s.png"]));
         assert!(!alike(&["img/a", "img/b", "imga", "a/img/a"]));
     }
 
