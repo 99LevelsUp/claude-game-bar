@@ -166,8 +166,9 @@ impl Search {
     /// Goes through `table`. Each step holds only the values on its way, for mlua has little room for
     /// such. Returns whether it came to the end.
     fn walk(&mut self, table: &Table, levels: usize) -> bool {
-        let gone_through = table.for_each::<Value, Value>(|_, value| {
-            let is_ok = match &value {
+        let gone_through = table.for_each::<Value, Value>(|key, value| {
+            // A table can be a key as well.
+            let is_ok = [key, value].iter().all(|value| match value {
                 _ if Instant::now() > self.until => false,
                 Value::Table(inner) if !self.seen.insert(inner.to_pointer()) => {
                     self.shared.insert(inner.to_pointer());
@@ -175,7 +176,7 @@ impl Search {
                 }
                 Value::Table(inner) => levels > 0 && self.walk(inner, levels - 1),
                 _ => true,
-            };
+            });
             is_ok.then_some(()).ok_or(mlua::Error::StackError)
         });
         gone_through.is_ok()
@@ -627,6 +628,17 @@ impl State {
         self.table.raw_set(name, value)
     }
 
+    /// Whether the script has for `key` what it should find there.
+    fn is_as_shown(&self, lua: &Lua, key: &Key) -> mlua::Result<bool> {
+        let shown = shown(&self.params, &self.base, key);
+        let now: Value = self.table.raw_get(key_to_lua(lua, key)?)?;
+        Ok(match Reader::new().read(&now) {
+            _ if now.is_nil() => shown.is_none(),
+            Ok(now) => Some(&now) == shown,
+            Err(_) => false,
+        })
+    }
+
     /// Puts the default of `key` into the table when the script left nothing there. Returns whether
     /// it did.
     fn put_default(&mut self, lua: &Lua, key: &Key) -> mlua::Result<bool> {
@@ -674,7 +686,9 @@ impl State {
                     self.lost.pop_front();
                 }
             }
-            if is_lost || shown(&self.params, &old, key) != shown(&self.params, &new, key) {
+            let is_other = shown(&self.params, &old, key) != shown(&self.params, &new, key);
+            // The script can have written it since the last reading.
+            if is_lost || is_other || !self.is_as_shown(lua, key)? {
                 to_put.push(key);
             }
         }

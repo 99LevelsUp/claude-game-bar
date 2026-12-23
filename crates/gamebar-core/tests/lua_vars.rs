@@ -410,6 +410,32 @@ fn another_table_takes_the_place_of_the_first() {
 }
 
 #[test]
+fn a_table_that_is_a_key_too_is_replaced() {
+    let skin = skin(
+        "{ a = { 1 } }",
+        "if step == 1 then key = vars.a vars.cache = { [key] = true } end
+        if step == 2 then assert(#key == 1 and #vars.a == 2 and vars.cache[key]) end",
+    );
+    step(&skin);
+    changes(&skin);
+    take(&skin, "{ a = { 1, 2 } }");
+    step(&skin);
+    assert_eq!(skin.error(), "");
+}
+
+#[test]
+fn a_removal_by_others_wins_over_a_write_meanwhile() {
+    // The default is what was stored, so nothing seems to change.
+    let skin = skin("{ size = 5 }", "if step == 2 then vars.size = 7 end");
+    step(&skin);
+    assert_eq!(changes(&skin), "");
+    assert_eq!(step(&skin), "marks=#2 size=7");
+    take(&skin, "{}");
+    assert_eq!(changes(&skin), "");
+    assert_eq!(step(&skin), "marks=#2 size=5");
+}
+
+#[test]
 fn a_table_that_must_not_change_is_replaced() {
     let skin = skin(
         "{ a = 1 }",
