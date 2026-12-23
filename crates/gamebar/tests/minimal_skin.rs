@@ -296,7 +296,9 @@ fn a_text_that_scrolls_goes_on_between_two_refreshes() {
             break;
         }
     }
-    // Without room only the variables go on. There is no time for them while their thread works.
+    // Without room only the variables go on, also when the text is long due. There is no time for
+    // them while their thread works.
+    std::thread::sleep(Duration::from_secs(1));
     let next = loop {
         s.show.hide();
         if let Some(next) = s.show.next_wake() {

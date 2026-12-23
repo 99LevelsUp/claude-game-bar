@@ -29,8 +29,8 @@ pub fn real_dir(dir: &Path) -> io::Result<Option<Metadata>> {
 }
 
 /// The content of the file `path`, at most one byte over `most` of it, so that the caller can tell
-/// that it is too large. Anything but a file is refused, without waiting: a pipe has no end before
-/// somebody writes into it.
+/// that it is too large. Anything but a file is refused, without waiting: opening a pipe takes until
+/// somebody opens its other end.
 pub fn read_file(path: &Path, most: usize) -> io::Result<Vec<u8>> {
     let refused = || io::Error::other("not a file");
     let mut options = OpenOptions::new();
