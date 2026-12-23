@@ -318,32 +318,21 @@ fn what_fits_together_is_kept_together() {
 }
 
 #[test]
-fn a_variable_that_came_and_went_leaves_no_edit() {
+fn a_removal_stays_for_those_who_know_the_variable() {
     let skin = skin(
-        "{ old = 1 }",
-        "if step == 1 then vars.new = 1 vars.size = 6 vars.old = nil end
-        if step == 2 then vars.new = nil vars.size = nil vars.old = 2 end
-        if step == 3 then vars.old = nil vars.kept = 1 end
-        if step == 4 then vars.kept = nil end
-        if step == 5 then vars.again = 1 end
-        if step == 6 or step == 8 then vars.again = nil end
-        if step == 7 then vars.again = 2 end",
+        "{}",
+        "if step == 1 or step == 3 then vars.x = 1 end
+        if step == 2 or step == 4 then vars.x = nil end",
     );
-    for _ in 0..2 {
-        step(&skin);
-    }
-    assert_eq!(edits(&skin), "old=2@2");
     step(&skin);
-    assert_eq!(edits(&skin), "kept=1@3 old=nil@3");
     step(&skin);
-    assert_eq!(edits(&skin), "kept=nil@4");
+    assert_eq!(edits(&skin), "x=nil@2");
     step(&skin);
-    assert_eq!(edits(&skin), "again=1@5");
-    // Others know this one, however often it came and went since.
-    for _ in 0..3 {
-        step(&skin);
-    }
-    assert_eq!(edits(&skin), "again=nil@8");
+    // Another session wrote it meanwhile, and the own change is newer.
+    let theirs = [(Key::from("x"), Some(Literal::Number(2.0)))];
+    skin.script.take_over(theirs.into());
+    step(&skin);
+    assert_eq!(edits(&skin), "x=nil@4");
 }
 
 #[test]

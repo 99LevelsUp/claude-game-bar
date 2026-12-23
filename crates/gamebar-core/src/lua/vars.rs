@@ -145,9 +145,6 @@ pub(super) struct State {
     /// What `kept` takes.
     size: Size,
     edits: BTreeMap<Key, Edit>,
-    /// The keys in `edits` that nobody else knows of. Such a one that is gone again leaves no edit,
-    /// or ever new ones would pile up.
-    fresh: BTreeSet<Key>,
     notices: Vec<String>,
     /// The notices that need no saying again.
     told: BTreeSet<String>,
@@ -262,7 +259,16 @@ impl Reader {
         self.skipped = None;
         self.left = ALL;
         self.spend(0, 1)?;
-        let value = self.data(value)?;
+        let before = self.left_for_all;
+        let value = self.data(value).inspect_err(|why| {
+            // How far a table was read depends on the order of its entries, which is chance.
+            if value.is_table() && matches!(why, Refused::Large) {
+                self.left_for_all = Size {
+                    bytes: before.bytes.saturating_sub(ALL.bytes),
+                    entries: before.entries.saturating_sub(ALL.entries),
+                };
+            }
+        })?;
         Ok(Read {
             value,
             skipped: self.skipped,
@@ -348,7 +354,6 @@ impl State {
             stored: BTreeSet::new(),
             size: Size::default(),
             edits: BTreeMap::new(),
-            fresh: BTreeSet::new(),
             notices: Vec::new(),
             told: BTreeSet::new(),
         };
@@ -380,7 +385,6 @@ impl State {
     /// Takes on what `old` still had to hand over.
     pub fn go_on_from(&mut self, old: &State) {
         self.edits.clone_from(&old.edits);
-        self.fresh.clone_from(&old.fresh);
         self.notices.clone_from(&old.notices);
     }
 
@@ -490,7 +494,10 @@ impl State {
                 let is_table = self.table.raw_get::<Value>(name)?.is_table();
                 names_of.push((is_table, key, i));
             } else {
-                wrong.push((i, "vars: a key is a string or a whole number"));
+                wrong.push((
+                    i,
+                    "vars: a key is a string or a whole number between -2^53 and 2^53",
+                ));
             }
         }
         for (i, notice) in wrong {
@@ -536,16 +543,43 @@ impl State {
                 self.change(lua, &key, (size, do_all_fit), read, now)?;
                 continue;
             }
-            if self.fresh.remove(&key) {
-                self.stored.remove(&key);
-                self.edits.remove(&key);
-            } else if self.stored.remove(&key) {
+            if self.stored.remove(&key) {
                 self.note(&key, None, now);
             }
             let default = self.default_of(&key);
             self.put(lua, &key, default)?;
         }
+        self.forget();
         Ok(())
+    }
+
+    /// Forgets the oldest removals when there are more than the file would hold: ever new variables
+    /// that come and go would pile up.
+    fn forget(&mut self) {
+        let removed = self.edits.values().filter(|e| e.value.is_none());
+        let mut removed: Vec<_> = removed.map(|e| (e.at, &e.key)).collect();
+        let length = |key: &Key| match key {
+            Key::Name(name) => name.len(),
+            Key::Index(_) => 0,
+        };
+        let mut bytes: usize = removed.iter().map(|(_, key)| length(key)).sum();
+        let mut count = removed.len();
+        if bytes <= MOST && count <= ENTRIES {
+            return;
+        }
+        removed.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut gone = Vec::new();
+        for (_, key) in removed {
+            if bytes <= MOST && count <= ENTRIES {
+                break;
+            }
+            bytes -= length(key);
+            count -= 1;
+            gone.push(key.clone());
+        }
+        for key in gone {
+            self.edits.remove(&key);
+        }
     }
 
     fn note(&mut self, key: &Key, value: Option<Literal>, now: f64) {
@@ -618,9 +652,7 @@ impl State {
             return self.put(lua, key, old);
         };
         if old.as_ref() != Some(&new) {
-            if self.stored.insert(key.clone()) && !self.edits.contains_key(key) {
-                self.fresh.insert(key.clone());
-            }
+            self.stored.insert(key.clone());
             self.note(key, Some(new.clone()), now);
         }
         if read.skipped.is_some() {
@@ -687,9 +719,8 @@ impl Script {
     /// What the script changed in `vars` since the last call.
     pub fn take_edits(&self) -> Vec<Edit> {
         self.follow_vars(true);
-        let mut state = self.vars.borrow_mut();
-        state.fresh.clear();
-        std::mem::take(&mut state.edits).into_values().collect()
+        let edits = std::mem::take(&mut self.vars.borrow_mut().edits);
+        edits.into_values().collect()
     }
 
     /// Takes in what others changed in the skin's variables, a removed one as None. The script's

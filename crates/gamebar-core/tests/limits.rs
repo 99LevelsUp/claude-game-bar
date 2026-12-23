@@ -197,6 +197,57 @@ fn too_many_changes_at_once_are_all_undone() {
     }
 }
 
+#[test]
+fn ever_new_variables_do_not_pile_up() {
+    let run = |code: &str| {
+        let skin = Skin::new(&format!(
+            "local step = 0
+            surfaces.under = function()
+                refresh() step += 1 {code}
+                return text {{ value = 'x' }}
+            end"
+        ));
+        for _ in 0..5 {
+            skin.frame(None);
+            assert_eq!(skin.error(), "");
+        }
+        let edits = skin.script.take_edits().into_iter();
+        let removed: Vec<_> = edits.filter(|e| e.value.is_none()).collect();
+        let first = removed.iter().map(|e| e.at as i64).min();
+        (removed.len(), first)
+    };
+    let many = "for i = 1, 3000 do
+        vars[step * 3000 - 3000 + i] = nil
+        vars[step * 3000 + i] = true
+    end";
+    // Of the twelve thousand removals the oldest are gone.
+    assert_eq!(run(many), (10_000, Some(2)));
+    let long = "local function name(n) return string.rep('k', 400000) .. n end
+        vars[name(step - 1)] = nil
+        vars[name(step)] = true";
+    assert_eq!(run(long), (2, Some(4)));
+}
+
+#[test]
+fn the_order_of_a_table_does_not_decide_what_else_is_read() {
+    for (first, second) in [("k", "x"), ("x", "k"), ("a", "b"), ("b", "a")] {
+        let skin = Skin::new(&format!(
+            "surfaces.under = function()
+                local t = {{ {first} = string.rep('1', 700000) }}
+                t.{second} = string.rep('2', 400000)
+                for i = 1, 3 do vars['p' .. i] = string.rep('x', 1048576) end
+                vars.a = t
+                vars.z = {{ string.rep('3', 500000) }}
+                return text {{ value = 'x' }}
+            end"
+        ));
+        skin.frame(None);
+        assert!(skin.script.take_edits().is_empty(), "{first} {second}");
+        let told = skin.script.take_notices();
+        assert!(told.contains(&"vars.z is not kept: too much changed at once".into()));
+    }
+}
+
 /// Runs `code` in three frames of a skin and fails when they take long.
 fn quick(code: &str) -> Skin {
     let skin = Skin::new(code);

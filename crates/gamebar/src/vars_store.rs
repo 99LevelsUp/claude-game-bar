@@ -192,6 +192,11 @@ impl VarsStore {
             (key.clone(), entry)
         });
         let mut entries: Entries = removed.collect();
+        // A process that only reads would remember ever more of them.
+        entries.retain(|_, e| now - e.at < REMEMBERED);
+        let lines = entries.iter().map(|(key, e)| removal(key, e.at).len());
+        let size = lines.sum();
+        forget(&mut entries, size);
         entries.extend(keys.into_iter().map(|key| {
             let value = values.remove(&key);
             let named = match times.get(&key) {
@@ -276,24 +281,38 @@ impl VarsStore {
         }
         let mut text = written(entries);
         if text.len() > VARS_SIZE || entries.len() > VARS_ENTRIES {
-            let removed = entries.iter().filter(|(_, e)| e.value.is_none());
-            let mut removed: Vec<_> = removed.map(|(key, e)| (e.at, key.clone())).collect();
-            removed.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut size = text.len();
-            for (at, key) in removed {
-                if size <= VARS_SIZE && entries.len() <= VARS_ENTRIES {
-                    break;
-                }
-                size -= line(&key, &Literal::Number(at)).len();
-                entries.remove(&key);
-            }
-            if size > VARS_SIZE {
+            if forget(entries, text.len()) > VARS_SIZE {
                 return Err(format!("it would be over {VARS_SIZE} bytes"));
             }
             text = written(entries);
         }
         write_atomic_bytes(&self.dir.join(FILE), text.as_bytes()).map_err(|e| e.to_string())
     }
+}
+
+/// Takes the oldest removed ones out of `entries`, which take `size` bytes, until there are not too
+/// many bytes and entries or none is left. Returns the bytes then.
+fn forget(entries: &mut Entries, mut size: usize) -> usize {
+    let is_enough = |size, entries: &Entries| size <= VARS_SIZE && entries.len() <= VARS_ENTRIES;
+    if is_enough(size, entries) {
+        return size;
+    }
+    let removed = entries.iter().filter(|(_, e)| e.value.is_none());
+    let mut removed: Vec<_> = removed.map(|(key, e)| (e.at, key.clone())).collect();
+    removed.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (at, key) in removed {
+        if is_enough(size, entries) {
+            break;
+        }
+        size -= removal(&key, at).len();
+        entries.remove(&key);
+    }
+    size
+}
+
+/// The line of a removed variable.
+fn removal(key: &Key, at: f64) -> String {
+    line(key, &Literal::Number(at))
 }
 
 /// An entry of one of the two tables. Its key is always there, so no line depends on another.
@@ -308,4 +327,39 @@ fn written(entries: &Entries) -> String {
     let values = values.filter_map(|(key, e)| Some(line(key, e.value.as_ref()?)));
     let (times, values): (String, String) = (times.collect(), values.collect());
     format!("{{\n\tchanged = {{\n{times}\t}},\n\tvalues = {{\n{values}\t}},\n}}\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_process_that_only_reads_remembers_so_many_removals() {
+        let tmp = tempfile::tempdir().unwrap();
+        let clock = |now| Clock {
+            now,
+            unix: 1.8e9 + now,
+        };
+        let write = |generation: usize, at: f64| {
+            let keys = (1..=4000).map(|n| format!("[{}] = 1,", generation * 4000 + n));
+            let text = format!("{{ values = {{ {} }} }}", keys.collect::<String>());
+            fs::write(tmp.path().join(FILE), text).unwrap();
+            let file = File::options().write(true).open(tmp.path().join(FILE));
+            let at = UNIX_EPOCH + Duration::from_secs_f64(1.8e9 + at);
+            file.unwrap().set_modified(at).unwrap();
+        };
+        write(0, 0.0);
+        let mut store = VarsStore::open(tmp.path().into(), clock(0.0)).0;
+        for n in 1..=4 {
+            write(n, n as f64);
+            let saved = store.save(Vec::new(), clock(n as f64));
+            assert_eq!((saved.taken.len(), saved.warning), (8000, None));
+        }
+        assert_eq!(store.seen.len(), 4000 + VARS_ENTRIES);
+        let is_there = |key| store.seen.contains_key(&Key::Index(key));
+        assert!(!is_there(1) && is_there(8001), "the oldest go first");
+        // After a month none is left.
+        store.save(Vec::new(), clock(31.0 * 24.0 * 3600.0));
+        assert_eq!(store.seen.len(), 4000);
+    }
 }
