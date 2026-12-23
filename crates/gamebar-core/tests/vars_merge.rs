@@ -193,6 +193,19 @@ fn what_grew_most_is_left_out() {
 }
 
 #[test]
+fn many_changes_without_room_do_not_take_long() {
+    let file: Stored = [(Key::from("a"), list(VARS_ENTRIES - 1))].into();
+    let own: Changes = (0..40_000)
+        .map(|n| (Key::Index(n), Some(Literal::Flag(true))))
+        .collect();
+    let start = std::time::Instant::now();
+    let merged = merge_vars(&file, &own, &file);
+    let took = start.elapsed();
+    assert_eq!((merged.left_out.len(), &merged.vars), (40_000, &file));
+    assert!(took.as_secs() < 5, "{took:?}");
+}
+
+#[test]
 fn the_text_is_as_long_as_it_is_counted() {
     let head = vars_text(&Stored::new()).len();
     let line = |n| vars_text(&[(Key::from("a"), long(n))].into()).len() - head;

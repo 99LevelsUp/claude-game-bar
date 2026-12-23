@@ -55,6 +55,8 @@ pub struct VarsStore {
     dir: PathBuf,
     /// What was last read or written, and what it says.
     last: Option<(Vec<u8>, Arc<Stored>)>,
+    /// Whether there was a file when it was last certain.
+    is_there: bool,
     /// What was wrong at the last looks, and how many they were.
     odd: Option<(Odd, u32)>,
     warned: Option<String>,
@@ -92,6 +94,7 @@ impl VarsStore {
         let mut store = VarsStore {
             dir,
             last: None,
+            is_there: false,
             odd: None,
             warned: None,
         };
@@ -128,24 +131,25 @@ impl VarsStore {
         file.take(VARS_SIZE as u64 + 1)
             .read_to_end(&mut text)
             .map_err(|e| e.to_string())?;
-        if let Some((_, vars)) = self.last.as_ref().filter(|(last, _)| *last == text) {
-            return Ok(Some(vars.clone()));
-        }
-        let vars = Arc::new(stored(&text)?);
+        let known = self.last.as_ref().filter(|(last, _)| *last == text);
+        let vars = match known {
+            Some((_, vars)) => vars.clone(),
+            None => Arc::new(stored(&text)?),
+        };
         self.last = Some((text, vars.clone()));
+        self.is_there = true;
         Ok(Some(vars))
     }
 
-    /// The file for a session that last saw `base`. An error is that nobody can tell, with a warning
-    /// when that is new. Only a look that `counts` makes what is wrong older.
-    fn look(&mut self, base: &Stored, counts: bool) -> Result<Arc<Stored>, Option<String>> {
+    /// The file as it is now. An error is that nobody can tell, with a warning when that is new. Only
+    /// a look that `counts` makes what is wrong older.
+    fn look(&mut self, counts: bool) -> Result<Arc<Stored>, Option<String>> {
         let (odd, why) = match self.read() {
             Ok(Some(vars)) => {
                 self.odd = None;
                 return Ok(vars);
             }
-            // There is nothing to lose.
-            Ok(None) if base.is_empty() => return Ok(Arc::default()),
+            Ok(None) if !self.is_there => return Ok(Arc::default()),
             Ok(None) => (Odd::Missing, None),
             Err(why) => (Odd::Unreadable, Some(why)),
         };
@@ -156,14 +160,17 @@ impl VarsStore {
         self.odd = Some((odd, looks));
         match why {
             _ if looks < 2 => Err(None),
-            None => Ok(Arc::default()),
+            None => {
+                self.is_there = false;
+                Ok(Arc::default())
+            }
             Some(why) => Err(self.warn("used", &why)),
         }
     }
 
     /// Puts `changes` to `base` into the file, when it `may_write`, and finds what others changed.
     pub fn exchange(&mut self, base: &Arc<Stored>, changes: &Changes, may_write: bool) -> Answer {
-        let file = match self.look(base, true) {
+        let file = match self.look(true) {
             Ok(file) => file,
             Err(warning) => {
                 return Answer {
@@ -195,7 +202,7 @@ impl VarsStore {
             Err(e) if e.kind() == io::ErrorKind::TimedOut => return Ok(None),
             Err(e) => return Err(e.to_string()),
         };
-        let Ok(file) = self.look(base, false) else {
+        let Ok(file) = self.look(false) else {
             return Ok(None);
         };
         let mut found = answer(base, changes, file);
@@ -206,6 +213,7 @@ impl VarsStore {
             found.has_written = true;
             found.is_done = true;
             self.odd = None;
+            self.is_there = true;
             self.last = Some((text, found.file.clone()));
         }
         Ok(Some(found))

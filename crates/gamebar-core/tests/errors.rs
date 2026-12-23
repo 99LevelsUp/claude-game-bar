@@ -9,7 +9,7 @@ use common::{OneFile, values};
 use gamebar_core::cells::Cells;
 use gamebar_core::glyph_sets::GlyphSets;
 use gamebar_core::lua::{
-    Change, Frame, Key, Literal, Param, ParamKind, Skin, Stage, Surface, Vars,
+    Change, Entry, Frame, Key, Literal, Param, ParamKind, Skin, Stage, Surface, Vars,
 };
 use gamebar_core::metrics::registry::Registry;
 use gamebar_core::metrics::value::{MetricValue, Values};
@@ -268,6 +268,26 @@ fn a_full_memory_starts_the_skin_again_with_its_variables() {
         }
     }
     assert_eq!(starts, [13.0, 23.0, 33.0]);
+}
+
+#[test]
+fn a_memory_that_is_full_between_two_frames_starts_the_skin_again() {
+    let mut s = Session::new(
+        "vars.starts = (vars.starts or 0) + 1
+        surfaces.under = function() return text { value = tostring(vars.starts) } end
+        surfaces.above = function() return text { value = string.rep('x', 64 * 1024 * 1024) } end",
+    );
+    s.surfaces = &[(Surface::Under, 40, 3)];
+    s.frame(None);
+    assert_eq!(s.shown(), clean("1"));
+    let script = s.stage.chosen().unwrap();
+    let click = script.surface("above").unwrap();
+    script
+        .enter(Entry::Click, |_| click.call::<()>(()))
+        .unwrap_err();
+    assert_eq!(s.stage.next_wake(), Some(f64::NEG_INFINITY));
+    s.frame(None);
+    assert_eq!(s.shown(), clean("2"));
 }
 
 #[test]

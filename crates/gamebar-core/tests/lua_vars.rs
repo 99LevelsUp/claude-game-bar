@@ -180,6 +180,17 @@ fn a_change_made_while_another_is_saved_comes_next() {
     take(&own, "{ x = 1 }");
     assert_eq!(changes(&own), "x=2");
 
+    // Also when the next change is that it goes.
+    let gone = skin(
+        "{}",
+        "if step == 1 then vars.x = 1 end if step == 2 then vars.x = nil end",
+    );
+    step(&gone);
+    changes(&gone);
+    step(&gone);
+    take(&gone, "{ x = 1 }");
+    assert_eq!(changes(&gone), "x=nil");
+
     // Another session was faster.
     let late = skin("{}", code);
     step(&late);
@@ -346,7 +357,7 @@ fn a_table_in_several_places_is_replaced() {
         &skin,
         "{ a = { 1, 2 }, b = { 1 }, c = { x = { 1, 2 } }, d = { x = { 1 } }, f = { 1, 2 } }",
     );
-    step(&skin);
+    assert!(step(&skin).starts_with("a=#2 b=#1 "));
     assert_eq!(changes(&skin), "");
 }
 
@@ -376,7 +387,12 @@ fn another_table_takes_the_place_of_the_first() {
         "{ a = 1, b = 1, size = 7 }",
         "if step == 1 then old = vars vars = { b = 2 } end
         if step == 2 then old.a = 5 vars = 7 return text { value = '' } end
-        if step == 3 then assert(vars.b == 2) table.freeze(vars) end
+        if step == 3 then
+            assert(vars.b == 2)
+            frozen = table.freeze(vars)
+            vars = math
+        end
+        if step == 4 then assert(table.isfrozen(math) and math.b == nil and vars.pi == math.pi) end
         if step == 5 then vars = {} end",
     );
     skin.frame_on(&[(Surface::Under, 200, 1)], None);
@@ -385,11 +401,69 @@ fn another_table_takes_the_place_of_the_first() {
     skin.frame_on(&[(Surface::Under, 200, 1)], None);
     assert_eq!(changes(&skin), "");
     assert_eq!(notices(&skin), ["vars has to be a table"]);
-    step(&skin);
+    skin.frame_on(&[(Surface::Under, 200, 1)], None);
     take(&skin, "{ b = 3 }");
-    assert_eq!(step(&skin), "b=3 marks=#2 size=5");
+    skin.frame_on(&[(Surface::Under, 200, 1)], None);
+    assert_eq!(skin.error(), "");
     step(&skin);
     assert_eq!(changes(&skin), "b=nil");
+}
+
+#[test]
+fn a_table_that_must_not_change_is_replaced() {
+    let skin = skin(
+        "{ a = 1 }",
+        "if step == 1 then vars.t = table.freeze({ 1 }) vars.me = vars end",
+    );
+    step(&skin);
+    changes(&skin);
+    take(&skin, "{ a = 1, me = { 7 }, t = { 1, 2 } }");
+    assert_eq!(step(&skin), "a=1 marks=#2 me=#1 size=5 t=#2");
+    assert_eq!(skin.error(), "");
+}
+
+#[test]
+fn what_others_changed_comes_into_a_new_table() {
+    let skin = skin("{ a = 1 }", "if step == 2 then vars = {} end");
+    step(&skin);
+    changes(&skin);
+    step(&skin);
+    take(&skin, "{ a = 1, x = 5 }");
+    assert_eq!(changes(&skin), "a=nil");
+    assert_eq!(step(&skin), "marks=#2 size=5 x=5");
+}
+
+#[test]
+fn large_values_do_not_keep_a_small_one_waiting() {
+    let skin = skin(
+        "{}",
+        "if step == 1 then
+            local large = string.rep('x', 1048576)
+            for i = 1, 6 do vars['a' .. i] = large end
+            vars.short = 'x'
+            vars.text = string.rep('x', 200)
+        end",
+    );
+    step(&skin);
+    assert!(changed(&skin).contains(&"short".into()));
+    let is_there = |_| changed(&skin).contains(&"text".into());
+    assert!((0..9).any(is_there));
+}
+
+#[test]
+fn a_table_of_very_many_names_does_not_take_long() {
+    let skin = skin("{ a = 1 }", "");
+    step(&skin);
+    let source = "surfaces.under = function() vars = table.create(1000000, {}) vars.a = 2
+        return text { value = '' } end";
+    let many = Skin::with_vars(source, skin.script.vars());
+    many.frame_on(&[(Surface::Under, 200, 1)], None);
+    let start = std::time::Instant::now();
+    let changed = changed(&many);
+    take(&many, "{ a = 1, b = 1 }");
+    let took = start.elapsed();
+    assert!(changed.contains(&"a".into()) && changed.len() < 30_000);
+    assert!(took.as_secs() < 3, "{took:?}");
 }
 
 #[test]
@@ -498,13 +572,15 @@ fn a_name_is_shown_short_and_so_many_notices_are_kept() {
     let skin = skin(
         "{}",
         "if step == 1 then
-            for i = 1, 200 do vars['k' .. i] = tostring end
             vars[string.rep('n', 100000)] = tostring
-        end",
+        end
+        if step == 2 then for i = 1, 200 do vars['k' .. i] = tostring end end",
     );
     step(&skin);
     changes(&skin);
     let told = notices(&skin);
-    assert_eq!(told.len(), 50);
-    assert!(told.iter().all(|t| t.len() < 1000));
+    assert!(told[0].starts_with("vars.nnn") && told[0].len() <= 300);
+    step(&skin);
+    changes(&skin);
+    assert_eq!(notices(&skin).len(), 49);
 }

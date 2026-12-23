@@ -126,17 +126,24 @@ pub fn merge(base: &Stored, changes: &Changes, file: &Stored) -> Merged {
         all = all.plus(growth);
         own.insert(key, (value, growth));
     }
-    let mut left_out = BTreeMap::new();
-    while let Some(over) = all.over() {
+    // For each measure what grew in it, the most and of equals the last name at the end.
+    let mut grown = [Over::Bytes, Over::Entries].map(|over| {
         let growths = own.iter();
         let growths = growths.map(|(key, (_, growth))| (growth.in_measure(over), *key));
-        let Some((_, key)) = growths.max().filter(|(growth, _)| *growth > 0) else {
+        let mut grown: Vec<_> = growths.filter(|(growth, _)| *growth > 0).collect();
+        grown.sort_unstable();
+        grown
+    });
+    let mut left_out = BTreeMap::new();
+    while let Some(over) = all.over() {
+        let Some((_, key)) = grown[over as usize].pop() else {
             break;
         };
+        // It can be gone already, for the other measure.
         if let Some((_, growth)) = own.remove(key) {
             all = all.minus(growth);
+            left_out.insert(key.clone(), over);
         }
-        left_out.insert(key.clone(), over);
     }
     let mut vars = file.clone();
     for (key, (value, _)) in own {

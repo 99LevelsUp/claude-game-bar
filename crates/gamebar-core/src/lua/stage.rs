@@ -91,7 +91,7 @@ impl Player {
         if self.error.is_some() {
             return;
         }
-        let Some(script) = self.script.as_ref().filter(|s| !s.is_full()) else {
+        let Some(script) = &self.script else {
             return;
         };
         let values = match &frame.values {
@@ -99,8 +99,11 @@ impl Player {
             None if is_start => values.cloned(),
             new => new.clone(),
         };
-        script.frame(&Frame { values, ..*frame });
+        // It can be full since the last frame, by a click for one.
         if !script.is_full() {
+            script.frame(&Frame { values, ..*frame });
+        }
+        if !script.is_full() || self.start_at.is_some() {
             return;
         }
         let again = self.was_full_at.map_or(frame.now, |at| at + AGAIN);
@@ -128,9 +131,11 @@ impl Player {
     }
 
     fn next_wake(&self) -> Option<f64> {
-        let running = self.script.as_ref().filter(|s| !s.is_full());
-        let running = running.filter(|_| self.error.is_none());
-        let wake = running.and_then(Script::next_wake);
+        let script = self.script.as_ref().filter(|_| self.error.is_none());
+        let wake = script.and_then(|script| match script.is_full() {
+            true => self.start_at.is_none().then_some(f64::NEG_INFINITY),
+            false => script.next_wake(),
+        });
         wake.into_iter().chain(self.start_at).reduce(f64::min)
     }
 }

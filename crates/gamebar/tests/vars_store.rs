@@ -271,6 +271,18 @@ fn a_file_that_is_gone_takes_the_variables_with_it() {
 }
 
 #[test]
+fn an_empty_file_that_is_gone_is_no_new_one_at_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    edit_by_hand(dir, "{}");
+    let mut a = Session::start(dir);
+    fs::remove_file(file(dir)).unwrap();
+    a.change(&[("x", "1")]);
+    assert!(!a.exchange(true).is_done && !file(dir).exists());
+    assert_eq!(a.save(&[]), "{x = 1}");
+}
+
+#[test]
 fn missing_and_broken_are_not_two_of_a_kind() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
