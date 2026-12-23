@@ -53,7 +53,7 @@ No release contains the code and the bar does not call it yet, so its interface 
 - R7. When the merged variables would exceed 1 MB as the bar writes them, or 10 000 entries, the session's changes that grew most in the exceeded measure against the file are left out one after another, by name when equal, until the rest fits. A change that did not grow is never left out.
 - R8. A variable that is not saved keeps its value in the script and its earlier value in the file, and does not delay saving or taking over any other variable.
 - R9. A notice names the variable and the reason, once in a session for each. Names from scripts are shown shortened and without control characters.
-- R10. One reading stops after 50 ms. A variable it did not reach is not taken for removed, keeps what an earlier reading found, and the next reading starts there. A single variable that takes a whole reading cannot be saved, and the next reading starts after it. So every variable gets its turn.
+- R10. One reading stops after 50 ms. A variable it did not reach is not taken for removed, and the next reading starts there. What earlier readings found of it is kept while all changes together stay within four times the limits. A single variable that takes a whole reading cannot be saved, and the next reading starts after it. So every variable gets its turn.
 
 **Sharing between sessions**
 
