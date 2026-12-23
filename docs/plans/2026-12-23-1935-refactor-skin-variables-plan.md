@@ -53,7 +53,7 @@ No release contains the code and the bar does not call it yet, so its interface 
 - R7. When the merged variables would exceed 1 MB as the bar writes them, or 10 000 entries, the session's changes that grew most in the exceeded measure against the file are left out one after another, by name when equal, until the rest fits. A change that did not grow is never left out.
 - R8. A variable that is not saved keeps its value in the script and its earlier value in the file, and does not delay saving or taking over any other variable.
 - R9. A notice names the variable and the reason, once in a session for each. Names from scripts are shown shortened and without control characters.
-- R10. One reading stops after 50 ms. A variable it did not reach is not taken for removed, and the next reading starts there. What earlier readings found of it is kept while all changes together stay within four times the limits. A single variable that takes a whole reading cannot be saved, and the next reading starts after it. So every variable gets its turn.
+- R10. Numbers, booleans and texts of up to 100 bytes are read every time, larger values for up to 50 ms. A variable it did not reach is not taken for removed, and the next reading starts there. What earlier readings found of it is kept while all changes together stay within four times the limits. A single variable that takes a whole reading cannot be saved, and the next reading starts after it. So every variable gets its turn.
 
 **Sharing between sessions**
 
@@ -126,6 +126,7 @@ Deferred:
 
 - The Raspberry Pi has not been measured for a look once a second and a reading near the limit. R17 bounds the reading whatever the measurement says.
 - A person who saves the file in the instant between the bar's reading and its writing loses the edit.
+- Of the names that are neither in the file nor declared, a reading looks at 20 000, twice as many as can be saved.
 - One plain table cannot tell a variable that was never there from one that came and went between two looks. A value that a session created meanwhile is then written.
 - A reading near the limits can hold one frame for up to 50 ms, at most once in five seconds.
 
@@ -143,7 +144,7 @@ Deferred:
 - KTD3. **One job at a time goes to a thread that owns the file.** The answer is the file as it is after the job, never what the bar would have liked to write: with nothing written it is what was read, and with nothing readable, or a file missing for the first time, it is `base` again. The next job is sent only after the answer to the last one was applied, so answers cannot come out of order, and a new Luau state takes the answer to a job of the old one. The end of the process waits for the running job, reads the table once more, and waits for one last job. Governs R11, R17, R20, R21, R24.
 - KTD4. **A look reads the content, not the file's times.** The thread keeps the bytes it last read and parses only when they differ, so nothing depends on the resolution of file times. Governs R12.
 - KTD5. **One measure of size.** Bytes are those of the text the bar would write, in which each variable has a line with its key that depends on no other. Entries are counted where a table stands. The same function judges the file that is read and the one to be written, so whatever the bar writes, it can read. Governs R7, R18.
-- KTD6. **Every reading reads the whole table within limits.** The bounded reader stays: raw access, each variable at most 1 MB, 10 000 entries and 32 levels, all together at most 50 ms. Plain values come first, then tables, from where the last reading stopped. Governs R6, R10, R17.
+- KTD6. **Every reading reads the whole table within limits.** The bounded reader stays: raw access, each variable at most 1 MB, 10 000 entries and 32 levels. Small values are read every time; the larger ones take turns for at most 50 ms and four times those limits, from where the last reading stopped. Governs R6, R10, R17.
 
 ### High-Level Technical Design
 
