@@ -171,11 +171,13 @@ fn a_table_of_wrong_keys_is_not_read_for_nothing() {
 #[test]
 fn too_many_changes_at_once_are_all_undone() {
     for many in [
-        "for i = 1, 40001 do vars[i] = true end",
+        "table.move(names, 1, 40001, 1, vars)",
         "for i = 1, 6 do vars[string.rep('k', 800000) .. i] = true end",
     ] {
         let skin = Skin::new(&format!(
             "vars.a = {{ 1 }} vars.b = 1
+            -- Made here, for a frame has little time on a slow computer.
+            local names = table.create(40001, true)
             local step = 0
             surfaces.under = function()
                 refresh() step += 1
