@@ -392,6 +392,30 @@ fn a_file_with_as_many_entries_as_there_may_be_reads_back() {
 }
 
 #[test]
+fn a_change_waits_until_there_is_room_for_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (mut a, _) = Session::start(dir, 0.0);
+    let (mut b, _) = Session::start(dir, 0.0);
+    let list = |n| format!("{{{}}}", "1,".repeat(n));
+    b.taken(&[("y", &list(6000), 1.0)], 1.0);
+    let full = a.save(&[("x", &list(6000), 2.0)], 2.0);
+    assert!(full.warning.is_some() && full.taken.len() == 1);
+    // It is too much still, and said already.
+    let full = a.save(&[("y", &list(5000), 3.0)], 3.0);
+    assert_eq!(full, Saved::default());
+    a.taken(&[("y", &list(3000), 4.0)], 4.0);
+    assert_eq!(found(dir, 5.0).matches('1').count(), 9000);
+
+    // So does one that became smaller and is too large all the same.
+    let large = |n| format!("{{'{}', {n}}}", "\u{1}".repeat(300_000));
+    let warning = a.save(&[("z", &large(1), 6.0)], 6.0).warning;
+    assert!(warning.unwrap().contains("it would be over"));
+    a.taken(&[("z", "2", 7.0)], 7.0);
+    assert!(found(dir, 8.0).ends_with("z = 2}"));
+}
+
+#[test]
 fn a_variable_deleted_by_hand_is_not_brought_back_by_an_older_change() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();

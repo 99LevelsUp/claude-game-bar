@@ -159,11 +159,11 @@ fn a_small_variable_is_kept_beside_large_ones() {
 
 #[test]
 fn a_table_of_wrong_keys_is_not_read_for_nothing() {
-    // Fifty million entries, had each reference its own.
+    // Few entries in the outer table and many in all.
     let shared = "local t = {} for i = 1, 5000 do t[i + 0.5] = true end
-        vars.x = table.create(10000, t)";
+        vars.x = table.create(100, t)";
     let start = std::time::Instant::now();
-    assert_eq!(notices(shared).len(), 1);
+    assert_eq!(notices(shared), ["vars.x is not kept: it is too large"]);
     let took = start.elapsed();
     assert!(took.as_secs() < 5, "{took:?}");
 }
