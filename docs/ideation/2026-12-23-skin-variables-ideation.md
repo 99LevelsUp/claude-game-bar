@@ -66,7 +66,7 @@ The diagram is illustrative.
 
 **Axis:** Who is right when several sessions write
 
-**Basis:** Quoted from `crates/gamebar/src/vars_store.rs`: "The file as it was last read or written." The base is already kept there, beside the times and the pending edits. Prior art: the three-way merge of version control. Argument: a small model of one variable, two sessions and a person editing the file was walked through completely, 3 042 states in up to seven steps. All sessions agree once writing stops and each has saved. A conflict arises in the same 408 steps whichever rule decides it. If the file wins, the session that loses its change knows of it. If the later save wins, that session writes over a value (252 steps) or a removal (156 steps) without knowing. The model leaves out limits, defaults, failed writes, unreadable files and a full memory.
+**Basis:** Quoted from `crates/gamebar/src/vars_store.rs`: "The file as it was last read or written." The base is already kept there, beside the times and the pending edits. Prior art: the three-way merge of version control. Argument: a small model of one variable, two sessions and a person editing the file was walked through completely, 3 042 states in up to seven steps. Once writing stops, all sessions agree after each has saved twice; one save each is not enough, since the first to save may not see what the second one writes. A conflict arises in the same 408 steps whichever rule decides it. Either way the session that saves sees the conflict. If the file wins, that session is also the one that loses its change, so it can say so. If the later save wins, it writes over a value (252 steps) or a removal (156 steps) of somebody else, who may never learn of it. The model leaves out limits, defaults, failed writes, unreadable files and a full memory.
 
 **Rationale:** A removal is a variable that `base` has and `mine` lacks, so nothing has to remember it afterwards. Unsaved changes are the difference of two bounded documents, so nothing piles up, however long the disk refuses. No clock takes part. An edit by hand is an ordinary change of the file.
 
@@ -76,7 +76,7 @@ The diagram is illustrative.
 - Two sessions that both keep changing one variable do not take turns: the one whose save always comes second loses every time. The unit is the variable, so two sessions that change different fields of one table are in conflict too.
 - What changed and changed back between two looks is not seen. If another session created and removed a variable in that time, a value this session created meanwhile is still written.
 - A variable that only this session has, and has not saved, is written even after its file was deleted by hand.
-- Two sessions can each fit the limit and not fit together. The file then stays as it is until one of them shrinks.
+- Two sessions can each fit the limit and not fit together. The later one then saves nothing, small unrelated changes included, until the merged document fits again, and what it changed is lost if it ends before that.
 - A person who saves the file in the instant between the bar's read and its write loses the edit, as today.
 
 **Complexity:** Medium. The rule is small. The cases around it have to be written down: manifest defaults are not stored values, a file that cannot be read is not an empty one, and `base` may move on only when both the file and the script have the new value.
@@ -89,11 +89,11 @@ The diagram is illustrative.
 
 **Basis:** Quoted from `crates/gamebar-core/src/lua/vars.rs`: "a variable that cannot be kept gets its last value back". That repair is needed only because a script can write what cannot be kept. Prior art: Roblox and the web's local storage take a changed value by a call and refuse it there. In WezTerm's shared table, writes into nested tables did nothing and said nothing until 2023; a read-only table makes the same mistake an error.
 
-**Rationale:** Nothing is compared, copied or put back, and a frame without a call costs nothing. A swap is one call and one verdict. A stored value and a manifest default cannot be mixed up, since only a call stores. A refused value never appears anywhere, so it cannot be taken for a removal. A runaway variable is refused alone and stops nobody else's saving. After a memory error the new Luau state starts with the bar's document and nothing is lost.
+**Rationale:** The comparison after each run and the copy it needs go, nothing refused has to be put back, and a frame without a call costs nothing. A swap is one call and one verdict. A stored value and a manifest default cannot be mixed up, since only a call stores. A refused value never appears anywhere, so it cannot be taken for a removal. A variable that is too large is refused alone and does not stop the session's other variables, unlike in idea 3; only two sessions that do not fit together still do, as idea 1 says. After a memory error the new Luau state starts with the bar's document, so no accepted change is lost.
 
-**Downsides:** SCR-10 calls `vars` "one global table `vars` for reading and writing"; writing moves into a call. Authors lose `vars.count += 1` and `table.insert(vars.list, x)`, which the plan names as a test of the feature, and have to clone a stored table before they change it. An uncaught refusal fails the surface it happens in, unless the call returns the reason instead. Reading the argument still needs the limits on bytes, entries and depth, and a limit on time, since a table can have room for far more entries than it has. Changes that others made still have to be put into the script's table, which can fail when its memory is full; starting the Luau state again from the document covers that.
+**Downsides:** SCR-10 calls `vars` "one global table `vars` for reading and writing"; writing moves into a call. Authors lose `vars.count += 1` and `table.insert(vars.list, x)`, which the plan names as a test of the feature, and have to clone a stored table before they change it. An uncaught refusal fails the surface it happens in, unless the call returns the reason instead. Reading the argument still needs the limits on bytes, entries and depth, and a limit on time, since a table can have room for far more entries than it has. Every accepted value exists twice, in the bar and as a read-only copy in the script's memory, and making that copy can fail when the memory is full, in a call as well as when others' changes arrive. Starting the Luau state again from the document covers that, but the surface that was running fails and what the script kept outside `vars` is gone. A reference taken before a call still shows the old table. Several changes in one call are accepted together, but idea 1 merges each variable for itself, so a conflict with another session can keep half of them; what belongs together has to be one variable.
 
-**Complexity:** Low
+**Complexity:** Medium. Fewer rules than idea 3, but the call, the copy and a full memory have to be settled together.
 
 ### 3. Judge the whole at the save
 
@@ -156,7 +156,7 @@ The diagram is illustrative.
 | # | Idea | Reason Rejected |
 |---|------|-----------------|
 | 1 | Save only if the whole file is unchanged | Little simpler than idea 1, and sessions that change different variables lose each other's work |
-| 2 | As idea 1, but the later save wins a conflict | Nearer to today's wording, but a session overwrites edits by hand and removals without knowing |
+| 2 | As idea 1, but the later save wins a conflict | Nearer to today's wording, but edits by hand and removals are overwritten and whoever made them may never learn of it |
 | 3 | Hand operations to a writer thread that applies them in order | An operation that waited for the disk overwrites newer values, and the queue needs a limit; the thread may still carry idea 1's file access |
 | 4 | Write through to the file at each assignment | A lock and a disk write inside a frame's budget, for each frame of a careless skin |
 | 5 | Update functions run on the stored value under the lock | A skin's code would run while other sessions wait for the lock |
