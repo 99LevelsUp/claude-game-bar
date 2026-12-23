@@ -295,3 +295,31 @@ fn what_is_wrong_with_a_frame_is_said() {
         assert_eq!(skin.error(), format!("under: grid: {message}"));
     }
 }
+
+#[test]
+fn a_part_of_a_grid_has_the_lines_of_the_whole() {
+    let grid = "grid { border = 'double', dividers = 'single', ch_height = 11, ch_width = 9,
+        column_defs = { 1, 1, 1, 1 }, row_defs = { 1, 1, 1, 1, 1 },
+        text { value = 'a', row = 1, col = 1, col_span = 2 },
+        text { value = 'b', row = 1, col = 3, row_span = 3 },
+        text { value = 'c', row = 4, col = 2, cell_border = 'heavy' },
+        text { value = 'd', row = 5, col = 1, col_span = 4 } }";
+    let whole = Skin::showing(grid);
+    whole.frame_on(&[(Surface::Under, 9, 11)], None);
+    assert_eq!(whole.error(), "");
+    let whole = whole.drawn(9, 11);
+    let rows: Vec<&str> = whole.lines().collect();
+    assert!(whole.contains('┃'), "{whole}");
+    // A list shows its first, middle or last rows.
+    for (align, up) in [("start", 0..=0), ("center", 3..=4), ("end", 7..=7)] {
+        let part = Skin::showing(&format!(
+            "list {{ ch_height = 4, scroll_step = 1, focus = 1, focus_align = '{align}', {grid} }}"
+        ));
+        part.frame_on(&[(Surface::Under, 9, 4)], None);
+        assert_eq!(part.error(), "");
+        let drawn = part.drawn(9, 4);
+        let drawn: Vec<_> = drawn.lines().collect();
+        let is_there = up.clone().any(|up| drawn == rows[up..up + 4]);
+        assert!(is_there, "{align} {drawn:#?}\n{whole}");
+    }
+}

@@ -97,7 +97,8 @@ impl Shown<'_> {
     }
 }
 
-/// A format ends here, in bytes: a long value that it repeats would fill the memory.
+/// A format adds nothing more after so many bytes: a long value that it repeats would fill the
+/// memory.
 const LONG: usize = 16 * 1024;
 
 const RISING: &str = "▲";

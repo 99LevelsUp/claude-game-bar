@@ -106,6 +106,8 @@ pub(super) struct State {
     /// The variables that were not kept whole, which differ from the copy ever after, and when
     /// they are looked at again.
     refused: BTreeMap<Key, f64>,
+    /// The changed variables that no pass has read yet, and when they were found.
+    waiting: BTreeMap<Key, f64>,
     /// The notices that need no saying again.
     told: BTreeSet<String>,
 }
@@ -249,6 +251,7 @@ impl State {
             edits: BTreeMap::new(),
             notices: Vec::new(),
             refused: BTreeMap::new(),
+            waiting: BTreeMap::new(),
             told: BTreeSet::new(),
         };
         for (key, value) in vars.stored {
@@ -356,14 +359,23 @@ impl State {
             }
         }
         self.refused.retain(|key, _| keys.contains_key(key));
+        self.waiting.retain(|key, _| keys.contains_key(key));
         // Those that were too large before come last, or the others would never have their turn.
         let mut keys: Vec<_> = keys.into_iter().collect();
         keys.sort_by_key(|(key, _)| self.refused.contains_key(key));
         let mut room = PASS;
+        let mut is_more = false;
         for (key, name) in keys {
             if room == 0 {
-                return Ok(true);
+                is_more = true;
+                // One that was refused may have been so for long, so its change has no time yet.
+                if !self.refused.contains_key(&key) {
+                    self.waiting.entry(key).or_insert(now);
+                }
+                continue;
             }
+            // A later time would let it win over what another session changed since.
+            let now = self.waiting.remove(&key).unwrap_or(now);
             let value: Value = self.table.raw_get(name)?;
             if value.is_nil() {
                 if self.stored.remove(&key) {
@@ -376,7 +388,7 @@ impl State {
                 self.change(lua, &key, &value, now, &mut room)?;
             }
         }
-        Ok(false)
+        Ok(is_more)
     }
 
     fn note(&mut self, key: &Key, value: Option<Literal>, now: f64) {
@@ -461,7 +473,7 @@ impl State {
     ) -> mlua::Result<bool> {
         let mut result = Ok(false);
         for (key, value) in changes {
-            if self.edits.contains_key(&key) {
+            if self.edits.contains_key(&key) || self.waiting.contains_key(&key) {
                 continue;
             }
             let value = value.filter(|value| self.fits(&key, value));
@@ -501,7 +513,8 @@ impl Script {
             let _ = globals.raw_set("vars", &state.table);
         }
         // When this ends early, the next time finds the rest.
-        if let Ok(true) = state.follow(&self.lua, &self.budget, now, is_all) {
+        let followed = state.follow(&self.lua, &self.budget, now, is_all);
+        if !matches!(followed, Ok(false)) {
             self.shared.are_vars_touched.set(true);
         }
         self.budget.charge(start.elapsed());

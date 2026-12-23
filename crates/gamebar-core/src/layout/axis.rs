@@ -113,21 +113,36 @@ fn room_for(needs: &[(f64, usize)], spans: &[Span]) -> usize {
         } else {
             weight[all.end] - weight[all.start]
         };
-        *need as f64 / part * total
+        (*need as f64 / part * total, all.len() as f64 / part * total)
     });
-    let mut room = (exact.chain(of_spans).fold(0.0, f64::max) as usize).min(MOST);
-    // Rounding down takes less than one from each.
-    for _ in 0..3 {
+    let exact = exact.zip(needs.iter().map(|(w, _)| total / w));
+    // The least it can be, and the most: rounding down takes less than one from each.
+    let (least, most) = exact
+        .chain(of_spans.filter(|(least, _)| *least > 0.0))
+        .fold((0.0, 0.0), |(least, most): (f64, f64), (exact, lost)| {
+            (least.max(exact), most.max(exact + lost))
+        });
+    let is_enough = |room: usize| {
         let given = shares(room, &weights);
         let mut sum = vec![0];
         for share in &given {
             sum.push(sum[sum.len() - 1] + share);
         }
         let has_all = |(all, need): &Span| sum[all.end] - sum[all.start] >= *need;
-        if given.iter().zip(needs).all(|(share, n)| *share >= n.1) && spans.iter().all(has_all) {
-            break;
+        given.iter().zip(needs).all(|(share, n)| *share >= n.1) && spans.iter().all(has_all)
+    };
+    let (mut least, mut room) = ((least as usize).min(MOST), (most as usize + 1).min(MOST));
+    if is_enough(least) {
+        return least;
+    }
+    // Neither is `least` enough nor, but for the limit, is `room` too little.
+    while room - least > 1 {
+        let middle = least.midpoint(room);
+        if is_enough(middle) {
+            room = middle;
+        } else {
+            least = middle;
         }
-        room += 1;
     }
     room
 }
@@ -570,5 +585,7 @@ mod tests {
         assert_eq!(room_for(&two, &[(0..1, 2), (0..2, 5)]), 20);
         // What is left by rounding goes to the first ones, so the last two need a little more.
         assert_eq!(room_for(&[(1.0, 0); 3], &[(1..3, 3)]), 5);
+        assert_eq!(room_for(&[(1.0, 0); 12], &[(10..12, 1)]), 11);
+        assert_eq!(room_for(&[(1.0, 0); 10], &[(5..10, 6)]), 16);
     }
 }

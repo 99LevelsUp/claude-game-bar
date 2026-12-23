@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use common::Skin;
 use gamebar_core::host::FsError;
-use gamebar_core::lua::{Package, Script, Surface, Vars};
+use gamebar_core::lua::{Key, Literal, Package, Script, Surface, Vars};
 
 fn error(tree: &str) -> String {
     let skin = Skin::showing(tree);
@@ -38,6 +38,16 @@ fn a_scale_may_fall() {
     for kind in ["meter", "bar"] {
         let tree = format!("{kind} {{ value = 20, scale = function(x) return 1 - x end }}");
         assert_eq!(error(&tree), "");
+    }
+    // What is between the least and the value lies at the end where the scale begins.
+    let falls = "value = 20, ch_width = 10, scale = function(x) return 1 - x end";
+    for (tree, want) in [
+        (format!("bar {{ {falls} }}"), "        ██\n"),
+        (format!("meter {{ {falls} }}"), "□□□□□□□□■■\n"),
+    ] {
+        let skin = Skin::showing(&tree);
+        skin.frame(None);
+        assert_eq!(skin.drawn(10, 1), want, "{tree}");
     }
 }
 
@@ -131,21 +141,29 @@ fn variables_are_read_only_so_far() {
 }
 
 #[test]
-fn a_change_that_had_to_wait_is_found_in_the_next_frame() {
+fn a_change_that_had_to_wait_keeps_its_time() {
     let skin = Skin::new(
-        "surfaces.under = function()
-            local big = string.rep('k', 1100000)
-            for i = 1, 3 do vars['a' .. i] = big end
-            vars.z = 1
+        "local big = string.rep('k', 1100000)
+        surfaces.under = function()
+            if big then
+                for i = 1, 20 do vars['a' .. i] = big end
+                vars.z = 1
+                big = nil
+            end
             return text { value = 'x' }
         end",
     );
-    for _ in 0..3 {
+    skin.frame(None);
+    // What another session changed meanwhile is put beside it by the times of both.
+    let other = Some(Literal::Number(7.0));
+    skin.script.take_over([(Key::from("z"), other)].into());
+    for _ in 0..12 {
         skin.frame(None);
     }
     let edits = skin.script.take_edits();
     let found: Vec<_> = edits.iter().map(|e| (e.key.to_string(), e.at)).collect();
-    assert_eq!(found, [("z".into(), 2.0)]);
+    assert_eq!(found, [("z".into(), 1.0)]);
+    assert_eq!(edits[0].value, Some(Literal::Number(1.0)));
 }
 
 /// A package whose module is larger than a module may be.
