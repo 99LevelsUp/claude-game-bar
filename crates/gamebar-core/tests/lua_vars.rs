@@ -3,10 +3,12 @@
 mod common;
 
 use common::Skin;
-use gamebar_core::lua::{Edit, Key, Literal, Param, ParamKind, Surface, VARS_SIZE, Vars, parse};
+use gamebar_core::lua::{
+    Edit, Key, Literal, Param, ParamKind, Surface, VARS_ENTRIES, VARS_SIZE, Vars, parse,
+};
 
 fn data(text: &str) -> Literal {
-    parse(text.as_bytes(), 40).unwrap()
+    parse(text.as_bytes(), 40, usize::MAX).unwrap()
 }
 
 fn param(name: &str, kind: ParamKind, default: Option<&str>) -> Param {
@@ -244,46 +246,106 @@ fn variables_that_are_too_large_together_may_become_smaller() {
     assert!(skin.script.take_notices().is_empty());
 }
 
+/// How many entries each kept change has, itself one.
+fn counts(skin: &Skin) -> Vec<(String, usize)> {
+    let count = |e: Edit| (e.key.to_string(), e.value.map_or(0, |v| 1 + v.entries()));
+    skin.script.take_edits().into_iter().map(count).collect()
+}
+
 #[test]
-fn a_long_list_from_the_file_leaves_room_for_others() {
-    let list = format!("{{ list = {{{}}} }}", "1,".repeat(90_000));
+fn all_variables_together_have_so_many_entries() {
+    // `size` and `marks` are four.
     let skin = skin(
-        &list,
-        "if step == 1 then vars.b = 1 table.remove(vars.list) end
-        if step == 2 then vars.list[1] = nil end
-        if step == 3 then
-            local list = table.create(90000, 1)
-            list[1] = function() end
-            vars.other = list
-        end",
+        "{}",
+        "if step == 1 then vars.a = table.create(9991, 1) vars.b = { {}, { x = 1 } } vars.c = 1 end
+        if step == 2 then vars.b = {} vars.c = 1 end
+        if step == 3 then vars.d = 1 end
+        if step == 4 then vars.a = { 1 } vars.d = table.create(5000, { 1 }) end
+        if step == 5 then vars.d = table.create(4000, { 1 }) end",
+    );
+    let told = |key: &str| {
+        format!("vars.{key} is not kept: all of them would be over {VARS_ENTRIES} entries")
+    };
+    // Those that take the fewest bytes come first.
+    step(&skin);
+    assert_eq!(counts(&skin), [("b".into(), 4), ("c".into(), 1)]);
+    assert_eq!(skin.script.take_notices(), [told("a")]);
+    step(&skin);
+    assert_eq!(counts(&skin), [("b".into(), 1)]);
+    step(&skin);
+    assert_eq!(counts(&skin), [("d".into(), 1)]);
+    // A table counts wherever it is.
+    step(&skin);
+    assert_eq!(counts(&skin), [("a".into(), 2)]);
+    assert_eq!(
+        skin.script.take_notices(),
+        ["vars.d is not kept: it is too large"]
     );
     step(&skin);
-    let sizes = || {
-        let all = skin.script.take_edits().into_iter().map(|e| match e.value {
-            Some(Literal::Table(list)) => list.len(),
-            _ => 1,
-        });
-        all.collect::<Vec<_>>()
-    };
-    assert_eq!(sizes(), [1, 89_999]);
-    // Without its first entry all the others need their keys, which is too much.
+    assert_eq!(counts(&skin), [("d".into(), 8001)]);
+    assert!(skin.script.take_notices().is_empty());
+}
+
+#[test]
+fn the_last_entry_that_fits_is_kept() {
+    for (entries, is_kept) in [(9995, true), (9996, false)] {
+        let skin = skin(
+            "{}",
+            &format!("if step == 1 then vars.a = table.create({entries}, 1) end"),
+        );
+        step(&skin);
+        assert_eq!(!counts(&skin).is_empty(), is_kept, "{entries}");
+    }
+}
+
+#[test]
+fn too_many_entries_may_become_fewer() {
+    let skin = skin(
+        "{}",
+        "if step == 1 then vars.a = table.create(6000, 1) end
+        if step == 2 then table.remove(vars.a) end
+        if step == 3 then table.insert(vars.a, 1) end",
+    );
     step(&skin);
-    assert!(sizes().is_empty());
-    assert_eq!(skin.script.take_notices().len(), 1);
-    // So it is when the first one is no data.
+    let theirs = data(&format!("{{{}}}", "1,".repeat(6000)));
+    let theirs = [(Key::from("b"), Some(theirs))];
+    skin.script.take_edits();
+    skin.script.take_over(theirs.into());
     step(&skin);
-    assert!(sizes().is_empty());
+    assert_eq!(counts(&skin), [("a".into(), 6000)]);
+    assert!(skin.script.take_notices().is_empty());
+    step(&skin);
+    assert!(counts(&skin).is_empty());
     assert_eq!(skin.script.take_notices().len(), 1);
 }
 
 #[test]
+fn what_is_read_of_too_much_does_not_depend_on_chance() {
+    let skin = skin(
+        "{}",
+        "if step == 1 then
+            local much = table.create(9000, 1)
+            for i = 1, 40 do vars['k' .. i] = { much, much } end
+            vars.few = { 1 }
+            vars.zero = 0
+        end",
+    );
+    step(&skin);
+    let kept = [("few".into(), 2), ("zero".into(), 1)];
+    assert_eq!(counts(&skin), kept);
+    let told = skin.script.take_notices();
+    let late = |n: &&String| n.ends_with("too much changed at once");
+    assert_eq!((told.len(), told.iter().filter(late).count()), (40, 37));
+}
+
+#[test]
 fn a_variable_from_the_file_that_is_over_the_limit_may_become_smaller() {
-    // The bar writes such a number with all its digits.
-    let list = format!("{{ list = {{{}}} }}", "1e14,".repeat(80_000));
+    // The bar writes such a character with four.
+    let list = format!("{{ list = {{ '{}', 1, 2 }} }}", "\u{1}".repeat(300_000));
     let skin = skin(
         &list,
         "if step == 1 then table.remove(vars.list) end
-        if step == 2 then table.insert(vars.list, 1) end",
+        if step == 2 then table.insert(vars.list, 23) end",
     );
     step(&skin);
     assert_eq!(skin.script.take_edits().len(), 1);

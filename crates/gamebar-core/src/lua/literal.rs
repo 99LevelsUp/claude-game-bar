@@ -110,6 +110,14 @@ fn write_text(text: &[u8], out: &mut String) {
 }
 
 impl Literal {
+    /// How many entries its tables have together.
+    pub fn entries(&self) -> usize {
+        match self {
+            Literal::Table(entries) => entries.values().map(|value| 1 + value.entries()).sum(),
+            _ => 0,
+        }
+    }
+
     /// The literal as text that [`parse`] reads back.
     pub fn write(&self) -> String {
         let mut out = String::new();
@@ -148,10 +156,15 @@ impl Literal {
     }
 }
 
-/// Reads the one literal in `text`, whose tables are at most `levels` deep.
-pub fn parse(text: &[u8], levels: usize) -> Result<Literal, String> {
+/// Reads the one literal in `text`, whose tables are at most `levels` deep and have at most `entries`
+/// entries together.
+pub fn parse(text: &[u8], levels: usize, entries: usize) -> Result<Literal, String> {
     let text = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(text);
-    let mut reader = Reader { text, at: 0 };
+    let mut reader = Reader {
+        text,
+        at: 0,
+        left: entries,
+    };
     let read = reader.value(levels).and_then(|value| {
         reader.skip_space()?;
         match reader.peek() {
@@ -169,6 +182,8 @@ pub fn parse(text: &[u8], levels: usize) -> Result<Literal, String> {
 struct Reader<'a> {
     text: &'a [u8],
     at: usize,
+    /// How many entries there may still be.
+    left: usize,
 }
 
 type Read<T> = Result<T, String>;
@@ -261,6 +276,10 @@ impl Reader<'_> {
             if self.take(b"}") {
                 return Ok(Literal::Table(entries));
             }
+            self.left = self
+                .left
+                .checked_sub(1)
+                .ok_or("there are too many entries")?;
             let key = match self.key()? {
                 Some(key) => key,
                 None => {
@@ -420,7 +439,7 @@ mod tests {
     use super::*;
 
     fn read(text: &str) -> Result<Literal, String> {
-        parse(text.as_bytes(), 3)
+        parse(text.as_bytes(), 3, 20)
     }
 
     fn table(entries: Vec<(Key, Literal)>) -> Literal {
@@ -526,12 +545,18 @@ mod tests {
             ("{} --[[ x", "a comment does not end"),
             ("", "line 1: the data ends too early"),
             ("{{{{}}}}", "the tables are too deep"),
+            (
+                "{ {1,2,3,4,5,6,7,8,9},\n {1,2,3,4,5,6,7,8,9,10} }",
+                "line 2: there are too many entries",
+            ),
         ] {
             let error = read(text).unwrap_err();
             assert!(error.contains(want), "{text:?}: {error}");
         }
         assert!(read("{{{}}}").is_ok());
+        let most = read("{ {1,2,3,4,5,6,7,8,9}, {1,2,3,4,5,6,7,8,9} }");
+        assert_eq!(most.unwrap().entries(), 20);
         // Far deeper than the stack would bear.
-        assert!(parse("{".repeat(1 << 20).as_bytes(), 40).is_err());
+        assert!(parse("{".repeat(1 << 20).as_bytes(), 40, 1 << 20).is_err());
     }
 }

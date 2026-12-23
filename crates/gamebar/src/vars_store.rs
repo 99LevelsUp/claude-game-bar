@@ -3,8 +3,8 @@
 //!
 //! The file holds the values and when each was last changed, in milliseconds since the epoch:
 //! `{ values = { … }, changed = { … } }`. A removed variable stays in `changed` for 30 days, so an
-//! older change that another process still holds cannot bring it back; when the file is full, the
-//! oldest ones are forgotten sooner, no more of them than must be. A save reads the file again
+//! older change that another process still holds cannot bring it back; when the file or `changed` is
+//! full, the oldest ones are forgotten sooner, no more of them than must be. A save reads the file again
 //! under the lock beside it and puts in only what this process changed, and of that only what is
 //! newer than the file's. A value that moved while its time did not was edited by hand, at the
 //! time the file was written.
@@ -17,7 +17,7 @@ use std::io::{self, Read};
 use std::path::PathBuf;
 use std::time::{Duration, UNIX_EPOCH};
 
-use gamebar_core::lua::{Edit, Key, Literal, VARS_LEVELS, VARS_SIZE, parse};
+use gamebar_core::lua::{Edit, Key, Literal, VARS_ENTRIES, VARS_LEVELS, VARS_SIZE, parse};
 
 use crate::assets::write_atomic_bytes;
 use crate::lock::FileLock;
@@ -76,9 +76,15 @@ pub struct VarsStore {
 /// The two tables of the file.
 type Tables = [BTreeMap<Key, Literal>; 2];
 
+/// How many entries variables with these values have, each itself one.
+fn count<'a>(values: impl Iterator<Item = &'a Literal>) -> usize {
+    values.map(|value| 1 + value.entries()).sum()
+}
+
 fn tables(text: &[u8]) -> Result<Tables, String> {
     let wrong = || "it is not { values = { ... }, changed = { ... } }".to_owned();
-    let Literal::Table(mut all) = parse(text, VARS_LEVELS + 2)? else {
+    // `changed` has an entry for each variable and each removed one, as many at most.
+    let Literal::Table(mut all) = parse(text, VARS_LEVELS + 2, 2 * VARS_ENTRIES + 2)? else {
         return Err(wrong());
     };
     let mut table = |name: &str| match all.remove(&Key::from(name)) {
@@ -87,11 +93,13 @@ fn tables(text: &[u8]) -> Result<Tables, String> {
         Some(_) => Err(wrong()),
     };
     let tables = [table("values")?, table("changed")?];
-    if all.is_empty() {
-        Ok(tables)
-    } else {
-        Err(wrong())
+    if !all.is_empty() {
+        return Err(wrong());
     }
+    if count(tables[0].values()) > VARS_ENTRIES {
+        return Err(format!("its values have over {VARS_ENTRIES} entries"));
+    }
+    Ok(tables)
 }
 
 impl VarsStore {
@@ -260,17 +268,20 @@ impl VarsStore {
         Ok((taken, None))
     }
 
-    /// Replaces the file by one with `entries`, without the oldest removed ones if it would be too
-    /// large.
+    /// Replaces the file by one with `entries`, without the oldest removed ones if there would be too
+    /// much in it.
     fn write(&self, entries: &mut Entries) -> Result<(), String> {
+        if count(entries.values().filter_map(|e| e.value.as_ref())) > VARS_ENTRIES {
+            return Err(format!("its values would have over {VARS_ENTRIES} entries"));
+        }
         let mut text = written(entries);
-        if text.len() > VARS_SIZE {
+        if text.len() > VARS_SIZE || entries.len() > VARS_ENTRIES {
             let removed = entries.iter().filter(|(_, e)| e.value.is_none());
             let mut removed: Vec<_> = removed.map(|(key, e)| (e.at, key.clone())).collect();
             removed.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut size = text.len();
             for (at, key) in removed {
-                if size <= VARS_SIZE {
+                if size <= VARS_SIZE && entries.len() <= VARS_ENTRIES {
                     break;
                 }
                 size -= line(&key, &Literal::Number(at)).len();

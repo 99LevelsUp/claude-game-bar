@@ -500,5 +500,7 @@ declare surfaces: {
 	pane: ((room: Room) -> Element?)?,
 	underlay: ((room: Room) -> Element?)?,
 }
---- The skin's parameters and what it keeps: texts, numbers, booleans and tables of them.
+--- The skin's parameters and what it keeps: texts, numbers, booleans and tables of them, at most 32
+--- deep. All together they may take 1 MiB in their file and have 10000 entries: each variable is one,
+--- and so is each entry of a table in it. A change that is over is not kept, and the user is told.
 declare vars: { [any]: any }

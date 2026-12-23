@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use gamebar::lock::FileLock;
 use gamebar::vars_store::{Clock, Saved, VarsStore};
-use gamebar_core::lua::{Edit, Key, Literal, VARS_LEVELS, VARS_SIZE, parse};
+use gamebar_core::lua::{Edit, Key, Literal, VARS_ENTRIES, VARS_LEVELS, VARS_SIZE, parse};
 
 /// The time of the first frame, in seconds since the epoch.
 const START: f64 = 1_800_000_000.0;
@@ -21,7 +21,7 @@ fn clock(now: f64) -> Clock {
 }
 
 fn data(text: &str) -> Literal {
-    parse(text.as_bytes(), 40).unwrap()
+    parse(text.as_bytes(), 40, usize::MAX).unwrap()
 }
 
 /// A process with its store.
@@ -199,6 +199,8 @@ fn a_file_that_is_no_data_is_left_alone() {
         "{ values = 1 }",
         "",
         &format!("{{ values = {{ '{}' }} }}", "x".repeat(VARS_SIZE)),
+        &format!("{{ values = {{ {{{}}} }} }}", "1,".repeat(VARS_ENTRIES)),
+        &format!("{{ changed = {{{}}} }}", "1,".repeat(2 * VARS_ENTRIES + 2)),
     ] {
         edit_by_hand(dir, text, 0.0);
         let (store, values, warning) = VarsStore::open(dir.join("skin"), clock(1.0));
@@ -355,6 +357,37 @@ fn no_more_deletions_are_forgotten_than_must_be() {
     assert!(text.len() <= VARS_SIZE && text.contains(&long));
     assert!(!text.contains("[1] = ") && !text.contains("[2] = "));
     assert!(text.contains("[3] = "));
+}
+
+#[test]
+fn a_file_with_as_many_entries_as_there_may_be_reads_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (mut a, _) = Session::start(dir, 0.0);
+    let most = VARS_ENTRIES as i64;
+    let mut save = |keys: std::ops::RangeInclusive<i64>, value: Option<Literal>, at: f64| {
+        let edit = |n| Edit {
+            key: Key::Index(n),
+            value: value.clone(),
+            at: at + n as f64 / 1e6,
+        };
+        a.0.save(keys.map(edit).collect(), clock(at + 1.0)).warning
+    };
+    let one = || Some(Literal::Flag(true));
+    assert_eq!(save(1..=most, one(), 0.0), None);
+    assert_eq!(Session::start(dir, 2.0).1.matches("true").count(), 10_000);
+    // Each removed one is still there beside the new ones, but for the oldest.
+    assert_eq!(save(1..=most, None, 2.0), None);
+    assert_eq!(save(most + 1..=2 * most - 5, one(), 4.0), None);
+    assert_eq!(found(dir, 6.0).matches("true").count(), 9_995);
+    let text = read(dir);
+    let is_there = |n: i64| text.contains(&format!("[{n}] = "));
+    assert!(!is_there(most - 5) && is_there(most - 4));
+
+    // One too many is not written.
+    let warning = save(2 * most - 4..=2 * most + 1, one(), 7.0);
+    assert!(warning.unwrap().contains("would have over 10000 entries"));
+    assert_eq!(read(dir), text);
 }
 
 #[test]

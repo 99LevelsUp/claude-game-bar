@@ -38,7 +38,9 @@ pub use package::Package;
 pub use scheduler::{Frame, Surface};
 pub use stage::{Skin, Stage};
 pub use tree::{DEPTH, ELEMENTS, TEXT};
-pub use vars::{Edit, LEVELS as VARS_LEVELS, MOST as VARS_SIZE, Param, ParamKind, Vars};
+pub use vars::{
+    ENTRIES as VARS_ENTRIES, Edit, LEVELS as VARS_LEVELS, MOST as VARS_SIZE, Param, ParamKind, Vars,
+};
 
 use crate::metrics::catalogue::Metric;
 use crate::metrics::value::MetricValue;

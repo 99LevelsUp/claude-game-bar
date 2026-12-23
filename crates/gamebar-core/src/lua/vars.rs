@@ -8,10 +8,9 @@
 //! After each reading the table holds exactly what is kept: a function is taken out of it, and a
 //! variable that cannot be kept gets its last value back.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
-use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use mlua::{Function, Lua, Table, Value};
 
@@ -23,18 +22,18 @@ use super::{Script, Surface};
 
 /// The most bytes that all of a skin's variables may take when they are written down.
 pub const MOST: usize = 1 << 20;
+/// The most entries that all of a skin's variables may have together: each variable is one, and so is
+/// each entry of a table in it. A small one takes hundreds of bytes in memory and two in the file.
+pub const ENTRIES: usize = 10_000;
 /// How deep the tables in one variable may be, its own included.
 pub const LEVELS: usize = 32;
 /// What an entry takes at most in the file besides its key, twice, and its value: its two lines with
 /// their tabs, equals signs and commas, and its time.
 const ENTRY: usize = 64;
-/// What it costs to read or copy an entry of a table; a byte of text costs one.
-const SLOT: usize = 16;
-/// The most that reading one variable may cost. The file holds none that costs more: an entry takes
-/// two bytes there, and all is copied twice.
-const READ: usize = 20 * MOST;
-/// The most that reading all that changed at once may cost.
-const READ_ALL: usize = 2 * READ;
+/// How many times the most that is kept may be read at once: what is refused was read too.
+const READ: usize = 4;
+/// How long reading may take.
+const TIME: Duration = Duration::from_millis(100);
 
 /// The type of a parameter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,10 +91,32 @@ pub struct Edit {
     pub at: f64,
 }
 
-/// The value of a variable and what it takes in the file.
+/// What variables take in the file, and how many entries they have.
+#[derive(Clone, Copy, Default)]
+struct Size {
+    bytes: usize,
+    entries: usize,
+}
+
+/// The most of both.
+const ALL: Size = Size {
+    bytes: MOST,
+    entries: ENTRIES,
+};
+
+impl Size {
+    /// The most that the variable `key` takes.
+    fn of(key: &Key, value: &Literal) -> Size {
+        Size {
+            bytes: ENTRY + 2 * key.write().len() + value.write().len(),
+            entries: 1 + value.entries(),
+        }
+    }
+}
+
 struct Kept {
     value: Literal,
-    size: usize,
+    size: Size,
 }
 
 /// The variables as the bar last saw them.
@@ -111,17 +132,12 @@ pub(super) struct State {
     kept: BTreeMap<Key, Kept>,
     /// The keys whose value is not only the default.
     stored: BTreeSet<Key>,
-    /// The bytes that `kept` takes.
-    size: usize,
+    /// What `kept` takes.
+    size: Size,
     edits: BTreeMap<Key, Edit>,
     notices: Vec<String>,
     /// The notices that need no saying again.
     told: BTreeSet<String>,
-}
-
-/// The most that the variable `key` takes in the file.
-fn size_of(key: &Key, value: &Literal) -> usize {
-    ENTRY + 2 * key.write().len() + value.write().len()
 }
 
 fn key_of(value: &Value) -> Option<Key> {
@@ -181,27 +197,6 @@ enum Refused {
     Late,
 }
 
-/// A table that was read, with the tables in it, each only once wherever it is.
-struct Node {
-    entries: Vec<(Key, Data)>,
-    /// How many tables lie in each other.
-    height: usize,
-    skipped: Option<Skipped>,
-}
-
-enum Data {
-    Plain(Literal),
-    Table(Rc<Node>),
-}
-
-/// What is known of a table.
-enum Known {
-    Node(Rc<Node>),
-    /// It is at least so high; the rest was not looked at.
-    Height(usize),
-    Loop,
-}
-
 /// What the script wrote into a variable.
 struct Read {
     /// None when it is no data.
@@ -209,154 +204,121 @@ struct Read {
     skipped: Option<Skipped>,
 }
 
-/// Reads values of the script as data. Each table is gone through once, and everything that is
-/// copied is paid for, so whatever the script made, the time has a limit. The values must not change
-/// or be freed meanwhile.
+/// Reads values of the script as data. A table counts again wherever it is, and nothing is copied
+/// that was not counted, so whatever the script made, memory and time have a limit.
 struct Reader {
     /// The tables around the one being read.
     path: Vec<*const c_void>,
-    known: HashMap<*const c_void, Known>,
-    /// What may still be spent on this variable, and on all.
-    left: usize,
-    left_for_all: usize,
+    /// What this variable may still have, and all that are read.
+    left: Size,
+    left_for_all: Size,
+    /// A table can have room for far more entries than it has, and all of it is gone through.
+    until: Instant,
+    /// The first thing in this variable that is no data.
+    skipped: Option<Skipped>,
 }
 
 impl Reader {
     fn new() -> Reader {
         Reader {
             path: Vec::new(),
-            known: HashMap::new(),
-            left: 0,
-            left_for_all: READ_ALL,
+            left: ALL,
+            left_for_all: Size {
+                bytes: READ * ALL.bytes,
+                entries: READ * ALL.entries,
+            },
+            until: Instant::now() + TIME,
+            skipped: None,
         }
     }
 
-    fn spend(&mut self, cost: usize) -> Result<(), Refused> {
-        self.left = self.left.checked_sub(cost).ok_or(Refused::Large)?;
-        let left = self.left_for_all.checked_sub(cost);
-        self.left_for_all = left.ok_or(Refused::Late)?;
+    fn spend(&mut self, bytes: usize, entries: usize) -> Result<(), Refused> {
+        let rest = |left: Size| {
+            Some(Size {
+                bytes: left.bytes.checked_sub(bytes)?,
+                entries: left.entries.checked_sub(entries)?,
+            })
+        };
+        self.left = rest(self.left).ok_or(Refused::Large)?;
+        self.left_for_all = rest(self.left_for_all).ok_or(Refused::Late)?;
         Ok(())
+    }
+
+    fn read(&mut self, value: &Value) -> Result<Read, Refused> {
+        self.path.clear();
+        self.skipped = None;
+        self.left = ALL;
+        self.spend(0, 1)?;
+        let value = self.data(value)?;
+        Ok(Read {
+            value,
+            skipped: self.skipped,
+        })
     }
 
     fn text(&mut self, text: &mlua::LuaString) -> Result<Vec<u8>, Refused> {
         let text = text.as_bytes();
-        if text.len() > MOST {
-            return Err(Refused::Large);
-        }
-        self.spend(text.len())?;
+        self.spend(text.len(), 0)?;
         Ok(text.to_vec())
     }
 
-    fn read(&mut self, value: &Value) -> Result<Read, Refused> {
-        self.left = READ;
-        let (value, skipped) = match self.data(value)? {
-            Ok(Data::Table(node)) => (Some(self.table_of(&node)?), node.skipped),
-            Ok(Data::Plain(value)) => (Some(value), None),
-            Err(skipped) => (None, Some(skipped)),
+    /// The value as data; None when it is none.
+    fn data(&mut self, value: &Value) -> Result<Option<Literal>, Refused> {
+        let skipped = match value {
+            Value::Boolean(is) => return Ok(Some(Literal::Flag(*is))),
+            Value::Integer(n) => return Ok(Some(Literal::Number(*n as f64))),
+            Value::Number(n) if n.is_finite() => return Ok(Some(Literal::Number(*n))),
+            Value::String(text) => return Ok(Some(Literal::Text(self.text(text)?))),
+            Value::Table(table) => return self.table(table).map(Some),
+            Value::Number(_) => Skipped::Endless,
+            other => Skipped::Kind(other.type_name()),
         };
-        Ok(Read { value, skipped })
+        self.skipped.get_or_insert(skipped);
+        Ok(None)
     }
 
-    fn data(&mut self, value: &Value) -> Result<Result<Data, Skipped>, Refused> {
-        Ok(Ok(Data::Plain(match value {
-            Value::Boolean(is) => Literal::Flag(*is),
-            Value::Integer(n) => Literal::Number(*n as f64),
-            Value::Number(n) if n.is_finite() => Literal::Number(*n),
-            Value::Number(_) => return Ok(Err(Skipped::Endless)),
-            Value::String(text) => Literal::Text(self.text(text)?),
-            Value::Table(table) => return Ok(Ok(Data::Table(self.node(table)?))),
-            other => return Ok(Err(Skipped::Kind(other.type_name()))),
-        })))
-    }
-
-    fn node(&mut self, table: &Table) -> Result<Rc<Node>, Refused> {
+    fn table(&mut self, table: &Table) -> Result<Literal, Refused> {
         let id = table.to_pointer();
-        let around = self.path.len();
         if self.path.contains(&id) {
             return Err(Refused::Loop);
         }
-        match self.known.get(&id) {
-            Some(Known::Loop) => return Err(Refused::Loop),
-            Some(Known::Height(height)) if around + height > LEVELS => return Err(Refused::Deep),
-            Some(Known::Node(node)) if around + node.height > LEVELS => return Err(Refused::Deep),
-            Some(Known::Node(node)) => return Ok(Rc::clone(node)),
-            _ if around == LEVELS => return Err(Refused::Deep),
-            _ => {}
+        if self.path.len() == LEVELS {
+            return Err(Refused::Deep);
+        }
+        if Instant::now() > self.until {
+            return Err(Refused::Late);
         }
         self.path.push(id);
-        let mut node = Node {
-            entries: Vec::new(),
-            height: 1,
-            skipped: None,
-        };
+        let mut entries = BTreeMap::new();
         let mut refused = None;
         let _ = table.for_each::<Value, Value>(|key, value| {
-            self.entry(&mut node, &key, &value).map_err(|why| {
+            let entry = self.entry(&key, &value).map_err(|why| {
                 refused = Some(why);
                 mlua::Error::StackError
-            })
+            })?;
+            entries.extend(entry);
+            Ok(())
         });
         self.path.pop();
-        let node = Rc::new(node);
-        let known = match refused {
-            None => Known::Node(Rc::clone(&node)),
-            // Less deep in another table, it may do.
-            Some(Refused::Deep) => Known::Height(LEVELS + 1 - around),
-            Some(Refused::Loop) => Known::Loop,
-            // That depends on what was read before it.
-            Some(why) => return Err(why),
-        };
-        self.known.insert(id, known);
-        refused.map_or(Ok(node), Err)
+        refused.map_or(Ok(Literal::Table(entries)), Err)
     }
 
-    fn entry(&mut self, node: &mut Node, key: &Value, value: &Value) -> Result<(), Refused> {
-        self.spend(SLOT)?;
+    /// The entry as data; None when it is none.
+    fn entry(&mut self, key: &Value, value: &Value) -> Result<Option<(Key, Literal)>, Refused> {
+        self.spend(0, 1)?;
         let number = element::number(key).and_then(Key::number);
         if number.is_none() && !key.is_string() {
-            node.skipped = node.skipped.or(Some(Skipped::Key));
-            return Ok(());
+            self.skipped.get_or_insert(Skipped::Key);
+            return Ok(None);
         }
-        let data = match self.data(value)? {
-            Ok(data) => data,
-            Err(skipped) => {
-                node.skipped = node.skipped.or(Some(skipped));
-                return Ok(());
-            }
+        let Some(value) = self.data(value)? else {
+            return Ok(None);
         };
-        if let Data::Table(inner) = &data {
-            node.height = node.height.max(1 + inner.height);
-            node.skipped = node.skipped.or(inner.skipped);
-        }
-        let key = match (key, number) {
-            (Value::String(name), _) => Key::Name(self.text(name)?),
-            (_, Some(number)) => number,
-            _ => return Ok(()),
+        let key = match key {
+            Value::String(name) => Some(Key::Name(self.text(name)?)),
+            _ => number,
         };
-        node.entries.push((key, data));
-        Ok(())
-    }
-
-    /// The table with all that is in it written out.
-    fn table_of(&mut self, node: &Node) -> Result<Literal, Refused> {
-        let entries = node.entries.iter().map(|(key, data)| {
-            let length = |key: &Key| match key {
-                Key::Name(name) => name.len(),
-                Key::Index(_) => 0,
-            };
-            self.spend(SLOT + length(key))?;
-            let value = match data {
-                Data::Table(node) => self.table_of(node)?,
-                Data::Plain(value) => {
-                    if let Literal::Text(text) = value {
-                        self.spend(text.len())?;
-                    }
-                    value.clone()
-                }
-            };
-            Ok((key.clone(), value))
-        });
-        Ok(Literal::Table(entries.collect::<Result<_, _>>()?))
+        Ok(key.map(|key| (key, value)))
     }
 }
 
@@ -371,7 +333,7 @@ impl State {
             params: vars.params,
             kept: BTreeMap::new(),
             stored: BTreeSet::new(),
-            size: 0,
+            size: Size::default(),
             edits: BTreeMap::new(),
             notices: Vec::new(),
             told: BTreeSet::new(),
@@ -447,11 +409,13 @@ impl State {
 
     fn know(&mut self, key: &Key, value: Option<&Literal>) {
         if let Some(old) = self.kept.remove(key) {
-            self.size -= old.size;
+            self.size.bytes -= old.size.bytes;
+            self.size.entries -= old.size.entries;
         }
         if let Some(value) = value {
-            let size = size_of(key, value);
-            self.size += size;
+            let size = Size::of(key, value);
+            self.size.bytes += size.bytes;
+            self.size.entries += size.entries;
             let value = value.clone();
             self.kept.insert(key.clone(), Kept { value, size });
         }
@@ -473,43 +437,48 @@ impl State {
         // One name at a time, for mlua panics when it has to hold too many values.
         let names: Table = budget.run_own(|| self.changed.call((&self.table, &self.copy)))?;
         self.table.set_readonly(false);
-        let mut reader = Reader::new();
-        let mut found = Vec::new();
+        let mut names_of = Vec::new();
         let mut wrong = Vec::new();
         for i in 1..=names.raw_len() {
             let name: Value = names.raw_get(i)?;
             if name.as_string().is_some_and(|s| s.as_bytes().len() > MOST) {
                 wrong.push((i, "vars: a key is too long"));
-                continue;
-            }
-            let Some(key) = key_of(&name) else {
-                wrong.push((i, "vars: a key is a string or a whole number"));
-                continue;
-            };
-            let old = self.kept.get(&key).map_or(0, |old| old.size);
-            let value: Value = self.table.raw_get(name)?;
-            let (size, read) = if value.is_nil() {
-                (0, None)
+            } else if let Some(key) = key_of(&name) {
+                let is_table = self.table.raw_get::<Value>(name)?.is_table();
+                names_of.push((is_table, key, i));
             } else {
-                let read = reader.read(&value);
-                let new = read.as_ref().ok().and_then(|read| read.value.as_ref());
-                let size = new.map_or(0, |new| size_of(&key, new));
-                // One from the file can be over the limit, and may become smaller.
-                let is_large = size > old.max(MOST);
-                (
-                    size,
-                    Some(if is_large { Err(Refused::Large) } else { read }),
-                )
-            };
-            found.push((size as i64 - old as i64, key, size, read));
+                wrong.push((i, "vars: a key is a string or a whole number"));
+            }
         }
         for (i, notice) in wrong {
             self.tell(notice.into());
             self.table.raw_set(names.raw_get::<Value>(i)?, Value::Nil)?;
         }
+        // When there is too much to read, which of it is read must not depend on chance, and plain
+        // values must not wait for large tables.
+        names_of.sort();
+        let mut reader = Reader::new();
+        let mut found = Vec::new();
+        for (_, key, i) in names_of {
+            let old = self.kept.get(&key).map_or(Size::default(), |old| old.size);
+            let value: Value = self.table.raw_get(names.raw_get::<Value>(i)?)?;
+            let mut size = Size::default();
+            let read = (!value.is_nil()).then(|| {
+                let read = reader.read(&value)?;
+                size = read.value.as_ref().map_or(size, |new| Size::of(&key, new));
+                // One from the file can be over the limit, and may become smaller.
+                if size.bytes > old.bytes.max(MOST) {
+                    return Err(Refused::Large);
+                }
+                Ok(read)
+            });
+            let is_larger = size.bytes > old.bytes || size.entries > old.entries;
+            let growth = size.bytes as i64 - old.bytes as i64;
+            found.push(((is_larger, growth, key), size, read));
+        }
         // What is gone or became smaller comes first and makes room for the others.
-        found.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-        for (_, key, size, read) in found {
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        for ((_, _, key), size, read) in found {
             if let Some(read) = read {
                 self.change(lua, &key, size, read, now)?;
                 continue;
@@ -537,12 +506,12 @@ impl State {
         &mut self,
         lua: &Lua,
         key: &Key,
-        size: usize,
+        size: Size,
         read: Result<Read, Refused>,
         now: f64,
     ) -> mlua::Result<()> {
         let old = self.kept.get(key);
-        let before = old.map_or(0, |old| old.size);
+        let before = old.map_or(Size::default(), |old| old.size);
         let old = old.map(|old| old.value.clone());
         let read = match read {
             Ok(read) => read,
@@ -559,9 +528,19 @@ impl State {
             }
         };
         // With what others wrote they can be over the limit; what makes them smaller is welcome.
-        if size > before && self.size - before + size > MOST {
+        let is_over = |all: usize, before: usize, new: usize, most: usize| {
+            new > before && all - before + new > most
+        };
+        let over = if is_over(self.size.bytes, before.bytes, size.bytes, MOST) {
+            Some(format!("{MOST} bytes"))
+        } else if is_over(self.size.entries, before.entries, size.entries, ENTRIES) {
+            Some(format!("{ENTRIES} entries"))
+        } else {
+            None
+        };
+        if let Some(over) = over {
             self.tell(format!(
-                "vars.{key} is not kept: all of them would be over {MOST} bytes"
+                "vars.{key} is not kept: all of them would be over {over}"
             ));
             return self.put(lua, key, old);
         }
