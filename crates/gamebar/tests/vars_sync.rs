@@ -168,7 +168,8 @@ fn a_held_lock_holds_up_no_step_and_costs_no_save() {
     drop(lock.unwrap());
     let mut now = 12.0;
     while read(dir) != "{x = 1,}" {
-        assert!(now < 100.0);
+        // A save more would be there only at 30.
+        assert!(now < 20.0);
         a.step(now);
         now += 1.0;
     }

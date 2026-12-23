@@ -480,15 +480,12 @@ impl State {
 
     fn refuse(&mut self, key: &Key, why: Refused) {
         self.changes.remove(key);
-        // Bounded, for a script can make new names all the time.
-        if self.refused.len() < NAMES {
-            self.refused.insert(key.clone());
-        }
+        self.refused.insert(key.clone());
         self.tell(format!("vars.{key} is not saved: {why}"));
     }
 
-    /// Makes the table that the script has now the one that counts. One that is frozen is copied, for
-    /// it may be anything, a library even.
+    /// Makes the table that the script has now the one that counts. One that is frozen may be
+    /// anything, a library even, so what can be a variable is copied out of it.
     fn adopt(&mut self, lua: &Lua) -> mlua::Result<()> {
         let globals = lua.globals();
         match globals.raw_get("vars")? {
@@ -497,31 +494,29 @@ impl State {
         }
         if self.table.is_readonly() {
             let copy = lua.create_table()?;
-            self.table
-                .for_each::<Value, Value>(|key, value| copy.raw_set(key, value))?;
+            for key in self.names() {
+                let name = key_to_lua(lua, &key)?;
+                copy.raw_set(&name, self.table.raw_get::<Value>(&name)?)?;
+            }
             self.table = copy;
         }
         globals.raw_set("vars", &self.table)
     }
 
     /// The names of the variables: all that are in the file, declared or known to differ, and the
-    /// others in the table up to [`NAMES`] and their texts up to what may be read.
+    /// others in the table up to [`NAMES`]. All their texts are in the script's memory, each once, so
+    /// they are no more than that.
     fn names(&mut self) -> BTreeSet<Key> {
         let mut names: BTreeSet<Key> = (self.expected())
             .chain(self.changes.keys().cloned())
             .chain(self.refused.iter().cloned())
             .collect();
-        let mut room = Room {
-            entries: NAMES,
-            ..Room::ALL
-        };
+        let mut left = NAMES;
         let table = self.table.clone();
         // An end before the last one is no error.
         let _ = table.for_each::<Value, Value>(|key, _| {
-            let length = key.as_string().map_or(0, |s| s.as_bytes().len());
-            let is_long = length > MOST;
-            room =
-                (room.less(if is_long { 0 } else { length }, 1)).ok_or(mlua::Error::StackError)?;
+            left = left.checked_sub(1).ok_or(mlua::Error::StackError)?;
+            let is_long = key.as_string().is_some_and(|s| s.as_bytes().len() > MOST);
             match key_of(&key).filter(|_| !is_long) {
                 Some(key) => {
                     names.insert(key);
@@ -540,9 +535,11 @@ impl State {
         names
     }
 
-    /// Finds what the script changed. Returns whether everything was read.
-    fn read(&mut self, lua: &Lua) -> mlua::Result<bool> {
+    /// Finds what the script changed. Returns whether everything was read, and whether a default came
+    /// back into the table.
+    fn read(&mut self, lua: &Lua) -> mlua::Result<(bool, bool)> {
         let mut large = Vec::new();
+        let mut is_new = false;
         for key in self.names() {
             let value: Value = self.table.raw_get(key_to_lua(lua, &key)?)?;
             let is_large = match &value {
@@ -558,7 +555,7 @@ impl State {
             if value.is_nil() && !self.base.contains_key(&key) {
                 // There is nothing to remove, so its default is back at once.
                 self.changes.remove(&key);
-                self.put_default(lua, &key)?;
+                is_new |= self.put_default(lua, &key)?;
             }
         }
         let start = self.next.take();
@@ -594,7 +591,7 @@ impl State {
                     .retain(|key, _| reader.found.contains(key) || !large.contains(key));
             }
         }
-        Ok(is_all)
+        Ok((is_all, is_new))
     }
 
     fn put(
@@ -704,7 +701,12 @@ impl Script {
         // What the table holds after the memory was full cannot be trusted.
         if !self.is_full() && self.shared.are_vars_touched.replace(false) {
             match state.adopt(&self.lua).and_then(|()| state.read(&self.lua)) {
-                Ok(is_all) => self.shared.are_vars_touched.set(!is_all),
+                Ok((is_all, is_new)) => {
+                    self.shared.are_vars_touched.set(!is_all);
+                    if is_new {
+                        self.shared.asked.borrow_mut().extend(Surface::ALL);
+                    }
+                }
                 Err(_) => self.is_full.set(true),
             }
         }

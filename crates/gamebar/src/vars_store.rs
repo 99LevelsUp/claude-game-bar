@@ -149,7 +149,10 @@ impl VarsStore {
                 self.odd = None;
                 return Ok(vars);
             }
-            Ok(None) if !self.is_there => return Ok(Arc::default()),
+            Ok(None) if !self.is_there => {
+                self.odd = None;
+                return Ok(Arc::default());
+            }
             Ok(None) => (Odd::Missing, None),
             Err(why) => (Odd::Unreadable, Some(why)),
         };

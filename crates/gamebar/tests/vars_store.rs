@@ -287,6 +287,12 @@ fn missing_and_broken_are_not_two_of_a_kind() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let mut a = Session::start(dir);
+    for _ in 0..3 {
+        edit_by_hand(dir, "{");
+        assert_eq!(a.look(), "{}");
+        fs::remove_file(file(dir)).unwrap();
+        assert_eq!(a.look(), "{}");
+    }
     a.save(&[("x", "1")]);
     for _ in 0..3 {
         fs::remove_file(file(dir)).unwrap();

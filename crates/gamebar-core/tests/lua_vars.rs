@@ -439,15 +439,77 @@ fn large_values_do_not_keep_a_small_one_waiting() {
         "{}",
         "if step == 1 then
             local large = string.rep('x', 1048576)
-            for i = 1, 6 do vars['a' .. i] = large end
+            for i = 1, 30 do vars['a' .. i] = large end
             vars.short = 'x'
             vars.text = string.rep('x', 200)
         end",
     );
     step(&skin);
-    assert!(changed(&skin).contains(&"short".into()));
+    let first = changed(&skin);
+    assert!(
+        first.contains(&"short".into()) && first.len() < 9,
+        "{first:?}"
+    );
     let is_there = |_| changed(&skin).contains(&"text".into());
-    assert!((0..9).any(is_there));
+    assert!((0..40).any(is_there));
+}
+
+/// A skin with the parameter `a`, 1 in the file, that has the table `vars` from its second frame on.
+fn skin_with_table(vars_source: &str) -> Skin {
+    // Made while the skin loads, for which there is more time than for a frame.
+    let source = format!(
+        "local new = {vars_source}
+        local step = 0
+        surfaces.under = function()
+            step += 1
+            refresh()
+            if step == 2 then vars = new new = nil end
+            return text {{ value = tostring(vars.a) }}
+        end"
+    );
+    let vars = Vars {
+        stored: vars("{ a = 1 }"),
+        ..Vars::default()
+    };
+    let skin = Skin::with_vars(&source, vars);
+    assert_eq!(step(&skin), "1");
+    changes(&skin);
+    step(&skin);
+    skin
+}
+
+#[test]
+fn long_names_do_not_hide_another_one() {
+    let skin = skin_with_table(
+        "(function()
+            local all = { a = 1 }
+            for i = 1, 9 do all[string.rep(tostring(i), 900000)] = true end
+            for i = 1, 40 do all['k' .. i] = i end
+            return all
+        end)()",
+    );
+    assert_eq!(changed(&skin).len(), 49);
+}
+
+#[test]
+fn a_frozen_table_of_very_many_names_is_not_copied() {
+    // There is no room for it twice.
+    let skin = skin_with_table("table.freeze(table.create(1200000, true))");
+    changes(&skin);
+    take(&skin, "{ a = 7 }");
+    assert_eq!(step(&skin), "7");
+}
+
+#[test]
+fn a_default_that_comes_back_is_drawn() {
+    let source = "surfaces.under = function()
+        if not done then done = true vars.size = nil end
+        return text { value = tostring(vars.size) }
+    end";
+    let removes = Skin::with_vars(source, skin("{}", "").script.vars());
+    assert_eq!(step(&removes), "nil");
+    changes(&removes);
+    assert_eq!(step(&removes), "5");
 }
 
 #[test]
