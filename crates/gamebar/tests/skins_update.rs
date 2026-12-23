@@ -17,6 +17,7 @@ use source_server::{Reply, SourceServer, file, skin};
 const NOW: i64 = 1_800_000_000_000;
 const DAY: i64 = EVERY.as_millis() as i64;
 const HOUR: i64 = AGAIN.as_millis() as i64;
+const INDEX: &str = "/a/skins/releases/download/skins/skins.json";
 
 struct User {
     tmp: tempfile::TempDir,
@@ -157,8 +158,7 @@ fn only_the_source_that_a_skin_is_from_updates_it() {
 #[test]
 fn a_source_that_does_not_answer_is_asked_again_in_an_hour() {
     let u = User::new();
-    let index = "/a/skins/releases/download/skins/skins.json";
-    u.server.reply(index, Reply::HangUp);
+    u.server.reply(INDEX, Reply::HangUp);
     assert_eq!(
         u.check(NOW),
         Vec::<String>::new(),
@@ -207,11 +207,14 @@ fn a_large_update_is_told_of_once_and_waits_for_the_users_word() {
     let how = How {
         is_asked: true,
         confirmed: asked_of(&u.dir(), &offer),
+        over: None,
     };
     assert!(how.confirmed.is_some());
     large("1.2.0");
     assert_eq!(u.check(NOW + 2 * DAY).len(), 1, "a new version is told of");
     assert_eq!(asked_of(&u.dir(), &offer), None);
+    let next = find_offer(&u.store(), &u.settings.sources, wish, NOW, true).unwrap();
+    let before = asked_of(&u.dir(), &next).unwrap();
     large_of("1.2.0", 1);
     let told = u.check(NOW + 3 * DAY);
     assert_eq!(
@@ -219,30 +222,82 @@ fn a_large_update_is_told_of_once_and_waits_for_the_users_word() {
         Vec::<String>::new(),
         "another package, no other version"
     );
+    // What the user was asked of is not what is there now.
+    let now = find_offer(&u.store(), &u.settings.sources, wish, NOW, true).unwrap();
+    let agreed = asked_of(&u.dir(), &now);
+    assert_eq!(agreed, Some(before));
+    let how_now = How {
+        is_asked: true,
+        confirmed: agreed,
+        over: None,
+    };
+    let outcome = u.store().install(&now, NOW, &how_now);
+    assert!(matches!(outcome, Outcome::Large(_)), "{outcome:?}");
     assert_eq!(u.store().install(&offer, NOW, &how), Outcome::Installed);
     assert_eq!(u.version(), "1.1.0");
 }
 
 #[test]
-fn a_look_removes_what_nobody_used_for_long() {
-    let u = User::new();
+fn a_look_removes_what_nobody_used_for_long_once_a_day() {
+    let mut u = User::new();
     let marker = u.dir().join("skins/doom@1.0.0/skin-marker.json");
+    // The source does not answer, so there is a look each hour.
+    u.server.reply(INDEX, Reply::HangUp);
+    u.check(NOW);
     let old = SystemTime::now() - KEPT - Duration::from_secs(60);
-    let set = |at| {
-        let marker = fs::File::options().write(true).open(&marker).unwrap();
-        marker.set_modified(at).unwrap();
-    };
-    set(old);
-    let mut pinned = Settings {
-        auto_update: false,
-        ..u.settings.clone()
-    };
-    pinned.pins = [("doom".to_owned(), "1.0.0".to_owned())].into();
-    check(&u.store(), &pinned, NOW);
+    let file = fs::File::options().write(true).open(&marker).unwrap();
+    file.set_modified(old).unwrap();
+    drop(file);
+    let asked = u.asked("skins.json");
+    u.check(NOW + HOUR);
+    assert_eq!(u.asked("skins.json"), asked + 1, "there was no look");
+    assert!(marker.exists(), "it cleaned twice in a day");
+    u.settings.pins = [("doom".to_owned(), "1.0.0".to_owned())].into();
+    u.check(NOW + DAY);
     assert!(marker.exists(), "a pinned one is removed");
-    pinned.pins.clear();
-    check(&u.store(), &pinned, NOW + DAY);
+    u.settings.pins.clear();
+    u.check(NOW + 2 * DAY);
     assert!(!marker.exists());
+}
+
+#[test]
+fn who_tries_a_version_out_gets_the_next_one_like_it() {
+    let u = User::new();
+    let offer = |versions: &[&str]| {
+        let archives: Vec<_> = versions
+            .iter()
+            .map(|v| skin("doom", v, "x", vec![]))
+            .collect();
+        let all: Vec<_> = versions.iter().zip(&archives).collect();
+        let all: Vec<_> = all
+            .iter()
+            .map(|(v, a)| ("doom", **v, 1, a.as_slice()))
+            .collect();
+        u.server.offer("a/skins", &all);
+    };
+    offer(&["1.0.0", "2.0.0-rc.1"]);
+    u.check(NOW);
+    assert_eq!(
+        u.version(),
+        "1.0.0",
+        "nobody asked for a version to try out"
+    );
+    let a = source("a/skins");
+    let rc = "2.0.0-rc.1".parse().unwrap();
+    let wish = Wish {
+        name: "doom",
+        source: Some(&a),
+        version: Some(&rc),
+    };
+    let offered = find_offer(&u.store(), &u.settings.sources, wish, NOW, true).unwrap();
+    let done = u.store().install(&offered, NOW, &How::default());
+    assert_eq!(done, Outcome::Installed);
+    offer(&["1.1.0", "2.0.0-rc.1", "2.0.0-rc.2"]);
+    u.check(NOW + DAY);
+    assert_eq!(u.version(), "2.0.0-rc.2");
+    offer(&["2.0.0", "2.1.0-rc.1"]);
+    u.check(NOW + 2 * DAY);
+    assert_eq!(u.version(), "2.0.0");
 }
 
 #[test]

@@ -6,6 +6,7 @@
 //! same name, also when it does not load, so that nobody wonders which of them is drawn.
 
 use std::collections::BTreeSet;
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -14,9 +15,9 @@ use gamebar_core::skin_manifest::{LONGEST, Manifest, is_name, version_of};
 use semver::Version;
 use serde_json::{Value, json};
 
-use super::source::Source;
+use super::source::{Source, is_sha256};
 use crate::files::write_atomic;
-use crate::fsx::{read_file, real_dir};
+use crate::fsx::{is_link, read_file, real_dir};
 
 pub const MANIFEST: &str = "manifest.toml";
 /// The file by which the bar knows a folder it made.
@@ -35,15 +36,21 @@ pub struct Marker {
 }
 
 impl Marker {
-    fn read(folder: &Path) -> Option<Marker> {
-        let bytes = read_file(&folder.join(MARKER), MARKER_SIZE).ok()?;
+    /// The marker in `folder`, when it is one that the bar could have written.
+    pub(crate) fn read(folder: &Path) -> Option<Marker> {
+        let path = folder.join(MARKER);
+        if is_link(&fs::symlink_metadata(&path).ok()?) {
+            return None;
+        }
+        let bytes = read_file(&path, MARKER_SIZE).ok()?;
         let value: Value = serde_json::from_slice(&bytes).ok()?;
         let text = |key: &str| Some(value.get(key)?.as_str()?.to_owned());
+        let is_source = |s: &String| Source::parse(s).is_some_and(|source| source.as_str() == s);
         Some(Marker {
-            source: text("source")?,
+            source: text("source").filter(is_source)?,
             package: text("package")?,
             version: text("version")?,
-            sha256: text("sha256")?,
+            sha256: text("sha256").filter(|s| is_sha256(s))?,
         })
     }
 
@@ -105,7 +112,7 @@ pub fn skins_dir(user_dir: &Path) -> PathBuf {
 
 /// The names in the skins folder.
 fn entries(skins: &Path) -> Vec<String> {
-    let entries = std::fs::read_dir(skins).into_iter().flatten();
+    let entries = fs::read_dir(skins).into_iter().flatten();
     let names = entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok());
     names.collect()
 }

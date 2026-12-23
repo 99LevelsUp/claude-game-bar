@@ -9,8 +9,8 @@
 //! - `.offers.json` has the skins that each source had when it was last asked, so that they can be
 //!   listed without asking;
 //! - `.update.json` is the daily look's ([`super::update`]), with a lock of its own beside it;
-//! - `.tmp-…/` is a folder on its way in or out. Only the holder of the lock has any, so whoever
-//!   takes the lock removes those that are left.
+//! - `.tmp-<16 hexadecimal digits>/` is a folder on its way in or out. Only the holder of the lock
+//!   has any, so whoever takes the lock removes those that are left.
 //!
 //! There is at most one downloaded folder of a name: a new one takes the place of the one before,
 //! whichever source that is from. When a skin was last used is the time of its marker.
@@ -20,7 +20,7 @@ use std::fs::{self, File};
 use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use gamebar_core::skin_manifest::{is_name, version_of};
 use semver::Version;
@@ -33,6 +33,7 @@ use super::unpack::{Size, measure, unpack};
 use crate::files::write_atomic;
 use crate::fsx::read_file;
 use crate::lock::FileLock;
+use crate::settings;
 
 /// A package over this is installed only when its user says so.
 pub const ASK: Size = Size {
@@ -67,6 +68,8 @@ pub struct How {
     /// The user asked for it: it is tried even shortly after it failed, and waits for others.
     pub is_asked: bool,
     pub confirmed: Option<Confirmed>,
+    /// What it updates: when something else is there by then, or its user pinned it, that stays.
+    pub over: Option<Downloaded>,
 }
 
 /// What came of an install.
@@ -79,6 +82,8 @@ pub enum Outcome {
     Large(Confirmed),
     /// Another process installs something.
     Busy,
+    /// It is no longer what was to be updated, or its user pinned it meanwhile.
+    Changed,
     /// It failed a short while ago, for this reason.
     Held(String),
     Failed(String),
@@ -128,16 +133,27 @@ pub fn known_offers(user_dir: &Path) -> BTreeMap<String, BTreeMap<String, Versio
     all.into_iter().filter_map(skins).collect()
 }
 
+/// The time now, when it was `now` at `start`.
+fn after(now: i64, start: Instant) -> i64 {
+    now.saturating_add(start.elapsed().as_millis() as i64)
+}
+
 /// Takes the lock of the skins folder and removes what a process that ended in the middle left.
 pub(super) fn lock(skins: &Path, wait: Duration) -> io::Result<FileLock> {
     fs::create_dir_all(skins)?;
     let lock = FileLock::acquire(&skins.join(LOCK), wait)?;
     for entry in fs::read_dir(skins)?.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(TMP) {
+        if is_tmp(&entry.file_name().to_string_lossy()) {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
     Ok(lock)
+}
+
+fn is_tmp(name: &str) -> bool {
+    let is_digit = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
+    name.strip_prefix(TMP)
+        .is_some_and(|random| random.len() == 16 && random.bytes().all(is_digit))
 }
 
 /// The name of a new folder that is on its way.
@@ -222,6 +238,7 @@ impl Store {
             return Err("nothing is downloaded here".into());
         }
         let key = format!("{source} index");
+        let start = Instant::now();
         if let Some(why) = self.held(&key, now).filter(|_| !is_asked) {
             return Err(why);
         }
@@ -231,7 +248,8 @@ impl Store {
         });
         let found = found.map_err(|why| format!("{source}: {why}"));
         if let Ok(_lock) = self.lock(Duration::from_secs(1)) {
-            self.note(&key, found.as_ref().err().map(String::as_str), now);
+            let failed = found.as_ref().err().map(String::as_str);
+            self.note(&key, failed, after(now, start));
             if let Ok(offers) = &found {
                 self.remember(source, offers);
             }
@@ -273,7 +291,13 @@ impl Store {
         if downloaded(&self.user_dir).iter().any(is_it) {
             return Outcome::Present;
         }
+        let is_over =
+            |over| folder::downloaded_as(&self.user_dir, &offer.name).as_ref() == Some(over);
+        if !how.over.as_ref().is_none_or(is_over) {
+            return Outcome::Changed;
+        }
         let key = format!("{} {}", offer.source, offer.folder());
+        let start = Instant::now();
         if let Some(why) = self.held(&key, now).filter(|_| !how.is_asked) {
             return Outcome::Held(why);
         }
@@ -283,7 +307,7 @@ impl Store {
             Outcome::Failed(why) => Some(why.as_str()),
             _ => None,
         };
-        self.note(&key, failed, now);
+        self.note(&key, failed, after(now, start));
         outcome
     }
 
@@ -311,19 +335,34 @@ impl Store {
         }
         let is_new = remembered.is_none();
         let tmp = self.tmp();
-        let placed = self
-            .unpack(offer, &bytes, &sha256, size, &tmp)
-            .and_then(|()| {
-                if is_new {
-                    hashes.insert(key.into(), json!(sha256));
-                    write_record(&self.at(HASHES), hashes)?;
-                }
-                self.replace(offer, &tmp)
-            });
-        if placed.is_err() {
+        let place = || {
+            self.unpack(offer, &bytes, &sha256, size, &tmp)?;
+            // The download took its time.
+            if how.over.is_some()
+                && settings::read(&self.user_dir)?
+                    .pins
+                    .contains_key(&offer.name)
+            {
+                return Ok(Outcome::Changed);
+            }
+            if is_new {
+                let old = hashes.clone();
+                hashes.insert(key.into(), json!(sha256));
+                write_record(&self.at(HASHES), hashes)?;
+                self.replace(offer, &tmp).inspect_err(|_| {
+                    // It was no install, so the next one is the first.
+                    let _ = write_record(&self.at(HASHES), old);
+                })?;
+            } else {
+                self.replace(offer, &tmp)?;
+            }
+            Ok(Outcome::Installed)
+        };
+        let placed = place();
+        if placed != Ok(Outcome::Installed) {
             let _ = fs::remove_dir_all(&tmp);
         }
-        placed.map(|()| Outcome::Installed)
+        placed
     }
 
     fn unpack(

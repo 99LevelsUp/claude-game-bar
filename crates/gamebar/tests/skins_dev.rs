@@ -32,7 +32,10 @@ fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 #[test]
 fn a_downloaded_skin_is_copied_and_drawn_by_every_session() {
     let u = User::new();
-    let extra = vec![file("package/img/a.png", b"PNG")];
+    let extra = vec![
+        file("package/img/a.png", b"PNG"),
+        file("package/img/skin-marker.json", b"{}"),
+    ];
     let archive = skin("doom", "1.2.0", "a/skins", extra);
     u.server.offer("a/skins", &[("doom", "1.2.0", 1, &archive)]);
     u.add_source("a/skins");
@@ -49,7 +52,14 @@ fn a_downloaded_skin_is_copied_and_drawn_by_every_session() {
     names
         .iter_mut()
         .for_each(|n| *n = n.strip_prefix(&own).unwrap().into());
-    let expected = ["img", "img/a.png", "manifest.toml", "skin.luau"];
+    let expected = [
+        "img",
+        "img/a.png",
+        // Only the one at the top is the bar's.
+        "img/skin-marker.json",
+        "manifest.toml",
+        "skin.luau",
+    ];
     assert_eq!(names, expected.map(PathBuf::from));
     assert!(find(&u.dir(), "doom").unwrap().marker.is_none());
     assert!(u.dir().join("skins/doom@1.2.0/skin-marker.json").exists());

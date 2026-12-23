@@ -97,17 +97,19 @@ impl Offer {
     }
 }
 
+/// Whether `text` is a digest as this bar writes them.
+pub fn is_sha256(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 fn offer(source: &Source, entry: &Value) -> Option<Offer> {
     let text = |key: &str| entry.get(key)?.as_str();
-    let is_digit = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
     Some(Offer {
         source: source.clone(),
         name: text("name").filter(|name| is_name(name))?.to_owned(),
         version: version_of(text("version")?)?,
         contract: entry.get("contract")?.as_i64()?,
-        sha256: text("sha256")
-            .filter(|s| s.len() == 64 && s.bytes().all(is_digit))?
-            .to_owned(),
+        sha256: text("sha256").filter(|s| is_sha256(s))?.to_owned(),
     })
 }
 
@@ -146,6 +148,18 @@ pub fn newest<'a>(offers: &'a [Offer], name: &str) -> Result<&'a Offer, String> 
     let last = last.ok_or_else(|| format!("there is no skin {name:?}"))?;
     let why = contract::check(last.contract).err().unwrap_or_default();
     Err(format!("the skin {name:?} cannot be used: {why}"))
+}
+
+/// The version in `offers` that takes the place of the version `there` of the skin `name`. Who has
+/// a version for trying out gets the next one like that too, when there is no newer one for all.
+pub fn newer<'a>(offers: &'a [Offer], name: &str, there: &Version) -> Option<&'a Offer> {
+    let is_it =
+        |o: &&Offer| o.name == name && o.version > *there && contract::check(o.contract).is_ok();
+    let is_for_all = |o: &&Offer| o.version.pre.is_empty();
+    let newest = |o: &&Offer| o.version.clone();
+    let all = || offers.iter().filter(is_it);
+    let for_all = all().filter(is_for_all).max_by_key(newest);
+    for_all.or_else(|| all().filter(|_| !there.pre.is_empty()).max_by_key(newest))
 }
 
 #[cfg(test)]

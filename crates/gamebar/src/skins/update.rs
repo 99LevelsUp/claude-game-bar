@@ -4,8 +4,8 @@
 //! ([`crate::lease`]) in the skins folder, `.update.json`, so it survives the runtime directory. A
 //! downloaded skin is updated only from the source it came from, and only while the user has that
 //! source; one that is pinned is not. A source that did not answer, or whose update found the folder
-//! locked, is asked again after [`AGAIN`], the others not before the next day. The same look removes
-//! what nobody used for long.
+//! locked, is asked again after [`AGAIN`], the others not before the next day. Once a day the look
+//! removes what nobody used for long.
 //!
 //! The file also remembers the updates that wait for the user's word because of their size, so that
 //! each is told of once, by one session, and can be agreed to in any.
@@ -19,7 +19,7 @@ use semver::Version;
 use serde_json::{Value, json};
 
 use super::folder::{Downloaded, downloaded, downloaded_as, skins_dir};
-use super::source::{Offer, Source, newest};
+use super::source::{Offer, Source, newer, newest};
 use super::store::{Confirmed, How, Outcome, Store};
 use super::unpack::Size;
 use crate::lease::{self, Measured, Reading};
@@ -133,6 +133,14 @@ struct Memory {
     waiting: BTreeMap<String, (String, Confirmed)>,
     /// Whether a source did not answer, or an update found the skins folder locked.
     is_partial: bool,
+    /// When what nobody used for long was last removed, in milliseconds since the epoch.
+    cleaned: Option<i64>,
+}
+
+/// Whether what was done `at` is to be done again at `now`, both in milliseconds since the epoch. A
+/// time from after now was noted before the clock was set back.
+fn is_due(at: Option<&i64>, now: i64) -> bool {
+    !at.is_some_and(|at| (0..EVERY.as_millis() as i64).contains(&now.saturating_sub(*at)))
 }
 
 impl Memory {
@@ -159,6 +167,7 @@ impl Memory {
                 .filter_map(|(k, v)| Some((k.clone(), one(v)?)))
                 .collect(),
             is_partial: value["is_partial"].as_bool().unwrap_or(false),
+            cleaned: value["cleaned"].as_i64(),
         }
     }
 
@@ -176,6 +185,7 @@ impl Memory {
             "answered": self.answered,
             "waiting": waiting.collect::<serde_json::Map<_, _>>(),
             "is_partial": self.is_partial,
+            "cleaned": self.cleaned,
         })
     }
 }
@@ -207,7 +217,7 @@ pub fn check(store: &Store, settings: &Settings, now: i64) -> Vec<String> {
     let mut told = Vec::new();
     let look = || {
         let old = lease::read(&file).map(|r| Memory::of(&r.value));
-        let memory = update(
+        let mut memory = update(
             store,
             settings,
             now,
@@ -215,7 +225,10 @@ pub fn check(store: &Store, settings: &Settings, now: i64) -> Vec<String> {
             old.unwrap_or_default(),
             &mut told,
         );
-        store.clean(&settings.pins.keys().cloned().collect::<BTreeSet<_>>());
+        if is_due(memory.cleaned.as_ref(), now) {
+            store.clean(&settings.pins.keys().cloned().collect::<BTreeSet<_>>());
+            memory.cleaned = Some(now);
+        }
         Measured::Value(memory.value())
     };
     lease::take(
@@ -252,10 +265,7 @@ fn update(
             .iter()
             .filter(|d| d.marker.source == source.as_str() && !settings.pins.contains_key(&d.name))
             .peekable();
-        let last = memory.answered.get(source.as_str());
-        let has_answered =
-            last.is_some_and(|at| (0..EVERY.as_millis() as i64).contains(&now.saturating_sub(*at)));
-        if skins.peek().is_none() || has_answered {
+        if skins.peek().is_none() || !is_due(memory.answered.get(source.as_str()), now) {
             continue;
         }
         let Ok(offers) = store.offers(source, now, false) else {
@@ -265,23 +275,24 @@ fn update(
         };
         memory.answered.insert(source.to_string(), now);
         for skin in skins {
-            let newer = newest(&offers, &skin.name).ok();
-            let Some(offer) = newer.filter(|o| o.version > skin.version) else {
+            let Some(offer) = newer(&offers, &skin.name, &skin.version) else {
                 continue;
             };
             let key = key(source.as_str(), &skin.name);
             let version = offer.version.to_string();
-            let waits = memory.waiting.get(&key);
-            if waits.is_some_and(|(v, c)| *v == version && c.sha256 == offer.sha256) {
+            // The user knows of it. Should its source have put another package in its place, they
+            // agreed to nothing yet, and are asked again when they install it.
+            if memory.waiting.get(&key).is_some_and(|(v, _)| *v == version) {
                 continue;
             }
-            match store.install(offer, now, &How::default()) {
+            let how = How {
+                over: Some(skin.clone()),
+                ..How::default()
+            };
+            match store.install(offer, now, &how) {
                 Outcome::Large(large) => {
-                    let size = large.size;
-                    let before = memory.waiting.insert(key, (version.clone(), large));
-                    if before.is_none_or(|(last, _)| last != version) {
-                        told.push(ask(offer, size, &confirm_command(&skin.name)));
-                    }
+                    told.push(ask(offer, large.size, &confirm_command(&skin.name)));
+                    memory.waiting.insert(key, (version, large));
                 }
                 Outcome::Failed(why) => told.push(why),
                 Outcome::Busy => {

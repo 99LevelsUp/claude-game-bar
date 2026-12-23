@@ -12,7 +12,7 @@ use super::folder::{MARKER, downloaded, find, skins_dir};
 use super::store;
 use crate::fsx::{is_link, real_dir};
 
-/// Copies what is in the folder `from` to the new folder `to`, except the marker in it.
+/// Copies what is in the folder `from` to the new folder `to`.
 fn copy(from: &Path, to: &Path) -> io::Result<()> {
     if real_dir(from)?.is_none() {
         return Err(io::Error::other(format!("{} is a link", from.display())));
@@ -29,7 +29,7 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
             copy(&path, &target)?;
         } else if !meta.is_file() {
             return Err(io::Error::other(format!("{} is no file", path.display())));
-        } else if entry.file_name() != MARKER {
+        } else {
             fs::copy(&path, &target)?;
         }
     }
@@ -51,7 +51,9 @@ pub fn start(user_dir: &Path, name: &str) -> Result<(), String> {
         return Err(failed("it is not a downloaded skin".into()));
     }
     let tmp = store::tmp(&skins);
-    let copied = copy(&skin.path, &tmp).and_then(|()| fs::rename(&tmp, &own));
+    let copied = copy(&skin.path, &tmp)
+        .and_then(|()| fs::remove_file(tmp.join(MARKER)))
+        .and_then(|()| fs::rename(&tmp, &own));
     copied.map_err(|e| {
         let _ = fs::remove_dir_all(&tmp);
         failed(e.to_string())

@@ -396,7 +396,7 @@ fn download(s: &Session, name: &str, version: &str) -> PathBuf {
     let text = fs::read_to_string(&manifest).unwrap();
     fs::write(&manifest, text.replace("1.0.0", version)).unwrap();
     let marker = json!({
-        "source": "a/skins", "package": name, "version": version, "sha256": "x",
+        "source": "a/skins", "package": name, "version": version, "sha256": "0".repeat(64),
     });
     fs::write(own.join("skin-marker.json"), marker.to_string()).unwrap();
     let at = own.with_file_name(format!("{name}@{version}"));

@@ -23,6 +23,8 @@ const MEASURED: Size = Size {
     bytes: 8 << 30,
     files: 1_000_000,
 };
+/// The most folders that are only in the paths of the files, so that measuring did not count them.
+const UNLISTED: u64 = 10_000;
 /// The largest header with a long name or other facts of an entry; it is held in memory.
 const HEADER: u64 = 64 * 1024;
 
@@ -100,6 +102,7 @@ pub fn measure(tgz: &[u8]) -> Result<Size, String> {
 pub fn unpack(tgz: &[u8], dest: &Path, most: Size) -> Result<Size, String> {
     let mut archive = Archive::new(GzDecoder::new(tgz));
     let mut size = Size::default();
+    let mut unlisted = 0;
     for entry in archive.entries().map_err(unreadable)? {
         let mut entry = entry.map_err(unreadable)?;
         let raw = entry.path_bytes().into_owned();
@@ -119,14 +122,25 @@ pub fn unpack(tgz: &[u8], dest: &Path, most: Size) -> Result<Size, String> {
         if segments.is_empty() && kind == EntryType::Directory {
             continue; // `package/` itself
         }
-        let target = segments.iter().fold(dest.to_path_buf(), |p, s| p.join(s));
         let mut write = || -> Result<(), Stop> {
-            if kind == EntryType::Directory {
-                fs::create_dir_all(&target)?;
-                return size.add(&mut io::empty(), &mut io::sink(), most);
+            let mut target = dest.to_path_buf();
+            let (last, folders) = segments.split_last().unwrap_or((&"", &[]));
+            for folder in folders {
+                target.push(folder);
+                if !target.is_dir() {
+                    unlisted += 1;
+                    if unlisted > UNLISTED {
+                        return Err(Stop::Large);
+                    }
+                    fs::create_dir(&target)?;
+                }
             }
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
+            target.push(last);
+            if kind == EntryType::Directory {
+                if !target.is_dir() {
+                    fs::create_dir(&target)?;
+                }
+                return size.add(&mut io::empty(), &mut io::sink(), most);
             }
             size.add(&mut entry, &mut File::create_new(&target)?, most)
         };

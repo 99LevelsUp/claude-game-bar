@@ -19,7 +19,7 @@ use super::lines::BarLine;
 use crate::settings::{self, Settings, SettingsFile};
 use crate::skins::download::Server;
 use crate::skins::folder::{Downloaded, downloaded, is_own};
-use crate::skins::source::{Offer, Source, newest};
+use crate::skins::source::{Offer, Source, newer, newest};
 use crate::skins::store::{Confirmed, How, Outcome, Store, known_offers};
 use crate::skins::update::{self, Wish};
 
@@ -176,6 +176,10 @@ impl Work {
             Outcome::Installed | Outcome::Present => Ok(()),
             Outcome::Large(large) => Err(self.ask(offer, large, command)),
             Outcome::Busy => Err("another session is installing a skin; try it again".into()),
+            Outcome::Changed => Err(format!(
+                "{} is another one now or was pinned; it stays as it is",
+                offer.name
+            )),
             Outcome::Held(why) | Outcome::Failed(why) => Err(why),
             Outcome::Inert => Err("nothing is downloaded here".into()),
         }
@@ -220,6 +224,7 @@ impl Work {
         How {
             is_asked: true,
             confirmed: is_confirmed.then(asked).flatten(),
+            over: None,
         }
     }
 
@@ -314,11 +319,14 @@ impl Work {
         let offers = asked.entry(source.clone());
         let offers = offers.or_insert_with(|| self.store.offers(source, now, true));
         let offers = offers.as_ref().map_err(String::clone)?;
-        let offer = newest(offers, name).map_err(|why| format!("{source}: {why}"))?;
-        if offer.version <= skin.version {
+        let Some(offer) = newer(offers, name, &skin.version) else {
+            newest(offers, name).map_err(|why| format!("{source}: {why}"))?;
             return Ok(format!("{name} {} is the newest version", skin.version));
-        }
-        let how = self.how(offer, is_confirmed);
+        };
+        let how = How {
+            over: Some(skin.clone()),
+            ..self.how(offer, is_confirmed)
+        };
         self.install(offer, &how, &update::confirm_command(name))?;
         Ok(format!(
             "{name} is {} now, after {}",

@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gamebar::skins::folder::{SkinFolder, downloaded, find, list};
+use gamebar::skins::folder::{SkinFolder, downloaded, downloaded_as, find, list};
 
 const SHA: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
@@ -66,7 +66,8 @@ fn the_newest_downloaded_version_that_runs_is_used() {
         find(user, "doom").unwrap().manifest.version.to_string(),
         "1.10.0"
     );
-    let newest = downloaded(user).remove(0);
+    package(user, "aaa", "3.0.0", 1);
+    let newest = downloaded_as(user, "doom").unwrap();
     assert_eq!(newest.version.to_string(), "2.0.0");
 
     package(user, "later", "1.0.0", 2);
@@ -85,8 +86,26 @@ fn a_folder_with_a_version_is_the_bars_only_with_its_marker() {
     fs::write(broken.join("skin-marker.json"), "{").unwrap();
     let odd = skin(user, "odd@1", "odd", "1.0.0", 1);
     mark(&odd, "odd", "1");
+    // What the bar would not write is not its marker.
+    for (name, old, new) in [
+        ("source", "a/b", "A/b"),
+        ("nowhere", "a/b", ""),
+        ("digest", SHA, "x"),
+    ] {
+        let dir = package(user, name, "1.0.0", 1);
+        let marker = fs::read_to_string(dir.join("skin-marker.json")).unwrap();
+        fs::write(dir.join("skin-marker.json"), marker.replace(old, new)).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        let dir = package(user, "linked", "1.0.0", 1);
+        fs::rename(dir.join("skin-marker.json"), user.join("marker")).unwrap();
+        std::os::unix::fs::symlink(user.join("marker"), dir.join("skin-marker.json")).unwrap();
+    }
     assert_eq!(downloaded(user), []);
-    for name in ["none", "other", "broken", "odd"] {
+    for name in [
+        "none", "other", "broken", "odd", "source", "nowhere", "digest",
+    ] {
         let why = find(user, name).unwrap_err();
         assert_eq!(why, format!("there is no skin {name:?}"));
     }

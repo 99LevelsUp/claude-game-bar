@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use gamebar::lock::FileLock;
-use gamebar::skins::folder::find;
+use gamebar::settings;
+use gamebar::skins::folder::{downloaded_as, find};
 use gamebar::skins::source::{Offer, Source, newest};
 use gamebar::skins::store::{Confirmed, How, KEPT, Outcome, Store, note_use};
 use source_server::{Entry, Reply, SourceServer, asset, file, skin, tgz};
@@ -195,6 +196,44 @@ fn a_new_version_takes_the_place_of_the_old_one() {
     assert!(why.contains("is not the bar's"), "{why}");
     let left = ["doom", "doom@1.0.5", "doom@1.1.0", "doom@1.2.0", "doom@x"];
     assert_eq!(u.skins(), left);
+    // That was no install, so what comes next is the first one.
+    fs::remove_dir(u.dir().join("skins/doom@1.2.0")).unwrap();
+    let again = skin("doom", "1.2.0", "again", vec![]);
+    u.source.offer(FROM, &[("doom", "1.2.0", 1, &again)]);
+    assert_eq!(u.install(&u.doom(FROM)), Outcome::Installed);
+}
+
+#[test]
+fn an_update_takes_the_place_only_of_what_it_was_made_for() {
+    let u = User::new();
+    let archives = ["1.0.0", "1.1.0"].map(|v| skin("doom", v, "x", vec![]));
+    let [old, new] = &archives;
+    u.source.offer(FROM, &[("doom", "1.0.0", 1, old)]);
+    u.source.offer("b/skins", &[("doom", "1.0.0", 1, old)]);
+    assert_eq!(u.install(&u.doom(FROM)), Outcome::Installed);
+    let how = How {
+        over: downloaded_as(&u.dir(), "doom"),
+        ..How::default()
+    };
+    // Another session takes it from another source, with the same version.
+    assert_eq!(u.install(&u.doom("b/skins")), Outcome::Installed);
+    u.source.offer(FROM, &[("doom", "1.1.0", 1, new)]);
+    let update = || u.store().install(&u.doom(FROM), NOW, &how);
+    assert_eq!(update(), Outcome::Changed);
+    assert_eq!(
+        find(&u.dir(), "doom").unwrap().marker.unwrap().source,
+        "b/skins"
+    );
+
+    u.source.offer(FROM, &[("doom", "1.0.0", 1, old)]);
+    assert_eq!(u.install(&u.doom(FROM)), Outcome::Installed);
+    u.source.offer(FROM, &[("doom", "1.1.0", 1, new)]);
+    settings::pin(&u.dir(), "doom", Some("1.0.0")).unwrap();
+    assert_eq!(update(), Outcome::Changed);
+    assert_eq!(u.skins(), ["doom@1.0.0"]);
+    settings::pin(&u.dir(), "doom", None).unwrap();
+    assert_eq!(update(), Outcome::Installed);
+    assert_eq!(u.skins(), ["doom@1.1.0"]);
 }
 
 #[test]
@@ -292,6 +331,7 @@ fn a_large_package_is_measured_and_waits_for_its_user() {
         let how = How {
             is_asked: true,
             confirmed: Some(confirmed),
+            over: None,
         };
         u.store().install(&offer, NOW, &how)
     };
@@ -321,6 +361,25 @@ fn a_package_of_many_files_waits_for_its_user() {
 }
 
 #[test]
+fn folders_that_only_the_paths_name_are_bounded_too() {
+    let u = User::new();
+    let files = |names: &[String]| {
+        let entries = names.iter().map(|n| file(n, b"")).collect();
+        skin("doom", "1.0.0", "x", entries)
+    };
+    let names: Vec<_> = (0..100).map(|n| format!("package/{n}/a")).collect();
+    let few = files(&names);
+    u.source.offer(FROM, &[("doom", "1.0.0", 1, &few)]);
+    assert_eq!(u.install(&u.doom(FROM)), Outcome::Installed);
+    let deep: Vec<_> = (0..5_100).map(|n| format!("package/{n}/b/a")).collect();
+    let many = files(&deep);
+    u.source.offer("b/skins", &[("doom", "1.0.0", 1, &many)]);
+    let why = failed(u.install(&u.doom("b/skins")));
+    assert!(why.contains("there is more in it than was said"), "{why}");
+    assert_eq!(u.skins(), ["doom@1.0.0"]);
+}
+
+#[test]
 fn what_failed_is_not_tried_again_by_itself_for_ten_minutes() {
     let u = User::new();
     let archive = skin("doom", "1.0.0", "x", vec![]);
@@ -333,18 +392,19 @@ fn what_failed_is_not_tried_again_by_itself_for_ten_minutes() {
     let why = failed(by_itself(NOW));
     assert!(why.contains("the download failed"), "{why}");
     u.source.reply(&path, Reply::HangUp);
-    for at in [NOW, NOW + 10 * MINUTE - 1] {
+    for at in [NOW + MINUTE, NOW + 10 * MINUTE] {
         assert_eq!(by_itself(at), Outcome::Held(why.clone()));
     }
     assert_eq!(u.packages(), 1);
-    failed(by_itself(NOW + 10 * MINUTE));
+    // The time counts from when it failed.
+    failed(by_itself(NOW + 11 * MINUTE));
     assert_eq!(u.packages(), 2);
 
     // The user need not wait, and a success ends it.
     u.source.serve(&path, &archive);
     assert_eq!(u.install(&offer), Outcome::Installed);
     fs::remove_dir_all(u.dir().join("skins/doom@1.0.0")).unwrap();
-    assert_eq!(by_itself(NOW + 10 * MINUTE), Outcome::Installed);
+    assert_eq!(by_itself(NOW + 11 * MINUTE), Outcome::Installed);
 }
 
 #[test]
@@ -354,7 +414,8 @@ fn an_index_that_is_not_right_changes_nothing() {
     let why = u.store().offers(&source, NOW, false).unwrap_err();
     assert_eq!(why, "a/skins: the server answered 404");
     u.source.offer(FROM, &[("../doom", "1.0.0", 1, b"")]);
-    assert_eq!(u.store().offers(&source, NOW, false).unwrap_err(), why);
+    let later = NOW + MINUTE;
+    assert_eq!(u.store().offers(&source, later, false).unwrap_err(), why);
     let why = u.store().offers(&source, NOW, true).unwrap_err();
     assert!(why.contains("its entry 1 is not right"), "{why}");
 
@@ -400,15 +461,22 @@ fn two_do_not_install_at_once_and_what_a_killed_one_left_goes() {
     let archive = skin("doom", "1.0.0", "x", vec![]);
     u.source.offer(FROM, &[("doom", "1.0.0", 1, &archive)]);
     let offer = u.doom(FROM);
-    fs::create_dir_all(u.dir().join("skins/.tmp-0123/package")).unwrap();
+    // Only what has the very form of the bar's own names is the bar's.
+    let left = ".tmp-0123456789abcdef";
+    let own = [".tmp-0000456789ABCDEF", ".tmp-0123", ".tmp-mine"];
+    for name in own.iter().chain([&left]) {
+        fs::create_dir_all(u.dir().join("skins").join(name).join("package")).unwrap();
+    }
     let lock = u.dir().join("skins/.lock");
     let held = FileLock::acquire(&lock, Duration::ZERO).unwrap();
     let by_itself = || u.store().install(&offer, NOW, &How::default());
     assert_eq!(by_itself(), Outcome::Busy);
-    assert_eq!(u.skins(), [".tmp-0123"]);
+    assert!(u.skins().contains(&left.to_owned()));
     drop(held);
     assert_eq!(by_itself(), Outcome::Installed);
-    assert_eq!(u.skins(), ["doom@1.0.0"]);
+    let mut expected = own.to_vec();
+    expected.push("doom@1.0.0");
+    assert_eq!(u.skins(), expected);
 }
 
 fn age(folder: &Path, by: Duration) {
