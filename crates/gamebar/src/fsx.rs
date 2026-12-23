@@ -55,8 +55,12 @@ pub fn read_file(path: &Path, most: usize) -> io::Result<Vec<u8>> {
 /// any link between `root` and the file, wherever it leads. `root` itself may be reached
 /// through a link.
 pub fn resolve_inside(root: &Path, relative: &Path) -> io::Result<PathBuf> {
-    let root = root.canonicalize()?;
-    let mut path = root.clone();
+    below(&root.canonicalize()?, relative)
+}
+
+/// [`resolve_inside`] for a `root` that is a real path already.
+pub(crate) fn below(root: &Path, relative: &Path) -> io::Result<PathBuf> {
+    let mut path = root.to_owned();
     for part in relative.components() {
         path.push(plain_name(part)?);
         if is_link(&fs::symlink_metadata(&path)?) {
@@ -64,7 +68,7 @@ pub fn resolve_inside(root: &Path, relative: &Path) -> io::Result<PathBuf> {
         }
     }
     let path = path.canonicalize()?;
-    if path == root || !path.starts_with(&root) {
+    if path == root || !path.starts_with(root) {
         return Err(refusal());
     }
     Ok(path)

@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io;
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -10,15 +11,17 @@ use gamebar_core::host::FsError;
 use gamebar_core::lua::{ENTRY, Package};
 
 use crate::files::write_atomic_bytes;
-use crate::fsx::{is_link, plain_name, read_file, refusal, resolve_inside};
+use crate::fsx::{below, is_link, plain_name, read_file, refusal, resolve_inside};
 use crate::host::fs_error;
 use crate::skins::folder::MANIFEST;
 
 /// When a file was last written and how large it is; None when there is none.
 type Stamp = Option<(SystemTime, u64)>;
 
-/// The most files of an own skin that are looked at each second; changes of the others are not seen.
-const WATCHED: usize = 500;
+/// The most files of an own skin that are looked at each second. When it has more, they take turns.
+const WATCHED: usize = 200;
+/// The most files that are watched at all.
+const SEEN: usize = 20_000;
 
 /// The folder of one skin.
 pub struct SkinPackage {
@@ -26,11 +29,14 @@ pub struct SkinPackage {
     /// Whether it is the user's own, whose scripts may write.
     is_own: bool,
     /// The files that an own skin asked for, as they were then.
-    seen: RefCell<BTreeMap<PathBuf, Stamp>>,
+    seen: RefCell<BTreeMap<String, Stamp>>,
+    /// The last of them that was looked at.
+    last: RefCell<String>,
 }
 
-fn stamp(path: &Path) -> Stamp {
-    let meta = std::fs::metadata(path).ok()?;
+/// What the file `path` of the package in `root` is now; none when it is where nothing is read.
+fn stamp(root: &Path, path: &str) -> Stamp {
+    let meta = std::fs::metadata(below(root, Path::new(path)).ok()?).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }
 
@@ -40,6 +46,7 @@ impl SkinPackage {
             root,
             is_own,
             seen: RefCell::default(),
+            last: RefCell::default(),
         };
         // Whatever becomes of the skin, these two decide what it is.
         package.note(MANIFEST);
@@ -51,18 +58,30 @@ impl SkinPackage {
         // A downloaded skin is replaced as a whole, so nobody asks about its files.
         if self.is_own {
             let mut seen = self.seen.borrow_mut();
-            let path = self.root.join(path);
-            if seen.len() < WATCHED && !seen.contains_key(&path) {
-                let stamp = stamp(&path);
-                seen.insert(path, stamp);
+            if seen.len() < SEEN && !seen.contains_key(path) {
+                let root = self.root.canonicalize();
+                let stamp = root.ok().and_then(|root| stamp(&root, path));
+                seen.insert(path.into(), stamp);
             }
         }
     }
 
     /// Whether a file that the user's own skin asked for is another one now.
     pub fn has_changed(&self) -> bool {
+        let root = self.root.canonicalize();
+        let now = |path: &str| root.as_ref().ok().and_then(|root| stamp(root, path));
         let seen = self.seen.borrow();
-        seen.iter().any(|(path, before)| stamp(path) != *before)
+        let mut last = self.last.borrow_mut();
+        let from = (Bound::Excluded(last.as_str()), Bound::Unbounded);
+        let next: Vec<_> = seen
+            .range::<str, _>(from)
+            .chain(seen.range::<str, _>((Bound::Unbounded, Bound::Included(last.as_str()))))
+            .take(WATCHED)
+            .collect();
+        if let Some((path, _)) = next.last() {
+            last.clone_from(path);
+        }
+        next.into_iter().any(|(path, before)| now(path) != *before)
     }
 
     fn read_file(&self, path: &str, most: usize) -> io::Result<Vec<u8>> {
@@ -105,9 +124,9 @@ impl Package for SkinPackage {
         }
         self.write_file(path, bytes).map_err(fs_error)?;
         // What the skin wrote itself does not start it anew.
-        let path = self.root.join(path);
-        if let Some(seen) = self.seen.borrow_mut().get_mut(&path) {
-            *seen = stamp(&path);
+        if let Some(seen) = self.seen.borrow_mut().get_mut(path) {
+            let root = self.root.canonicalize();
+            *seen = root.ok().and_then(|root| stamp(&root, path));
         }
         Ok(())
     }
@@ -174,15 +193,36 @@ mod tests {
     }
 
     #[test]
-    fn a_skin_that_asks_for_ever_more_files_is_watched_in_part() {
+    fn the_files_of_a_skin_with_many_take_turns() {
         let tmp = tempfile::tempdir().unwrap();
         let package = SkinPackage::new(tmp.path().to_path_buf(), true);
         for n in 0..2 * WATCHED {
             assert_eq!(package.read(&n.to_string(), 1), Err(FsError::NotFound));
         }
-        assert_eq!(package.seen.borrow().len(), WATCHED);
-        fs::write(tmp.path().join(ENTRY), "").unwrap();
-        assert!(package.has_changed());
+        // Three looks get to each of them at least once.
+        let looks = || (0..3).filter(|_| package.has_changed()).count();
+        assert_eq!(looks(), 0);
+        for changed in ["0", "399", ENTRY] {
+            fs::write(tmp.path().join(changed), "").unwrap();
+            assert!(looks() > 0, "{changed}");
+            fs::remove_file(tmp.path().join(changed)).unwrap();
+            assert_eq!(looks(), 0, "{changed}");
+        }
+    }
+
+    #[test]
+    fn nothing_behind_a_link_is_watched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, victim) = (tmp.path().join("skin"), tmp.path().join("victim"));
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&victim).unwrap();
+        fs::write(victim.join("x"), "1").unwrap();
+        link_dir(&victim, &root.join("out"));
+        let package = SkinPackage::new(root, true);
+        assert!(package.read("out/x", 1).is_err());
+        assert_eq!(package.seen.borrow()["out/x"], None);
+        fs::write(victim.join("x"), "22").unwrap();
+        assert!(!package.has_changed());
     }
 
     #[test]
