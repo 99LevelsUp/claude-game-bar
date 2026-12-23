@@ -75,8 +75,6 @@ pub struct Axis {
 
 /// More room than any surface has; needs are not added up beyond it.
 const MOST: usize = 10_000;
-/// How often the room beside the shares is worked out anew; every time there is a little more.
-const TRIES: usize = 8;
 
 /// `room` divided by weight, rounded down, with what remains going to the first ones.
 fn shares(room: usize, weights: &[f64]) -> Vec<usize> {
@@ -370,16 +368,8 @@ impl Axis {
         };
         let mut shrunk = shrink(&claims, inner);
         if !stars.is_empty() && shrunk.iter().sum::<usize>() + stars_for(&shrunk) > inner {
-            let mut most = 0;
-            shrunk = shrink(&claims, 0);
-            for _ in 0..TRIES {
-                let more = inner.saturating_sub(stars_for(&shrunk));
-                if more <= most {
-                    break;
-                }
-                most = more;
-                shrunk = shrink(&claims, most);
-            }
+            let least = shrink(&claims, 0);
+            shrunk = shrink(&claims, inner.saturating_sub(stars_for(&least)));
         }
         let mut left = inner.saturating_sub(shrunk.iter().sum());
         for (&i, size) in plain.iter().zip(&shrunk) {
