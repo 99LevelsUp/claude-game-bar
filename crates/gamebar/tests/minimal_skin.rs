@@ -282,7 +282,12 @@ fn a_text_that_scrolls_goes_on_between_two_refreshes() {
     s.skin(
         "moving",
         "surfaces.under = function()
-            return text { value = 'a text that is too long for its place', max_ch_width = 10, scroll = true }
+            return text {
+                value = 'a text that is too long for its place',
+                max_ch_width = 10,
+                scroll = true,
+                scroll_speed = 10,
+            }
         end",
     );
     s.set("GAMEBAR_SKIN", "moving");
