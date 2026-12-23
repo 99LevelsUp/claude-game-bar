@@ -32,8 +32,8 @@ pub const LEVELS: usize = 32;
 const ENTRY: usize = 64;
 /// How many times the most that is kept may be read at once: what is refused was read too.
 const READ: usize = 4;
-/// How long reading may take.
-const TIME: Duration = Duration::from_millis(100);
+/// How long reading may take; far more than what may be read needs.
+const TIME: Duration = Duration::from_millis(200);
 
 /// The type of a parameter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
