@@ -151,6 +151,10 @@ The diagram is illustrative.
 
 **Complexity:** Medium
 
+## Decision
+
+The owner chose idea 3 on 2026-12-23, changed so that a change which cannot be kept is only not saved and holds up nothing else. The changed rule is in `docs/ideation/2026-12-23-skin-variables-cases.md`. Who wins a conflict (idea 1) is still open.
+
 ## Rejection Summary
 
 | # | Idea | Reason Rejected |

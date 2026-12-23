@@ -8,6 +8,23 @@ mode: repo-grounded
 
 The reviews of `docs/ideation/2026-12-23-skin-variables-ideation.md` named these cases. The idea numbers are those of that document.
 
+## Decided
+
+Owner's decision, 2026-12-23: scripts write into the table (idea 3), because that is natural in Lua. Idea 3 changes in these points, which remove its main downsides:
+
+- **A change that cannot be kept stays in the script and is only not saved.** The file keeps the value it had, a notice names the variable, and the next save judges again from the beginning. Nothing is put back into the script's table for a refusal.
+- When the merged document is over a limit, the changes of this session that grew most are left out one after another until it fits. The rest is saved. What did not grow is never left out, so in the worst case the file stays as large as it was.
+- One rule holds for every reason: too large, too deep, a table that holds itself, the wrong type, or something in it that is no data. The variable is not saved as a whole. Only `nil` removes a variable.
+- A session with such a change goes on taking over what others changed.
+- The table is read at most once a second, and only when a script ran, so a notice comes soon and the bar has a recent copy after a memory error.
+- A table that others changed is filled in place, so that a script's reference to it stays good. One that stands in several places is replaced.
+
+What this does not give: a notice has no line number, a script sees a value that will be gone after a restart, and about a second of changes is lost with a memory error.
+
+Checked with a model of two sessions and two variables, all 1 048 576 combinations of the file, both bases and both tables: the bar never makes the file outgrow the larger of the limit and its earlier size, nothing is left out that would fit, and the state settles. 200 000 random documents with two limits kept the limit too, whatever the order of their keys. The model used the rule that the file wins a conflict, which is not decided yet. It leaves out defaults, failed writes, unreadable files and wrong types. A reading took 2 µs for a few variables, 0.6 ms for 1 500 entries and 5 ms at the limit on a desktop computer; the Raspberry Pi was not measured.
+
+This changes SCR-10 of the specification: "the previous value stays" holds for the file and no longer for the script, and a function inside a table keeps the whole variable from being saved, where it is only left out today.
+
 ## Whichever way scripts write
 
 - Who wins when a session and the file both changed a variable, and whether edits by hand and `/game-bar skin set` differ from what scripts write.
@@ -26,7 +43,7 @@ The reviews of `docs/ideation/2026-12-23-skin-variables-ideation.md` named these
 - Which part of a save runs on the thread that draws, when surfaces draw again after others' changes arrive, and how much a save near the limit may cost on the Raspberry Pi.
 - Whether a save that changes nothing leaves the file, its comments and its layout alone.
 
-## If a call changes `vars` (idea 2)
+## If a call changes `vars` (idea 2, not chosen)
 
 - The call's name and form, for one variable, for several at once and for removing one, since a table cannot hold `nil`.
 - Whether a refusal raises an error, returns the reason or both, and what becomes of earlier calls when the surface fails later.
@@ -36,10 +53,8 @@ The reviews of `docs/ideation/2026-12-23-skin-variables-ideation.md` named these
 - What a script sees that calls while it goes through `vars`. A test with Luau showed that adding variables there can go on until the time limit ends it.
 - `vars` has to be named to the compiler as a global that changes. The same test showed that a script otherwise goes on seeing the value from before the call.
 
-## If scripts write into the table (idea 3)
+## If scripts write into the table (idea 3, chosen)
 
-- What counts for the comparison in place of a value that is no data or has the wrong type; it must not count as a removal.
-- Whether the script's table is corrected afterwards.
-- Whether settings still arrive from others while the script's table is over the limit.
-- Which document a new Luau state starts with after a memory error, and how old it may be.
-- What becomes of references to a stored table when another session changes it.
+- What happens when there is too much to read, or reading takes too long, so that not every variable was judged.
+- How often the notice of a change that is still not saved shows again.
+- What happens when a script replaces the whole table with `vars = {}`.
