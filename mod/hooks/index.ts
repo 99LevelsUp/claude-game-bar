@@ -4,6 +4,7 @@
 // the newest frame the child sends. It renders nothing: every frame is the binary's bytes, passed
 // on as the status line's text. It starts another child when the session's id changes, when the
 // child dies or goes silent, and when the child names the binary of the version the mod wants.
+// What the user writes after `/game-bar` goes to the child as well, and its answer is shown.
 import type { Child, EngineInterface, Register, RenderElement, Settings, Timer } from 'claude-code'
 
 import type { GameBarFrame, GameBarLink, GameBarView } from '../types'
@@ -41,6 +42,10 @@ const MAX_RESTART_MS = 30_000
 const USAGE_MS = 15_000
 /** How long a warning's toast stays on the bar: the longest a toast may. */
 const WARNING_MS = 60_000
+/** How long the bar may take to answer a command. */
+const REPLY_MS = 3_000
+/** How long the toast stays that says what came of a command. */
+const RESULT_MS = 15_000
 /** How soon a frame the host refused to store is stored again. */
 const FRAME_RETRY_MS = 50
 /** A line longer than this from the child is dropped. */
@@ -48,6 +53,8 @@ const MAX_LINE = 1 << 22
 
 const NO_PATH = 'claude-game-bar: no bar binary is set up; run `claude-game-bar install`'
 const LOST = 'claude-game-bar: the bar has not answered for 30 s'
+const NO_ANSWER = 'claude-game-bar: the bar did not answer'
+const NO_BAR = 'claude-game-bar: no bar is running in this session'
 const NO_HELLO =
   "claude-game-bar: the bar's binary does not speak the protocol of the bar's mod; update both"
 const HANDED_OVER_TWICE =
@@ -110,6 +117,9 @@ let permissionMode: string | undefined
 let settingsMode: string | undefined
 let outputStyle: string | null | undefined
 let viewChain: Promise<void> = Promise.resolve()
+/** The commands that wait for an answer, by the number they were sent with. */
+const asked = new Map<number, { bar: Bar; answer: (text: string) => void }>()
+let lastAsked = 0
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
@@ -465,6 +475,7 @@ function retire($: EngineInterface, b: Bar) {
   if (bar === b) bar = undefined
   for (const key of b.toasts) $.ui.toast(undefined, { place: 'bar', key })
   b.toasts.clear()
+  for (const one of [...asked.values()]) if (one.bar === b) one.answer(NO_ANSWER)
 }
 
 /**
@@ -627,6 +638,13 @@ async function onLine($: EngineInterface, b: Bar, text: string) {
       // The skin that hung is no longer the one that is drawn.
       hangs = 0
       break
+    case 'reply':
+      if (typeof line.id === 'number' && typeof line.text === 'string') asked.get(line.id)?.answer(line.text)
+      break
+    case 'result':
+      // Not on the bar's one line, which would cut off what to write next.
+      if (typeof line.text === 'string') $.ui.toast(line.text, { timeoutMs: RESULT_MS })
+      break
   }
   await patchView($, () => ({ link: 'live' }))
 }
@@ -727,6 +745,25 @@ async function slowTick($: EngineInterface) {
   await readSettings($)
 }
 
+// ---- the command -----------------------------------------------------------------------------
+
+/** What the bar answers to `/game-bar <args>`, or why it does not. */
+async function ask($: EngineInterface, args: string): Promise<string> {
+  const b = bar
+  if (!b || b.greeting === 'refused') return latched ?? (await readView($)).notice ?? NO_BAR
+  const id = (lastAsked += 1)
+  return new Promise(resolve => {
+    const late = $.clock.after(REPLY_MS, () => answer(NO_ANSWER))
+    const answer = (text: string) => {
+      late.cancel()
+      asked.delete(id)
+      resolve(text)
+    }
+    asked.set(id, { bar: b, answer })
+    send($, b, { type: 'command', id, args })
+  })
+}
+
 // ---- drawing ---------------------------------------------------------------------------------
 
 /** Whether an SGR sequence's parameters end faint text: a reset, or normal intensity. */
@@ -772,6 +809,22 @@ export const register: Register = on => {
     if (!frame || frame.load !== LOAD || frame.columns > columns || frame.rows > maxRows) return empty
     return next({ ...e, props: { ...e.props, text: view.link === 'faint' ? faint(frame.text) : frame.text } })
   })
+
+  on('session.start', async ($, e, next) => {
+    // Without the command the bar still draws.
+    await attempt(() =>
+      $.command.register({
+        name: 'game-bar',
+        description: 'Choose, download and set up the skins of the bar',
+        argumentHint: 'skin list|use|next|add|remove|update|pin|unpin|params|set|forget|debug',
+        immediate: true,
+      }),
+    )
+    return next(e)
+  })
+
+  // The answer holds texts of downloaded skins, so it is for the person alone, not for the model.
+  on('command.run', { command: 'game-bar' }, async ($, e) => ({ text: await ask($, e.args), isTextDisplayOnly: true as const }))
 
   on('session.measure', ($, e, next) => {
     background(sendUsage($))

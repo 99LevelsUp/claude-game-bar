@@ -61,9 +61,10 @@ docs/                 this file, plans, ideation, measurements, the old backlog'
 Code mod holds. The mod and the process speak one JSON object per line on the process's stdin and
 stdout (`crates/gamebar/src/bar/lines.rs`, whose header comment shows every line): the mod sends
 `hello` with the protocol version and how often a render of this session hung, the status line's `site` (columns and rows), the `session`, its
-`usage`, the settings it sees (`env`, `effort`, `outputStyle`) and `event` lines; the process sends
-`hello`, `frame` (the text and the size it was drawn for),
-`keepalive`, `notice`, `warning`, `error` and `restart`. A line of a type a side does not know is
+`usage`, the settings it sees (`env`, `effort`, `outputStyle`), `event` lines and a `command` line for
+what the user wrote after `/game-bar`; the process sends `hello`, `frame` (the text and the size it
+was drawn for), `keepalive`, `notice`, `warning`, `error`, `restart`, `chosen` (another skin is drawn
+now), `reply` (the answer to a command) and `result` (what came of it later). A line of a type a side does not know is
 ignored; a change an older peer would misread takes a new protocol version. A process whose first
 line is not `hello`, or whose `hello` names another protocol version, draws no frames: the mod shows one
 notice until it reloads, unless the process hands over to another binary.
@@ -119,6 +120,13 @@ reloads.
   every process it started ends with it. After one that failed or ran out of time the last value
   stays; it goes after a second failure in a row or three times its frequency. Git is run without
   the file-system monitor a repository's configuration may name.
+- `/game-bar skin …` is answered by a thread of its own (`crates/gamebar/src/bar/command.rs`), which
+  changes the settings, a skin's variables and its data. What needs the network it hands to the
+  thread that downloads and updates skins (`crates/gamebar/src/bar/keeper.rs`), answers at once that
+  it is under way, and the result comes later. So a slow source holds up neither the answer, for
+  which the mod waits 3 s, nor the frames. Only `skin debug` is answered by the render thread, which
+  alone has the skin. The skins that each source had when it was last asked are in
+  `skins/.offers.json`, so listing them asks nobody.
 - The mod's `hello` names the plugin's version (`crates/gamebar/src/bar/version.rs`). A process of
   another version looks for that version among its install's owner-only version folders and, when
   it is there, answers `restart` with its binary and ends. When it is not, the process draws anyway

@@ -110,8 +110,11 @@ export function fakeHost(on: On, init: { bridgePath?: string | null; statusLine?
   if (init.statusLine !== undefined) settings.statusLine = init.statusLine
   const children: FakeChild[] = []
   const toasts: { text: string | undefined; key: string | undefined }[] = []
+  const registered: { name: string; immediate?: true }[] = []
   const host = {
     clock,
+    /** The commands the plugin registered. */
+    registered,
     settings,
     setBridgePath,
     children,
@@ -191,6 +194,10 @@ export function fakeHost(on: On, init: { bridgePath?: string | null; statusLine?
   on('ui.toast', ($, e) => {
     toasts.push({ text: e.text, key: e.key })
     return { value: undefined } as never
+  })
+  on('command.register', ($, e) => {
+    registered.push({ name: e.name, immediate: e.immediate })
+    return { value: { command: e.name } } as never
   })
   on('session.id', () => ({ value: host.sessionId }) as never)
   on('session.cwd', () => ({ value: '/w/p' }) as never)

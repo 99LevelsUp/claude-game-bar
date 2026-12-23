@@ -29,6 +29,11 @@ hooks, which an organization's required plugin can keep from a user's mod. Each 
 without waiting, and a hook calls `next` once and returns its answer untouched, so a call never
 waits on the bar.
 
+The mod registers one command, `/game-bar`. It sends what was typed after it to the child as a
+`command` line and shows the child's `reply`; when none comes within 3 s, or no child runs, it says
+so. A `result` line, which tells later what came of a download, is shown as a toast. The answers hold
+texts of downloaded skins, so they are shown to the person and never sent to the model.
+
 The mod starts the binary its `bridgePath` option names: an absolute path, read from the current
 settings every time it starts a child, in `pluginConfigs` under the key `game-bar`,
 `game-bar@inline` or `game-bar@<marketplace>`, as `options.bridgePath`. There is no install command
