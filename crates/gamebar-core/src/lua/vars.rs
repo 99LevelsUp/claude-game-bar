@@ -628,17 +628,6 @@ impl State {
         self.table.raw_set(name, value)
     }
 
-    /// Whether the script has for `key` what it should find there.
-    fn is_as_shown(&self, lua: &Lua, key: &Key) -> mlua::Result<bool> {
-        let shown = shown(&self.params, &self.base, key);
-        let now: Value = self.table.raw_get(key_to_lua(lua, key)?)?;
-        Ok(match Reader::new().read(&now) {
-            _ if now.is_nil() => shown.is_none(),
-            Ok(now) => Some(&now) == shown,
-            Err(_) => false,
-        })
-    }
-
     /// Puts the default of `key` into the table when the script left nothing there. Returns whether
     /// it did.
     fn put_default(&mut self, lua: &Lua, key: &Key) -> mlua::Result<bool> {
@@ -669,7 +658,7 @@ impl State {
         let new = self.base.clone();
         let keys: BTreeSet<&Key> = old.keys().chain(new.keys()).collect();
         let changed = keys.into_iter().filter(|key| old.get(key) != new.get(key));
-        let (mut saved, mut to_put, mut same) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut saved, mut to_put) = (Vec::new(), Vec::new());
         for key in changed {
             let own = self.changes.remove(key);
             if own.as_ref().is_some_and(|own| own.as_ref() == new.get(key)) {
@@ -686,23 +675,14 @@ impl State {
                     self.lost.pop_front();
                 }
             }
-            let is_other = shown(&self.params, &old, key) != shown(&self.params, &new, key);
-            if is_lost || is_other {
-                to_put.push(key);
-            } else {
-                same.push(key);
-            }
+            // Also when it is the default that was there before: the script can have written it since
+            // the last reading.
+            to_put.push(key);
         }
         // Only now, for the table can fail, and by then every change has to be settled.
         let mut is_new = false;
         for key in saved {
             is_new |= self.put_default(lua, key)?;
-        }
-        for key in same {
-            // The script can have written it since the last reading.
-            if !self.is_as_shown(lua, key)? {
-                to_put.push(key);
-            }
         }
         if to_put.is_empty() {
             return Ok(is_new);
