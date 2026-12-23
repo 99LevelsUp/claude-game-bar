@@ -2,7 +2,7 @@
 //!
 //! For folders others can plant files in: a link there must not lead out of the folder.
 
-use std::fs::{self, File, Metadata};
+use std::fs::{self, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
@@ -35,8 +35,14 @@ pub fn read_file(path: &Path, most: usize) -> io::Result<Vec<u8>> {
     if !fs::metadata(path)?.is_file() {
         return Err(io::Error::other("not a file"));
     }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    // Something else may have come in its place since then.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
     let mut bytes = Vec::new();
-    File::open(path)?
+    options
+        .open(path)?
         .take(most as u64 + 1)
         .read_to_end(&mut bytes)?;
     Ok(bytes)

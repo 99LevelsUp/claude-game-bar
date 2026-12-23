@@ -130,7 +130,8 @@ pub fn put(doc: &mut DocumentMut, key: &str, value: impl Into<Value>) {
     doc[key] = Item::Value(value);
 }
 
-/// Changes the settings in the user directory `dir` by `edit`.
+/// Changes the settings in the user directory `dir` by `edit`, which sets values with [`put`]: one
+/// assigned directly loses the comment beside it.
 pub fn change(dir: &Path, edit: impl FnOnce(&mut DocumentMut)) -> Result<(), String> {
     let failed = |why: String| format!("{} is not changed: {why}", dir.join(FILE).display());
     let io_failed = |e: io::Error| failed(e.to_string());
