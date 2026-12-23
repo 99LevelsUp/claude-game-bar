@@ -66,7 +66,8 @@ pub struct Place {
 #[derive(Debug)]
 pub struct Axis {
     tracks: Vec<State>,
-    /// What lies over several shares needs of them, by their numbers among the shares.
+    /// What lies over several tracks with a share among them: the tracks, and what it needs. How
+    /// much of that the shares must give depends on the sizes that the other tracks get.
     spans: Vec<(Range<usize>, Claim)>,
     /// The room between two tracks.
     gap: usize,
@@ -74,6 +75,8 @@ pub struct Axis {
 
 /// More room than any surface has; needs are not added up beyond it.
 const MOST: usize = 10_000;
+/// How often the room beside the shares is worked out anew; every time there is a little more.
+const TRIES: usize = 8;
 
 /// `room` divided by weight, rounded down, with what remains going to the first ones.
 fn shares(room: usize, weights: &[f64]) -> Vec<usize> {
@@ -203,15 +206,11 @@ impl Axis {
             .iter()
             .filter_map(|i| Some((i.start, i.span, i.claim?)))
             .collect();
-        // What covers more tracks adds only what the others do not need already.
-        items.sort_by_key(|(_, span, _)| *span);
-        let mut stars = vec![0];
-        for track in tracks {
-            stars.push(stars[stars.len() - 1] + usize::from(matches!(track, Track::Star(_))));
-        }
+        // What covers more tracks adds only what the others do not need already. The rest of the
+        // order is there to be the same whatever the order of the children.
+        items.sort_by_key(|(start, span, claim)| (*span, *start, claim.min, claim.nat));
         for (start, span, claim) in items {
-            let shares = stars[start]..stars[start + span];
-            axis.claim(start, span, shares, claim);
+            axis.claim(start..start + span, claim);
         }
         for (state, (has_item, has_living)) in axis.tracks.iter_mut().zip(had) {
             state.is_gone = match state.track {
@@ -224,34 +223,29 @@ impl Axis {
         axis
     }
 
-    /// Takes in what an item over `span` tracks needs, among which are the shares `shares`.
-    fn claim(&mut self, start: usize, span: usize, shares_in: Range<usize>, claim: Claim) {
-        let gaps = self.gap * (span - 1);
-        let tracks = &mut self.tracks[start..start + span];
+    /// Takes in what an item over the tracks `range` needs.
+    fn claim(&mut self, range: Range<usize>, claim: Claim) {
+        let gaps = self.gap * (range.len() - 1);
+        let tracks = &mut self.tracks[range.clone()];
         if let [one] = tracks {
             if !matches!(one.track, Track::Fixed(_)) {
                 one.claim.cover(claim);
             }
             return;
         }
-        // A track that is still empty takes its gap with it.
-        let is_there = |s: &&State| s.track != Track::Auto || s.claim.nat > 0;
-        let there = tracks.iter().filter(is_there).count();
-        let gaps = if shares_in.is_empty() {
-            gaps
-        } else {
-            self.gap * (there - 1)
-        };
         // The shares take all of what the other tracks lack.
-        let lacking = |need: usize, of: fn(&Claim) -> usize| {
-            let plain = tracks.iter().filter(|s| !matches!(s.track, Track::Star(_)));
-            need.saturating_sub(plain.fold(gaps, |a, s| a.saturating_add(of(&s.claim))))
-        };
-        let (min, nat) = (lacking(claim.min, |c| c.min), lacking(claim.nat, |c| c.nat));
-        if !shares_in.is_empty() {
-            self.spans.push((shares_in, Claim { min, nat, ..claim }));
+        if tracks.iter().any(|s| matches!(s.track, Track::Star(_))) {
+            self.spans.push((range, claim));
             return;
         }
+        let lacking = |need: usize, of: fn(&Claim) -> usize| {
+            need.saturating_sub(
+                tracks
+                    .iter()
+                    .fold(gaps, |a, s| a.saturating_add(of(&s.claim))),
+            )
+        };
+        let (min, nat) = (lacking(claim.min, |c| c.min), lacking(claim.nat, |c| c.nat));
         let is_open = |s: &&mut State| s.track == Track::Auto;
         let mut open: Vec<_> = tracks.iter_mut().filter(is_open).collect();
         if open.is_empty() {
@@ -269,6 +263,8 @@ impl Axis {
                 .max(if claim.grow > 0.0 { claim.max } else { 0 });
             c.grow = c.grow.max(claim.grow);
         }
+        // A track that is still empty takes its gap with it.
+        let is_there = |s: &&State| s.track != Track::Auto || s.claim.nat > 0;
         let there = tracks.iter().filter(is_there).count();
         let gaps = self.gap * there.saturating_sub(1);
         let have = |of: fn(&Claim) -> usize| tracks.iter().fold(gaps, |a, s| a + of(&s.claim));
@@ -287,23 +283,32 @@ impl Axis {
         self.gap * there.saturating_sub(1)
     }
 
-    /// The room for the shares when each needs what `of` says of its content.
-    fn stars(&self, of: fn(&Claim) -> usize) -> usize {
-        let needs: Vec<_> = self
-            .tracks
-            .iter()
-            .filter_map(|s| match s.track {
-                Track::Star(w) => Some((w, of(&s.claim))),
-                _ => None,
-            })
-            .collect();
-        if needs.is_empty() {
-            0
-        } else {
-            let spans = self.spans.iter();
-            let spans: Vec<_> = spans.map(|(all, c)| (all.clone(), of(c))).collect();
-            room_for(&needs, &spans)
+    /// The room for the shares when everything needs what `of` says and the other tracks have the
+    /// sizes `plain`, by their numbers among all tracks.
+    fn stars(&self, plain: &[usize], of: fn(&Claim) -> usize) -> usize {
+        // How many shares, living tracks and cells of the others come before each track.
+        let mut before = vec![(0, 0, 0)];
+        let mut needs = Vec::new();
+        for (state, size) in self.tracks.iter().zip(plain) {
+            let (mut stars, mut there, mut cells) = before[before.len() - 1];
+            if let Track::Star(weight) = state.track {
+                needs.push((weight, of(&state.claim)));
+                stars += 1;
+            } else {
+                cells += size;
+            }
+            there += usize::from(!state.is_gone);
+            before.push((stars, there, cells));
         }
+        if needs.is_empty() {
+            return 0;
+        }
+        let spans = self.spans.iter().map(|(range, claim)| {
+            let (first, end) = (before[range.start], before[range.end]);
+            let have = self.gap * (end.1 - first.1 - 1) + end.2 - first.2;
+            (first.0..end.0, of(claim).saturating_sub(have))
+        });
+        room_for(&needs, &spans.collect::<Vec<_>>())
     }
 
     /// The living tracks that are not shares.
@@ -313,14 +318,21 @@ impl Axis {
     }
 
     fn total(&self, of: fn(&Claim) -> usize) -> usize {
-        let plain = self.plain().map(|(_, s)| of(&s.claim));
-        let all = plain.fold(self.gaps() + self.stars(of), usize::saturating_add);
+        let mut plain = vec![0; self.tracks.len()];
+        for (i, state) in self.plain() {
+            plain[i] = of(&state.claim);
+        }
+        let all = plain.iter().fold(self.gaps(), |a, n| a.saturating_add(*n));
+        // As sizes of cells they are no larger than this.
+        plain.iter_mut().for_each(|n| *n = (*n).min(MOST));
+        let all = all.saturating_add(self.stars(&plain, of));
         if all > MOST { usize::MAX } else { all }
     }
 
     /// The least room in which nothing is cut.
     pub fn min(&self) -> usize {
-        self.total(|c| c.min).min(MOST)
+        // Shares of what lies over other tracks too can need less when those are larger.
+        self.total(|c| c.min).min(self.nat())
     }
 
     pub fn nat(&self) -> usize {
@@ -347,8 +359,28 @@ impl Axis {
             .filter(|&i| matches!(self.tracks[i].track, Track::Star(_)))
             .collect();
         let mut sizes = vec![0; self.tracks.len()];
-        let for_plain = inner.saturating_sub(self.stars(|c| c.min));
-        let shrunk = shrink(&claims, for_plain);
+        // The larger the other tracks, the less the shares must give to what lies over both. So the
+        // others get their natural sizes if that will do, or else as much as leaves enough.
+        let stars_for = |shrunk: &[usize]| {
+            let mut all = vec![0; self.tracks.len()];
+            for (&i, size) in plain.iter().zip(shrunk) {
+                all[i] = *size;
+            }
+            self.stars(&all, |c| c.min)
+        };
+        let mut shrunk = shrink(&claims, inner);
+        if !stars.is_empty() && shrunk.iter().sum::<usize>() + stars_for(&shrunk) > inner {
+            let mut most = 0;
+            shrunk = shrink(&claims, 0);
+            for _ in 0..TRIES {
+                let more = inner.saturating_sub(stars_for(&shrunk));
+                if more <= most {
+                    break;
+                }
+                most = more;
+                shrunk = shrink(&claims, most);
+            }
+        }
         let mut left = inner.saturating_sub(shrunk.iter().sum());
         for (&i, size) in plain.iter().zip(&shrunk) {
             sizes[i] = *size;
@@ -394,9 +426,12 @@ impl Axis {
     }
 
     /// The room of the tracks from `start` on, with the gaps between them.
-    pub fn cell(places: &[Place], start: usize, span: usize) -> Place {
+    pub fn cell(&self, places: &[Place], start: usize, span: usize) -> Place {
         let tracks = &places[start..start + span];
-        let mut there = tracks.iter().filter(|p| p.size > 0);
+        // A share without a cell of its own still has its gap.
+        let states = self.tracks[start..].iter();
+        let mut there = tracks.iter().zip(states).filter(|(_, s)| !s.is_gone);
+        let mut there = there.by_ref().map(|(p, _)| p);
         let Some(first) = there.next() else {
             return tracks[0];
         };
@@ -548,7 +583,7 @@ mod tests {
         let axis = Axis::new(&[Auto; 2], 1, &items);
         assert_eq!(sizes(&axis, 80), [5, 5]);
         assert_eq!((axis.min(), axis.nat()), (4, 11));
-        assert_eq!(Axis::cell(&axis.solve(80), 0, 2), Place { at: 0, size: 11 });
+        assert_eq!(axis.cell(&axis.solve(80), 0, 2), Place { at: 0, size: 11 });
         // A share takes it whole.
         let axis = Axis::new(&[Auto, Star(1.0)], 1, &items);
         assert_eq!(axis.nat(), 11);
@@ -612,5 +647,73 @@ mod tests {
         assert_eq!(room_for(&[(1.0, 0); 3], &[(1..3, 3)]), 5);
         assert_eq!(room_for(&[(1.0, 0); 12], &[(10..12, 1)]), 11);
         assert_eq!(room_for(&[(1.0, 0); 10], &[(5..10, 6)]), 16);
+    }
+
+    /// What is wrong with a grid that has two items.
+    fn wrong(tracks: &[Track], gap: usize, items: [Item; 2]) -> Option<String> {
+        let axis = Axis::new(tracks, gap, &items);
+        let other = Axis::new(tracks, gap, &[items[1], items[0]]);
+        let (min, nat) = (axis.min(), axis.nat());
+        if min > nat {
+            return Some(format!("min {min} over nat {nat}"));
+        }
+        if (min, nat) != (other.min(), other.nat()) {
+            return Some("the order of the items matters".into());
+        }
+        // The cells that several shares leave over go to the first ones, so that the others can have
+        // less in more room.
+        let shares = tracks.iter().filter(|t| matches!(t, Star(_))).count();
+        let is_asked = |room: &usize| shares < 2 || *room == min || *room == nat;
+        for room in (min..=nat + 3).filter(is_asked) {
+            let places = axis.solve(room);
+            for Item { start, span, claim } in items {
+                // Tracks of a fixed size give no more than that.
+                let there = &tracks[start..start + span];
+                if there.iter().all(|t| matches!(t, Fixed(_))) {
+                    continue;
+                }
+                let claim = claim.unwrap_or_default();
+                let need = if room == nat { claim.nat } else { claim.min };
+                let has = axis.cell(&places, start, span).size;
+                if has < need {
+                    return Some(format!(
+                        "{has} for {need} in {room}, {min} to {nat}: {places:?}"
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn every_small_grid_gives_its_items_what_it_says() {
+        for count in 1..=4 {
+            let kinds: &[Track] = match count {
+                4 => &[Auto, Star(1.0)],
+                _ => &[Auto, Fixed(2), Star(1.0), Star(3.0)],
+            };
+            let ranges = |count| (0..count).flat_map(move |s| (1..=count - s).map(move |n| (s, n)));
+            for code in 0..kinds.len().pow(count as u32) {
+                let kind = |i| kinds[code / kinds.len().pow(i as u32) % kinds.len()];
+                let tracks: Vec<Track> = (0..count).map(kind).collect();
+                for ((s1, n1), (s2, n2)) in
+                    ranges(count).flat_map(|a| ranges(count).map(move |b| (a, b)))
+                {
+                    for (c1, c2) in [((1, 5), (5, 5)), ((2, 2), (1, 3)), ((5, 5), (5, 5))] {
+                        for gap in 0..=1 {
+                            let item = |start, span, (min, nat)| Item {
+                                start,
+                                span,
+                                claim: Some(claim(min, nat)),
+                            };
+                            let items = [item(s1, n1, c1), item(s2, n2, c2)];
+                            if let Some(what) = wrong(&tracks, gap, items) {
+                                panic!("{what}\n{tracks:?} gap {gap} {items:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

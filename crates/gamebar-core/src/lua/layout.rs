@@ -509,7 +509,7 @@ impl<'a> Pass<'a> {
             }
             let grid = self.parts[index].grid.as_ref().expect("a grid");
             let (start, span) = grid.cells[number][axis];
-            let cell = Axis::cell(&places, start, span);
+            let cell = tracks.cell(&places, start, span);
             has_dropped |= self.place(child, axis, cell);
         }
         let part = &mut self.parts[index];
