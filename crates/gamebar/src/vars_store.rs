@@ -9,7 +9,7 @@
 //! newer than the file's. A value that moved while its time did not was edited by hand, at the
 //! time the file was written.
 //!
-//! A file that is no such literal is never touched.
+//! A file that is no such literal is never touched. A time in it that is no number counts as none.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -126,6 +126,12 @@ impl VarsStore {
     /// Saves `edits` and what could not be saved before, and finds what others changed.
     pub fn save(&mut self, edits: Vec<Edit>, clock: Clock) -> Saved {
         for edit in edits {
+            // It came and went before anyone else could see it. Kept, such ones would pile up for as
+            // long as the file cannot be written.
+            if edit.value.is_none() && !self.seen.contains_key(&edit.key) {
+                self.pending.remove(&edit.key);
+                continue;
+            }
             let at = (clock.unix - (clock.now - edit.at)) * 1000.0;
             self.pending.insert(edit.key, (edit.value, at.round()));
         }

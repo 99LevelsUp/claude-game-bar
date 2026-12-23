@@ -281,6 +281,26 @@ fn a_save_that_fails_leaves_the_file_whole() {
 }
 
 #[test]
+fn a_variable_that_came_and_went_unsaved_leaves_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (mut a, _) = Session::start(dir, 0.0);
+    a.taken(&[("x", "1", 0.0)], 0.0);
+    let good = read(dir);
+    fs::write(file(dir), "broken").unwrap();
+    assert!(
+        a.save(&[("came", "1", 1.0), ("x", "2", 1.0)], 1.0)
+            .warning
+            .is_some()
+    );
+    a.save(&[("came", "nil", 2.0)], 2.0);
+    fs::write(file(dir), good).unwrap();
+    a.save(&[], 3.0);
+    let text = read(dir);
+    assert!(text.contains("x = 2") && !text.contains("came"), "{text}");
+}
+
+#[test]
 fn removed_variables_never_fill_the_file() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -291,7 +311,8 @@ fn removed_variables_never_fill_the_file() {
     a.taken(&[("v", &format!("'{}'", "v".repeat(half)), 0.0)], 0.0);
     for n in 0..30 {
         let at = n as f64;
-        a.taken(&[(&long(n), "nil", at)], at);
+        a.taken(&[(&long(n), "1", at)], at);
+        a.taken(&[(&long(n), "nil", at + 0.5)], at + 0.5);
     }
     let text = read(dir);
     assert!(text.len() <= VARS_SIZE);
