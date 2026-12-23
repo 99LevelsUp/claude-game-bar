@@ -669,7 +669,7 @@ impl State {
         let new = self.base.clone();
         let keys: BTreeSet<&Key> = old.keys().chain(new.keys()).collect();
         let changed = keys.into_iter().filter(|key| old.get(key) != new.get(key));
-        let (mut saved, mut to_put) = (Vec::new(), Vec::new());
+        let (mut saved, mut to_put, mut same) = (Vec::new(), Vec::new(), Vec::new());
         for key in changed {
             let own = self.changes.remove(key);
             if own.as_ref().is_some_and(|own| own.as_ref() == new.get(key)) {
@@ -687,15 +687,22 @@ impl State {
                 }
             }
             let is_other = shown(&self.params, &old, key) != shown(&self.params, &new, key);
-            // The script can have written it since the last reading.
-            if is_lost || is_other || !self.is_as_shown(lua, key)? {
+            if is_lost || is_other {
                 to_put.push(key);
+            } else {
+                same.push(key);
             }
         }
         // Only now, for the table can fail, and by then every change has to be settled.
         let mut is_new = false;
         for key in saved {
             is_new |= self.put_default(lua, key)?;
+        }
+        for key in same {
+            // The script can have written it since the last reading.
+            if !self.is_as_shown(lua, key)? {
+                to_put.push(key);
+            }
         }
         if to_put.is_empty() {
             return Ok(is_new);
