@@ -26,12 +26,14 @@
 //! runtime directory is made and checked before the first render that uses it; one that is not
 //! private is hidden from every render, with a warning.
 //!
-//! Skins are downloaded and updated by a thread of its own as well ([`keeper`]).
+//! Skins are downloaded and updated by a thread of its own as well ([`keeper`]), and another one
+//! answers what the user asks for with `/game-bar` ([`command`]).
 //!
 //! When stdin closes or stdout breaks, the render thread finishes the render it is in, so no write
 //! is left half done, and the process exits; a render that does not finish within [`EXIT_GRACE`]
 //! is left to the process's end.
 
+mod command;
 pub mod events;
 mod gh;
 mod git;
@@ -54,8 +56,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gamebar_core::dirs::{runtime_dir, state_paths};
-use gamebar_core::host::Host;
+use gamebar_core::dirs::{runtime_dir, state_paths, user_dir};
+use gamebar_core::host::{Host, env_get};
 use gamebar_core::json::text;
 use gamebar_core::metrics::catalogue::Source;
 use gamebar_core::metrics::registry::Registry;
@@ -66,6 +68,7 @@ use crate::rates_writer::RatesWriter;
 use crate::skins::download::Server;
 use crate::tool::ToolCommand;
 
+use command::{Again, Asked, Commands, clean, is_debug};
 use keeper::{Keeper, Task};
 use lines::{BarLine, MAX_LINE, PROTOCOL, ShimLine};
 use overlay::{Overlay, SessionFiles};
@@ -277,10 +280,15 @@ pub fn serve(input: Box<dyn BufRead + Send>, out: Out, config: Config) {
                 // Sent however the thread ends, a panic outside a render's own guard included:
                 // serve then returns, the process ends and the mod starts the next one.
                 let _done = DoneOnDrop(signal);
+                let to = events.clone();
                 let wake = move || {
-                    let _ = events.send(Inbox::Wake);
+                    let _ = to.send(Inbox::Wake);
                 };
-                let mut bar = Bar::new(config, out, rendering, Show::new(Arc::new(wake)));
+                let again = move || {
+                    let _ = events.send(Inbox::ChooseAgain);
+                };
+                let show = Show::new(Arc::new(wake));
+                let mut bar = Bar::new(config, out, rendering, show, Arc::new(again));
                 bar.run(&inbox);
                 bar.show.end();
             })
@@ -373,6 +381,8 @@ enum Inbox {
     BadLine(String),
     /// The skin has something to go on with.
     Wake,
+    /// The user chose a skin.
+    ChooseAgain,
     /// stdin closed.
     Closed,
 }
@@ -452,6 +462,7 @@ struct Bar {
     metrics: Registry,
     show: Show,
     keeper: Keeper,
+    commands: Commands,
     /// Whether the keeper knows the user's directory.
     is_kept: bool,
     hangs: u32,
@@ -471,7 +482,9 @@ struct Bar {
 }
 
 impl Bar {
-    fn new(config: Config, out: Out, rendering: Rendering, show: Show) -> Bar {
+    fn new(config: Config, out: Out, rendering: Rendering, show: Show, again: Again) -> Bar {
+        let server = config.skins.clone();
+        let keeper = Keeper::start(server, config.clock, Arc::clone(&again), out.clone());
         Bar {
             behind: None,
             restarting: false,
@@ -490,7 +503,8 @@ impl Bar {
                 .filter(|(k, _)| FORWARDED_ENV.contains(&k.as_str()))
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
-            keeper: Keeper::start(config.skins.clone(), config.clock, out.clone()),
+            commands: Commands::start(keeper.clone(), again, out.clone()),
+            keeper,
             is_kept: false,
             config,
             out,
@@ -569,6 +583,10 @@ impl Bar {
                     Inbox::Closed => return,
                     Inbox::Line(line) => dirty |= self.take_line(line),
                     Inbox::Wake => is_woken = true,
+                    Inbox::ChooseAgain => {
+                        self.show.choose_again();
+                        dirty = true;
+                    }
                     Inbox::BadLine(why) => {
                         if self.greeting != Greeting::Refused {
                             self.out.say(&BarLine::Error(&why));
@@ -645,8 +663,29 @@ impl Bar {
                 }
                 true
             }
+            (Greeting::Spoken, ShimLine::Command { id, args }) => {
+                self.answer(id, args);
+                false
+            }
             (Greeting::Spoken, line) => self.session.apply(&line),
         }
+    }
+
+    /// Answers a command, or has it answered.
+    fn answer(&self, id: u32, args: String) {
+        if is_debug(&args) {
+            let text = &clean(&self.show.report());
+            self.out.say(&BarLine::Reply { id, text });
+            return;
+        }
+        let base = Arc::clone(&self.config.base_env);
+        let mut host = LiveHost::new(base, self.session_env());
+        self.commands.send(Asked {
+            id,
+            args,
+            user_dir: user_dir(&mut host).into(),
+            own: env_get(&host, "SKIN").filter(|name| !name.is_empty()),
+        });
     }
 
     /// Settles which binary draws: this one, the installed one of version `wanted` (answered with
@@ -908,7 +947,7 @@ mod tests {
     fn bar(config: Config) -> Bar {
         let out = Out::new(Box::new(io::sink()));
         let show = Show::new(Arc::new(|| ()));
-        Bar::new(config, out, Rendering::default(), show)
+        Bar::new(config, out, Rendering::default(), show, Arc::new(|| ()))
     }
 
     #[test]

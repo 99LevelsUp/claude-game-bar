@@ -1,0 +1,599 @@
+//! `/game-bar skin …`: what the user asks of the bar in the chat.
+//!
+//! The mod waits a few seconds for an answer, so a thread of its own answers: it reads and changes
+//! the settings and the files of the skins, and hands whatever needs the network to the thread that
+//! downloads ([`super::keeper`]), which says later what came of it. Only `debug` is answered by the
+//! render thread, for only that one has the skin.
+//!
+//! Every word of a command is checked before it becomes a part of a path, and every line of an
+//! answer is cleaned, for a skin's texts are in it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Sender, channel};
+use std::time::Duration;
+
+use gamebar_core::cells::printable;
+use gamebar_core::lua::{Key, Literal, ParamKind, VARS_ENTRIES, VARS_LEVELS, parse};
+use gamebar_core::skin_manifest::{Declared, is_name, version_of};
+use gamebar_core::text::JoinedEmoji;
+use semver::Version;
+
+use super::Out;
+use super::keeper::{Errand, Keeper, Then};
+use super::lines::BarLine;
+use super::show::MINIMAL;
+use crate::fsx::real_dir;
+use crate::settings::{self, Settings};
+use crate::skins::data_folder;
+use crate::skins::folder::{Downloaded, SkinFolder, downloaded, find, list, skins_dir};
+use crate::skins::source::Source;
+use crate::skins::store::known_offers;
+use crate::vars_store::{self, VarsStore};
+
+/// The most lines of an answer, and characters of a line.
+const LINES: usize = 400;
+const WIDTH: usize = 300;
+/// How often a change of a variable is tried while other processes save theirs, and how long after
+/// one another.
+const TRIES: usize = 20;
+const PAUSE: Duration = Duration::from_millis(50);
+
+const USAGE: &str = "\
+/game-bar skin list
+/game-bar skin use <skin>, or <owner>/<repository>/<skin>
+/game-bar skin next
+/game-bar skin add <owner>/<repository>
+/game-bar skin remove <owner>/<repository>
+/game-bar skin update [<skin>]
+/game-bar skin update auto on|off
+/game-bar skin pin <skin> [<version>]
+/game-bar skin unpin <skin>
+/game-bar skin params [<skin>]
+/game-bar skin set <skin> <variable> <value>
+/game-bar skin forget <skin>
+/game-bar skin debug";
+
+/// A command, and what the session that it was given in knows.
+pub struct Asked {
+    pub id: u32,
+    pub args: String,
+    pub user_dir: PathBuf,
+    /// The skin that the session's `GAMEBAR_SKIN` names.
+    pub own: Option<String>,
+}
+
+/// Lets the session look at once which skin it shows.
+pub type Again = Arc<dyn Fn() + Send + Sync>;
+
+/// The way to the thread that answers.
+pub struct Commands(Option<Sender<Asked>>);
+
+struct Desk {
+    keeper: Keeper,
+    again: Again,
+}
+
+type Lines = Result<Vec<String>, String>;
+
+/// `lines` as they may be shown.
+pub fn clean(lines: &[String]) -> String {
+    let one = |line: &String| {
+        let line = line.replace(char::is_whitespace, " ");
+        let line = printable(&line, JoinedEmoji::Together);
+        line.chars().take(WIDTH).collect::<String>()
+    };
+    let mut out: Vec<String> = lines.iter().take(LINES).map(one).collect();
+    if lines.len() > LINES {
+        out.push(format!("and {} more lines", lines.len() - LINES));
+    }
+    out.join("\n")
+}
+
+/// Whether `args` ask for what only the render thread knows.
+pub fn is_debug(args: &str) -> bool {
+    args.split_whitespace().eq(["skin", "debug"])
+}
+
+impl Commands {
+    pub fn start(keeper: Keeper, again: Again, out: Out) -> Commands {
+        let (tell, asked) = channel::<Asked>();
+        let desk = Desk { keeper, again };
+        let run = move || {
+            for one in asked {
+                let lines = desk.answer(&one).unwrap_or_else(|why| vec![why]);
+                let text = &clean(&lines);
+                out.say(&BarLine::Reply { id: one.id, text });
+            }
+        };
+        let started = std::thread::Builder::new()
+            .name("gamebar-command".into())
+            .spawn(run);
+        Commands(started.is_ok().then_some(tell))
+    }
+
+    pub fn send(&self, asked: Asked) {
+        if let Some(tell) = &self.0 {
+            // The mod says when there is no answer.
+            let _ = tell.send(asked);
+        }
+    }
+}
+
+/// The names of the skins that there are, and of those that the user's sources offer.
+fn names(user_dir: &Path, settings: &Settings) -> BTreeSet<String> {
+    let there = list(user_dir).0.into_iter().map(|s| s.manifest.name);
+    let mut names: BTreeSet<String> = there.collect();
+    names.extend(downloaded(user_dir).into_iter().map(|d| d.name));
+    names.insert(MINIMAL.into());
+    let offers = known_offers(user_dir);
+    let of = |s: &Source| offers.get(s.as_str()).into_iter().flat_map(BTreeMap::keys);
+    names.extend(settings.sources.iter().flat_map(of).cloned());
+    names
+}
+
+/// `why`, with the skins that there are.
+pub fn with_names(why: &str, user_dir: &Path, settings: &Settings) -> String {
+    let names: Vec<String> = names(user_dir, settings).into_iter().collect();
+    format!("{why}; there are {}", names.join(", "))
+}
+
+/// Makes `name` the skin of every session. `own` is what the session's own variable names.
+pub fn select(user_dir: &Path, name: &str, own: Option<&str>) -> Result<String, String> {
+    settings::change(user_dir, |doc| settings::put(doc, "skin", name))?;
+    let said = format!("{name} is the skin now");
+    Ok(match own.filter(|own| *own != name) {
+        Some(own) => {
+            format!("{said}, but GAMEBAR_SKIN names {own} here, so this session goes on with that")
+        }
+        None => said,
+    })
+}
+
+fn is_own(user_dir: &Path, name: &str) -> bool {
+    skins_dir(user_dir).join(name).is_dir()
+}
+
+fn there(user_dir: &Path, name: &str) -> Option<Downloaded> {
+    downloaded(user_dir).into_iter().find(|d| d.name == name)
+}
+
+/// The skin `name` as it is drawn; the error names the others when there is no such one.
+fn skin(user_dir: &Path, settings: &Settings, name: &str) -> Result<SkinFolder, String> {
+    if name == MINIMAL {
+        return Err(format!(
+            "{MINIMAL} is a part of the bar and has nothing to set"
+        ));
+    }
+    find(user_dir, name).map_err(|why| {
+        let is_there = is_own(user_dir, name) || there(user_dir, name).is_some();
+        if is_there || !is_name(name) {
+            why
+        } else if names(user_dir, settings).contains(name) {
+            format!("{name} is not installed; /game-bar skin use {name}")
+        } else {
+            with_names(&why, user_dir, settings)
+        }
+    })
+}
+
+/// The downloaded skin `name`; the user's own one is refused.
+fn not_own(user_dir: &Path, settings: &Settings, name: &str) -> Result<Downloaded, String> {
+    if is_name(name) && is_own(user_dir, name) {
+        return Err(format!(
+            "{name} is your own skin, which the bar leaves as it is"
+        ));
+    }
+    // One that is there and cannot be drawn is as good as any.
+    let one = there(user_dir, name).ok_or_else(|| skin(user_dir, settings, name).err());
+    one.map_err(|why| why.unwrap_or_else(|| format!("{name} is not installed")))
+}
+
+/// The same, with the source that it is from, which the user must still have.
+fn from_source(
+    user_dir: &Path,
+    settings: &Settings,
+    name: &str,
+) -> Result<(Downloaded, Source), String> {
+    let one = not_own(user_dir, settings, name)?;
+    let source = settings
+        .sources
+        .iter()
+        .find(|s| s.as_str() == one.marker.source);
+    let source = source.cloned().ok_or_else(|| {
+        let from = &one.marker.source;
+        format!("{name} is from {from}, which is no source of yours; /game-bar skin add {from}")
+    })?;
+    Ok((one, source))
+}
+
+/// What `text` is as a variable of the kind `kind`.
+fn value_of(kind: ParamKind, text: &str) -> Option<Literal> {
+    let literal = || parse(text.as_bytes(), VARS_LEVELS, VARS_ENTRIES).ok();
+    let value = match kind {
+        ParamKind::Number => Literal::Number(text.parse().ok().filter(|n: &f64| n.is_finite())?),
+        ParamKind::Text if !text.starts_with(['"', '\'']) => text.into(),
+        _ => literal()?,
+    };
+    kind.has(&value).then_some(value)
+}
+
+fn variables(skin: &SkinFolder) -> Result<&[Declared], String> {
+    let vars = &skin.manifest.vars;
+    let name = &skin.manifest.name;
+    let none = || format!("{name} has no variables that can be set");
+    (!vars.is_empty())
+        .then_some(vars.as_slice())
+        .ok_or_else(none)
+}
+
+/// Sets a variable of the skin `name` in its file. The sessions see it there.
+fn save(user_dir: &Path, name: &str, key: &Key, value: &Literal) -> Result<(), String> {
+    let changes = [(key.clone(), Some(value.clone()))].into();
+    let mut why = "other sessions are saving".to_owned();
+    for _ in 0..TRIES {
+        // Each time from the file as it is: what the user asks for now comes last.
+        let (mut store, base, warning) = VarsStore::open(data_folder(user_dir, name));
+        if let Some(warning) = warning {
+            return Err(warning);
+        }
+        let answer = store.exchange(&base, &changes, true);
+        if let Some(over) = answer.merged.left_out.get(key) {
+            return Err(format!("{name} would have over {over} in its variables"));
+        }
+        if answer.is_done && answer.file.get(key) == Some(value) {
+            return Ok(());
+        }
+        why = answer.warning.unwrap_or(why);
+        std::thread::sleep(PAUSE);
+    }
+    Err(format!("{key} is not set: {why}"))
+}
+
+fn say(text: impl Into<String>) -> Lines {
+    Ok(vec![text.into()])
+}
+
+impl Desk {
+    fn answer(&self, asked: &Asked) -> Lines {
+        let words: Vec<&str> = asked.args.split_whitespace().collect();
+        let dir = asked.user_dir.as_path();
+        let own = asked.own.as_deref();
+        let ["skin", words @ ..] = words.as_slice() else {
+            return usage();
+        };
+        let settings = settings::read(dir)?;
+        match words {
+            ["list"] => Ok(self.list(dir, &settings, own)),
+            ["use", what] => self.choose(asked, &settings, what, false),
+            ["use", what, "confirm"] => self.choose(asked, &settings, what, true),
+            ["next"] => self.next(dir, &settings, own),
+            ["add", source] => self.add(dir, source),
+            ["remove", source] => remove(dir, &settings, source),
+            ["update"] => self.update(dir, None, false),
+            ["update", "auto", is @ ("on" | "off")] => {
+                settings::change(dir, |doc| settings::put(doc, "auto_update", *is == "on"))?;
+                say(format!("automatic updates of skins are {is}"))
+            }
+            ["update", name] => self.update_one(dir, &settings, name, false),
+            ["update", name, "confirm"] => self.update_one(dir, &settings, name, true),
+            ["pin", name] => {
+                let one = not_own(dir, &settings, name)?;
+                pin(dir, name, &one.version)
+            }
+            ["pin", name, version] => self.pin(dir, &settings, name, version, false),
+            ["pin", name, version, "confirm"] => self.pin(dir, &settings, name, version, true),
+            ["unpin", name] => {
+                if !settings.pins.contains_key(*name) {
+                    return Err(format!("{name} is not pinned"));
+                }
+                settings::pin(dir, name, None)?;
+                say(format!("{name} is updated again"))
+            }
+            ["params"] => {
+                let name = own.or(settings.skin.as_deref()).unwrap_or(MINIMAL);
+                params(dir, &settings, name)
+            }
+            ["params", name] => params(dir, &settings, name),
+            ["set", name, variable, _, ..] => {
+                // The value goes as it was written, with its spaces.
+                let mut rest = asked.args.trim();
+                for _ in 0..4 {
+                    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+                    rest = rest[end..].trim_start();
+                }
+                set(dir, &settings, name, variable, rest)
+            }
+            ["forget", name] => forget(dir, &settings, name),
+            _ => usage(),
+        }
+    }
+
+    /// Hands `errand` on; `now` is what the user is told meanwhile.
+    fn send(&self, dir: &Path, errand: Errand, now: String) -> Lines {
+        if self.keeper.ask(dir, errand) {
+            say(now)
+        } else {
+            Err("nothing is downloaded here, as GAMEBAR_INERT is set".into())
+        }
+    }
+
+    fn list(&self, dir: &Path, settings: &Settings, own: Option<&str>) -> Vec<String> {
+        let (skins, wrong) = list(dir);
+        let chosen = settings.skin.as_deref().unwrap_or(MINIMAL);
+        let mark = |name: &str| if name == chosen { "*" } else { " " };
+        let mut lines = BTreeMap::new();
+        for skin in &skins {
+            let m = &skin.manifest;
+            let from = match &skin.marker {
+                Some(marker) => format!("from {}", marker.source),
+                None => "in development".into(),
+            };
+            let pinned = if settings.pins.contains_key(&m.name) && skin.marker.is_some() {
+                ", pinned"
+            } else {
+                ""
+            };
+            let line = format!(
+                "{} {} {}, {from}{pinned}: {}",
+                mark(&m.name),
+                m.name,
+                m.version,
+                m.description
+            );
+            lines.insert((m.name.clone(), String::new()), line);
+        }
+        let minimal = format!("{} {MINIMAL}, a part of the bar", mark(MINIMAL));
+        lines.insert((MINIMAL.into(), String::new()), minimal);
+        let offers = known_offers(dir);
+        for source in &settings.sources {
+            for (name, version) in offers.get(source.as_str()).into_iter().flatten() {
+                let is_it = |s: &SkinFolder| {
+                    let from = s.marker.as_ref().map(|m| m.source.as_str());
+                    s.manifest.name == *name && from == Some(source.as_str())
+                };
+                if !skins.iter().any(is_it) {
+                    let line = format!("  {name} {version}, from {source}, not installed");
+                    lines.insert((name.clone(), source.to_string()), line);
+                }
+            }
+        }
+        let mut out: Vec<String> = lines.into_values().collect();
+        out.extend(wrong);
+        let sources: Vec<&str> = settings.sources.iter().map(Source::as_str).collect();
+        out.push(match sources.is_empty() {
+            true => "no sources; /game-bar skin add <owner>/<repository>".into(),
+            false => format!("sources: {}", sources.join(", ")),
+        });
+        if !settings.auto_update {
+            out.push("automatic updates are off".into());
+        }
+        if let Some(own) = own {
+            out.push(format!("GAMEBAR_SKIN names {own} in this session"));
+        }
+        out
+    }
+
+    fn select(&self, dir: &Path, name: &str, own: Option<&str>) -> Lines {
+        let said = select(dir, name, own)?;
+        (self.again)();
+        say(said)
+    }
+
+    fn choose(&self, asked: &Asked, settings: &Settings, what: &str, is_confirmed: bool) -> Lines {
+        let dir = asked.user_dir.as_path();
+        let own = asked.own.as_deref();
+        let (source, name) = match what.rsplit_once('/') {
+            Some((source, name)) => (Some(source_of(source)?), name),
+            None => (None, what),
+        };
+        if !is_name(name) {
+            return Err(format!("{name:?} is not the name of a skin"));
+        }
+        if let Some(source) = &source {
+            if !settings.sources.contains(source) {
+                return Err(format!(
+                    "{source} is no source of yours; /game-bar skin add {source}"
+                ));
+            }
+            if is_own(dir, name) || name == MINIMAL {
+                return Err(format!(
+                    "{name} from {source} would not be drawn: your own skin or the bar's of that name \
+                     stands before it"
+                ));
+            }
+        } else if name == MINIMAL || is_own(dir, name) {
+            if name != MINIMAL {
+                find(dir, name)?;
+            }
+            return self.select(dir, name, own);
+        }
+        let there = there(dir, name).filter(|d| {
+            let is_from = |s: &Source| s.as_str() == d.marker.source;
+            source.as_ref().is_none_or(is_from)
+        });
+        if there.is_some() && find(dir, name).is_ok() {
+            return self.select(dir, name, own);
+        }
+        if settings.sources.is_empty() {
+            let why = format!("there is no skin {name:?}");
+            return Err(with_names(&why, dir, settings));
+        }
+        let version = settings.pins.get(name).and_then(|v| version_of(v));
+        let errand = Errand::Get {
+            source,
+            name: name.into(),
+            version,
+            is_confirmed,
+            command: format!("/game-bar skin use {what} confirm"),
+            then: Then::Use(asked.own.clone()),
+        };
+        self.send(
+            dir,
+            errand,
+            format!("looking for {name} and downloading it"),
+        )
+    }
+
+    fn next(&self, dir: &Path, settings: &Settings, own: Option<&str>) -> Lines {
+        let mut names: BTreeSet<String> =
+            list(dir).0.into_iter().map(|s| s.manifest.name).collect();
+        names.insert(MINIMAL.into());
+        let now = settings.skin.as_deref().unwrap_or(MINIMAL);
+        let after = names.iter().find(|name| name.as_str() > now);
+        let next = after.or(names.first()).filter(|name| *name != now);
+        let next = next.ok_or("there is no other skin; /game-bar skin add <owner>/<repository>")?;
+        self.select(dir, next, own)
+    }
+
+    fn add(&self, dir: &Path, text: &str) -> Lines {
+        let source = source_of(text)?;
+        let now = format!("asking {source} for its skins");
+        self.send(dir, Errand::Add(source), now)
+    }
+
+    fn update(&self, dir: &Path, name: Option<&str>, is_confirmed: bool) -> Lines {
+        let now = format!(
+            "looking for a newer version of {}",
+            name.unwrap_or("every skin")
+        );
+        let name = name.map(str::to_owned);
+        self.send(dir, Errand::Update { name, is_confirmed }, now)
+    }
+
+    fn update_one(&self, dir: &Path, settings: &Settings, name: &str, is_sure: bool) -> Lines {
+        from_source(dir, settings, name)?;
+        if let Some(version) = settings.pins.get(name) {
+            return Err(format!(
+                "{name} is pinned to {version}; /game-bar skin unpin {name} first"
+            ));
+        }
+        self.update(dir, Some(name), is_sure)
+    }
+
+    fn pin(
+        &self,
+        dir: &Path,
+        settings: &Settings,
+        name: &str,
+        version: &str,
+        is_confirmed: bool,
+    ) -> Lines {
+        let wanted = version_of(version);
+        let wanted = wanted.ok_or_else(|| format!("{version:?} is not a version like 1.2.3"))?;
+        if there(dir, name).is_some_and(|d| d.version == wanted) && !is_own(dir, name) {
+            return pin(dir, name, &wanted);
+        }
+        let (_, source) = from_source(dir, settings, name)?;
+        let errand = Errand::Get {
+            source: Some(source),
+            name: name.into(),
+            command: format!("/game-bar skin pin {name} {wanted} confirm"),
+            version: Some(wanted),
+            is_confirmed,
+            then: Then::Pin,
+        };
+        self.send(dir, errand, format!("downloading {name} {version}"))
+    }
+}
+
+fn usage() -> Lines {
+    Ok(USAGE.lines().map(str::to_owned).collect())
+}
+
+fn source_of(text: &str) -> Result<Source, String> {
+    let why =
+        || format!("{text:?} is no source; one is a repository on GitHub, <owner>/<repository>");
+    Source::parse(text).ok_or_else(why)
+}
+
+/// Pins the skin `name` to `version`, which is there.
+pub fn pin(dir: &Path, name: &str, version: &Version) -> Lines {
+    settings::pin(dir, name, Some(&version.to_string()))?;
+    say(format!("{name} stays at {version} until it is unpinned"))
+}
+
+fn remove(dir: &Path, settings: &Settings, text: &str) -> Lines {
+    let source = source_of(text)?;
+    if !settings.sources.contains(&source) {
+        let all: Vec<&str> = settings.sources.iter().map(Source::as_str).collect();
+        return Err(match all.is_empty() {
+            true => "you have no sources".into(),
+            false => format!(
+                "{source} is no source of yours; they are {}",
+                all.join(", ")
+            ),
+        });
+    }
+    settings::remove_source(dir, &source)?;
+    say(format!(
+        "{source} is no longer a source; the skins from it stay, without updates"
+    ))
+}
+
+fn params(dir: &Path, settings: &Settings, name: &str) -> Lines {
+    let skin = skin(dir, settings, name)?;
+    let vars = variables(&skin)?;
+    let (_, stored, warning) = VarsStore::open(data_folder(dir, name));
+    let line = |v: &Declared| {
+        let p = &v.param;
+        let default = p.default.as_ref();
+        let is_right = |value: &&Literal| p.kind.has(value);
+        let value = stored.get(&Key::from(p.name.as_str())).filter(is_right);
+        let write = |value: Option<&Literal>| value.map_or("not set".into(), Literal::write);
+        let is_default = match value.is_none() || value == default {
+            true => String::new(),
+            false => format!(", {} by default", write(default)),
+        };
+        let value = write(value.or(default));
+        format!(
+            "{} = {value} ({}{is_default}): {}",
+            p.name,
+            p.kind.name(),
+            v.description
+        )
+    };
+    let mut out: Vec<String> = vars.iter().map(line).collect();
+    out.extend(warning);
+    Ok(out)
+}
+
+fn set(dir: &Path, settings: &Settings, name: &str, variable: &str, text: &str) -> Lines {
+    let skin = skin(dir, settings, name)?;
+    let vars = variables(&skin)?;
+    let Some(declared) = vars.iter().find(|v| v.param.name == variable) else {
+        let all: Vec<&str> = vars.iter().map(|v| v.param.name.as_str()).collect();
+        return Err(format!(
+            "{name} has no variable {variable:?}; it has {}",
+            all.join(", ")
+        ));
+    };
+    let kind = declared.param.kind;
+    let value = value_of(kind, text);
+    let value =
+        value.ok_or_else(|| format!("{variable} stays as it is: it must be {}", kind.name()))?;
+    save(dir, name, &Key::from(variable), &value)?;
+    say(format!("{variable} of {name} is {} now", value.write()))
+}
+
+/// Deletes the data folder of the skin `name`, whether that is there or not.
+fn forget(dir: &Path, settings: &Settings, name: &str) -> Lines {
+    if !is_name(name) {
+        return Err(format!("{name:?} is not the name of a skin"));
+    }
+    let folder = data_folder(dir, name);
+    let failed = |e: io::Error| format!("{} is not deleted: {e}", folder.display());
+    match real_dir(&folder) {
+        Ok(Some(_)) => {}
+        Ok(None) => return Err(failed(io::Error::other("it is a link or no folder"))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            skin(dir, settings, name)?;
+            return say(format!("{name} has saved nothing"));
+        }
+        Err(e) => return Err(failed(e)),
+    }
+    vars_store::delete(&folder).map_err(failed)?;
+    say(format!("everything that {name} saved is deleted"))
+}

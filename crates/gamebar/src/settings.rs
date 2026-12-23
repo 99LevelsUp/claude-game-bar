@@ -12,7 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use toml_edit::{DocumentMut, Item, Value};
+use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
 use crate::files::write_atomic;
 use crate::fsx::read_file;
@@ -152,6 +152,49 @@ impl SettingsFile {
         }
         Ok(())
     }
+}
+
+/// The settings in the user directory `dir` as they are now.
+pub fn read(dir: &Path) -> Result<Settings, String> {
+    let text = text(dir).and_then(|text| parse(&text.unwrap_or_default()));
+    let failed = |why| format!("{} is not used: {why}", dir.join(FILE).display());
+    text.map(|doc| Settings::of(&doc)).map_err(failed)
+}
+
+/// Adds `source`, unless it is there.
+pub fn add_source(dir: &Path, source: &Source) -> Result<(), String> {
+    change(dir, |doc| {
+        if doc.get("sources").and_then(Item::as_array).is_none() {
+            doc["sources"] = Item::Value(Array::new().into());
+        }
+        let sources = doc["sources"].as_array_mut().expect("it was put there");
+        let is_it = |v: &Value| v.as_str().and_then(Source::parse).as_ref() == Some(source);
+        if !sources.iter().any(is_it) {
+            sources.push(source.as_str());
+        }
+    })
+}
+
+pub fn remove_source(dir: &Path, source: &Source) -> Result<(), String> {
+    change(dir, |doc| {
+        if let Some(sources) = doc.get_mut("sources").and_then(Item::as_array_mut) {
+            sources.retain(|v| v.as_str().and_then(Source::parse).as_ref() != Some(source));
+        }
+    })
+}
+
+/// Pins the skin `name` to `version`, or to none.
+pub fn pin(dir: &Path, name: &str, version: Option<&str>) -> Result<(), String> {
+    change(dir, |doc| {
+        if doc.get("pins").and_then(Item::as_table_like).is_none() {
+            doc["pins"] = Item::Table(Table::new());
+        }
+        let pins = doc["pins"].as_table_like_mut().expect("it was put there");
+        match version {
+            Some(version) => pins.insert(name, Item::Value(version.into())),
+            None => pins.remove(name),
+        };
+    })
 }
 
 /// Sets the entry `key`; a comment beside its old value stays.

@@ -29,10 +29,11 @@ fn every_element_is_told_with_its_place_and_what_the_net_did_to_it() {
 }
 
 #[test]
-fn a_hidden_item_of_a_list_and_an_empty_text_are_not_dropped() {
-    let skin = Skin::showing("grid { text { value = '' }, text 'x' }");
+fn an_empty_text_is_not_dropped() {
+    let skin = Skin::showing("grid { text { value = '' }, text { value = 'x' } }");
     skin.frame(None);
     let text = skin.script.report().join("\n");
+    assert!(text.contains("  grid 0,0 80x5"), "{text}");
     assert!(!text.contains("dropped"), "{text}");
     assert!(!text.contains("shrunk"), "{text}");
 }
@@ -41,7 +42,7 @@ fn a_hidden_item_of_a_list_and_an_empty_text_are_not_dropped() {
 fn calls_are_told_with_their_part_of_the_time() {
     let skin = Skin::new(
         "surfaces.under = function()
-            return grid { column_defs = { '*' }, row_defs = { '*' }, function() return text 'x' end }
+            return grid { column_defs = { '*' }, row_defs = { '*' }, function() return text { value = 'x' } end }
         end
         animate(function() wait(0) end)",
     );

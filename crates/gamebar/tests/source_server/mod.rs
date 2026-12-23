@@ -23,6 +23,8 @@ pub enum Reply {
     /// 200 with this body, announcing this length: more than the body is a dropped download.
     Body(Arc<Vec<u8>>, usize),
     Redirect(String),
+    /// 200 with this body, after this time.
+    Slow(Duration, Arc<Vec<u8>>),
     /// Closes the connection without an answer.
     HangUp,
 }
@@ -133,6 +135,10 @@ fn answer(stream: TcpStream, shared: &Shared) {
     let (status, body) = match reply {
         Some(Reply::HangUp) => return,
         Some(Reply::Body(body, length)) => (format!("200 OK\r\nContent-Length: {length}"), body),
+        Some(Reply::Slow(time, body)) => {
+            std::thread::sleep(time);
+            (format!("200 OK\r\nContent-Length: {}", body.len()), body)
+        }
         Some(Reply::Redirect(to)) => (
             format!("302 Found\r\nLocation: {to}\r\nContent-Length: 0"),
             empty,

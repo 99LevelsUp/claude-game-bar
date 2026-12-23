@@ -2,51 +2,96 @@
 //! lock of the skins folder.
 //!
 //! It works off its tasks one by one, and in between looks for updates now and then
-//! ([`crate::skins::update`]).
+//! ([`crate::skins::update`]). What the user asked for in the chat ([`super::command`]) it says when
+//! it is done.
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
+use gamebar_core::skin_manifest::version_of;
 use semver::Version;
 
 use super::Out;
+use super::command::{Again, clean, pin, select, with_names};
 use super::lines::BarLine;
-use crate::settings::{Settings, SettingsFile};
+use crate::settings::{self, Settings, SettingsFile};
 use crate::skins::download::Server;
-use crate::skins::store::{How, Outcome, Store};
+use crate::skins::folder::{Downloaded, downloaded, skins_dir};
+use crate::skins::source::{Offer, Source};
+use crate::skins::store::{Confirmed, How, Outcome, Store, known_offers};
 use crate::skins::update::{self, Wish};
 
 /// How often it asks whether the daily look is due.
 const LOOK: Duration = Duration::from_secs(10 * 60);
 
+/// What follows once a skin is there.
+pub enum Then {
+    /// It becomes the skin of every session; with what this session's own variable names.
+    Use(Option<String>),
+    Pin,
+}
+
+/// What the user asked for. Each says in the end what came of it.
+pub enum Errand {
+    /// Asks a source for its skins and adds it.
+    Add(Source),
+    Get {
+        source: Option<Source>,
+        name: String,
+        version: Option<Version>,
+        is_confirmed: bool,
+        /// What to write to agree to a large package.
+        command: String,
+        then: Then,
+    },
+    /// Updates one skin, or all that may be.
+    Update {
+        name: Option<String>,
+        is_confirmed: bool,
+    },
+}
+
 pub enum Task {
-    /// The user's directory is known; nothing happens before this one.
+    /// The user's directory is known; nothing looks for updates before this one.
     Start(PathBuf),
     /// A skin that is asked for is missing.
     Fetch(String),
+    Asked(PathBuf, Errand),
 }
 
 /// The way to the thread. Without a server there is none, and nothing is done.
+#[derive(Clone)]
 pub struct Keeper(Option<Sender<Task>>);
 
 struct Work {
     store: Store,
     settings: SettingsFile,
+    /// The packages that wait for the user's word.
+    waiting: BTreeMap<(Source, String), Confirmed>,
+    again: Again,
     out: Out,
     clock: fn() -> f64,
 }
 
 impl Keeper {
-    pub fn start(server: Option<Server>, clock: fn() -> f64, out: Out) -> Keeper {
+    pub fn start(server: Option<Server>, clock: fn() -> f64, again: Again, out: Out) -> Keeper {
         let Some(server) = server else {
             return Keeper(None);
         };
         let (tasks, to_do) = channel();
-        let run = move || run(server, clock, out, &to_do);
+        let open = move |dir: PathBuf| Work {
+            store: Store::new(dir.clone(), server.clone(), false),
+            settings: SettingsFile::new(dir),
+            waiting: BTreeMap::new(),
+            again: again.clone(),
+            out: out.clone(),
+            clock,
+        };
         let started = std::thread::Builder::new()
             .name("gamebar-skins".into())
-            .spawn(run);
+            .spawn(move || run(open, &to_do));
         Keeper(started.is_ok().then_some(tasks))
     }
 
@@ -56,19 +101,22 @@ impl Keeper {
             let _ = tasks.send(task);
         }
     }
+
+    /// Has `errand` done for the user directory `dir`; false when nothing is downloaded here.
+    pub fn ask(&self, dir: &Path, errand: Errand) -> bool {
+        self.send(Task::Asked(dir.into(), errand));
+        self.0.is_some()
+    }
 }
 
-fn run(server: Server, clock: fn() -> f64, out: Out, tasks: &Receiver<Task>) {
+fn run(open: impl Fn(PathBuf) -> Work, tasks: &Receiver<Task>) {
     let mut work: Option<Work> = None;
+    let mut is_started = false;
     loop {
         match tasks.recv_timeout(LOOK) {
-            Ok(Task::Start(user_dir)) => {
-                work = Some(Work {
-                    store: Store::new(user_dir.clone(), server.clone(), false),
-                    settings: SettingsFile::new(user_dir),
-                    out: out.clone(),
-                    clock,
-                });
+            Ok(Task::Start(dir)) => {
+                work.get_or_insert_with(|| open(dir));
+                is_started = true;
             }
             Ok(Task::Fetch(name)) => {
                 if let Some(work) = &mut work {
@@ -76,10 +124,17 @@ fn run(server: Server, clock: fn() -> f64, out: Out, tasks: &Receiver<Task>) {
                 }
                 continue;
             }
+            Ok(Task::Asked(dir, errand)) => {
+                // A session that draws nothing can be asked too.
+                let work = work.get_or_insert_with(|| open(dir));
+                let text = work.errand(errand).unwrap_or_else(|why| why);
+                work.out.say(&BarLine::Result(&clean(&[text])));
+                continue;
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        if let Some(work) = &mut work {
+        if let Some(work) = work.as_mut().filter(|_| is_started) {
             work.look();
         }
     }
@@ -107,18 +162,38 @@ impl Work {
         }
     }
 
+    /// Notes that `offer` waits for the user's word, and returns what to say of it.
+    fn ask(&mut self, offer: &Offer, large: Confirmed, command: &str) -> String {
+        let ask = update::ask(offer, large.size, command);
+        let key = (offer.source.clone(), offer.folder());
+        self.waiting.insert(key, large);
+        ask
+    }
+
+    /// Installs `offer`. The error is why it is not there, or what to write to agree to its size.
+    fn install(&mut self, offer: &Offer, how: &How, command: &str) -> Result<(), String> {
+        match self.store.install(offer, self.now(), how) {
+            Outcome::Installed | Outcome::Present => Ok(()),
+            Outcome::Large(large) => Err(self.ask(offer, large, command)),
+            Outcome::Busy => Err("another session is installing a skin; try it again".into()),
+            Outcome::Held(why) | Outcome::Failed(why) => Err(why),
+            Outcome::Inert => Err("nothing is downloaded here".into()),
+        }
+    }
+
     /// Downloads a skin that is missing. The session finds it by itself then.
     fn fetch(&mut self, name: &str) {
         let settings = self.settings();
         if settings.sources.is_empty() {
             return;
         }
-        let version = settings.pins.get(name).and_then(|v| Version::parse(v).ok());
+        let version = settings.pins.get(name).and_then(|v| version_of(v));
         let wish = Wish {
             name,
             source: None,
             version: version.as_ref(),
         };
+        let command = format!("/game-bar skin use {name} confirm");
         let now = self.now();
         let offer = match update::find_offer(&self.store, &settings.sources, wish, now, false) {
             Ok(offer) => offer,
@@ -126,11 +201,127 @@ impl Work {
         };
         match self.store.install(&offer, now, &How::default()) {
             Outcome::Large(large) => {
-                let command = format!("/game-bar skin use {name} confirm");
-                self.warn(&update::ask(&offer, large.size, &command));
+                let ask = self.ask(&offer, large, &command);
+                self.warn(&ask);
             }
             Outcome::Failed(why) => self.warn(&why),
             _ => {}
         }
+    }
+
+    /// How a package that the user asked for is installed: what they agreed to counts only for the
+    /// very package that they were asked about.
+    fn how(&self, offer: &Offer, is_confirmed: bool) -> How {
+        let key = (offer.source.clone(), offer.folder());
+        let asked = || {
+            let here = self.waiting.get(&key).cloned();
+            here.or_else(|| update::asked_of(self.store.user_dir(), offer))
+        };
+        How {
+            is_asked: true,
+            confirmed: is_confirmed.then(asked).flatten(),
+        }
+    }
+
+    fn errand(&mut self, errand: Errand) -> Result<String, String> {
+        let dir = self.store.user_dir().to_owned();
+        let settings = settings::read(&dir)?;
+        match errand {
+            Errand::Add(source) => {
+                let offers = self.store.offers(&source, self.now(), true);
+                offers.map_err(|why| format!("{why}; it is not added"))?;
+                settings::add_source(&dir, &source)?;
+                let skins = known_offers(&dir).remove(source.as_str());
+                let skins = skins.unwrap_or_default().into_iter();
+                let skins: Vec<String> = skins.map(|(name, v)| format!("{name} {v}")).collect();
+                Ok(match skins.is_empty() {
+                    true => {
+                        format!("{source} is a source now; it has no skin that this bar can draw")
+                    }
+                    false => format!("{source} is a source now; it has {}", skins.join(", ")),
+                })
+            }
+            Errand::Get {
+                source,
+                name,
+                version,
+                is_confirmed,
+                command,
+                then,
+            } => {
+                let wish = Wish {
+                    name: &name,
+                    source: source.as_ref(),
+                    version: version.as_ref(),
+                };
+                let now = self.now();
+                let offer = update::find_offer(&self.store, &settings.sources, wish, now, true);
+                let offer = offer.map_err(|why| {
+                    let is_known = |s: &BTreeMap<String, Version>| s.contains_key(&name);
+                    match known_offers(&dir).values().any(is_known) {
+                        true => why,
+                        false => with_names(&why, &dir, &settings),
+                    }
+                })?;
+                let how = self.how(&offer, is_confirmed);
+                self.install(&offer, &how, &command)?;
+                match then {
+                    Then::Use(own) => {
+                        let said = select(&dir, &name, own.as_deref())?;
+                        (self.again)();
+                        Ok(said)
+                    }
+                    Then::Pin => Ok(pin(&dir, &name, &offer.version)?.join("; ")),
+                }
+            }
+            Errand::Update { name, is_confirmed } => {
+                let mut said = Vec::new();
+                for skin in downloaded(&dir) {
+                    let is_wanted = match &name {
+                        Some(name) => skin.name == *name,
+                        None => {
+                            !settings.pins.contains_key(&skin.name)
+                                && !skins_dir(&dir).join(&skin.name).is_dir()
+                        }
+                    };
+                    if is_wanted {
+                        let done = self.update(&skin, &settings, is_confirmed);
+                        said.push(done.unwrap_or_else(|why| why));
+                    }
+                }
+                Ok(match said.is_empty() {
+                    true => "there is no skin to update".into(),
+                    false => said.join("; "),
+                })
+            }
+        }
+    }
+
+    fn update(
+        &mut self,
+        skin: &Downloaded,
+        settings: &Settings,
+        is_confirmed: bool,
+    ) -> Result<String, String> {
+        let (name, from) = (&skin.name, &skin.marker.source);
+        let source = settings.sources.iter().find(|s| s.as_str() == from);
+        let wish = Wish {
+            name,
+            source: Some(source.ok_or(format!(
+                "{name} is from {from}, which is no source of yours"
+            ))?),
+            version: None,
+        };
+        let now = self.now();
+        let offer = update::find_offer(&self.store, &settings.sources, wish, now, true)?;
+        if offer.version <= skin.version {
+            return Ok(format!("{name} {} is the newest version", skin.version));
+        }
+        let how = self.how(&offer, is_confirmed);
+        self.install(&offer, &how, &update::confirm_command(name))?;
+        Ok(format!(
+            "{name} is {} now, after {}",
+            offer.version, skin.version
+        ))
     }
 }

@@ -21,6 +21,7 @@ use gamebar_core::glyph_sets::GlyphSets;
 use gamebar_core::host::{FsError, Host, env_get};
 use gamebar_core::lua::{Change, ENTRY, Frame, Package, Skin, Stage, Surface, Vars};
 use gamebar_core::metrics::value::Values;
+use gamebar_core::render_timing::Took;
 use gamebar_core::skin_manifest::is_name;
 use gamebar_core::text::JoinedEmoji;
 
@@ -114,6 +115,8 @@ struct Playing {
     glyphs: GlyphSets,
     drawn_for: Option<Room>,
     lines: Vec<String>,
+    /// How long the scripts with their layouts took, putting the cells together, and writing them.
+    took: [Took; 3],
 }
 
 /// The skin that a session shows, once it has drawn.
@@ -250,16 +253,17 @@ impl Show {
                 glyphs: GlyphSets::default(),
                 drawn_for: None,
                 lines: Vec::new(),
+                took: Default::default(),
             }
         });
-        let is_look = is_first || playing.looked_at.elapsed() >= LOOK;
+        let is_again = std::mem::take(&mut self.is_again);
+        let is_look = is_first || is_again || playing.looked_at.elapsed() >= LOOK;
         if is_look {
             playing.looked_at = Instant::now();
             self.warnings.extend(playing.settings.look());
         }
         let own = env_get(host, "SKIN").filter(|name| !name.is_empty());
         let names = [own, playing.settings.settings().skin.clone()];
-        let is_again = std::mem::take(&mut self.is_again);
         let is_same = names == playing.names && !is_again;
         let is_outdated = is_look && playing.is_outdated();
         if !is_first && is_same && !is_outdated && !(is_look && !playing.wrong.is_empty()) {
@@ -347,6 +351,20 @@ impl Show {
         self.is_again = true;
     }
 
+    /// What there is to tell whoever makes the skin, in lines that hold the skin's own text.
+    pub fn report(&self) -> Vec<String> {
+        let Some(playing) = &self.playing else {
+            return vec!["nothing was drawn yet".into()];
+        };
+        let mut out = playing.stage.report();
+        out.push("a frame".into());
+        let parts = ["the scripts and layouts", "the cells", "their text"];
+        let parts = parts.iter().zip(&playing.took);
+        out.extend(parts.map(|(part, took)| format!("  {part} took {took}")));
+        out.extend(playing.wrong.iter().cloned());
+        out
+    }
+
     /// The user's directory, once the session has drawn.
     pub fn user_dir(&self) -> Option<&Path> {
         self.playing.as_ref().map(|p| p.user_dir.as_path())
@@ -388,6 +406,7 @@ impl Playing {
 
     fn frame(&mut self, values: Option<Rc<Values>>) {
         let (width, height, joined) = self.room;
+        let start = Instant::now();
         self.stage.frame(&Frame {
             now: self.start.elapsed().as_secs_f64(),
             values,
@@ -395,6 +414,7 @@ impl Playing {
             glyphs: self.glyphs,
             joined,
         });
+        self.took[0].note(start.elapsed());
     }
 
     fn draw(&mut self) {
@@ -403,9 +423,13 @@ impl Playing {
             return;
         }
         let (width, height, joined) = self.room;
+        let start = Instant::now();
         let mut cells = Cells::new(width, height).with_joined_emoji(joined);
         self.stage.draw(Surface::Under, &mut cells);
+        self.took[1].note(start.elapsed());
+        let start = Instant::now();
         self.lines = cells.lines();
+        self.took[2].note(start.elapsed());
         self.drawn_for = Some(self.room);
     }
 

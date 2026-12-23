@@ -6,24 +6,28 @@
 //!   same version from the same source must have that one, whatever the source's index says by then.
 //!   Nothing removes an entry;
 //! - `.retry.json` says until when a download that failed is not tried again by itself, and why;
+//! - `.offers.json` has the skins that each source had when it was last asked, so that they can be
+//!   listed without asking;
 //! - `.tmp-…/` is a folder on its way in or out. Only the holder of the lock has any, so whoever
 //!   takes the lock removes those that are left.
 //!
 //! There is at most one downloaded folder of a name: a new one takes the place of the one before,
 //! whichever source that is from. When a skin was last used is the time of its marker.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use gamebar_core::skin_manifest::{is_name, version_of};
+use semver::Version;
 use serde_json::{Map, Value, json};
 
 use super::download::{PACKAGE, Server, sha256_of};
 use super::folder::{self, Downloaded, MARKER, Marker, downloaded, skins_dir};
-use super::source::{INDEX, Offer, Source, offers};
+use super::source::{INDEX, Offer, Source, newest, offers};
 use super::unpack::{Size, measure, unpack};
 use crate::files::write_atomic;
 use crate::fsx::read_file;
@@ -46,6 +50,7 @@ const RECORD: usize = 16 << 20;
 const LOCK: &str = ".lock";
 const HASHES: &str = ".hashes.json";
 const RETRIES: &str = ".retry.json";
+const OFFERS: &str = ".offers.json";
 const TMP: &str = ".tmp-";
 
 /// What the user agreed to: the package with this digest and this size.
@@ -106,6 +111,20 @@ fn record(path: &Path) -> Result<Map<String, Value>, String> {
 fn write_record(path: &Path, map: Map<String, Value>) -> Result<(), String> {
     let text = format!("{:#}\n", Value::Object(map));
     write_atomic(path, &text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The skins that each source had when it was last asked, with their newest versions.
+pub fn known_offers(user_dir: &Path) -> BTreeMap<String, BTreeMap<String, Version>> {
+    let all = record(&skins_dir(user_dir).join(OFFERS)).unwrap_or_default();
+    let skins = |(source, skins): (String, Value)| {
+        let skins = skins.as_object()?.iter();
+        let skin = |(name, version): (&String, &Value)| {
+            let version = version.as_str().and_then(version_of)?;
+            is_name(name).then(|| (name.clone(), version))
+        };
+        Some((source, skins.filter_map(skin).collect()))
+    };
+    all.into_iter().filter_map(skins).collect()
 }
 
 /// Notes that the downloaded skin in `folder` is used. Returns whether it is still there.
@@ -204,8 +223,25 @@ impl Store {
         let found = found.map_err(|why| format!("{source}: {why}"));
         if let Ok(_lock) = self.lock(Duration::from_secs(1)) {
             self.note(&key, found.as_ref().err().map(String::as_str), now);
+            if let Ok(offers) = &found {
+                self.remember(source, offers);
+            }
         }
         found
+    }
+
+    /// Notes what `source` has. The caller has the lock.
+    fn remember(&self, source: &Source, offers: &[Offer]) {
+        let old = record(&self.at(OFFERS)).unwrap_or_default();
+        let names: BTreeSet<&str> = offers.iter().map(|o| o.name.as_str()).collect();
+        let best = names.into_iter().filter_map(|n| newest(offers, n).ok());
+        let best = best.map(|o| (o.name.clone(), json!(o.version.to_string())));
+        let mut new = old.clone();
+        new.insert(source.to_string(), Value::Object(best.collect()));
+        if new != old {
+            // Without it the list lacks what is not installed.
+            let _ = write_record(&self.at(OFFERS), new);
+        }
     }
 
     /// Installs `offer` at `now`, in the place of any other downloaded skin of its name.

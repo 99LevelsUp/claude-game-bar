@@ -18,6 +18,7 @@
 //! {"type": "effort", "level": "high"}
 //! {"type": "outputStyle", "name": "default"}
 //! {"type": "event", "name": "PreToolUse", "ev": {"tool_name": "Edit", "agent_id": "a1"}}
+//! {"type": "command", "id": 1, "args": "skin use doom"}
 //! ```
 //!
 //! Each field of `session` is optional, and one that is present replaces the one held (`repo`
@@ -25,6 +26,7 @@
 //! unsets the variable; names outside the forwarded list are dropped. `effort` and `outputStyle`
 //! take null to clear. `event` is a Claude Code hook event, its input as the mod projects it
 //! (`tool_name`, `tool_input` and the ids); the process keeps only what the fold reads.
+//! `command` is what the user wrote after `/game-bar`, with a number that the answer has too.
 //!
 //! The bar process sends:
 //!
@@ -37,6 +39,8 @@
 //! {"type": "error", "text": "<what went wrong>"}
 //! {"type": "restart", "path": "<the binary of the version the mod wants>"}
 //! {"type": "chosen"}
+//! {"type": "reply", "id": 1, "text": "<the answer to that command>"}
+//! {"type": "result", "text": "<what came of a command that took longer>"}
 //! ```
 //!
 //! A keepalive says for how long the render in progress has been running, 0 when none is: a mod
@@ -85,6 +89,11 @@ pub enum ShimLine {
     Event {
         name: String,
         ev: Value,
+    },
+    /// What the user wrote after `/game-bar`.
+    Command {
+        id: u32,
+        args: String,
     },
     /// A line of a type this process does not know.
     Unknown(String),
@@ -139,6 +148,10 @@ impl ShimLine {
             "effort" => optional_text(&obj, "level").map(ShimLine::Effort),
             "outputStyle" => optional_text(&obj, "name").map(ShimLine::OutputStyle),
             "event" => decode_event(&obj),
+            "command" => Ok(ShimLine::Command {
+                id: size(&obj, "id")?,
+                args: text_field(&obj, "args")?.unwrap_or_default(),
+            }),
             other => Ok(ShimLine::Unknown(other.to_owned())),
         }
     }
@@ -232,6 +245,13 @@ pub enum BarLine<'a> {
     Restart(&'a str),
     /// The user chose another skin.
     Chosen,
+    /// The answer to the command `id`.
+    Reply {
+        id: u32,
+        text: &'a str,
+    },
+    /// What came of a command that was answered before it was done.
+    Result(&'a str),
 }
 
 impl BarLine<'_> {
@@ -257,6 +277,8 @@ impl BarLine<'_> {
             BarLine::Error(t) => json!({ "type": "error", "text": t }),
             BarLine::Restart(path) => json!({ "type": "restart", "path": path }),
             BarLine::Chosen => json!({ "type": "chosen" }),
+            BarLine::Reply { id, text } => json!({ "type": "reply", "id": id, "text": text }),
+            BarLine::Result(t) => json!({ "type": "result", "text": t }),
         };
         v.to_string()
     }
@@ -330,6 +352,13 @@ mod tests {
             ShimLine::Unknown("surfaces".into())
         );
         assert_eq!(
+            ShimLine::decode(r#"{"type":"command","id":7,"args":"skin list"}"#).unwrap(),
+            ShimLine::Command {
+                id: 7,
+                args: "skin list".into()
+            }
+        );
+        assert_eq!(
             ShimLine::decode(r#"{"type":"event","name":"Stop"}"#).unwrap(),
             ShimLine::Event {
                 name: "Stop".into(),
@@ -351,6 +380,7 @@ mod tests {
             (r#"{"type":"usage","usage":[]}"#, "usage"),
             (r#"{"type":"env","env":{"GAMEBAR_SKIN":1}}"#, "GAMEBAR_SKIN"),
             (r#"{"type":"event","ev":{}}"#, "names no event"),
+            (r#"{"type":"command","args":"skin list"}"#, "id"),
             (r#"{"type":"event","name":"Stop","ev":[]}"#, "input"),
         ] {
             let err = ShimLine::decode(bad).unwrap_err();

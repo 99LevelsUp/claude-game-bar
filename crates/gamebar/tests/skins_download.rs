@@ -61,7 +61,7 @@ impl User {
     fn skins(&self) -> Vec<String> {
         let entries = fs::read_dir(self.dir().join("skins")).into_iter().flatten();
         let names = entries.map(|e| e.unwrap().file_name().into_string().unwrap());
-        let own = [".lock", ".hashes.json", ".retry.json"];
+        let own = [".lock", ".hashes.json", ".retry.json", ".offers.json"];
         let mut names: Vec<_> = names.filter(|n| !own.contains(&n.as_str())).collect();
         names.sort();
         names
