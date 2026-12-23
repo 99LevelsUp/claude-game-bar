@@ -17,6 +17,7 @@ pub mod lua;
 pub mod metrics;
 pub mod paths;
 pub mod raster;
+pub mod render_timing;
 pub mod replay;
 pub mod skin_manifest;
 pub mod text;

@@ -48,6 +48,19 @@ pub struct Placed {
     pub frame: Option<Rc<Frame>>,
     /// Where the items of a list are.
     pub window: Option<Rc<Window>>,
+    /// The width it would have with enough room, and the height at the width it has.
+    pub needs: (usize, usize),
+}
+
+/// What came of a layout.
+#[derive(Default)]
+pub struct Laid {
+    /// Everything that has a place, in the order it is drawn.
+    pub placed: Vec<Placed>,
+    /// What there is no room for, without what is in it.
+    pub lost: Vec<What>,
+    /// How many needs of elements that took.
+    pub work: usize,
 }
 
 struct Grid {
@@ -82,14 +95,8 @@ struct Pass<'a> {
     work: usize,
 }
 
-/// The places of the tree under `root` in the cell `rect`, in the order they are drawn, and how many
-/// needs of elements that took.
-pub fn lay(
-    tree: &Tree,
-    root: Id,
-    rect: Rect,
-    context: &Context,
-) -> Result<(Vec<Placed>, usize), String> {
+/// Lays the tree under `root` out in the cell `rect`.
+pub fn lay(tree: &Tree, root: Id, rect: Rect, context: &Context) -> Result<Laid, String> {
     let blank = Spec::default();
     let mut pass = Pass::new(tree, root, context, &blank)?;
     let cell = [(rect.x, rect.width), (rect.y, rect.height)];
@@ -110,7 +117,7 @@ pub fn lay(
             part.claims[1] = None;
         }
     }
-    Ok((pass.placed(), pass.work))
+    Ok(pass.laid())
 }
 
 /// The room the tree under `root` needs.
@@ -520,14 +527,29 @@ impl<'a> Pass<'a> {
         has_dropped
     }
 
-    fn placed(&self) -> Vec<Placed> {
-        let mut out = Vec::new();
+    /// Whether the part `index`, which gets no place, would have one with more room.
+    fn is_lost(&self, index: usize) -> bool {
+        let part = &self.parts[index];
+        let is_empty = part.claims.iter().flatten().any(|claim| claim.nat == 0);
+        // A list does not show all of its items anyway.
+        let parent = part.parent.and_then(|i| self.parts[i].node);
+        part.is_dropped || !(is_empty || parent.is_some_and(|n| n.kind == Kind::List))
+    }
+
+    fn laid(&self) -> Laid {
+        let mut out = Laid {
+            work: self.work,
+            ..Laid::default()
+        };
         let mut next = 0;
         // The view that each part is drawn through; its parent comes before it.
         let mut views: Vec<Option<View>> = vec![None; self.parts.len()];
         while let Some(part) = self.parts.get(next) {
             let [x, y] = part.place;
             if part.is_dropped || x.size == 0 || y.size == 0 {
+                if self.is_lost(next) {
+                    out.lost.push(part.what);
+                }
                 next = part.end;
                 continue;
             }
@@ -555,12 +577,14 @@ impl<'a> Pass<'a> {
                 });
                 Rc::new(Frame::new(part.spec, rect, &grid.places, children))
             });
-            out.push(Placed {
+            let needs = part.claims.map(|claim| claim.map_or(0, |c| c.nat));
+            out.placed.push(Placed {
                 what: part.what,
                 rect,
                 view,
                 frame,
                 window: part.window.clone().map(Rc::new),
+                needs: needs.into(),
             });
         }
         out

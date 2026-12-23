@@ -12,7 +12,7 @@ use std::time::Instant;
 use mlua::{Lua, Table, Value};
 
 use super::element::{Change, Context, Measured, number};
-use super::layout::{Placed, Rect, What};
+use super::layout::{Laid, Placed, Rect, What};
 use super::level::{SAMPLES, Samples};
 use super::list::Mark;
 use super::paint::paint;
@@ -140,8 +140,8 @@ impl Reads {
 
 /// One surface as it was last built.
 pub(super) struct Built {
-    surface: Surface,
-    size: (usize, usize),
+    pub surface: Surface,
+    pub size: (usize, usize),
     /// What the function returned.
     root: Option<(Value, Id)>,
     reads: Vec<Dependency>,
@@ -155,7 +155,9 @@ pub(super) struct Built {
     failed_at: Option<f64>,
     must_build: bool,
     /// Where its elements are; None until it is laid out again.
-    placed: Option<Vec<Placed>>,
+    pub placed: Option<Vec<Placed>>,
+    /// What had no room then.
+    pub lost: Vec<What>,
     /// Whether items were built while it was laid out, so that it has to be once more.
     is_unsettled: bool,
     /// How far its moving texts have moved, and when the next one moves on.
@@ -327,6 +329,7 @@ impl Script {
                     failed_at: None,
                     must_build: true,
                     placed: None,
+                    lost: Vec::new(),
                     is_unsettled: false,
                     moved: Vec::new(),
                     moves_at: None,
@@ -550,7 +553,7 @@ impl Script {
         for place in &missing.items {
             *shared.item.borrow_mut() = Some((place.clone(), Vec::new()));
             shared.reads.take();
-            let result = self.enter_as(Some(surface), Entry::Surface, |lua| {
+            let result = self.enter_as(Some(surface), Entry::Part, |lua| {
                 let item = super::metrics::item(lua, shared, missing.metric, place)?;
                 missing.function.call::<Value>(item)
             });
@@ -693,11 +696,14 @@ impl Script {
                 height,
                 ..Rect::default()
             };
-            let mut placed = Vec::new();
-            let result = self.lay(surface, root, rect, &mut placed);
+            let start = Instant::now();
+            let mut laid = Laid::default();
+            let result = self.lay(surface, root, rect, &mut laid);
+            self.timing.borrow_mut().layout.note(start.elapsed());
             self.with_built(surface, |b| match result {
                 Ok(()) => {
-                    b.placed = Some(placed);
+                    b.placed = Some(laid.placed);
+                    b.lost = laid.lost;
                     let tree = self.shared.tree.borrow();
                     if shows_others(b, &tree, &self.shared.context.borrow()) {
                         self.shared.is_demand_new.set(true);
@@ -715,24 +721,26 @@ impl Script {
         surface: Surface,
         root: Id,
         rect: Rect,
-        out: &mut Vec<Placed>,
+        out: &mut Laid,
     ) -> Result<(), ScriptError> {
-        let placed = {
+        let laid = {
             let context = self.shared.context.borrow();
             let mut tree = self.shared.tree.borrow_mut();
             tree.lay(root, rect, &context)
         };
-        for p in placed.map_err(|e| surface.error(e))? {
+        let laid = laid.map_err(|e| surface.error(e))?;
+        out.lost.extend(laid.lost);
+        for p in laid.placed {
             let What::Function { grid, number } = p.what else {
-                out.push(p);
+                out.placed.push(p);
                 continue;
             };
             let size = (p.rect.width, p.rect.height);
             if let Some(root) = self.fill_cell(surface, grid, number, size)? {
                 self.follow_lists_of(surface, root)?;
-                let start = out.len();
+                let start = out.placed.len();
                 self.lay(surface, root, p.rect, out)?;
-                for below in &mut out[start..] {
+                for below in &mut out.placed[start..] {
                     below.view = View::nest(below.view.take(), p.view.as_ref());
                 }
             }
@@ -759,7 +767,7 @@ impl Script {
         }
         shared.tree.borrow_mut().empty_slot(grid, number);
         shared.reads.take();
-        let result = self.enter_as(Some(surface), Entry::Surface, |lua| {
+        let result = self.enter_as(Some(surface), Entry::Part, |lua| {
             slot.function.call::<Value>(self.room(lua, size)?)
         });
         self.add_reads(surface);
@@ -837,20 +845,8 @@ impl Script {
         let built = self.built.borrow();
         let b = built.iter().find(|b| b.surface == surface)?;
         let tree = self.shared.tree.borrow();
-        let lines = b.placed.as_ref()?.iter().map(|p| {
-            let what = match p.what {
-                What::Element(id) => tree.path(id),
-                What::Function { .. } => "function".into(),
-            };
-            let Rect {
-                x,
-                y,
-                width,
-                height,
-            } = p.rect;
-            format!("{what} {x},{y} {width}x{height}\n")
-        });
-        Some(lines.collect())
+        let lines = b.placed.as_ref()?.iter();
+        Some(lines.map(|p| tree.place(p) + "\n").collect())
     }
 
     /// What changed on `surface` since this was last asked.

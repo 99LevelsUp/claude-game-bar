@@ -158,7 +158,7 @@ pub struct Stage {
     changed: BTreeSet<Surface>,
     /// The skins whose demands are over, as the first owner of each.
     gone: BTreeSet<Owner>,
-    told: BTreeSet<String>,
+    told: Vec<String>,
     notices: Vec<String>,
 }
 
@@ -181,7 +181,7 @@ impl Stage {
             values: None,
             changed: Surface::ALL.into(),
             gone: BTreeSet::new(),
-            told: BTreeSet::new(),
+            told: Vec::new(),
             notices: Vec::new(),
         };
         match chosen {
@@ -214,7 +214,7 @@ impl Stage {
     fn tell(&mut self, notice: &str) {
         let notice = clean(notice);
         if self.told.len() < MESSAGES && !self.told.contains(&notice) {
-            self.told.insert(notice.clone());
+            self.told.push(notice.clone());
             self.notices.push(notice);
         }
     }
@@ -327,6 +327,22 @@ impl Stage {
         } else {
             change
         }
+    }
+
+    /// What there is to tell whoever makes the skin, in lines that hold the skin's own text.
+    pub fn report(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for player in self.chosen.iter().chain(&self.stand_in) {
+            out.push(format!("the skin {}", player.skin.name));
+            out.extend(player.error.as_ref().map(|e| format!("  error: {e}")));
+            let script = player.script.as_ref();
+            out.extend(script.into_iter().flat_map(Script::report));
+        }
+        if !self.told.is_empty() {
+            out.push("messages since it was chosen".into());
+            out.extend(self.told.iter().map(|text| format!("  {text}")));
+        }
+        out
     }
 
     /// What the user should know, each text once and on one line.

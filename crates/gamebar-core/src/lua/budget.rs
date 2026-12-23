@@ -12,12 +12,14 @@ use super::error::{ErrorKind, ScriptError, shortened};
 const FRAME: Duration = Duration::from_millis(30);
 
 /// What the bar calls into a script for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Entry {
     /// Running the skin's files.
     Load,
-    /// A surface function, a function in a cell, or a list's item.
+    /// A surface function.
     Surface,
+    /// A function in a cell, or one for a list's item.
+    Part,
     /// Going on with one animation.
     Resume,
     Click,
@@ -26,10 +28,10 @@ pub enum Entry {
 }
 
 impl Entry {
-    fn limit(self) -> Duration {
+    pub(super) fn limit(self) -> Duration {
         Duration::from_millis(match self {
             Entry::Load => 200,
-            Entry::Surface | Entry::Click => 20,
+            Entry::Surface | Entry::Part | Entry::Click => 20,
             Entry::Resume => 5,
             Entry::Scale => 50,
         })
