@@ -15,6 +15,7 @@ pub mod owner;
 pub mod procs;
 pub mod rates_writer;
 pub mod runtime_dir;
+pub mod settings;
 pub mod skin_package;
 pub mod tool;
 pub mod vars_store;

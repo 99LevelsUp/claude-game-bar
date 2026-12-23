@@ -1,0 +1,139 @@
+//! The bar's own settings: `settings.toml` in the user directory, which every session shares and the
+//! user may edit.
+//!
+//! A change takes the lock beside the file, reads the file again and replaces it with only its own
+//! entry changed, so comments and everything else stay as they are. A file that cannot be read is
+//! never touched, and a session that runs keeps the settings it has until it can be. A file that is
+//! gone counts only when two looks in a row do not find it: an editor may be in the middle of saving.
+
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use toml_edit::{DocumentMut, Item};
+
+use crate::assets::write_atomic;
+use crate::lock::FileLock;
+
+const FILE: &str = "settings.toml";
+const LOCK: &str = "settings.lock";
+/// The largest file that is read.
+const MOST: u64 = 1024 * 1024;
+/// How long a change waits for another process.
+const WAIT: Duration = Duration::from_secs(1);
+
+/// What the user chose; an entry that is missing or of the wrong type is None.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Settings {
+    /// The skin of every session that names none itself.
+    pub skin: Option<String>,
+}
+
+impl Settings {
+    fn of(doc: &DocumentMut) -> Settings {
+        let text = |key: &str| doc.get(key).and_then(Item::as_str).map(str::to_owned);
+        Settings { skin: text("skin") }
+    }
+}
+
+/// The text of the file in `dir`, None when there is none.
+fn text(dir: &Path) -> Result<Option<String>, String> {
+    let file = match File::open(dir.join(FILE)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut text = String::new();
+    let read = file.take(MOST + 1).read_to_string(&mut text);
+    read.map_err(|e| e.to_string())?;
+    if text.len() as u64 > MOST {
+        return Err(format!("it is over {MOST} bytes"));
+    }
+    Ok(Some(text))
+}
+
+fn parse(text: &str) -> Result<DocumentMut, String> {
+    // The first line says what and where; the rest is a drawing of it.
+    let first = |e: toml_edit::TomlError| e.to_string().lines().next().map(str::to_owned);
+    text.parse()
+        .map_err(|e| first(e).unwrap_or_else(|| "it is no TOML".into()))
+}
+
+/// The settings as one session sees them.
+pub struct SettingsFile {
+    dir: PathBuf,
+    settings: Settings,
+    /// The text that was last looked at.
+    last: Option<String>,
+    /// Whether the last look did not find a file that was there before.
+    is_missing: bool,
+    warned: Option<String>,
+}
+
+impl SettingsFile {
+    /// The settings in the user directory `dir`, which need not exist.
+    pub fn new(dir: PathBuf) -> SettingsFile {
+        SettingsFile {
+            dir,
+            settings: Settings::default(),
+            last: None,
+            is_missing: false,
+            warned: None,
+        }
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Reads the file again. Returns what is wrong with it, once for as long as it lasts.
+    pub fn look(&mut self) -> Option<String> {
+        match self.read() {
+            Ok(()) => {
+                self.warned = None;
+                None
+            }
+            Err(why) => {
+                let path = self.dir.join(FILE);
+                let warning = format!("{} is not used: {why}", path.display());
+                let is_new = self.warned.as_ref() != Some(&warning);
+                self.warned = Some(warning.clone());
+                is_new.then_some(warning)
+            }
+        }
+    }
+
+    fn read(&mut self) -> Result<(), String> {
+        let text = text(&self.dir)?;
+        let was_missing = std::mem::replace(&mut self.is_missing, text.is_none());
+        let Some(text) = text else {
+            if was_missing {
+                self.settings = Settings::default();
+                self.last = None;
+            }
+            return Ok(());
+        };
+        if self.last.as_ref() != Some(&text) {
+            self.settings = Settings::of(&parse(&text)?);
+            self.last = Some(text);
+        }
+        Ok(())
+    }
+}
+
+/// Changes the settings in the user directory `dir` by `edit`.
+pub fn change(dir: &Path, edit: impl FnOnce(&mut DocumentMut)) -> Result<(), String> {
+    let failed = |why: String| format!("{} is not changed: {why}", dir.join(FILE).display());
+    let io_failed = |e: io::Error| failed(e.to_string());
+    fs::create_dir_all(dir).map_err(io_failed)?;
+    let _lock = FileLock::acquire(&dir.join(LOCK), WAIT).map_err(io_failed)?;
+    let old = text(dir).map_err(failed)?.unwrap_or_default();
+    let mut doc = parse(&old).map_err(failed)?;
+    edit(&mut doc);
+    let new = doc.to_string();
+    if new != old {
+        write_atomic(&dir.join(FILE), &new).map_err(io_failed)?;
+    }
+    Ok(())
+}
