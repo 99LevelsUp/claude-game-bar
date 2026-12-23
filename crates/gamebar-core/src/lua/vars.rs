@@ -20,6 +20,8 @@ use super::error::{MESSAGES, shortened};
 use super::literal::{Key, Literal};
 use super::vars_merge::{Changes, ENTRIES, MOST, Over, Stored};
 use super::{Script, Surface};
+use crate::cells::printable;
+use crate::text::JoinedEmoji;
 
 /// How deep the tables in one variable may be, its own included.
 pub const LEVELS: usize = 32;
@@ -29,6 +31,8 @@ const READ: usize = 4;
 const NAMES: usize = 2 * ENTRIES;
 /// A text that is no longer is read each time, as numbers are; larger values take turns.
 const SHORT: usize = 100;
+/// The most characters of a variable's name in a notice.
+const NAME: usize = 40;
 /// How long one reading, or one search for shared tables, may take; far more than what can be saved
 /// needs.
 const TIME: Duration = Duration::from_millis(50);
@@ -125,6 +129,12 @@ fn key_of(value: &Value) -> Option<Key> {
         Value::String(name) => Some(Key::Name(name.as_bytes().to_vec())),
         other => element::number(other).and_then(Key::number),
     }
+}
+
+/// `key` as a notice names it. A script can make names of any length and with any characters.
+fn named(key: &Key) -> String {
+    let name: String = key.to_string().chars().take(NAME).collect();
+    printable(&name, JoinedEmoji::Together).into_owned()
 }
 
 fn key_to_lua(lua: &Lua, key: &Key) -> mlua::Result<Value> {
@@ -440,7 +450,10 @@ impl State {
             && !kind.has(value)
         {
             let why = Refused::Kind(kind);
-            self.tell(format!("vars.{key} in the file is not used: {why}"));
+            self.tell(format!(
+                "vars.{} in the file is not used: {why}",
+                named(key)
+            ));
         }
     }
 
@@ -481,26 +494,33 @@ impl State {
     fn refuse(&mut self, key: &Key, why: Refused) {
         self.changes.remove(key);
         self.refused.insert(key.clone());
-        self.tell(format!("vars.{key} is not saved: {why}"));
+        self.tell(format!("vars.{} is not saved: {why}", named(key)));
     }
 
-    /// Makes the table that the script has now the one that counts. One that is frozen may be
-    /// anything, a library even, so what can be a variable is copied out of it.
-    fn adopt(&mut self, lua: &Lua) -> mlua::Result<()> {
+    /// Makes the table that the script has now the one that counts. Returns whether the last one had
+    /// to come back, for there was none.
+    fn adopt(&mut self, lua: &Lua) -> mlua::Result<bool> {
         let globals = lua.globals();
-        match globals.raw_get("vars")? {
-            Value::Table(table) => self.table = table,
-            _ => self.tell("vars has to be a table".into()),
+        if let Value::Table(table) = globals.raw_get("vars")? {
+            self.table = table;
+            return Ok(false);
         }
+        self.tell("vars has to be a table".into());
+        globals.raw_set("vars", &self.table)?;
+        Ok(true)
+    }
+
+    /// Gives the script a copy of a frozen table, before something is put into it. It may be anything,
+    /// a library even.
+    fn unfreeze(&mut self, lua: &Lua) -> mlua::Result<()> {
         if self.table.is_readonly() {
             let copy = lua.create_table()?;
-            for key in self.names() {
-                let name = key_to_lua(lua, &key)?;
-                copy.raw_set(&name, self.table.raw_get::<Value>(&name)?)?;
-            }
+            self.table
+                .for_each::<Value, Value>(|key, value| copy.raw_set(key, value))?;
             self.table = copy;
+            lua.globals().raw_set("vars", &self.table)?;
         }
-        globals.raw_set("vars", &self.table)
+        Ok(())
     }
 
     /// The names of the variables: all that are in the file, declared or known to differ, and the
@@ -609,10 +629,11 @@ impl State {
 
     /// Puts the default of `key` into the table when the script left nothing there. Returns whether
     /// it did.
-    fn put_default(&self, lua: &Lua, key: &Key) -> mlua::Result<bool> {
+    fn put_default(&mut self, lua: &Lua, key: &Key) -> mlua::Result<bool> {
         let has_none = self.table.raw_get::<Value>(key_to_lua(lua, key)?)?.is_nil();
         let is_due = has_none && shown(&self.params, &self.base, key).is_some();
         if is_due {
+            self.unfreeze(lua)?;
             self.put(lua, key, None)?;
         }
         Ok(is_due)
@@ -628,7 +649,8 @@ impl State {
         self.crowded = left_out.keys().cloned().collect();
         for (key, over) in left_out {
             self.tell(format!(
-                "vars.{key} is not saved: all of them would be over {over}"
+                "vars.{} is not saved: all of them would be over {over}",
+                named(key)
             ));
         }
         let old = std::mem::replace(&mut self.base, file);
@@ -664,6 +686,7 @@ impl State {
         if to_put.is_empty() {
             return Ok(is_new);
         }
+        self.unfreeze(lua)?;
         let shared = Search::run(&self.table);
         for key in to_put {
             self.put(lua, key, shared.as_ref())?;
@@ -700,10 +723,11 @@ impl Script {
         let mut state = self.vars.borrow_mut();
         // What the table holds after the memory was full cannot be trusted.
         if !self.is_full() && self.shared.are_vars_touched.replace(false) {
-            match state.adopt(&self.lua).and_then(|()| state.read(&self.lua)) {
-                Ok((is_all, is_new)) => {
+            let adopted = state.adopt(&self.lua);
+            match adopted.and_then(|is_back| Ok((is_back, state.read(&self.lua)?))) {
+                Ok((is_back, (is_all, is_new))) => {
                     self.shared.are_vars_touched.set(!is_all);
-                    if is_new {
+                    if is_back || is_new {
                         self.shared.asked.borrow_mut().extend(Surface::ALL);
                     }
                 }
@@ -721,7 +745,7 @@ impl Script {
         // The script can have put another table there since the last reading.
         let adopted = state.adopt(&self.lua);
         let taken = state.take(&self.lua, file, left_out);
-        let taken = adopted.and(taken);
+        let taken = adopted.and_then(|is_back| Ok(taken? || is_back));
         // The table can lack something the file has: only another state knows what is right.
         self.is_full.set(self.is_full() || taken.is_err());
         if taken.unwrap_or(true) {

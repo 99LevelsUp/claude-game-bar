@@ -141,8 +141,13 @@ fn a_variable_that_is_too_large_is_not_saved() {
     assert_eq!(notices(long), [told]);
     let wrong = "for i = 1, 500 do vars['v' .. i] = tostring end";
     assert_eq!(notices(wrong).len(), 50);
-    let named = "vars[string.rep('k', 5000)] = tostring";
-    assert_eq!(notices(named)[0].len(), 300);
+    let named = "vars[string.rep('k', 5000)] = tostring vars['a\\n\\27[1m'] = tostring";
+    let long = format!(
+        "vars.{} is not saved: a function is no data",
+        "k".repeat(40)
+    );
+    let odd = "vars.a\u{fffd}\u{fffd}[1m is not saved: a function is no data";
+    assert_eq!(notices(named), [odd, &long]);
 }
 
 #[test]
@@ -167,7 +172,7 @@ fn a_small_variable_is_saved_beside_large_ones() {
 fn a_table_of_wrong_keys_is_not_read_for_nothing() {
     // Few entries in the outer table and many in all.
     let shared = "local t = {} for i = 1, 5000 do t[i + 0.5] = true end
-        vars.x = table.create(100, t)";
+        vars.x = table.create(10000, t)";
     let start = std::time::Instant::now();
     assert!(notices(shared)[0].starts_with("vars.x is not saved: a key in it is neither"));
     let took = start.elapsed();

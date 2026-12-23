@@ -492,12 +492,48 @@ fn long_names_do_not_hide_another_one() {
 }
 
 #[test]
-fn a_frozen_table_of_very_many_names_is_not_copied() {
+fn a_frozen_table_is_not_copied_to_be_read() {
     // There is no room for it twice.
     let skin = skin_with_table("table.freeze(table.create(1200000, true))");
     changes(&skin);
+    take(&skin, "{ a = 1 }");
+    assert!(skin.script.next_wake().is_some(), "it is not full");
+    assert_eq!(step(&skin), "nil");
+}
+
+#[test]
+fn a_copy_of_a_frozen_table_has_everything() {
+    let skin = skin_with_table("table.freeze({ [false] = 42, f = print, a = 1 })");
+    changes(&skin);
     take(&skin, "{ a = 7 }");
     assert_eq!(step(&skin), "7");
+    let is_whole = "surfaces.under = function()
+        if not done then done = true vars = table.freeze({ [false] = 42 }) end
+        return text { value = `{vars[false]} {vars.size}` }
+    end";
+    let copied = Skin::with_vars(is_whole, self::skin("{}", "").script.vars());
+    assert_eq!(step(&copied), "42 nil");
+    changes(&copied);
+    assert_eq!(step(&copied), "42 5");
+}
+
+#[test]
+fn a_table_that_comes_back_is_drawn() {
+    for is_read in [true, false] {
+        let back = Skin::new(
+            "surfaces.under = function()
+                if not done then done = true vars = 5 end
+                return text { value = type(vars) }
+            end",
+        );
+        assert_eq!(step(&back), "number");
+        if is_read {
+            changes(&back);
+        } else {
+            take(&back, "{}");
+        }
+        assert_eq!(step(&back), "table");
+    }
 }
 
 #[test]
