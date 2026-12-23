@@ -33,7 +33,7 @@ use super::unpack::{Size, measure, unpack};
 use crate::files::write_atomic;
 use crate::fsx::read_file;
 use crate::lock::FileLock;
-use crate::settings;
+use crate::settings::{self, Settings};
 
 /// A package over this is installed only when its user says so.
 pub const ASK: Size = Size {
@@ -66,14 +66,36 @@ pub struct Confirmed {
     pub size: Size,
 }
 
+/// What was so when the user asked for a skin. When another session changed any of it since, that was
+/// the later decision, and it counts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Basis {
+    /// The skin of every session; None when the user did not choose one.
+    chosen: Option<Option<String>>,
+    pin: Option<String>,
+    /// The source of the downloaded one that was there.
+    from: Option<String>,
+}
+
+impl Basis {
+    /// The basis for the skin `name`, which the user chose or only pinned.
+    pub fn of(user_dir: &Path, settings: &Settings, name: &str, is_choice: bool) -> Basis {
+        Basis {
+            chosen: is_choice.then(|| settings.skin.clone()),
+            pin: settings.pins.get(name).cloned(),
+            from: folder::downloaded_as(user_dir, name).map(|d| d.marker.source),
+        }
+    }
+}
+
 /// What a new folder may take the place of. One that the user pinned to another version stays, and
 /// nothing comes from a source that is none of theirs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Over {
     #[default]
     Any,
-    /// Whatever is there, for the pin is to be another one now. This is the pin that it had.
-    Pinned(Option<String>),
+    /// What was there when the user asked for it, also when it is pinned.
+    Asked(Basis),
     /// This one, which it updates. By itself, that is only done while the user lets it.
     This(Downloaded),
     /// Nothing that can be drawn. Where there is a damaged one, only its own source may mend it.
@@ -89,6 +111,8 @@ pub struct How<'a> {
     pub over: Over,
     /// Whether it is still wanted.
     pub wanted: Option<&'a dyn Fn() -> bool>,
+    /// What is done with it once it is there, before anybody else can decide anything.
+    pub commit: Option<&'a dyn Fn() -> Result<(), String>>,
 }
 
 /// What came of an install.
@@ -343,7 +367,18 @@ impl Store {
                 && folder::load(&d.name, d.path.clone(), Some(d.marker.clone())).is_ok()
         };
         if downloaded(&self.user_dir).iter().any(is_it) {
-            return Outcome::Present;
+            let Some(commit) = how.commit else {
+                return Outcome::Present;
+            };
+            // It stays there while the lock is held.
+            let committed = || {
+                let _turn = turn(&self.user_dir)?;
+                if let Some(why) = self.against(offer, how)? {
+                    return Ok(Outcome::Changed(why));
+                }
+                commit().map(|()| Outcome::Present)
+            };
+            return committed().unwrap_or_else(Outcome::Failed);
         }
         // Before anything is downloaded; what counts is the look before it takes its place.
         match self.against(offer, how) {
@@ -377,27 +412,35 @@ impl Store {
         let is_drawn = || folder::find(&self.user_dir, &offer.name).is_ok();
         let is_by_itself = !how.is_asked && matches!(how.over, Over::This(_));
         let is_pinned_so = match &how.over {
-            Over::Pinned(was) => pin == was.as_ref(),
+            Over::Asked(_) => true,
             _ => pin.is_none_or(|v| version_of(v).as_ref() == Some(&offer.version)),
         };
         let is_there_so = match &how.over {
-            Over::Any | Over::Pinned(_) => true,
+            Over::Any | Over::Asked(_) => true,
             Over::This(it) => there.as_ref() == Some(it),
             Over::Nothing => there.as_ref().is_none_or(is_from) && !is_drawn(),
         };
-        Ok(if how.wanted.is_some_and(|is_wanted| !is_wanted()) {
-            Some("you asked for something else meanwhile")
-        } else if !settings.sources.contains(&offer.source) {
-            Some("its source is none of yours any more")
-        } else if is_by_itself && !settings.auto_update {
-            Some("automatic updates are off")
-        } else if !is_pinned_so {
-            Some("it was pinned or unpinned meanwhile")
-        } else if !is_there_so {
-            Some("another one is there by now")
-        } else {
-            None
-        })
+        let is_based = match &how.over {
+            Over::Asked(was) => {
+                *was == Basis::of(&self.user_dir, &settings, &offer.name, was.chosen.is_some())
+            }
+            _ => true,
+        };
+        Ok(
+            if !is_based || how.wanted.is_some_and(|is_wanted| !is_wanted()) {
+                Some("you asked for something else meanwhile")
+            } else if !settings.sources.contains(&offer.source) {
+                Some("its source is none of yours any more")
+            } else if is_by_itself && !settings.auto_update {
+                Some("automatic updates are off")
+            } else if !is_pinned_so {
+                Some("it was pinned or unpinned meanwhile")
+            } else if !is_there_so {
+                Some("another one is there by now")
+            } else {
+                None
+            },
+        )
     }
 
     /// Downloads `offer` and checks everything before it takes its place. The caller has the lock.
@@ -450,6 +493,9 @@ impl Store {
                 })?;
             } else {
                 gone = self.replace(offer, &tmp)?;
+            }
+            if let Some(commit) = how.commit {
+                commit()?;
             }
             Ok(Outcome::Installed)
         };

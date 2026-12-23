@@ -5,14 +5,14 @@ mod source_server;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use gamebar::lock::FileLock;
 use gamebar::settings;
 use gamebar::skins::folder::{downloaded_as, find};
 use gamebar::skins::source::{Offer, Source, newest};
-use gamebar::skins::store::{Confirmed, How, KEPT, Outcome, Over, Store, note_use, turn};
+use gamebar::skins::store::{Basis, Confirmed, How, KEPT, Outcome, Over, Store, note_use, turn};
 use source_server::{Entry, Reply, SourceServer, asset, file, skin, tgz};
 use tar::EntryType;
 
@@ -364,6 +364,64 @@ fn an_update_by_itself_comes_only_while_the_user_lets_it() {
     switch(false);
     let outcome = u.store().install(&offer, NOW, &how(true));
     assert_eq!(outcome, Outcome::Installed);
+}
+
+#[test]
+fn what_is_done_with_a_skin_is_one_step_with_its_install() {
+    let u = User::new();
+    let archives = ["1.0.0", "1.1.0"].map(|v| skin("doom", v, "x", vec![]));
+    let [old, new] = &archives;
+    let basis = |is_choice| {
+        let settings = settings::read(&u.dir()).unwrap();
+        Basis::of(&u.dir(), &settings, "doom", is_choice)
+    };
+    let done = AtomicUsize::new(0);
+    let commit = || {
+        done.fetch_add(1, Ordering::SeqCst);
+        let turn = u.dir().join("skins/.turn");
+        FileLock::acquire(&turn, Duration::ZERO).expect_err("another one can decide something");
+        Ok(())
+    };
+    let install = |offer: &Offer, basis| {
+        let how = How {
+            is_asked: true,
+            over: Over::Asked(basis),
+            commit: Some(&commit),
+            ..How::default()
+        };
+        let before = done.load(Ordering::SeqCst);
+        let outcome = u.store().install(offer, NOW, &how);
+        (outcome, done.load(Ordering::SeqCst) - before)
+    };
+    u.source.offer(FROM, &[("doom", "1.0.0", 1, old)]);
+    let offer = u.doom(FROM);
+    assert_eq!(install(&offer, basis(true)), (Outcome::Installed, 1));
+    assert_eq!(install(&offer, basis(true)), (Outcome::Present, 1));
+
+    // Whatever another session decides meanwhile counts, whether there is something to download or
+    // not.
+    u.source.offer(FROM, &[("doom", "1.1.0", 1, new)]);
+    let next = u.doom(FROM);
+    let refused = (Outcome::Changed(UNWANTED), 0);
+    for offer in [&offer, &next] {
+        let (use_it, pin_it) = (basis(true), basis(false));
+        settings::pin(&u.dir(), "doom", Some("1.0.0")).unwrap();
+        assert_eq!(install(offer, use_it.clone()), refused);
+        assert_eq!(install(offer, pin_it.clone()), refused);
+        settings::pin(&u.dir(), "doom", None).unwrap();
+        settings::change(&u.dir(), |doc| settings::put(doc, "skin", "other")).unwrap();
+        assert_eq!(install(offer, use_it), refused);
+        let (outcome, times) = install(offer, pin_it);
+        assert!(matches!(outcome, Outcome::Installed | Outcome::Present));
+        assert_eq!(times, 1, "a pin has nothing to do with the choice");
+        settings::change(&u.dir(), |doc| settings::put(doc, "skin", "doom")).unwrap();
+    }
+    assert_eq!(u.skins(), ["doom@1.1.0"]);
+    u.source.offer("b/skins", &[("doom", "1.0.0", 1, old)]);
+    let from_a = basis(false);
+    assert_eq!(u.install(&u.doom("b/skins")), Outcome::Installed);
+    assert_eq!(install(&next, from_a), refused);
+    assert_eq!(u.skins(), ["doom@1.0.0"]);
 }
 
 #[test]

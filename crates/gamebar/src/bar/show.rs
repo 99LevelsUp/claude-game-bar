@@ -305,6 +305,10 @@ impl Show {
                     .warnings
                     .push(format!("the variables of {name} are not saved: {e}")),
             }
+            if skin.marker.is_some() {
+                // Before anything removes the skins that nobody used for long.
+                store::note_use(&skin.path);
+            }
             let package = Rc::new(SkinPackage::new(skin.path.clone(), skin.marker.is_none()));
             playing.chosen = Some(Chosen {
                 name: name.clone(),

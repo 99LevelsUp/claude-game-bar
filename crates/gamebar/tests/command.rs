@@ -297,18 +297,88 @@ fn what_is_asked_for_last_counts_for_a_pin_and_a_source_too() {
 }
 
 #[test]
+fn an_unpin_and_a_removal_also_stop_what_is_only_on_its_way() {
+    let u = User::new();
+    u.offer("a/skins", &[("doom", "1.0.0"), ("doom", "1.1.0")]);
+    u.add_source("a/skins");
+    let mut s = u.session();
+    s.ask("use doom");
+    s.result();
+    let second = Duration::from_secs(1);
+    let old = Arc::new(skin("doom", "1.0.0", "a/skins", vec![]));
+    let path = asset("a/skins", "doom", "1.0.0");
+    u.server.reply(&path, Reply::Slow(second, old));
+    s.ask("pin doom 1.0.0");
+    assert_eq!(s.ask("unpin doom"), "doom is not pinned");
+    let why = "doom@1.0.0 is not installed: you asked for something else meanwhile";
+    assert_eq!(s.result(), why);
+    let version = || find(&u.dir(), "doom").unwrap().manifest.version.to_string();
+    assert_eq!(version(), "1.1.0");
+
+    let index = json!({ "schema": 1, "skins": [] }).to_string();
+    let index = Arc::new(index.into_bytes());
+    let slow = |source: &str| {
+        let path = format!("/{source}/releases/download/skins/skins.json");
+        u.server.reply(&path, Reply::Slow(second, index.clone()));
+    };
+    let sources = || settings::read(&u.dir()).unwrap().sources;
+    // One that is none yet, and one that is and that another session removes.
+    slow("b/skins");
+    s.ask("add b/skins");
+    assert!(s.ask("remove b/skins").contains("no source of yours"));
+    let why = "b/skins is not added: you asked for something else meanwhile";
+    assert_eq!(s.result(), why);
+    slow("a/skins");
+    s.ask("add a/skins");
+    settings::remove_source(&u.dir(), &sources()[0]).unwrap();
+    assert!(s.result().starts_with("a/skins is not added"));
+    assert_eq!(sources(), []);
+}
+
+#[test]
+fn a_skin_that_a_session_draws_is_not_removed_as_unused() {
+    let u = User::new();
+    u.offer("a/skins", &[("doom", "1.0.0"), ("plain", "1.0.0")]);
+    u.add_source("a/skins");
+    let mut s = u.session();
+    for name in ["plain", "doom"] {
+        s.ask(&format!("use {name}"));
+        s.result();
+    }
+    drop(s);
+    let at = |name: &str| u.dir().join(format!("skins/{name}@1.0.0"));
+    for name in ["plain", "doom"] {
+        let marker = at(name).join("skin-marker.json");
+        let marker = fs::File::options().write(true).open(marker).unwrap();
+        let long_ago = std::time::SystemTime::now() - 40 * Duration::from_secs(24 * 3600);
+        marker.set_modified(long_ago).unwrap();
+    }
+    let _ = fs::remove_file(u.dir().join("skins/.update.json"));
+    let _s = u.session();
+    let end = Instant::now() + LONG;
+    while at("plain").exists() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!at("plain").exists(), "nothing was removed");
+    assert!(at("doom").exists());
+}
+
+#[test]
 fn the_next_use_asks_of_a_large_update() {
     let u = User::new();
     u.offer("a/skins", &[("doom", "1.0.0")]);
     u.add_source("a/skins");
     let mut s = u.session();
+    // Its own look comes with the first frame, and finds nothing to do before there is a skin.
+    s.line(LONG, |l| l["type"] == "frame").expect("no frame");
+    s.ask("debug");
     s.ask("use doom");
     s.result();
     // As the daily look of some session noted it.
     let file = u.dir().join("skins/.update.json");
     let note = |version: &str| {
         let key = format!("a/skins doom {version}");
-        let one = json!({ "sha256": "0", "bytes": 300 << 20, "files": 5 });
+        let one = json!({ "sha256": "0", "bytes": 300 << 20, "files": 5, "is_offered": true });
         let look = || Measured::Value(json!({ "waiting": { key: one } }));
         lease::take(Some(&file), None, 1.0, || 1.0, |_| true, look);
     };

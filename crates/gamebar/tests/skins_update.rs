@@ -8,10 +8,10 @@ use std::sync::Barrier;
 use std::time::{Duration, SystemTime};
 
 use gamebar::settings::{self, Settings};
-use gamebar::skins::folder::find;
+use gamebar::skins::folder::{downloaded_as, find};
 use gamebar::skins::source::Source;
 use gamebar::skins::store::{How, KEPT, Outcome, Store};
-use gamebar::skins::update::{AGAIN, EVERY, Wish, asked_of, check, find_offer};
+use gamebar::skins::update::{AGAIN, EVERY, Wish, asked_of, check, find_offer, waiting_for};
 use source_server::{Reply, SourceServer, file, skin};
 
 const NOW: i64 = 1_800_000_000_000;
@@ -220,7 +220,18 @@ fn a_large_update_is_told_of_once_and_waits_for_the_users_word() {
     large("1.1.0");
     assert_eq!(u.check(NOW + 3 * DAY), Vec::<String>::new());
     assert_eq!(u.asked("doom-1.1.0"), packages);
-    assert_eq!(asked_of(&u.dir(), &offer), how.confirmed);
+    // Whoever says yes now means the version that they were told of last. The next use tells of
+    // the one that they can have.
+    assert_eq!(asked_of(&u.dir(), &offer), None);
+    let there = downloaded_as(&u.dir(), "doom").unwrap();
+    let waiting = || waiting_for(&u.dir(), &u.settings, &there);
+    assert!(waiting().unwrap().starts_with(size), "{:?}", waiting());
+    let mut others = u.settings.clone();
+    others.pins = [("doom".to_owned(), "1.0.0".to_owned())].into();
+    assert_eq!(waiting_for(&u.dir(), &others, &there), None);
+    others.pins.clear();
+    others.sources.remove(0);
+    assert_eq!(waiting_for(&u.dir(), &others, &there), None);
     large("1.2.0");
     let next = find_offer(&u.store(), &u.settings.sources, wish, NOW, true).unwrap();
     let before = asked_of(&u.dir(), &next).unwrap();
@@ -312,6 +323,27 @@ fn a_download_that_fails_waits_from_when_it_failed() {
     let until = retries["a/skins doom@1.1.0"]["until"].as_i64();
     let until = until.unwrap_or_else(|| panic!("{retries}"));
     assert!(until >= NOW + 600_000 + 1500, "{until}");
+}
+
+#[test]
+fn a_source_that_fails_after_a_slow_one_waits_from_when_it_failed() {
+    let u = User::new();
+    fs::remove_dir_all(u.dir().join("skins/doom@1.0.0")).unwrap();
+    let slow = Duration::from_millis(1500);
+    let empty = br#"{"schema":1,"skins":[]}"#.to_vec();
+    u.server.reply(INDEX, Reply::Slow(slow, empty.into()));
+    u.server.reply(&INDEX.replace("/a/", "/b/"), Reply::HangUp);
+    let wish = Wish {
+        name: "doom",
+        source: None,
+        version: None,
+    };
+    find_offer(&u.store(), &u.settings.sources, wish, NOW, false).unwrap_err();
+    let retries = fs::read(u.dir().join("skins/.retry.json")).unwrap();
+    let retries: serde_json::Value = serde_json::from_slice(&retries).unwrap();
+    let mut untils = retries.as_object().unwrap().values();
+    let until = untils.next().and_then(|v| v["until"].as_i64()).unwrap();
+    assert!(until >= NOW + 600_000 + 1500, "{retries}");
 }
 
 #[test]

@@ -5,10 +5,11 @@
 //! ([`crate::skins::update`]). What the user asked for in the chat ([`super::command`]) it says when
 //! it is done.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gamebar_core::skin_manifest::version_of;
 use semver::Version;
@@ -18,35 +19,35 @@ use super::command::{Again, Choice, clean, pin, select, with_names};
 use super::lines::BarLine;
 use crate::settings::{self, Settings, SettingsFile};
 use crate::skins::download::Server;
-use crate::skins::folder::{Downloaded, downloaded, downloaded_as, is_own};
+use crate::skins::folder::{Downloaded, downloaded, is_own};
 use crate::skins::source::{Offer, Source, newer, newest};
-use crate::skins::store::{Confirmed, How, Outcome, Over, Store, known_offers, turn};
+use crate::skins::store::{Basis, Confirmed, How, Outcome, Over, Store, known_offers, turn};
 use crate::skins::update::{self, Wish};
 
 /// How often it asks whether the daily look is due.
 const LOOK: Duration = Duration::from_secs(10 * 60);
 
-/// What follows once a skin is there.
+/// What is done with a skin that is there.
 pub enum Then {
-    /// It becomes the skin of every session, unless another one was chosen by then. `own` is the skin
-    /// that the session's `GAMEBAR_SKIN` names.
-    Use { choice: Choice, own: Option<String> },
-    /// It is pinned, unless its pin `was` changed by then.
-    Pin { choice: Choice, was: Option<String> },
-}
-
-impl Then {
-    fn is_wanted(&self) -> bool {
-        match self {
-            Then::Use { choice, .. } | Then::Pin { choice, .. } => choice.is_last(),
-        }
-    }
+    /// It becomes the skin of every session. `own` is the skin that the session's `GAMEBAR_SKIN`
+    /// names.
+    Use {
+        own: Option<String>,
+    },
+    Pin,
 }
 
 /// What the user asked for. Each says in the end what came of it.
 pub enum Errand {
     /// Asks a source for its skins and adds it.
-    Add(Source),
+    Add {
+        source: Source,
+        choice: Choice,
+        /// Whether it was a source already.
+        was_there: bool,
+    },
+    /// Gets a skin, unless something else was decided by then: in this session, which `choice`
+    /// tells, or in another one, which `basis` does.
     Get {
         source: Option<Source>,
         name: String,
@@ -54,6 +55,8 @@ pub enum Errand {
         is_confirmed: bool,
         /// What to write to agree to a large package.
         command: String,
+        choice: Choice,
+        basis: Basis,
         then: Then,
     },
     /// Updates one skin, or all that may be.
@@ -68,7 +71,7 @@ pub enum Task {
     Start(PathBuf),
     /// A skin that is asked for is missing.
     Fetch(String),
-    Asked(PathBuf, Errand),
+    Asked(PathBuf, Box<Errand>),
 }
 
 /// The way to the thread. Without a server there is none, and nothing is done.
@@ -114,38 +117,41 @@ impl Keeper {
 
     /// Has `errand` done for the user directory `dir`; false when nothing is downloaded here.
     pub fn ask(&self, dir: &Path, errand: Errand) -> bool {
-        self.send(Task::Asked(dir.into(), errand));
+        self.send(Task::Asked(dir.into(), Box::new(errand)));
         self.0.is_some()
     }
 }
 
 fn run(open: impl Fn(PathBuf) -> Work, tasks: &Receiver<Task>) {
     let mut work: Option<Work> = None;
-    let mut is_started = false;
+    // When it looks next. Other tasks do not put that off.
+    let mut next: Option<Instant> = None;
     loop {
-        match tasks.recv_timeout(LOOK) {
+        let wait = next.map_or(LOOK, |at| at.saturating_duration_since(Instant::now()));
+        match tasks.recv_timeout(wait) {
             Ok(Task::Start(dir)) => {
                 work.get_or_insert_with(|| open(dir));
-                is_started = true;
+                next = Some(Instant::now());
             }
             Ok(Task::Fetch(name)) => {
                 if let Some(work) = &mut work {
                     work.fetch(&name);
                 }
-                continue;
             }
             Ok(Task::Asked(dir, errand)) => {
                 // A session that draws nothing can be asked too.
                 let work = work.get_or_insert_with(|| open(dir));
-                let lines = work.errand(errand).unwrap_or_else(|why| vec![why]);
+                let lines = work.errand(*errand).unwrap_or_else(|why| vec![why]);
                 work.out.say(&BarLine::Result(&clean(&lines)));
-                continue;
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        if let Some(work) = work.as_mut().filter(|_| is_started) {
+        if let Some(work) = work.as_mut()
+            && next.is_some_and(|at| at <= Instant::now())
+        {
             work.look();
+            next = Some(Instant::now() + LOOK);
         }
     }
 }
@@ -169,6 +175,8 @@ impl Work {
         let settings = self.settings();
         for text in update::check(&self.store, &settings, self.now()) {
             self.warn(&text);
+            // What the user agrees to from now on may be this one.
+            self.waiting.clear();
         }
     }
 
@@ -244,9 +252,20 @@ impl Work {
         let dir = self.store.user_dir().to_owned();
         let settings = settings::read(&dir)?;
         match errand {
-            Errand::Add(source) => {
+            Errand::Add {
+                source,
+                choice,
+                was_there,
+            } => {
                 let offers = self.store.offers_of_any(&source, self.now(), true);
                 offers.map_err(|why| format!("{why}; it is not added"))?;
+                let _turn = turn(&dir)?;
+                let is_removed = was_there && !settings::read(&dir)?.sources.contains(&source);
+                if is_removed || !choice.is_last() {
+                    return Err(format!(
+                        "{source} is not added: you asked for something else meanwhile"
+                    ));
+                }
                 settings::add_source(&dir, &source)?;
                 let skins = known_offers(&dir).remove(source.as_str());
                 let skins = skins.unwrap_or_default().into_iter();
@@ -264,6 +283,8 @@ impl Work {
                 version,
                 is_confirmed,
                 command,
+                choice,
+                basis,
                 then,
             } => {
                 let wish = Wish {
@@ -280,37 +301,26 @@ impl Work {
                         false => with_names(&why, &dir, &settings),
                     }
                 })?;
-                let is_wanted = || then.is_wanted();
+                let said = RefCell::new(String::new());
+                let is_wanted = || choice.is_last();
+                let commit = || {
+                    *said.borrow_mut() = match &then {
+                        Then::Use { own } => select(&dir, &name, own.as_deref())?,
+                        Then::Pin => pin(&dir, &name, &offer.version)?,
+                    };
+                    Ok(())
+                };
                 let how = How {
-                    over: match &then {
-                        Then::Use { .. } => Over::Any,
-                        Then::Pin { was, .. } => Over::Pinned(was.clone()),
-                    },
+                    over: Over::Asked(basis),
                     wanted: Some(&is_wanted),
+                    commit: Some(&commit),
                     ..self.how(&offer, is_confirmed)
                 };
                 self.install(&offer, &how, &command)?;
-                let _turn = turn(&dir)?;
-                if !then.is_wanted() {
-                    let folder = offer.folder();
-                    return Err(format!(
-                        "{folder} is there, but you asked for something else meanwhile"
-                    ));
+                if matches!(then, Then::Use { .. }) {
+                    (self.again)();
                 }
-                match then {
-                    Then::Use { own, .. } => {
-                        let said = select(&dir, &name, own.as_deref())?;
-                        (self.again)();
-                        Ok(vec![said])
-                    }
-                    Then::Pin { .. } => {
-                        let there = downloaded_as(&dir, &name).map(|d| d.version);
-                        if there.as_ref() != Some(&offer.version) {
-                            return Err(format!("{name} was replaced meanwhile; it is not pinned"));
-                        }
-                        Ok(vec![pin(&dir, &name, &offer.version)?])
-                    }
-                }
+                Ok(vec![said.take()])
             }
             Errand::Update { name, is_confirmed } => {
                 let mut said = Vec::new();

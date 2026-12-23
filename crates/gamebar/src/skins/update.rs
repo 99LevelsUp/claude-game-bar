@@ -88,8 +88,9 @@ pub fn find_offer(
     }
     let mut found = Vec::new();
     let mut wrong = Vec::new();
+    let start = Instant::now();
     for source in &asked {
-        match store.offers(source, now, is_asked) {
+        match store.offers(source, after(now, start), is_asked) {
             Ok(offers) => match offer_of(&offers, wish) {
                 Ok(offer) => found.push(offer),
                 Err(why) => wrong.push(format!("{source}: {why}")),
@@ -130,6 +131,14 @@ fn key(source: &str, name: &str, version: &Version) -> String {
     format!("{source} {name} {version}")
 }
 
+/// An update that the user was asked about.
+#[derive(Clone)]
+struct Told {
+    asked: Confirmed,
+    /// Whether its source offered it at the last look.
+    is_offered: bool,
+}
+
 /// What the last look left.
 #[derive(Default)]
 struct Memory {
@@ -138,7 +147,7 @@ struct Memory {
     answered: BTreeMap<String, i64>,
     /// The updates that the user was asked about, by [`key`]: also those that their source took back,
     /// for it may offer them again.
-    waiting: BTreeMap<String, Confirmed>,
+    waiting: BTreeMap<String, Told>,
     /// Whether a source did not answer, or an update found the skins folder locked.
     is_partial: bool,
     /// When what nobody used for long was last removed, in milliseconds since the epoch.
@@ -162,7 +171,10 @@ impl Memory {
                 files: v["files"].as_u64()?,
             };
             let sha256 = v["sha256"].as_str()?.to_owned();
-            Some(Confirmed { sha256, size })
+            Some(Told {
+                asked: Confirmed { sha256, size },
+                is_offered: v["is_offered"].as_bool().unwrap_or(false),
+            })
         };
         Memory {
             answered: answered
@@ -177,11 +189,13 @@ impl Memory {
     }
 
     fn value(&self) -> Value {
-        let waiting = self.waiting.iter().rev().take(WAITING).map(|(k, c)| {
+        let waiting = self.waiting.iter().rev().take(WAITING).map(|(k, told)| {
+            let c = &told.asked;
             let v = json!({
                 "sha256": c.sha256,
                 "bytes": c.size.bytes,
                 "files": c.size.files,
+                "is_offered": told.is_offered,
             });
             (k.clone(), v)
         });
@@ -192,29 +206,41 @@ impl Memory {
             "cleaned": self.cleaned,
         })
     }
+
+    /// The versions of the skin `name` from `source` that the user was asked about.
+    fn versions(&self, source: &str, name: &str) -> BTreeMap<Version, &Told> {
+        let prefix = format!("{source} {name} ");
+        let all = self.waiting.iter();
+        all.filter_map(|(key, told)| Some((version_of(key.strip_prefix(&prefix)?)?, told)))
+            .collect()
+    }
 }
 
-/// What the user was asked of the package `offer`, in this session or another one.
+/// What the user was asked of the package `offer`, in this session or another one. None when that
+/// was a newer version at the last time, which its source took back: a yes meant that one.
 pub fn asked_of(user_dir: &Path, offer: &Offer) -> Option<Confirmed> {
-    let mut memory = Memory::of(&lease::read(&file(user_dir))?.value);
-    let key = key(offer.source.as_str(), &offer.name, &offer.version);
-    memory.waiting.remove(&key)
+    let memory = Memory::of(&lease::read(&file(user_dir))?.value);
+    let versions = memory.versions(offer.source.as_str(), &offer.name);
+    let (last, told) = versions.last_key_value()?;
+    (*last == offer.version).then(|| told.asked.clone())
 }
 
-/// What the user was asked of an update of `skin`, for as long as they did not say yes.
-pub fn waiting_for(user_dir: &Path, skin: &Downloaded) -> Option<String> {
+/// What the user was asked of an update of `skin` that they can have, for as long as they did not say
+/// yes.
+pub fn waiting_for(user_dir: &Path, settings: &Settings, skin: &Downloaded) -> Option<String> {
+    let name = &skin.name;
+    let source = skin.source_in(&settings.sources)?.as_str();
+    if settings.pins.contains_key(name) {
+        return None;
+    }
     let memory = Memory::of(&lease::read(&file(user_dir))?.value);
-    let (name, source) = (&skin.name, &skin.marker.source);
-    let of = |(key, asked): (&String, &Confirmed)| {
-        let version = version_of(key.strip_prefix(&format!("{source} {name} "))?)?;
-        Some((version, asked.size))
-    };
-    let all = memory.waiting.iter().filter_map(of);
-    let (version, size) = all
-        .filter(|(version, _)| *version > skin.version)
-        .max_by(|a, b| a.0.cmp(&b.0))?;
+    let versions = memory.versions(source, name).into_iter().rev();
+    let (version, told) = versions
+        .take_while(|(version, _)| *version > skin.version)
+        .find(|(_, told)| told.is_offered)?;
     let folder = format!("{name}@{version}");
-    Some(ask(&folder, source, size, &confirm_command(name)))
+    let command = confirm_command(name);
+    Some(ask(&folder, source, told.asked.size, &command))
 }
 
 /// Looks for updates at `now` (milliseconds since the epoch) when that is due and no other session
@@ -296,13 +322,22 @@ fn update(
         };
         memory.answered.insert(source.to_string(), now);
         for skin in skins {
+            let prefix = format!("{source} {} ", skin.name);
+            for (_, told) in memory
+                .waiting
+                .iter_mut()
+                .filter(|(k, _)| k.starts_with(&prefix))
+            {
+                told.is_offered = false;
+            }
             let Some(offer) = newer(&offers, &skin.name, &skin.version) else {
                 continue;
             };
             let key = key(source.as_str(), &skin.name, &offer.version);
             // The user knows of it. Should its source have put another package in its place, they
             // agreed to nothing yet, and are asked again when they install it.
-            if memory.waiting.contains_key(&key) {
+            if let Some(told) = memory.waiting.get_mut(&key) {
+                told.is_offered = true;
                 continue;
             }
             let how = How {
@@ -314,7 +349,11 @@ fn update(
                     let command = confirm_command(&skin.name);
                     let folder = offer.folder();
                     told.push(ask(&folder, source.as_str(), large.size, &command));
-                    memory.waiting.insert(key, large);
+                    let one = Told {
+                        asked: large,
+                        is_offered: true,
+                    };
+                    memory.waiting.insert(key, one);
                 }
                 Outcome::Failed(why) => told.push(why),
                 Outcome::Busy => {
@@ -334,12 +373,16 @@ mod tests {
 
     #[test]
     fn what_is_remembered_can_be_read_again() {
-        let one = Confirmed {
-            sha256: "0".repeat(64),
-            size: Size {
-                bytes: u64::MAX,
-                files: u64::MAX,
+        let size = Size {
+            bytes: u64::MAX,
+            files: u64::MAX,
+        };
+        let one = Told {
+            asked: Confirmed {
+                sha256: "0".repeat(64),
+                size,
             },
+            is_offered: false,
         };
         let names = (0..400).map(|n| (format!("{}{n:03}", "x".repeat(250)), one.clone()));
         let memory = Memory {

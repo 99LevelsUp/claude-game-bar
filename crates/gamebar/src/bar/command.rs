@@ -29,7 +29,7 @@ use crate::fsx::real_dir;
 use crate::settings::{self, Settings};
 use crate::skins::folder::{Downloaded, SkinFolder, downloaded, downloaded_as, find, is_own, list};
 use crate::skins::source::Source;
-use crate::skins::store::{known_offers, turn};
+use crate::skins::store::{Basis, known_offers, turn};
 use crate::skins::update::waiting_for;
 use crate::skins::{data_folder, dev};
 use crate::vars_store::{self, VarsStore};
@@ -87,11 +87,13 @@ struct Desk {
     choices: Choices,
 }
 
-/// What a session decides on: which skin is drawn, or how the skin of a name is pinned.
+/// What a session decides on: which skin is drawn, how the skin of a name is pinned, or whether a
+/// repository is a source.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Matter {
     Skin,
     Pin(String),
+    Source(Source),
 }
 
 /// How often each matter was decided on in this session.
@@ -343,8 +345,8 @@ impl Desk {
             ["use", what] => self.choose(asked, &settings, what, false),
             ["use", what, "confirm"] => self.choose(asked, &settings, what, true),
             ["next"] => self.next(dir, &settings, own),
-            ["add", source] => self.add(dir, source),
-            ["remove", source] => remove(dir, &settings, source),
+            ["add", source] => self.add(dir, &settings, source),
+            ["remove", source] => self.remove(dir, source),
             ["update"] => self.update(dir, None, false),
             ["update", "auto", is @ ("on" | "off")] => {
                 let _turn = turn(dir)?;
@@ -362,11 +364,12 @@ impl Desk {
             ["pin", name, version] => self.pin(dir, &settings, name, version, false),
             ["pin", name, version, "confirm"] => self.pin(dir, &settings, name, version, true),
             ["unpin", name] => {
-                if !settings.pins.contains_key(*name) {
+                let _turn = turn(dir)?;
+                // Also when there is no pin yet: one may be on its way.
+                self.choices.choose(Matter::Pin((*name).into()));
+                if !settings::read(dir)?.pins.contains_key(*name) {
                     return Err(format!("{name} is not pinned"));
                 }
-                let _turn = turn(dir)?;
-                self.choices.choose(Matter::Pin((*name).into()));
                 settings::pin(dir, name, None)?;
                 say(format!("{name} is updated again"))
             }
@@ -503,15 +506,14 @@ impl Desk {
             return self.select(dir, name, own);
         }
         let _turn = turn(dir)?;
+        let settings = &settings::read(dir)?;
         let there = downloaded_as(dir, name).filter(|d| {
             let is_from = |s: &Source| s.as_str() == d.marker.source;
             source.as_ref().is_none_or(is_from)
         });
         if let Some(there) = there.filter(|_| find(dir, name).is_ok()) {
             let mut said = self.select_now(dir, name, own)?;
-            if !settings.pins.contains_key(name) {
-                said.extend(waiting_for(dir, &there));
-            }
+            said.extend(waiting_for(dir, settings, &there));
             return Ok(said);
         }
         if settings.sources.is_empty() {
@@ -525,8 +527,9 @@ impl Desk {
             version,
             is_confirmed,
             command: format!("/game-bar skin use {what} confirm"),
+            choice: self.choices.choose(Matter::Skin),
+            basis: Basis::of(dir, settings, name, true),
             then: Then::Use {
-                choice: self.choices.choose(Matter::Skin),
                 own: asked.own.clone(),
             },
         };
@@ -548,10 +551,37 @@ impl Desk {
         self.select(dir, next, own)
     }
 
-    fn add(&self, dir: &Path, text: &str) -> Lines {
+    fn add(&self, dir: &Path, settings: &Settings, text: &str) -> Lines {
         let source = source_of(text)?;
         let now = format!("asking {source} for its skins");
-        self.send(dir, Errand::Add(source), now)
+        let errand = Errand::Add {
+            choice: self.choices.choose(Matter::Source(source.clone())),
+            was_there: settings.sources.contains(&source),
+            source,
+        };
+        self.send(dir, errand, now)
+    }
+
+    fn remove(&self, dir: &Path, text: &str) -> Lines {
+        let source = source_of(text)?;
+        let _turn = turn(dir)?;
+        // Also when it is none yet: it may be on its way.
+        self.choices.choose(Matter::Source(source.clone()));
+        let sources = settings::read(dir)?.sources;
+        if !sources.contains(&source) {
+            let all: Vec<&str> = sources.iter().map(Source::as_str).collect();
+            return Err(match all.is_empty() {
+                true => "you have no sources".into(),
+                false => format!(
+                    "{source} is no source of yours; they are {}",
+                    all.join(", ")
+                ),
+            });
+        }
+        settings::remove_source(dir, &source)?;
+        say(format!(
+            "{source} is no longer a source; the skins from it stay, without updates"
+        ))
     }
 
     fn update(&self, dir: &Path, name: Option<&str>, is_confirmed: bool) -> Lines {
@@ -583,13 +613,14 @@ impl Desk {
     ) -> Lines {
         let wanted = version_of(version);
         let wanted = wanted.ok_or_else(|| format!("{version:?} is not a version like 1.2.3"))?;
-        {
+        let basis = {
             let _turn = turn(dir)?;
             if downloaded_as(dir, name).is_some_and(|d| d.version == wanted) && !is_own(dir, name) {
                 self.choices.choose(Matter::Pin(name.into()));
                 return pin(dir, name, &wanted).and_then(say);
             }
-        }
+            Basis::of(dir, &settings::read(dir)?, name, false)
+        };
         let (_, source) = from_source(dir, settings, name)?;
         let errand = Errand::Get {
             source: Some(source),
@@ -597,10 +628,9 @@ impl Desk {
             command: format!("/game-bar skin pin {name} {wanted} confirm"),
             version: Some(wanted),
             is_confirmed,
-            then: Then::Pin {
-                choice: self.choices.choose(Matter::Pin(name.into())),
-                was: settings.pins.get(name).cloned(),
-            },
+            choice: self.choices.choose(Matter::Pin(name.into())),
+            basis,
+            then: Then::Pin,
         };
         self.send(dir, errand, format!("downloading {name} {version}"))
     }
@@ -620,25 +650,6 @@ fn source_of(text: &str) -> Result<Source, String> {
 pub fn pin(dir: &Path, name: &str, version: &Version) -> Result<String, String> {
     settings::pin(dir, name, Some(&version.to_string()))?;
     Ok(format!("{name} stays at {version} until it is unpinned"))
-}
-
-fn remove(dir: &Path, settings: &Settings, text: &str) -> Lines {
-    let source = source_of(text)?;
-    if !settings.sources.contains(&source) {
-        let all: Vec<&str> = settings.sources.iter().map(Source::as_str).collect();
-        return Err(match all.is_empty() {
-            true => "you have no sources".into(),
-            false => format!(
-                "{source} is no source of yours; they are {}",
-                all.join(", ")
-            ),
-        });
-    }
-    let _turn = turn(dir)?;
-    settings::remove_source(dir, &source)?;
-    say(format!(
-        "{source} is no longer a source; the skins from it stay, without updates"
-    ))
 }
 
 fn params(dir: &Path, settings: &Settings, name: &str) -> Lines {
