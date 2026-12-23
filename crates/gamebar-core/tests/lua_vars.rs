@@ -287,6 +287,66 @@ fn all_variables_together_have_so_many_entries() {
 }
 
 #[test]
+fn what_fits_together_is_kept_together() {
+    // All of the entries are taken before and after, or all but one.
+    let skin = skin(
+        "{}",
+        "if step == 1 then vars.a = table.create(9994, 1) vars.b = string.rep('x', 50000) end
+        if step == 2 then
+            vars.a, vars.b = vars.b, vars.a
+            -- What is refused takes no room.
+            vars.size = string.rep('x', 1000000)
+        end
+        if step == 3 then vars.a = nil vars.c = { 1, 2 } vars.b = { 1 } end
+        if step == 4 then vars.b = table.create(9991, 1) end
+        if step == 5 then vars.a = 1 vars.c = string.rep('x', 200) vars.f = tostring end",
+    );
+    let next = || {
+        step(&skin);
+        counts(&skin)
+    };
+    assert_eq!(next(), [("a".into(), 9995), ("b".into(), 1)]);
+    assert_eq!(next(), [("a".into(), 1), ("b".into(), 9995)]);
+    next();
+    assert_eq!(next(), [("b".into(), 9992)]);
+    assert_eq!(next(), [("a".into(), 1), ("c".into(), 1)]);
+    let told = [
+        "vars.size must be a number",
+        "vars.f: a function is not kept",
+    ];
+    assert_eq!(skin.script.take_notices(), told);
+}
+
+#[test]
+fn a_variable_that_came_and_went_leaves_no_edit() {
+    let skin = skin(
+        "{ old = 1 }",
+        "if step == 1 then vars.new = 1 vars.size = 6 vars.old = nil end
+        if step == 2 then vars.new = nil vars.size = nil vars.old = 2 end
+        if step == 3 then vars.old = nil vars.kept = 1 end
+        if step == 4 then vars.kept = nil end
+        if step == 5 then vars.again = 1 end
+        if step == 6 or step == 8 then vars.again = nil end
+        if step == 7 then vars.again = 2 end",
+    );
+    for _ in 0..2 {
+        step(&skin);
+    }
+    assert_eq!(edits(&skin), "old=2@2");
+    step(&skin);
+    assert_eq!(edits(&skin), "kept=1@3 old=nil@3");
+    step(&skin);
+    assert_eq!(edits(&skin), "kept=nil@4");
+    step(&skin);
+    assert_eq!(edits(&skin), "again=1@5");
+    // Others know this one, however often it came and went since.
+    for _ in 0..3 {
+        step(&skin);
+    }
+    assert_eq!(edits(&skin), "again=nil@8");
+}
+
+#[test]
 fn the_last_entry_that_fits_is_kept() {
     for (entries, is_kept) in [(9995, true), (9996, false)] {
         let skin = skin(

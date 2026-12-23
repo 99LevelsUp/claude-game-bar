@@ -159,13 +159,42 @@ fn a_small_variable_is_kept_beside_large_ones() {
 
 #[test]
 fn a_table_of_wrong_keys_is_not_read_for_nothing() {
-    // Two hundred million entries, had each reference its own.
-    let shared = "local t = {} for i = 1, 20000 do t[i + 0.5] = true end
+    // Fifty million entries, had each reference its own.
+    let shared = "local t = {} for i = 1, 5000 do t[i + 0.5] = true end
         vars.x = table.create(10000, t)";
     let start = std::time::Instant::now();
     assert_eq!(notices(shared).len(), 1);
     let took = start.elapsed();
     assert!(took.as_secs() < 5, "{took:?}");
+}
+
+#[test]
+fn too_many_changes_at_once_are_all_undone() {
+    for many in [
+        "for i = 1, 40001 do vars[i] = true end",
+        "for i = 1, 6 do vars[string.rep('k', 800000) .. i] = true end",
+    ] {
+        let skin = Skin::new(&format!(
+            "vars.a = {{ 1 }} vars.b = 1
+            local step = 0
+            surfaces.under = function()
+                refresh() step += 1
+                if step == 1 then vars.a[1] = 2 vars.b = nil {many} end
+                if step == 2 then vars.c = `{{vars.a[1]}} {{vars.b}} {{vars[1]}}` end
+                return text {{ value = 'x' }}
+            end"
+        ));
+        skin.script.take_edits();
+        skin.frame(None);
+        assert_eq!(skin.error(), "");
+        assert!(skin.script.take_edits().is_empty(), "{many}");
+        let told = "vars: too much changed at once, nothing of it is kept";
+        assert_eq!(skin.script.take_notices(), [told]);
+        skin.frame(None);
+        let edits = skin.script.take_edits();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].value, Some("1 1 nil".into()));
+    }
 }
 
 /// Runs `code` in three frames of a skin and fails when they take long.

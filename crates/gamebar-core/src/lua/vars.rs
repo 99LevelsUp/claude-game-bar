@@ -112,6 +112,16 @@ impl Size {
             entries: 1 + value.entries(),
         }
     }
+
+    fn add(&mut self, other: Size) {
+        self.bytes += other.bytes;
+        self.entries += other.entries;
+    }
+
+    fn take(&mut self, other: Size) {
+        self.bytes -= other.bytes;
+        self.entries -= other.entries;
+    }
 }
 
 struct Kept {
@@ -135,6 +145,9 @@ pub(super) struct State {
     /// What `kept` takes.
     size: Size,
     edits: BTreeMap<Key, Edit>,
+    /// The keys in `edits` that nobody else knows of. Such a one that is gone again leaves no edit,
+    /// or ever new ones would pile up.
+    fresh: BTreeSet<Key>,
     notices: Vec<String>,
     /// The notices that need no saying again.
     told: BTreeSet<String>,
@@ -335,6 +348,7 @@ impl State {
             stored: BTreeSet::new(),
             size: Size::default(),
             edits: BTreeMap::new(),
+            fresh: BTreeSet::new(),
             notices: Vec::new(),
             told: BTreeSet::new(),
         };
@@ -366,6 +380,7 @@ impl State {
     /// Takes on what `old` still had to hand over.
     pub fn go_on_from(&mut self, old: &State) {
         self.edits.clone_from(&old.edits);
+        self.fresh.clone_from(&old.fresh);
         self.notices.clone_from(&old.notices);
     }
 
@@ -409,13 +424,11 @@ impl State {
 
     fn know(&mut self, key: &Key, value: Option<&Literal>) {
         if let Some(old) = self.kept.remove(key) {
-            self.size.bytes -= old.size.bytes;
-            self.size.entries -= old.size.entries;
+            self.size.take(old.size);
         }
         if let Some(value) = value {
             let size = Size::of(key, value);
-            self.size.bytes += size.bytes;
-            self.size.entries += size.entries;
+            self.size.add(size);
             let value = value.clone();
             self.kept.insert(key.clone(), Kept { value, size });
         }
@@ -432,6 +445,29 @@ impl State {
         self.copy(lua, key, value.as_ref())
     }
 
+    /// Makes the script's table hold what is known, whatever is in it.
+    fn put_all_back(&self, lua: &Lua) -> mlua::Result<()> {
+        self.table.clear()?;
+        for (key, kept) in &self.kept {
+            let value = to_lua(lua, &kept.value)?;
+            self.table.raw_set(key_to_lua(lua, key)?, value)?;
+        }
+        Ok(())
+    }
+
+    /// What the variable `key` takes once `read`, which takes `size`, was taken in.
+    fn size_after(&self, key: &Key, size: Size, read: Option<&Result<Read, Refused>>) -> Size {
+        let param = self.param(key);
+        match read.map(|read| read.as_ref().map(|read| &read.value)) {
+            Some(Ok(Some(new))) if param.is_none_or(|p| p.kind.has(new)) => size,
+            Some(_) => self.kept.get(key).map_or(Size::default(), |old| old.size),
+            None => {
+                let default = param.and_then(|p| p.default.as_ref());
+                default.map_or(Size::default(), |value| Size::of(key, value))
+            }
+        }
+    }
+
     /// Finds what the script changed until `now`.
     fn follow(&mut self, lua: &Lua, budget: &Budget, now: f64) -> mlua::Result<()> {
         // One name at a time, for mlua panics when it has to hold too many values.
@@ -439,8 +475,15 @@ impl State {
         self.table.set_readonly(false);
         let mut names_of = Vec::new();
         let mut wrong = Vec::new();
+        let mut bytes = 0;
         for i in 1..=names.raw_len() {
             let name: Value = names.raw_get(i)?;
+            bytes += name.as_string().map_or(0, |s| s.as_bytes().len());
+            // To choose among so many would take too long itself.
+            if names.raw_len() > READ * ENTRIES || bytes > READ * MOST {
+                self.tell("vars: too much changed at once, nothing of it is kept".into());
+                return self.put_all_back(lua);
+            }
             if name.as_string().is_some_and(|s| s.as_bytes().len() > MOST) {
                 wrong.push((i, "vars: a key is too long"));
             } else if let Some(key) = key_of(&name) {
@@ -476,14 +519,27 @@ impl State {
             let growth = size.bytes as i64 - old.bytes as i64;
             found.push(((is_larger, growth, key), size, read));
         }
-        // What is gone or became smaller comes first and makes room for the others.
+        // Together they may fit where one of them alone does not.
+        let mut all = self.size;
+        for ((_, _, key), _, _) in &found {
+            all.take(self.kept.get(key).map_or(Size::default(), |old| old.size));
+        }
+        for ((_, _, key), size, read) in &found {
+            all.add(self.size_after(key, *size, read.as_ref()));
+        }
+        let do_all_fit =
+            all.bytes <= self.size.bytes.max(MOST) && all.entries <= self.size.entries.max(ENTRIES);
+        // Else what is gone or became smaller comes first and makes room for the others.
         found.sort_by(|a, b| a.0.cmp(&b.0));
         for ((_, _, key), size, read) in found {
             if let Some(read) = read {
-                self.change(lua, &key, size, read, now)?;
+                self.change(lua, &key, (size, do_all_fit), read, now)?;
                 continue;
             }
-            if self.stored.remove(&key) {
+            if self.fresh.remove(&key) {
+                self.stored.remove(&key);
+                self.edits.remove(&key);
+            } else if self.stored.remove(&key) {
                 self.note(&key, None, now);
             }
             let default = self.default_of(&key);
@@ -501,12 +557,13 @@ impl State {
         self.edits.insert(key.clone(), edit);
     }
 
-    /// Takes in what the script wrote into the variable `key`, or puts back what was there.
+    /// Takes in what the script wrote into the variable `key`, or puts back what was there. With its
+    /// size comes whether there is room for sure.
     fn change(
         &mut self,
         lua: &Lua,
         key: &Key,
-        size: Size,
+        (size, does_fit): (Size, bool),
         read: Result<Read, Refused>,
         now: f64,
     ) -> mlua::Result<()> {
@@ -531,7 +588,9 @@ impl State {
         let is_over = |all: usize, before: usize, new: usize, most: usize| {
             new > before && all - before + new > most
         };
-        let over = if is_over(self.size.bytes, before.bytes, size.bytes, MOST) {
+        let over = if does_fit {
+            None
+        } else if is_over(self.size.bytes, before.bytes, size.bytes, MOST) {
             Some(format!("{MOST} bytes"))
         } else if is_over(self.size.entries, before.entries, size.entries, ENTRIES) {
             Some(format!("{ENTRIES} entries"))
@@ -559,7 +618,9 @@ impl State {
             return self.put(lua, key, old);
         };
         if old.as_ref() != Some(&new) {
-            self.stored.insert(key.clone());
+            if self.stored.insert(key.clone()) && !self.edits.contains_key(key) {
+                self.fresh.insert(key.clone());
+            }
             self.note(key, Some(new.clone()), now);
         }
         if read.skipped.is_some() {
@@ -626,8 +687,9 @@ impl Script {
     /// What the script changed in `vars` since the last call.
     pub fn take_edits(&self) -> Vec<Edit> {
         self.follow_vars(true);
-        let edits = std::mem::take(&mut self.vars.borrow_mut().edits);
-        edits.into_values().collect()
+        let mut state = self.vars.borrow_mut();
+        state.fresh.clear();
+        std::mem::take(&mut state.edits).into_values().collect()
     }
 
     /// Takes in what others changed in the skin's variables, a removed one as None. The script's
