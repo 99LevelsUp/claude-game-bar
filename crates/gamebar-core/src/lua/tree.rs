@@ -106,8 +106,8 @@ pub struct Node {
     _table: Table,
     pub kind: Kind,
     pub parent: Option<Id>,
-    /// The properties as last read, in the table's order.
-    props: Vec<(&'static str, Value, Prop)>,
+    /// The properties as last read, in the table's order; None when they could not be.
+    props: Option<Vec<(&'static str, Value, Prop)>>,
     pub spec: Spec,
     pub children: Vec<Child>,
     /// The bytes of text in its properties.
@@ -259,12 +259,11 @@ impl Tree {
             return Err(format!("{name}: there are more than {ELEMENTS} elements"));
         }
         let walk = self.walk;
-        let is_new = !self.nodes.contains_key(&id);
         let node = self.nodes.entry(id).or_insert_with(|| Node {
             _table: table.clone(),
             kind,
             parent,
-            props: Vec::new(),
+            props: None,
             spec: Spec::default(),
             children: Vec::new(),
             text: 0,
@@ -278,10 +277,14 @@ impl Tree {
         }
         node.walk = walk;
         node.parent = parent;
-        let entries = read(kind, &table, &node.props).map_err(|e| format!("{name}: {e}"))?;
-        let mut change = if is_new { Change::Size } else { Change::None };
+        let entries =
+            read(kind, &table, node.props.as_deref()).map_err(|e| format!("{name}: {e}"))?;
+        let mut change = match node.props {
+            Some(_) => Change::None,
+            None => Change::Size,
+        };
         if let Some(props) = entries.props {
-            let old = std::mem::take(&mut node.props);
+            let old = node.props.take().unwrap_or_default();
             let named = props.iter().map(|(name, _, prop)| (*name, prop));
             // On a failure nothing is kept, so that the next walk reads it all again.
             let mut spec = Spec::read(kind, named).map_err(|e| format!("{name}: {e}"))?;
@@ -292,7 +295,7 @@ impl Tree {
             node.spec = spec;
             node.text = props.iter().map(|(_, _, prop)| prop.text_size()).sum();
             change = change.max(changed(kind, &old, &props));
-            node.props = props;
+            node.props = Some(props);
         }
         self.text += node.text;
         if self.text > TEXT {
@@ -318,6 +321,10 @@ impl Tree {
         for (i, child) in given.into_iter().enumerate() {
             children.push(match child {
                 Value::Function(function) => {
+                    self.seen += 1;
+                    if self.seen > ELEMENTS {
+                        return Err(format!("{name}: there are more than {ELEMENTS} elements"));
+                    }
                     let is_it = |s: &Slot| s.function.to_pointer() == function.to_pointer();
                     let known = slots.iter().position(is_it);
                     let slot = known.map(|at| slots.remove(at)).unwrap_or(Slot {
@@ -364,7 +371,13 @@ impl Tree {
         if let Some(id) = id.filter(|id| self.nodes.contains_key(id)) {
             let parent = self.nodes[&id].parent;
             self.start_walk();
-            let (_, change) = self.visit(value, parent, 0)?;
+            let result = self.visit(value, None, 0);
+            // What was above it may have been moved below it since the last frame.
+            let is_below = self.up(parent).any(|(_, node)| node.walk == self.walk);
+            if let Some(node) = self.nodes.get_mut(&id).filter(|_| !is_below) {
+                node.parent = parent;
+            }
+            let (_, change) = result?;
             if change == Change::Size {
                 self.forget_above(parent);
             }
@@ -436,16 +449,30 @@ impl Tree {
 
     /// Where the element is, from the root of its tree on: `grid[2] text`.
     pub fn path(&self, id: Id) -> String {
-        let Some(node) = self.nodes.get(&id) else {
-            return String::new();
-        };
-        let name = node.spec.name.as_deref().unwrap_or(node.kind.name());
-        let Some((above, parent)) = node.parent.and_then(|p| Some((p, self.nodes.get(&p)?))) else {
-            return name.into();
-        };
-        let is_it = |child: &Child| child.root() == Some(id);
-        let at = parent.children.iter().position(is_it).unwrap_or(0) + 1;
-        format!("{}[{at}] {name}", self.path(above))
+        let mut path = String::new();
+        let mut below = None;
+        for (id, node) in self.up(Some(id)) {
+            let name = node.spec.name.as_deref().unwrap_or(node.kind.name());
+            path = match below {
+                None => name.into(),
+                Some(_) => {
+                    let is_it = |child: &Child| child.root() == below;
+                    let at = node.children.iter().position(is_it).unwrap_or(0) + 1;
+                    format!("{name}[{at}] {path}")
+                }
+            };
+            below = Some(id);
+        }
+        path
+    }
+
+    /// The element `from` and those it is in, up to the root.
+    pub fn up(&self, from: Option<Id>) -> impl Iterator<Item = (Id, &Node)> {
+        let node = |id: Id| Some((id, self.nodes.get(&id)?));
+        let all = std::iter::successors(from.and_then(node), move |(_, below)| {
+            below.parent.and_then(node)
+        });
+        all.take(DEPTH)
     }
 
     /// The same of a cell of a grid: `grid[2]`.
@@ -585,12 +612,7 @@ impl Tree {
         };
         slot.size = Some(size);
         if !value.is_nil() {
-            let mut depth = 1;
-            let mut above = self.nodes[&grid].parent;
-            while let Some(node) = above.and_then(|id| self.nodes.get(&id)) {
-                depth += 1;
-                above = node.parent;
-            }
+            let depth = self.up(Some(grid)).count();
             let (root, _) = self
                 .visit(&value, Some(grid), depth)
                 .map_err(|e| format!("{} {e}", self.cell_path(grid, number)))?;
@@ -686,10 +708,15 @@ impl Tree {
 }
 
 /// Reads the entries of `table`, comparing its properties with the `old` ones.
-fn read(kind: Kind, table: &Table, old: &[(&'static str, Value, Prop)]) -> Result<Entries, String> {
+fn read(
+    kind: Kind,
+    table: &Table,
+    old: Option<&[(&'static str, Value, Prop)]>,
+) -> Result<Entries, String> {
     let mut children: Vec<(f64, Value)> = Vec::new();
     let mut found = Vec::new();
-    let mut is_same = true;
+    let mut is_same = old.is_some();
+    let old = old.unwrap_or_default();
     let mut failed = None;
     let mut stop = |why: String| {
         failed = Some(why);

@@ -162,6 +162,16 @@ impl Cells {
         self.view = view.cloned();
     }
 
+    /// Those of the rows `rows` that what is drawn there can show in.
+    pub fn visible(&self, rows: Range<usize>) -> Range<usize> {
+        let (up, seen) = match &self.view {
+            Some(view) => (view.up, view.rows.start..view.rows.end.min(self.height)),
+            None => (0, 0..self.height),
+        };
+        let at = |y: usize| (y + up).clamp(rows.start, rows.end);
+        at(seen.start)..at(seen.end.max(seen.start))
+    }
+
     /// The cell where what is drawn at `x`, `y` shows.
     fn index(&self, x: usize, y: usize) -> Option<usize> {
         let y = match &self.view {

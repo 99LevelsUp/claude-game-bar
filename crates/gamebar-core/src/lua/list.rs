@@ -286,6 +286,8 @@ struct Built {
 #[derive(Default)]
 pub struct State {
     function: Option<Function>,
+    /// The metric the series is of.
+    metric: &'static str,
     /// The values the series was last read from.
     values: Option<Rc<Values>>,
     /// Where in the metric each item is; one whose key was there before is left out.
@@ -368,9 +370,11 @@ impl State {
             return found;
         };
         let is_it = |f: &Function| f.to_pointer() == function.to_pointer();
-        if !self.function.as_ref().is_some_and(is_it) {
+        if self.metric != metric.key || !self.function.as_ref().is_some_and(is_it) {
+            found.is_changed = self.near != Near::default();
             *self = State {
                 function: Some(function.clone()),
+                metric: metric.key,
                 ..State::default()
             };
         }
@@ -382,7 +386,7 @@ impl State {
         }
         let count = self.order.len();
         if count == 0 {
-            found.is_changed = self.set_near(Near::default());
+            found.is_changed |= self.set_near(Near::default());
             return found;
         }
 
@@ -431,7 +435,7 @@ impl State {
             outside: [outside(0..first), outside(last..count)],
             numbers,
         };
-        found.is_changed = self.set_near(near);
+        found.is_changed |= self.set_near(near);
         found
     }
 

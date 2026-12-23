@@ -142,7 +142,7 @@ fn what_is_wrong_with_a_grid_is_said() {
         ),
         (
             "column_defs = { 1.5 }",
-            "column_defs: 1.5 is not a whole number of cells",
+            "column_defs: 1.5 is not a whole number of cells up to 10000",
         ),
         (
             "dividers = 'thick'",
@@ -336,4 +336,33 @@ fn a_function_that_fails_or_misplaces_an_element_fails_the_surface() {
         skin.error(),
         "under: grid[1] text: the same element is placed twice"
     );
+}
+
+#[test]
+fn a_child_over_several_tracks_has_all_the_room_it_needs() {
+    // A track without anything of its own is still one when something lies over it.
+    let tree = "grid { column_defs = { 'auto', 'auto' }, spacing = 1, t('X', { col_span = 2 }) }";
+    assert_eq!(places(tree, 9, 1), ["[1] 0,0 1x1"]);
+    // Unequal shares need no more together than equal ones.
+    let tree = "grid { column_defs = { '*', '9*' }, t('X', { ch_width = 10, col_span = 2, priority = 1 }) }";
+    assert_eq!(places(tree, 10, 1), ["[1] 0,0 10x1"]);
+}
+
+#[test]
+fn what_is_left_out_for_its_height_leaves_its_width_too() {
+    let skin = Skin::showing(
+        "row { row_defs = { 'auto' }, bar { value = 100, grow = 1 },
+            text { value = 'tall', ch_height = 2, min_ch_height = 2, priority = 1 } }",
+    );
+    skin.frame_on(&[(Surface::Under, 10, 1)], None);
+    assert_eq!(skin.drawn(10, 1), "██████████\n");
+    // The grid around it becomes narrower as well.
+    let skin = Skin::showing(
+        "row { row_defs = { 'auto' }, row { row_defs = { 'auto' },
+                text { value = 'tall', ch_height = 2, min_ch_height = 2, priority = 1 },
+                text { value = 'ab' } },
+            bar { value = 100, grow = 1 } }",
+    );
+    skin.frame_on(&[(Surface::Under, 10, 1)], None);
+    assert_eq!(skin.drawn(10, 1), "ab████████\n");
 }

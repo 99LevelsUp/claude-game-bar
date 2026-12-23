@@ -115,9 +115,9 @@ impl Kind {
                 ("dividers", Change::Size),
                 ("fill", Change::Look),
                 ("footer", Change::Size),
-                ("footer_align", Change::Look),
+                ("footer_align", Change::Size),
                 ("header", Change::Size),
-                ("header_align", Change::Look),
+                ("header_align", Change::Size),
                 ("padding", Change::Size),
                 ("row_defs", Change::Size),
                 ("spacing", Change::Size),
@@ -199,6 +199,9 @@ pub enum Prop {
 /// How deep the tables of one property may nest, and how many entries they may have together.
 const NESTED: usize = 8;
 const ENTRIES: usize = 4096;
+
+/// What a share of the room may weigh.
+const WEIGHTS: RangeInclusive<f64> = 0.001..=1000.0;
 
 /// Whether two values that are not tables are the same.
 fn is_same(a: &Value, b: &Value) -> bool {
@@ -288,7 +291,13 @@ impl Prop {
         match self {
             Prop::One(Value::String(text)) => text.as_bytes().len(),
             Prop::One(_) => 0,
-            Prop::Table(entries) => entries.iter().map(|(_, prop)| prop.text_size()).sum(),
+            Prop::Table(entries) => {
+                let size = |(key, prop): &(Value, Prop)| match key {
+                    Value::String(key) => key.as_bytes().len() + prop.text_size(),
+                    _ => prop.text_size(),
+                };
+                entries.iter().map(size).sum()
+            }
         }
     }
 
@@ -309,6 +318,7 @@ impl Prop {
             Prop::One(Value::String(s)) => format!("{:?}", s.to_string_lossy()),
             Prop::One(Value::Boolean(b)) => b.to_string(),
             Prop::One(v) => match number(v) {
+                Some(n) if n.abs() >= 1e15 => format!("{n:e}"),
                 Some(n) => n.to_string(),
                 None => format!("a {}", type_name(v)),
             },
@@ -339,7 +349,7 @@ impl Prop {
     /// A number of cells.
     pub fn cells(&self) -> Result<usize, String> {
         const MOST: f64 = 10_000.0;
-        let what = "a whole number of cells";
+        let what = "a whole number of cells up to 10000";
         let n = self.number(what)?;
         if n.fract() == 0.0 && (0.0..=MOST).contains(&n) {
             Ok(n as usize)
@@ -428,7 +438,6 @@ impl Prop {
     }
 
     fn track(&self) -> Result<Track, String> {
-        const WEIGHTS: std::ops::RangeInclusive<f64> = 0.001..=1000.0;
         let what = "\"auto\", a number of cells or a share like \"2*\"";
         if number_of(self).is_some() {
             return Ok(Track::Fixed(self.cells()?));
@@ -676,8 +685,8 @@ impl Context {
     pub fn take(&mut self, values: Rc<Values>, now: f64) {
         Rc::make_mut(&mut self.histories).take(now, &values);
         for (key, value) in values.iter() {
-            let old = self.values.get(key).and_then(MetricValue::as_num);
-            if let (Some(old), Some(new)) = (old, value.as_num())
+            let old = self.values.get(key).and_then(MetricValue::amount);
+            if let (Some(old), Some(new)) = (old, value.amount())
                 && old != new
             {
                 Rc::make_mut(&mut self.trends).insert(key, new > old);
@@ -823,11 +832,11 @@ impl Spec {
             "min_ch_height" => self.height.min = Some(prop.cells()?),
             "max_ch_height" => self.height.max = Some(prop.cells()?),
             "grow" => {
-                let grow = prop.number("a number")?;
-                if grow < 0.0 {
-                    return Err(prop.is_not("a number of 0 or more"));
+                let what = "0 or a number from 0.001 to 1000";
+                self.grow = prop.number(what)?;
+                if self.grow != 0.0 && !WEIGHTS.contains(&self.grow) {
+                    return Err(prop.is_not(what));
                 }
-                self.grow = grow;
             }
             "priority" => self.priority = Some(prop.number("a number")?),
             "align" => self.align = Some(prop.align()?),

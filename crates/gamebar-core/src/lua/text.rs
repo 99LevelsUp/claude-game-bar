@@ -97,6 +97,9 @@ impl Shown<'_> {
     }
 }
 
+/// A format ends here, in bytes: a long value that it repeats would fill the memory.
+const LONG: usize = 16 * 1024;
+
 const RISING: &str = "▲";
 const FALLING: &str = "▼";
 
@@ -164,13 +167,19 @@ impl Piece {
             (Some(tokens), _) => {
                 let mut parts = shown.parts(is_compact);
                 parts.value = mapped.unwrap_or(parts.value);
-                let part = |token: &Token| match token {
-                    Token::Literal(text) => text.clone(),
-                    Token::Value => parts.value.clone(),
-                    Token::Unit => parts.unit.to_string(),
-                    Token::Max => parts.max.clone(),
-                };
-                tokens.iter().map(part).collect()
+                let mut text = String::new();
+                for token in tokens {
+                    if text.len() >= LONG {
+                        break;
+                    }
+                    text.push_str(match token {
+                        Token::Literal(text) => text,
+                        Token::Value => &parts.value,
+                        Token::Unit => parts.unit,
+                        Token::Max => &parts.max,
+                    });
+                }
+                text
             }
             (None, Shown::Value(v)) => mapped.unwrap_or_else(|| format_value(v, is_compact)),
             (None, Shown::Number(n)) => n.to_string(),
@@ -179,7 +188,10 @@ impl Piece {
             return None;
         }
         if self.shows_trend(shown) {
-            let trend = self.metric().and_then(|m| context.trends.get(m.key));
+            // A fallback has not changed.
+            let live = self.metric().map(|m| m.key);
+            let live = live.filter(|key| context.values.contains_key(key));
+            let trend = live.and_then(|key| context.trends.get(key));
             text.push_str(match trend {
                 Some(true) => RISING,
                 Some(false) => FALLING,
@@ -435,11 +447,9 @@ pub struct Moved {
 /// Where something is that moves by `span` steps, one each `step` seconds, `time` after its start.
 fn moved(span: usize, step: f64, pause: f64, returns: bool, time: f64) -> Moved {
     let sweep = span as f64 * step;
-    let cycle = if returns {
-        2.0 * (pause + sweep)
-    } else {
-        2.0 * pause + sweep
-    };
+    // Without the way back the end would otherwise never be seen.
+    let hold = if returns { pause } else { pause.max(step) };
+    let cycle = pause + sweep + hold + if returns { sweep } else { 0.0 };
     let t = time.rem_euclid(cycle);
     // Rounding must not hold it back at the very moment it moves.
     let steps = |t: f64| (t / step + 1e-6) as usize;
@@ -460,7 +470,7 @@ fn moved(span: usize, step: f64, pause: f64, returns: bool, time: f64) -> Moved 
     }
     let there = going - sweep;
     if there < pause || !returns {
-        let next = (pause - there).max(0.001) + if returns { step } else { 0.0 };
+        let next = (hold - there).max(0.001) + if returns { step } else { 0.0 };
         return Moved { by: span, next };
     }
     let back = there - pause;

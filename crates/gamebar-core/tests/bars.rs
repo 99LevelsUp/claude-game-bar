@@ -160,16 +160,17 @@ fn a_scale_that_fails_takes_its_surface_with_it() {
         ("return 'x'", "a scale returns a number, not a string"),
         ("return 0/0", "a scale returns a number, not nan"),
         ("error('no', 0)", "no"),
-        ("while true do end", "skin.luau:1: ran past its 50 ms"),
+        ("while true do end", "ran past the frame's 30 ms"),
     ] {
         let skin = Skin::showing(&format!(
             "bar {{ value = 1, scale = function(x) {body} end }}"
         ));
         skin.frame(None);
         let error = skin.error();
-        // The frame may have less left than the scale.
-        let is_late = message.contains("ran past") && error.contains("ran past the frame's 30 ms");
-        assert!(error == message || is_late, "{error}");
+        assert_eq!(
+            error.strip_prefix("skin.luau:1: ").unwrap_or(&error),
+            message
+        );
         assert_eq!(skin.drawn(3, 1), "\n");
     }
 }

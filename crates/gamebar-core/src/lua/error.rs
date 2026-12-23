@@ -15,6 +15,14 @@ pub enum ErrorKind {
 
 /// The most characters of a message: a script can raise one as large as its memory.
 const LONGEST: usize = 300;
+/// The most different messages told of one skin. One that writes a number into each would never end.
+pub(super) const MESSAGES: usize = 50;
+
+/// The start of `text`, as long as a message may be.
+pub(super) fn shortened(text: &str) -> &str {
+    let end = text.char_indices().nth(LONGEST);
+    &text[..end.map_or(text.len(), |(i, _)| i)]
+}
 
 /// A failed call into a script.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,10 +37,9 @@ impl ScriptError {
     /// An error that says the first line of `text`.
     pub(super) fn new(kind: ErrorKind, text: &str) -> Self {
         let line = text.lines().next().unwrap_or_default();
-        let end = line.char_indices().nth(LONGEST);
         Self {
             kind,
-            message: line[..end.map_or(line.len(), |(i, _)| i)].to_string(),
+            message: shortened(line).to_string(),
         }
     }
 

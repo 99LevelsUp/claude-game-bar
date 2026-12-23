@@ -333,7 +333,7 @@ fn a_wide_glyph_is_never_cut_in_half() {
                     let all = skin.drawn(width + 2, height + 1);
                     let widest = all.lines().map(gamebar_core::text::vlen).max().unwrap();
                     assert!(
-                        widest <= width && all.ends_with('\n'),
+                        widest <= width && all.lines().last() == Some(""),
                         "{width}x{height} {more}\n{all}"
                     );
                     skin.frame_on(&[(Surface::Under, width, height)], None);
@@ -391,4 +391,35 @@ fn every_type_is_written_by_itself() {
             want
         );
     }
+}
+
+#[test]
+fn an_arrow_is_of_the_metric_and_not_of_its_fallback() {
+    let skin = Skin::showing("text { value = metrics.system.cpu, trend = true, fallback = 0 }");
+    for cpu in [20.0, 70.0] {
+        skin.refresh(&[("system.cpu", MetricValue::Percent(cpu))]);
+    }
+    assert!(skin.drawn(8, 1).contains('▲'));
+    for _ in 0..2 {
+        skin.refresh(&[]);
+    }
+    assert!(!skin.drawn(8, 1).contains('▲'), "{}", skin.drawn(8, 1));
+    // A ratio rises like any number.
+    let skin = Skin::showing("text { value = metrics.tasks.progress, trend = true }");
+    for done in [1.0, 2.0] {
+        skin.refresh(&[("tasks.progress", MetricValue::Ratio { done, total: 4.0 })]);
+    }
+    assert!(skin.drawn(8, 1).contains('▲'), "{}", skin.drawn(8, 1));
+}
+
+#[test]
+fn moving_rows_show_the_last_one_without_a_pause_too() {
+    let skin = Skin::showing(
+        "text { value = 'one two three', ch_width = 5, scroll = true, scroll_pause = 0, scroll_speed = 5 }",
+    );
+    let seen = (0..4).any(|_| {
+        skin.frame_on(&[(Surface::Under, 5, 2)], None);
+        skin.drawn(5, 2).contains("three")
+    });
+    assert!(seen);
 }

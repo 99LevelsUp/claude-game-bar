@@ -37,8 +37,7 @@ impl Cells {
 
     /// Lays `color` over the cells of the rectangle at `x`, `y`.
     pub fn fill(&mut self, x: usize, y: usize, width: usize, height: usize, color: Rgba) {
-        let up = self.view.as_ref().map_or(0, |view| view.up);
-        for y in y..(self.height + up).min(y.saturating_add(height)) {
+        for y in self.visible(y..y.saturating_add(height)) {
             for x in x..self.width.min(x.saturating_add(width)) {
                 if let Some(i) = self.index(x, y) {
                     self.cells[i].lay(color);

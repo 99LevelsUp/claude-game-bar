@@ -340,3 +340,40 @@ fn what_is_wrong_with_a_graph_is_said() {
         assert_eq!(skin.error(), format!("skin.luau:1: {message}"));
     }
 }
+
+#[test]
+fn a_fallback_fills_gaps_and_not_the_room_before_a_short_list() {
+    let tree = "graph { values = { 4, 8 }, max = 8, style = 'block', ch_width = 6, fallback = 8 }";
+    assert_eq!(drawn(tree, 6, 1), "    ▄█\n");
+}
+
+#[test]
+fn an_absent_series_is_drawn_as_its_fallback() {
+    let tree =
+        "graph { values = metrics.system.cores, style = 'block', ch_width = 3, fallback = 1 }";
+    assert_eq!(drawn(tree, 3, 1), "███\n");
+}
+
+#[test]
+fn a_history_outlives_a_surface_that_fails_for_a_while() {
+    let skin = Skin::new(
+        "surfaces.under = function()
+            if metrics.git.branch.value == 'bad' then error('no') end
+            return graph { mode = 'bars', values = history(metrics.system.cpu, 20), ch_width = 20 }
+        end",
+    );
+    skin.glyphs.set(GlyphSets::named("eighths").unwrap());
+    for second in 0..20 {
+        let branch = if second == 5 { "bad" } else { "good" };
+        skin.refresh(&[
+            (CPU, Percent(100.0)),
+            ("git.branch", MetricValue::text(branch)),
+        ]);
+        assert_eq!(
+            skin.error().is_empty(),
+            !(5..15).contains(&second),
+            "{second}"
+        );
+    }
+    assert_eq!(skin.drawn(20, 1), "█".repeat(20) + "\n");
+}

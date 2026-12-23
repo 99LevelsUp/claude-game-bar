@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use mlua::{Lua, VmState};
 
-use super::error::{ErrorKind, ScriptError};
+use super::error::{ErrorKind, ScriptError, shortened};
 
 /// The time all calls of one frame share. Loading a skin is not part of a frame.
 const FRAME: Duration = Duration::from_millis(30);
@@ -103,7 +103,9 @@ impl Budget {
                 message: format!("{at}ran past {whose}"),
             }
         };
-        if allowed.is_zero() {
+        // An animation that is stopped is over, so it does not start in what is left of a frame.
+        let is_cut = entry == Entry::Resume && outer.is_none() && allowed < limit;
+        if allowed.is_zero() || is_cut {
             return Err(over(""));
         }
         self.stopped_at.take();
@@ -145,7 +147,9 @@ impl Budget {
 
 /// An error of the script's own doing, with the place it called from.
 pub(super) fn fail(lua: &Lua, what: impl std::fmt::Display) -> mlua::Error {
-    mlua::Error::runtime(format!("{}{what}", position(lua)))
+    // A skin that catches it holds it, outside the memory that is counted.
+    let text = format!("{}{what}", position(lua));
+    mlua::Error::runtime(shortened(&text))
 }
 
 /// The file and line that run now, as `file:line: `; empty when no script does.
@@ -161,4 +165,21 @@ pub(super) fn position(lua: &Lua) -> String {
         .next()
         .map(|(line, file)| format!("{file}:{line}: "))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_animation_starts_only_with_all_of_its_time() {
+        let budget = Budget::default();
+        budget.charge(FRAME - Entry::Resume.limit());
+        assert!(budget.run(Entry::Resume, || Ok(())).is_ok());
+        budget.charge(Duration::from_nanos(1));
+        let late = budget.run(Entry::Resume, || Ok(())).unwrap_err();
+        assert_eq!(late.message, "ran past the frame's 30 ms");
+        assert_eq!(budget.calls(), 1);
+        assert!(budget.run(Entry::Surface, || Ok(())).is_ok());
+    }
 }

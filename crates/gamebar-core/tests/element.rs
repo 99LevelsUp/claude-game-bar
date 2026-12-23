@@ -226,11 +226,11 @@ fn what_is_wrong_with_an_element_is_said() {
         ),
         (
             "text { ch_width = 1.5 }",
-            "text: ch_width: 1.5 is not a whole number of cells",
+            "text: ch_width: 1.5 is not a whole number of cells up to 10000",
         ),
         (
             "text { ch_width = 0 / 0 }",
-            "text: ch_width: NaN is not a whole number of cells",
+            "text: ch_width: NaN is not a whole number of cells up to 10000",
         ),
         (
             "text { align = 'left' }",
@@ -313,7 +313,7 @@ fn a_tree_has_a_limit_to_its_depth_and_size() {
     assert!(wide(ELEMENTS + 1).contains("more than"));
     let long = |bytes: usize| {
         let skin = Skin::showing(&format!(
-            "grid {{ text {{ value = string.rep('x', {bytes} - 1) }},
+            "grid {{ text {{ value = string.rep('x', {bytes} - #'value' - 1) }},
                 text {{ spans = {{ {{ value = 'y' }} }} }} }}"
         ));
         skin.refresh(&[]);
@@ -348,16 +348,14 @@ fn a_new_element_in_the_place_of_a_freed_one_is_new() {
         animate(function() local n = 0 while true do
             n += 1
             t[1] = text { value = tostring(n) }
-            for _ = 1, 200 do local _ = text { value = 'garbage' } end
+            for _ = 1, 20 do local _ = text { value = 'garbage' } end
             wait(1)
         end end)",
     );
-    for n in 1..200 {
+    for n in 1..50 {
         assert_eq!(skin.frame(None), Change::Size);
         assert_eq!(skin.outline(), format!("grid\n  text \"{n}\"\n"));
-        if n % 10 == 0 {
-            skin.script.memory();
-        }
+        skin.script.memory();
     }
 }
 

@@ -76,10 +76,15 @@ impl Frame {
         };
         let ((columns, x), (rows, y)) = (along(0), along(1));
         // The numbers of the tracks when only the living ones count.
-        let living = |axis: usize, range: Range<usize>| {
-            let count = |n: usize| tracks[axis][..n].iter().filter(|t| t.size > 0).count();
-            count(range.start)..count(range.end)
-        };
+        let numbers = tracks.each_ref().map(|tracks| {
+            let mut numbers = vec![0];
+            for track in tracks {
+                numbers.push(numbers[numbers.len() - 1] + usize::from(track.size > 0));
+            }
+            numbers
+        });
+        let living =
+            |axis: usize, range: Range<usize>| numbers[axis][range.start]..numbers[axis][range.end];
         let children = children.map(|(what, [c, r])| (what, [living(0, c), living(1, r)]));
         Frame {
             tracks: [columns, rows],
@@ -108,12 +113,25 @@ impl Frame {
         start..end.max(start)
     }
 
-    /// Whether a child goes on over the edge `number` in the track `across` of the other axis.
-    fn is_covered(&self, axis: usize, number: usize, across: usize) -> bool {
-        self.children.iter().any(|(_, ranges)| {
-            let along = &ranges[axis];
-            along.start < number && number < along.end && ranges[1 - axis].contains(&across)
-        })
+    /// Whether a child goes on over each edge, in each track of the other axis: `edge * tracks +
+    /// track`.
+    fn covered(&self, axis: usize) -> Vec<bool> {
+        let tracks = self.tracks[1 - axis].len();
+        // How many more children are over an edge than over the one before.
+        let mut more = vec![0i32; self.edges[axis].len() * tracks];
+        for (_, ranges) in &self.children {
+            let (first, end) = (ranges[axis].start + 1, ranges[axis].end);
+            if first < end {
+                for track in ranges[1 - axis].clone() {
+                    more[first * tracks + track] += 1;
+                    more[end * tracks + track] -= 1;
+                }
+            }
+        }
+        for i in tracks..more.len() {
+            more[i] += more[i - tracks];
+        }
+        more.into_iter().map(|count| count > 0).collect()
     }
 }
 
@@ -163,12 +181,13 @@ fn pieces(
         Some(Dividers::Line(style)) => Some(Some(style)),
         _ => None,
     };
+    let covered = frame.covered(axis);
     let mut pens = Vec::with_capacity(edges.len() * tracks);
     for (number, edge) in edges.iter().enumerate() {
         let is_outer = number == 0 || number + 1 == edges.len();
         let style = if is_outer { border } else { divider };
         for track in 0..tracks {
-            let is_there = edge.has_line && !frame.is_covered(axis, number, track);
+            let is_there = edge.has_line && !covered[number * tracks + track];
             pens.push(style.filter(|_| is_there).map(|style| Pen {
                 style,
                 color: spec.border_color.or(color),
@@ -286,12 +305,13 @@ pub fn draw(
             ),
         ] {
             let (x, text) = title(source, align.unwrap_or(Align::Start), rect, context);
-            titles.push((x, y, text));
+            titles.push((x..x + vlen(&text), y, text));
         }
     }
+    let shown = cells.visible(rect.y..rect.y + rect.height);
     let mut put = |x: usize, y: usize, text: &str, color| {
-        let is_free = |(at, line, title): &(usize, usize, String)| {
-            *line != y || !(*at..at + vlen(title)).contains(&x)
+        let is_free = |(columns, line, _): &(Range<usize>, usize, String)| {
+            *line != y || !columns.contains(&x)
         };
         if titles.iter().all(is_free) {
             cells.draw(x, y, text, &ink(color));
@@ -308,12 +328,13 @@ pub fn draw(
             };
             let line = pen.style.map(|s| s.vertical().to_string());
             let glyph = line.as_deref().or(own(border, third(edge, counts[0]), 1));
-            for y in y[track].end()..y[track + 1].at {
+            for y in y[track].end().max(shown.start)..y[track + 1].at.min(shown.end) {
                 put(at.at, y, glyph.unwrap_or_default(), pen.color);
             }
         }
     }
-    for (edge, at) in y.iter().enumerate() {
+    let is_shown = |edge: &Edge| shown.contains(&edge.at);
+    for (edge, at) in y.iter().enumerate().filter(|(_, e)| is_shown(e)) {
         for track in 0..counts[0] - 1 {
             let Some(pen) = horizontal.at(edge, track) else {
                 continue;
@@ -326,7 +347,8 @@ pub fn draw(
         }
     }
     for (i, column) in x.iter().enumerate().filter(|(_, e)| e.has_line) {
-        for (j, row) in y.iter().enumerate().filter(|(_, e)| e.has_line) {
+        let rows = y.iter().enumerate();
+        for (j, row) in rows.filter(|(_, e)| e.has_line && is_shown(e)) {
             let before = |n: usize| n.checked_sub(1);
             let after = |n: usize, count: usize| (n + 1 < count).then_some(n);
             let up = before(j).and_then(|track| vertical.at(i, track));
@@ -354,14 +376,15 @@ pub fn draw(
     }
 
     for (x, y, text) in &titles {
-        cells.draw(*x, *y, text, &ink(color));
+        cells.draw(x.start, *y, text, &ink(color));
     }
     if let Some(Dividers::Text(text)) = &spec.dividers {
         let text = printable(text, context.joined);
         let end = frame.room(0, &(0..counts[0] - 1)).end;
+        let covered = frame.covered(0);
         for (edge, at) in x.iter().enumerate().take(counts[0] - 1).skip(1) {
             for (row, track) in frame.tracks[1].iter().enumerate() {
-                if track.size > 0 && !frame.is_covered(0, edge, row) {
+                if track.size > 0 && !covered[edge * frame.tracks[1].len() + row] {
                     let text = cut(&text, end.saturating_sub(at.at), Ellipsis::None);
                     cells.draw(at.at, track.at, &text, &ink(color));
                 }

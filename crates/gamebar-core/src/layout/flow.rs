@@ -2,6 +2,9 @@
 
 use super::Track;
 
+/// The most tracks of one axis.
+pub const MOST_TRACKS: usize = 3000;
+
 /// The direction in which children without a cell follow each other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Flow {
@@ -39,12 +42,12 @@ pub type Cell = [(usize, usize); 2];
 /// A grid with one column fills it downwards, one with one row fills it to the right, and one with
 /// more columns goes on in the next row. Without `columns` and `rows` it is one column. A track
 /// that children need and nobody defined is as large as its content, but the only one of its axis
-/// takes all the room.
+/// takes all the room. None when the children need more than [`MOST_TRACKS`] tracks along an axis.
 pub fn flow(
     columns: Option<&[Track]>,
     rows: Option<&[Track]>,
     wishes: &[Wish],
-) -> (Flow, [Vec<Track>; 2], Vec<Cell>) {
+) -> Option<(Flow, [Vec<Track>; 2], Vec<Cell>)> {
     let flow = match (columns.map(<[_]>::len), rows.map(<[_]>::len)) {
         (None, Some(1)) | (Some(2..), Some(1)) => Flow::Right,
         (Some(n @ 2..), _) => Flow::Rows(n),
@@ -68,6 +71,13 @@ pub fn flow(
             Flow::Rows(_) => (at.0 + wish.col_span, at.1),
         };
     }
+    if cells
+        .iter()
+        .flatten()
+        .any(|(start, span)| start + span > MOST_TRACKS)
+    {
+        return None;
+    }
     let tracks = [columns, rows].map(|defs| defs.unwrap_or_default().to_vec());
     let mut axis = 0;
     let tracks = tracks.map(|mut tracks| {
@@ -84,7 +94,7 @@ pub fn flow(
         axis += 1;
         tracks
     });
-    (flow, tracks, cells)
+    Some((flow, tracks, cells))
 }
 
 #[cfg(test)]
@@ -97,7 +107,7 @@ mod tests {
         rows: Option<&[Track]>,
         wishes: &[Wish],
     ) -> Vec<(usize, usize)> {
-        let (_, _, cells) = flow(columns, rows, wishes);
+        let (_, _, cells) = flow(columns, rows, wishes).unwrap();
         cells.iter().map(|c| (c[0].0, c[1].0)).collect()
     }
 
@@ -140,7 +150,8 @@ mod tests {
 
     #[test]
     fn tracks_that_nobody_defined_are_made() {
-        let tracks = |columns, rows, count| flow(columns, rows, &vec![Wish::default(); count]).1;
+        let of = |columns, rows, count| flow(columns, rows, &vec![Wish::default(); count]);
+        let tracks = |columns, rows, count| of(columns, rows, count).unwrap().1;
         assert_eq!(tracks(None, None, 2), [vec![Star(1.0)], vec![Auto, Auto]]);
         assert_eq!(
             tracks(Some(&[Fixed(3); 2]), None, 2),

@@ -12,7 +12,7 @@ use super::element::{Align, Context, Kind, Measured, Spec};
 use super::list::{Mark, Window};
 use super::tree::{Child, Id, Node, Tree};
 use crate::cells::{View, printable};
-use crate::layout::{Axis, Cell, Claim, Flow, Item, Place, Track, Wish, flow};
+use crate::layout::{Axis, Cell, Claim, Flow, Item, MOST_TRACKS, Place, Track, Wish, flow};
 use crate::text::{Ellipsis, cut, vlen};
 
 /// How many elements one layout may ask for their needs before it stops looking for some to drop.
@@ -93,9 +93,22 @@ pub fn lay(
     let blank = Spec::default();
     let mut pass = Pass::new(tree, root, context, &blank)?;
     let cell = [(rect.x, rect.width), (rect.y, rect.height)];
-    for (axis, (at, size)) in cell.into_iter().enumerate() {
-        // Without the dropped ones the others may have more room.
-        while pass.place(0, axis, Place { at, size }) && !pass.parts[0].is_dropped {}
+    loop {
+        let mut has_dropped = false;
+        for (axis, (at, size)) in cell.into_iter().enumerate() {
+            has_dropped = false;
+            // Without the dropped ones the others may have more room.
+            while pass.place(0, axis, Place { at, size }) && !pass.parts[0].is_dropped {
+                has_dropped = true;
+            }
+        }
+        if !has_dropped {
+            break;
+        }
+        // They leave their columns too, and in other widths the heights are others.
+        for part in &mut pass.parts {
+            part.claims[1] = None;
+        }
     }
     Ok((pass.placed(), pass.work))
 }
@@ -192,7 +205,12 @@ impl<'a> Pass<'a> {
             })
             .collect();
         let (columns, rows) = (node.spec.columns.as_deref(), node.spec.rows.as_deref());
-        let (flow, tracks, cells) = flow(columns, rows, &wishes);
+        let Some((flow, tracks, cells)) = flow(columns, rows, &wishes) else {
+            return Err(format!(
+                "{}: its children need more than {MOST_TRACKS} columns or rows",
+                tree.path(id)
+            ));
+        };
         let along = usize::from(flow == Flow::Down);
         let mut children = Vec::with_capacity(cells.len());
         for (number, child) in node.children.iter().enumerate() {
@@ -394,11 +412,11 @@ impl<'a> Pass<'a> {
         claim
     }
 
-    fn set_dropped(&mut self, index: usize, axis: usize, is_dropped: bool) {
+    fn set_dropped(&mut self, index: usize, is_dropped: bool) {
         self.parts[index].is_dropped = is_dropped;
         let mut above = self.parts[index].parent;
         while let Some(i) = above {
-            self.parts[i].claims[axis] = None;
+            self.parts[i].claims = [None; 2];
             above = self.parts[i].parent;
         }
     }
@@ -429,13 +447,13 @@ impl<'a> Pass<'a> {
                 if self.work >= WORK {
                     return false;
                 }
-                self.set_dropped(index, axis, true);
+                self.set_dropped(index, true);
                 let without = self.claim(top, axis).min;
                 let is_less = without < need;
                 if is_less {
                     need = without;
                 } else {
-                    self.set_dropped(index, axis, false);
+                    self.set_dropped(index, false);
                 }
                 is_less
             });

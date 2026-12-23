@@ -9,6 +9,10 @@ use crate::host::FsError;
 
 /// The most bytes of one file a script gets. Its memory would not hold more.
 const MOST: usize = super::MEMORY;
+/// The most bytes of one file that runs. Compiling takes many times that, uncounted.
+const SOURCE: usize = 1 << 20;
+/// The longest path in bytes, so that a message about it has room for the reason.
+const PATH: usize = 200;
 
 /// The files of one skin, read-only.
 pub trait Package {
@@ -25,6 +29,12 @@ fn is_plain(path: &str) -> bool {
 }
 
 fn check(lua: &Lua, path: &str) -> mlua::Result<()> {
+    if path.len() > PATH {
+        return Err(fail(
+            lua,
+            format_args!("a path is longer than {PATH} bytes"),
+        ));
+    }
     if is_plain(path) {
         return Ok(());
     }
@@ -34,8 +44,8 @@ fn check(lua: &Lua, path: &str) -> mlua::Result<()> {
     ))
 }
 
-fn read_file(lua: &Lua, package: &dyn Package, path: &str) -> mlua::Result<Vec<u8>> {
-    package.read(path, MOST).map_err(|e| match e {
+fn read_file(lua: &Lua, package: &dyn Package, path: &str, most: usize) -> mlua::Result<Vec<u8>> {
+    package.read(path, most).map_err(|e| match e {
         FsError::NotFound => fail(lua, format_args!("{path}: no such file in the skin")),
         FsError::Other(why) => fail(lua, format_args!("{path}: {why}")),
     })
@@ -43,7 +53,7 @@ fn read_file(lua: &Lua, package: &dyn Package, path: &str) -> mlua::Result<Vec<u
 
 /// The file at `path` as a function. Only source text runs, never compiled code.
 pub(super) fn load(lua: &Lua, package: &dyn Package, path: &str) -> mlua::Result<Function> {
-    lua.load(read_file(lua, package, path)?)
+    lua.load(read_file(lua, package, path, SOURCE)?)
         .set_name(format!("={path}"))
         .set_mode(ChunkMode::Text)
         .into_function()
@@ -53,7 +63,7 @@ pub(super) fn load(lua: &Lua, package: &dyn Package, path: &str) -> mlua::Result
 pub(super) fn read(lua: &Lua, package: Rc<dyn Package>) -> mlua::Result<Function> {
     lua.create_function(move |lua, path: String| {
         check(lua, &path)?;
-        lua.create_string(read_file(lua, package.as_ref(), &path)?)
+        lua.create_string(read_file(lua, package.as_ref(), &path, MOST)?)
     })
 }
 
@@ -76,7 +86,8 @@ pub(super) fn require(lua: &Lua, package: Rc<dyn Package>) -> mlua::Result<Funct
         let value = module.call::<Value>(());
         let value = match value {
             Ok(Value::Nil | Value::Boolean(false)) => {
-                Err(fail(lua, format_args!("{path} returns nothing")))
+                let what = format_args!("{path} must return something other than nil and false");
+                Err(fail(lua, what))
             }
             other => other,
         };

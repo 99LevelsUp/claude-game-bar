@@ -3,7 +3,8 @@
 mod common;
 
 use common::{Skin, values};
-use gamebar_core::lua::{Change, ErrorKind, Surface};
+use gamebar_core::glyph_sets::GlyphSets;
+use gamebar_core::lua::{Change, ErrorKind, Frame, Surface};
 use gamebar_core::metrics::catalogue::Source;
 use gamebar_core::metrics::registry::Registry;
 use gamebar_core::metrics::value::Item;
@@ -377,7 +378,7 @@ fn the_scripts_of_a_frame_share_its_time() {
         "local t = text { value = metrics.activity.errors }
         surfaces.under = function() return t end
         for _ = 1, 50 do
-            animate(function() while true do for _ = 1, 40000 do end wait(1) end end)
+            animate(function() while true do for _ = 1, 200000 do end wait(1) end end)
         end",
     );
     let mut error = None;
@@ -436,4 +437,57 @@ fn a_skin_demands_what_it_uses() {
     assert_eq!(every(40, "git.pr"), None);
     assert_eq!(registry.wants(Source::Clock), Some(1.0));
     let _ = Skin::new("metrics.git.changed.every = 1 assert(metrics.git.changed.every == 4)");
+}
+
+#[test]
+fn a_metric_that_is_shown_no_more_is_let_go() {
+    let skin = Skin::new(
+        "local t = text { value = metrics.system.cpu }
+        surfaces.under = function() return t end
+        animate(function() wait(1) metrics.system.cpu.every = 7 wait(1) t.value = 'x' end)",
+    );
+    let mut registry = Registry::default();
+    let mut every = || {
+        skin.frame(None);
+        skin.script.demand(&mut registry);
+        registry.every("system.cpu")
+    };
+    let first = every();
+    let second = every();
+    assert!(first.is_some() && second.is_some() && first != second);
+    assert_eq!(every(), None);
+}
+
+#[test]
+fn nothing_is_missed_by_a_bar_that_sleeps_until_the_next_wake() {
+    let skin = Skin::new(
+        "local n, t = 0, text { value = '' }
+        surfaces.under = function()
+            n += 1
+            if n == 1 then refresh('under') end
+            t.value = 'built ' .. n
+            return t
+        end
+        animate(function() for i = 1, 3 do wait(0.7) t.value = 'moved ' .. i end end)",
+    );
+    let mut seen = Vec::new();
+    let mut now = 1.0;
+    loop {
+        skin.script.frame(&Frame {
+            now,
+            values: None,
+            surfaces: &[(Surface::Under, 20, 1)],
+            glyphs: GlyphSets::default(),
+        });
+        seen.push(skin.drawn(20, 1).trim_end().to_owned());
+        let Some(at) = skin.script.next_wake() else {
+            break;
+        };
+        now = at.max(now + 0.001);
+        assert!(seen.len() < 20, "{seen:?}");
+    }
+    assert_eq!(
+        seen,
+        ["built 1", "built 2", "moved 1", "moved 2", "moved 3"]
+    );
 }

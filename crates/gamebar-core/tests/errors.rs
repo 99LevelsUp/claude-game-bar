@@ -439,7 +439,7 @@ fn without_any_skin_the_bar_says_why() {
     s.frame(None);
     let (text, _) = s.shown();
     assert!(
-        text.starts_with("minimal: skin.luau:1: worse doom: the skin hung"),
+        text.starts_with("minimal: skin.luau:1: worse doom: the bar hung"),
         "{text}"
     );
 }
@@ -453,7 +453,7 @@ fn a_skin_that_hung_twice_stays_off_until_it_is_chosen_again() {
         if is_off {
             let (text, is_marked) = s.shown();
             assert!(is_marked);
-            assert!(text.starts_with("minimal doom: the skin hung"), "{text}");
+            assert!(text.starts_with("minimal doom: the bar hung"), "{text}");
             assert_eq!(s.stage.take_notices().len(), 1);
             let mut row = Cells::new(12, 1);
             s.stage.draw(Surface::Under, &mut row);
@@ -504,4 +504,54 @@ fn a_skin_that_says_something_new_each_time_is_not_told_for_ever() {
         count += s.stage.take_notices().len();
     }
     assert_eq!(count, 50);
+}
+
+#[test]
+fn a_skin_that_starts_again_later_sees_the_newest_values() {
+    let branch = |name: &str| values(&[("git.branch", MetricValue::text(name))]);
+    let mut s = Session::new(
+        "surfaces.under = function()
+            local branch = metrics.git.branch.value
+            if branch == 'old' then string.rep('x', 64 * 1024 * 1024) end
+            return text { value = branch }
+        end",
+    );
+    s.frame(branch("old"));
+    assert_eq!(
+        s.stage.next_wake(),
+        Some(11.0),
+        "it filled its memory twice"
+    );
+    s.frame(branch("new"));
+    while s.now < 11.0 {
+        s.frame(None);
+    }
+    assert_eq!(s.shown(), clean("new"));
+}
+
+#[test]
+fn a_memory_that_is_full_before_anything_was_drawn_brings_the_minimal_skin() {
+    let mut s = Session::new(
+        "surfaces.under = function() return text { value = 'doom' } end
+        surfaces.above = function() string.rep('x', 64 * 1024 * 1024) end",
+    );
+    s.surfaces = BOTH;
+    s.frame(None);
+    assert_eq!(s.shown(), marked("minimal"));
+}
+
+#[test]
+fn a_failing_skin_and_the_one_in_its_place_both_get_their_metrics() {
+    // Both want the CPU, each at its own rate.
+    let minimal = "metrics.system.cpu.every = 60
+        surfaces.under = function() return row { text { value = metrics.system.memory },
+            text { value = metrics.system.cpu } } end";
+    let source = "metrics.system.cpu.every = 2
+        surfaces.under = function() error(tostring(metrics.system.cpu.value)) end";
+    let mut s = Session::of(Some(skin("doom", source)), minimal, 0);
+    let mut registry = Registry::default();
+    s.frame(None);
+    s.stage.demand(&mut registry);
+    assert_eq!(registry.every("system.cpu"), Some(2.0));
+    assert!(registry.every("system.memory").is_some());
 }

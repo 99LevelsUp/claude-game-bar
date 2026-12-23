@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use super::error::MESSAGES;
 use super::{Change, Frame, Package, Script, ScriptError, Surface, Vars};
 use crate::cells::{Cells, printable};
 use crate::metrics::registry::{Owner, Registry};
@@ -18,8 +19,6 @@ use crate::text::JoinedEmoji;
 pub(super) const AGAIN: f64 = 10.0;
 /// So many times a session's bar may hang before its skin is no longer started.
 const HANGS: u32 = 2;
-/// The most different messages told of one skin. One that writes a number into each would never end.
-const MESSAGES: usize = 50;
 /// Where the demands of the minimal skin start; those of the chosen one start at 0.
 const MINIMAL: Owner = 16;
 
@@ -85,8 +84,8 @@ impl Player {
     /// Goes on for one frame. `values` are the last ones there were.
     fn frame(&mut self, frame: &Frame, values: Option<&Rc<Values>>) {
         let is_due = |at: Option<f64>| at.is_some_and(|at| at <= frame.now);
-        let is_first = self.script.is_none();
-        if is_due(self.start_at) {
+        let is_start = is_due(self.start_at);
+        if is_start {
             self.start(frame.now);
         }
         if self.error.is_some() {
@@ -96,7 +95,8 @@ impl Player {
             return;
         };
         let values = match &frame.values {
-            None if is_first => values.cloned(),
+            // They may have come while it waited.
+            None if is_start => values.cloned(),
             new => new.clone(),
         };
         script.frame(&Frame { values, ..*frame });
@@ -182,7 +182,7 @@ impl Stage {
         match chosen {
             Some(skin) if hangs >= HANGS => {
                 let hung = clean(&format!(
-                    "{}: the skin hung the bar and is off; choose it again to try it",
+                    "{}: the bar hung, so it is off; choose it again to try it",
                     skin.name
                 ));
                 stage.tell(&hung);

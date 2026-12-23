@@ -8,14 +8,7 @@ use crate::cells::{Cells, Ink, Rgba};
 
 /// The text colour of the element `id`: its own, or that of the nearest element around it.
 fn color(tree: &Tree, id: Id) -> Option<Rgba> {
-    let mut next = Some(id);
-    while let Some(node) = next.and_then(|id| tree.node(id)) {
-        if node.spec.color.is_some() {
-            return node.spec.color;
-        }
-        next = node.parent;
-    }
-    None
+    tree.up(Some(id)).find_map(|(_, node)| node.spec.color)
 }
 
 /// Draws what was placed, in its order. What it draws of a text ends inside its rectangle.

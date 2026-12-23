@@ -245,7 +245,9 @@ impl Segment {
     /// The piece in steps, of which the whole way has `steps`.
     fn steps(&self, steps: usize) -> (usize, usize) {
         let of = |end: f64| (end * steps as f64).round() as usize;
-        (of(self.low), of(self.high))
+        // A scale of the skin may fall.
+        let (low, high) = (of(self.low), of(self.high));
+        (low.min(high), low.max(high))
     }
 }
 
@@ -456,10 +458,17 @@ impl Level {
         let ends = segment.steps(length * 8 / grain);
         let ends = (ends.0 * grain, ends.1 * grain);
         let mark = (segment.is_mark && ends.0 == ends.1).then(|| (ends.0 / 8).min(length - 1));
-        for i in 0..length {
+        let bottom = rect.y + rect.height;
+        let shown = cells.visible(rect.y..bottom);
+        let (along, across) = if is_vertical {
+            (bottom - shown.end..bottom - shown.start, 0..across)
+        } else {
+            (0..length, shown.start - rect.y..shown.end - rect.y)
+        };
+        for i in along {
             let (from, to) = within(ends, i, 8);
             let ink = ink(i, length);
-            for j in 0..across {
+            for j in across.clone() {
                 let (x, y) = if is_vertical {
                     (rect.x + j, rect.y + length - 1 - i)
                 } else {

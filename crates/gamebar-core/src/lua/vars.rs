@@ -13,11 +13,14 @@ use mlua::{Function, Lua, Table, Value};
 
 use super::budget::Budget;
 use super::element;
+use super::error::{MESSAGES, shortened};
 use super::literal::{Key, Literal};
 use super::{Script, Surface};
 
 /// The most bytes that all of a skin's variables may take when they are written down.
 pub const MOST: usize = 1 << 20;
+/// The most bytes read of the changed ones at once; the next frame goes on with the others.
+const PASS: usize = 2 * MOST;
 /// How deep the tables in one variable may be, its own included.
 pub const LEVELS: usize = 32;
 /// The bytes a table counts for. Written it can take fewer, but many small ones take long to read.
@@ -204,9 +207,12 @@ impl Taker {
         let mut entries = BTreeMap::new();
         let mut is_too_large = false;
         let _ = table.for_each::<Value, Value>(|key, value| {
-            let taken = match key_of(&key) {
-                Some(key) => self.take(&value).map(|value| Some(key).zip(value)),
-                None => self
+            let size = key.as_string().map_or(0, |key| key.as_bytes().len());
+            let key = self.pay(size).map(|()| key_of(&key));
+            let taken = match key {
+                Err(TooLarge) => Err(TooLarge),
+                Ok(Some(key)) => self.take(&value).map(|value| Some(key).zip(value)),
+                Ok(None) => self
                     .skip("a key that is neither a string nor a whole number")
                     .map(|_| None),
             };
@@ -285,8 +291,10 @@ impl State {
     }
 
     fn tell(&mut self, notice: String) {
-        if self.told.insert(notice.clone()) {
-            self.notices.push(notice);
+        let notice = shortened(&notice);
+        if self.told.len() < MESSAGES && !self.told.contains(notice) {
+            self.told.insert(notice.into());
+            self.notices.push(notice.into());
         }
     }
 
@@ -307,20 +315,25 @@ impl State {
 
     /// Notes that the table holds `value` now.
     fn keep(&mut self, lua: &Lua, key: &Key, value: Option<Literal>) -> mlua::Result<()> {
+        self.know(key, value.as_ref());
         let copy = value.as_ref().map(|value| to_lua(lua, value)).transpose()?;
-        self.copy.raw_set(key_to_lua(lua, key)?, copy)?;
+        self.copy.raw_set(key_to_lua(lua, key)?, copy)
+    }
+
+    fn know(&mut self, key: &Key, value: Option<&Literal>) {
         if let Some(old) = self.kept.remove(key) {
             self.size -= entry_size(key, &old);
         }
         if let Some(value) = value {
-            self.size += entry_size(key, &value);
-            self.kept.insert(key.clone(), value);
+            self.size += entry_size(key, value);
+            self.kept.insert(key.clone(), value.clone());
         }
-        Ok(())
     }
 
     /// Writes `value` into the table.
     fn put(&mut self, lua: &Lua, key: &Key, value: Option<Literal>) -> mlua::Result<()> {
+        // First, for the state after one whose memory is full starts with what is known here.
+        self.know(key, value.as_ref());
         let new = value.as_ref().map(|value| to_lua(lua, value)).transpose()?;
         // The script can have frozen it.
         self.table.set_readonly(false);
@@ -329,13 +342,28 @@ impl State {
     }
 
     /// Finds what the script changed until `now`; `is_all` with what was not kept a moment ago.
-    fn follow(&mut self, lua: &Lua, budget: &Budget, now: f64, is_all: bool) -> mlua::Result<()> {
-        let keys: Vec<Value> = budget.run_own(|| self.changed.call((&self.table, &self.copy)))?;
-        for name in keys {
-            let Some(key) = key_of(&name) else {
+    /// Returns whether there is more than one pass takes in.
+    fn follow(&mut self, lua: &Lua, budget: &Budget, now: f64, is_all: bool) -> mlua::Result<bool> {
+        let found: Vec<Value> = budget.run_own(|| self.changed.call((&self.table, &self.copy)))?;
+        let mut keys = BTreeMap::new();
+        for name in found {
+            if name.as_string().is_some_and(|s| s.as_bytes().len() > MOST) {
+                self.tell("vars: a key is too long".into());
+            } else if let Some(key) = key_of(&name) {
+                keys.insert(key, name);
+            } else {
                 self.tell("vars: a key is a string or a whole number".into());
-                continue;
-            };
+            }
+        }
+        self.refused.retain(|key, _| keys.contains_key(key));
+        // Those that were too large before come last, or the others would never have their turn.
+        let mut keys: Vec<_> = keys.into_iter().collect();
+        keys.sort_by_key(|(key, _)| self.refused.contains_key(key));
+        let mut room = PASS;
+        for (key, name) in keys {
+            if room == 0 {
+                return Ok(true);
+            }
             let value: Value = self.table.raw_get(name)?;
             if value.is_nil() {
                 if self.stored.remove(&key) {
@@ -345,10 +373,10 @@ impl State {
                 self.put(lua, &key, default)?;
             } else if is_all || self.refused.get(&key).is_none_or(|again| now >= *again) {
                 self.refused.remove(&key);
-                self.change(lua, &key, &value, now)?;
+                self.change(lua, &key, &value, now, &mut room)?;
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     fn note(&mut self, key: &Key, value: Option<Literal>, now: f64) {
@@ -360,14 +388,28 @@ impl State {
         self.edits.insert(key.clone(), edit);
     }
 
-    /// Takes in what the script wrote into the variable `key`.
-    fn change(&mut self, lua: &Lua, key: &Key, value: &Value, now: f64) -> mlua::Result<()> {
+    /// Takes in what the script wrote into the variable `key`, and takes the bytes read from
+    /// `room`.
+    fn change(
+        &mut self,
+        lua: &Lua,
+        key: &Key,
+        value: &Value,
+        now: f64,
+        room: &mut usize,
+    ) -> mlua::Result<()> {
         let mut taker = Taker {
             path: Vec::new(),
             room: MOST,
             skipped: None,
         };
         let taken = taker.take(value);
+        let read = if taken.is_ok() {
+            MOST - taker.room
+        } else {
+            MOST
+        };
+        *room = room.saturating_sub(read);
         if let Some(what) = taker.skipped {
             self.tell(format!("vars.{key}: {what} is not kept"));
             self.refused.insert(key.clone(), now + AGAIN);
@@ -406,10 +448,9 @@ impl State {
             ));
             return Ok(());
         }
-        self.keep(lua, key, Some(taken.clone()))?;
         self.stored.insert(key.clone());
-        self.note(key, Some(taken), now);
-        Ok(())
+        self.note(key, Some(taken.clone()), now);
+        self.keep(lua, key, Some(taken))
     }
 
     /// Takes in what other processes changed. Returns whether anything is new here.
@@ -418,7 +459,7 @@ impl State {
         lua: &Lua,
         changes: BTreeMap<Key, Option<Literal>>,
     ) -> mlua::Result<bool> {
-        let mut is_new = false;
+        let mut result = Ok(false);
         for (key, value) in changes {
             if self.edits.contains_key(&key) {
                 continue;
@@ -431,11 +472,12 @@ impl State {
             }
             let value = value.or_else(|| self.default_of(&key));
             if self.kept.get(&key) != value.as_ref() {
-                self.put(lua, &key, value)?;
-                is_new = true;
+                // The others are kept even when this one does not fit the memory.
+                let put = self.put(lua, &key, value);
+                result = result.and(put.map(|()| true));
             }
         }
-        Ok(is_new)
+        result
     }
 }
 
@@ -459,7 +501,9 @@ impl Script {
             let _ = globals.raw_set("vars", &state.table);
         }
         // When this ends early, the next time finds the rest.
-        let _ = state.follow(&self.lua, &self.budget, now, is_all);
+        if let Ok(true) = state.follow(&self.lua, &self.budget, now, is_all) {
+            self.shared.are_vars_touched.set(true);
+        }
         self.budget.charge(start.elapsed());
     }
 

@@ -626,3 +626,59 @@ fn a_view_in_a_view_shows_what_both_do() {
         (None, Some(1), Some(4), None)
     );
 }
+
+#[test]
+fn a_list_in_a_list_stays_in_the_rows_of_the_outer_one() {
+    let skin = Skin::showing(
+        "grid { list { ch_height = 2, scroll_step = 1, focus = 2, focus_align = 'end',
+                text { value = 'x' },
+                list { ch_height = 3, scroll_step = 1, focus = 2, focus_align = 'end',
+                    text { value = 'aaa' }, text { value = 'bbb ccc ddd eee', ch_height = 4 } } },
+            text { value = 'z' } }",
+    );
+    skin.frame_on(&[(Surface::Under, 3, 5)], None);
+    let shown = skin.drawn(3, 4);
+    // Three rows of the inner one are in the outer one, which has room for two of them.
+    let of = |n: usize| shown.lines().nth(n).unwrap().to_owned();
+    assert_eq!(of(2), "z", "{shown}");
+    let inner = ["bbb", "ccc", "ddd", "eee"].windows(2);
+    assert!(inner.clone().any(|w| w == [of(0), of(1)]), "{shown}");
+}
+
+#[test]
+fn a_list_of_another_metric_starts_anew() {
+    let skin = Skin::new(
+        "local l = list { values = metrics.tasks.list,
+            item = function(i) return text { value = i.key } end }
+        surfaces.under = function() return l end
+        animate(function() wait(1) l.values = metrics.agents.list end)",
+    );
+    skin.refresh(&[named("a b")]);
+    assert_eq!(skin.drawn(3, 2), "a\nb\n");
+    skin.frame(None);
+    assert_eq!(
+        (skin.error().as_str(), skin.drawn(3, 2).as_str()),
+        ("", "\n\n")
+    );
+}
+
+#[test]
+fn a_sign_makes_room_for_a_title_that_moved() {
+    let skin = Skin::new(
+        "local g = grid { border = 'single', header = 'T', header_align = 'start', ch_width = 20,
+            list { more_above = '{count}', focus = 'last', text { value = 'a' }, text { value = 'b' },
+                text { value = 'c' }, text { value = 'd' } } }
+        surfaces.under = function() return g end
+        animate(function() wait(1) g.header_align = 'end' end)",
+    );
+    let top = || {
+        skin.frame_on(&[(Surface::Under, 20, 4)], None);
+        skin.drawn(20, 1)
+    };
+    let titled = |line: &str| line.contains(" T ") && line.contains('2');
+    let (start, end) = (top(), top());
+    assert!(
+        titled(&start) && titled(&end) && start != end,
+        "{start}{end}"
+    );
+}

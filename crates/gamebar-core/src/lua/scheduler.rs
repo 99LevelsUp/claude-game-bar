@@ -474,7 +474,7 @@ impl Script {
                     let change = change.max(missed);
                     *id = now;
                     b.note(change);
-                    if change != Change::None && b.follow_shown(&tree, &context) {
+                    if change != Change::None && shows_others(b, &tree, &context) {
                         self.shared.is_demand_new.set(true);
                     }
                 }
@@ -594,7 +594,13 @@ impl Script {
         let asked: Vec<_> = roots.flat_map(|root| tree.histories(root)).collect();
         let mut context = self.shared.context.borrow_mut();
         let values = context.values.clone();
-        Rc::make_mut(&mut context.histories).keep(&asked, &values);
+        let histories = Rc::make_mut(&mut context.histories);
+        // What a surface showed that failed it shows again when it is over.
+        if built.iter().any(|b| b.error.is_some()) {
+            asked.iter().for_each(|h| histories.ask(h, &values));
+        } else {
+            histories.keep(&asked, &values);
+        }
     }
 
     /// The seconds kept of the metric `key`, one number for each way to put them together.
@@ -688,7 +694,7 @@ impl Script {
                 Ok(()) => {
                     b.placed = Some(placed);
                     let tree = self.shared.tree.borrow();
-                    if b.follow_shown(&tree, &self.shared.context.borrow()) {
+                    if shows_others(b, &tree, &self.shared.context.borrow()) {
                         self.shared.is_demand_new.set(true);
                     }
                 }
@@ -872,14 +878,16 @@ impl Script {
     /// it uses none.
     pub(super) fn failure(&self) -> Option<ScriptError> {
         let built = self.built.borrow();
-        if built.iter().any(|b| b.root.is_some()) {
+        // One whose memory is full will not be laid out any more.
+        let is_drawn = |b: &Built| b.root.is_some() && (b.placed.is_some() || !self.is_full());
+        if built.iter().any(is_drawn) {
             return None;
         }
         built.iter().find_map(|b| b.error.clone())
     }
 
-    /// When the next coroutine goes on, a text moves, a list returns to its focus or a failed
-    /// surface is built again; None when nothing will.
+    /// When the next coroutine goes on, a text moves, a list returns to its focus or a surface is
+    /// built again, which is at once when a script asked for it; None when nothing will.
     pub fn next_wake(&self) -> Option<f64> {
         let all = self.shared.animations.borrow();
         let built = self.built.borrow();
@@ -887,7 +895,11 @@ impl Script {
         let tree = self.shared.tree.borrow();
         let wakes = all.iter().map(|a| a.wake).chain(moves);
         let builds = built.iter().filter_map(Built::builds_at);
-        wakes.chain(builds).chain(tree.returns()).reduce(f64::min)
+        let asked = self.shared.asked.borrow();
+        let is_asked = |b: &&Built| asked.contains(&b.surface) && b.builds_at().is_none();
+        let asked = built.iter().filter(is_asked).map(|_| f64::NEG_INFINITY);
+        let wakes = wakes.chain(builds).chain(asked);
+        wakes.chain(tree.returns()).reduce(f64::min)
     }
 
     fn root(&self, surface: Surface) -> Option<Id> {
@@ -943,4 +955,18 @@ impl Script {
             of(surface.owner(), keys.map(|d| d.key).collect());
         }
     }
+}
+
+/// Notes which metrics the tree of `b` shows now. Returns whether they are others than before.
+fn shows_others(b: &mut Built, tree: &Tree, context: &Context) -> bool {
+    let keys = |b: &Built| b.shows.iter().map(|d| d.key).collect::<BTreeSet<_>>();
+    let before = keys(b);
+    let mut known = std::mem::take(&mut b.shows);
+    b.follow_shown(tree, context);
+    let now = keys(b);
+    // What is known of a metric that is still shown stays.
+    known.retain(|d| now.contains(d.key));
+    b.shows.retain(|d| !before.contains(d.key));
+    b.shows.append(&mut known);
+    now != before
 }

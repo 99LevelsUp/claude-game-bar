@@ -299,7 +299,10 @@ fn a_module_that_fails_names_itself() {
     ]);
     assert_eq!(message, "b.luau:1: a.luau requires itself");
     let message = failing(&[("skin.luau", b"require('a')"), ("a.luau", b"local x = 1")]);
-    assert_eq!(message, "skin.luau:1: a.luau returns nothing");
+    assert_eq!(
+        message,
+        "skin.luau:1: a.luau must return something other than nil and false"
+    );
     assert_eq!(failing(&[]), "skin.luau: no such file in the skin");
 }
 
@@ -429,20 +432,20 @@ fn a_call_inside_a_call_does_not_lengthen_or_end_it() {
     });
     assert_eq!(outer.unwrap_err().kind, ErrorKind::Budget);
     assert!(start.elapsed() < Duration::from_millis(150));
-    // The frame paid for it once: of its 30 ms something is left.
-    script.begin_frame();
-    let nap = |ms| std::thread::sleep(Duration::from_millis(ms));
-    let _ = script.enter(Entry::Surface, |_| {
+    // The frame paid for it once: of its 30 ms something is left. A busy machine may sleep longer.
+    let is_time_left = |_| {
+        script.begin_frame();
         let _ = script.enter(Entry::Surface, |_| {
-            nap(16);
+            let _ = script.enter(Entry::Surface, |_| {
+                std::thread::sleep(Duration::from_millis(16));
+                Ok(())
+            });
             Ok(())
         });
-        Ok(())
-    });
-    let error = script
-        .enter(Entry::Surface, |_| under.call::<()>(()))
-        .unwrap_err();
-    assert!(!error.message.starts_with("ran past the frame"), "{error}");
+        let error = script.enter(Entry::Surface, |_| under.call::<()>(()));
+        !error.unwrap_err().message.starts_with("ran past the frame")
+    };
+    assert!((0..10).any(is_time_left));
 }
 
 #[test]

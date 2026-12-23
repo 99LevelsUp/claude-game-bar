@@ -287,7 +287,7 @@ fn what_is_wrong_with_a_frame_is_said() {
         ),
         (
             "padding = -1",
-            "padding: -1 is not a whole number of cells".into(),
+            "padding: -1 is not a whole number of cells up to 10000".into(),
         ),
     ] {
         let skin = Skin::showing(&format!("grid {{ {props} }}"));

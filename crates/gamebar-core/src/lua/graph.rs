@@ -258,12 +258,17 @@ impl Graph {
         }
     }
 
-    /// The numbers to show where there is room for `room` of them; None for a gap.
-    fn samples(&self, room: usize, context: &Context) -> Vec<Option<f64>> {
+    /// The numbers to show where there is room for `room` of them; None for the room before the
+    /// first one, and for a gap that `fallback` does not fill.
+    fn samples(&self, room: usize, fallback: Option<f64>, context: &Context) -> Vec<Option<f64>> {
         if let Some(Series::Live(Source::History(h))) = &self.values {
-            return context.histories.columns(h, room);
+            let columns = context.histories.columns(h, room).into_iter();
+            return columns.map(|n| n.or(fallback)).collect();
         }
         let list = self.list(context);
+        if list.is_empty() && self.mode != Mode::Bars {
+            return vec![fallback; room];
+        }
         let over = list.len().saturating_sub(room);
         if self.mode != Mode::Bars {
             // The newest ones, at the right.
@@ -314,13 +319,12 @@ impl Graph {
         if room == 0 || rect.height == 0 {
             return;
         }
-        let mut samples = self.samples(room, context);
-        for sample in &mut samples {
-            *sample = sample.or(level.fallback);
-        }
+        let samples = self.samples(room, level.fallback, context);
         let Some(range) = level.range(context, self.natural(&samples)) else {
             return;
         };
+        let bottom = rect.y + rect.height;
+        let shown = cells.visible(rect.y..bottom);
         let steps = rect.height * style.steps();
         let grain = match style {
             Style::Block => context.glyphs.grain(),
@@ -363,7 +367,7 @@ impl Graph {
                 link: link.cloned(),
                 ..Ink::default()
             };
-            for row in 0..rect.height {
+            for row in bottom - shown.end..bottom - shown.start {
                 let pattern = |bits: [[u8; 4]; 2]| -> u8 {
                     let halves = both.iter().zip(bits);
                     let of = |(i, bits): (&usize, _)| filled[*i].map_or(0, |f| dots(f, row, bits));
@@ -384,8 +388,7 @@ impl Graph {
                     },
                 };
                 if !glyph.is_empty() {
-                    let y = rect.y + rect.height - 1 - row;
-                    cells.draw(rect.x + x, y, &glyph, &ink);
+                    cells.draw(rect.x + x, bottom - 1 - row, &glyph, &ink);
                 }
             }
         }
