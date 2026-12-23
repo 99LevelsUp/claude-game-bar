@@ -18,6 +18,7 @@ pub mod runtime_dir;
 pub mod skin_package;
 pub mod tool;
 pub mod vars_store;
+pub mod vars_sync;
 #[cfg(windows)]
 mod win;
 

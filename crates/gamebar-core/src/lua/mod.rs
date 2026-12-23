@@ -23,6 +23,7 @@ mod stage;
 mod text;
 mod tree;
 mod vars;
+mod vars_merge;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -38,8 +39,10 @@ pub use package::Package;
 pub use scheduler::{Frame, Surface};
 pub use stage::{Skin, Stage};
 pub use tree::{DEPTH, ELEMENTS, TEXT};
-pub use vars::{
-    ENTRIES as VARS_ENTRIES, Edit, LEVELS as VARS_LEVELS, MOST as VARS_SIZE, Param, ParamKind, Vars,
+pub use vars::{LEVELS as VARS_LEVELS, Param, ParamKind, Vars};
+pub use vars_merge::{
+    Changes, ENTRIES as VARS_ENTRIES, MOST as VARS_SIZE, Merged, Over, Stored, merge as merge_vars,
+    over as vars_over, text_of as vars_text,
 };
 
 use crate::metrics::catalogue::Metric;
@@ -243,7 +246,7 @@ impl Script {
         lua.set_compiler(compiler.set_disabled_builtins(REMOVED.iter().copied()));
         let shared = Rc::new(Shared::default());
         let globals = lua.globals();
-        let (sample, changed) = Self::add_interface(&lua, &shared)?;
+        let sample = Self::add_interface(&lua, &shared)?;
         for name in REMOVED {
             globals.raw_set(*name, Value::Nil)?;
         }
@@ -255,7 +258,7 @@ impl Script {
         // From here on the globals are the skin's own table in front of the shared ones.
         let surfaces = lua.create_table()?;
         lua.globals().raw_set("surfaces", &surfaces)?;
-        let (vars, vars_table) = vars::State::new(&lua, changed, vars)?;
+        let (vars, vars_table) = vars::State::new(&lua, vars)?;
         lua.globals().raw_set("vars", &vars_table)?;
         lua.set_memory_limit(MEMORY)?;
         let budget = Rc::new(Budget::default());
@@ -277,12 +280,12 @@ impl Script {
 
     /// Puts what a skin builds with among the globals. Returns the function that samples a scale
     /// and the one that compares two tables.
-    fn add_interface(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<(Function, Function)> {
+    fn add_interface(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function> {
         let globals = lua.globals();
         let prelude = lua.load(include_str!("prelude.luau")).set_name("=bar");
         let names = lua.create_sequence_from(Kind::ALL.map(Kind::name))?;
         let rawset: Function = globals.raw_get("rawset")?;
-        let (made, wait, sample, changed): (Table, Function, Function, Function) =
+        let (made, wait, sample): (Table, Function, Function) =
             prelude.call((names, measured(lua, shared)?, rawset))?;
         let mut kinds = HashMap::new();
         for kind in Kind::ALL {
@@ -304,7 +307,7 @@ impl Script {
         globals.raw_set("refresh", refresh(lua, shared)?)?;
         globals.raw_set("metrics", metrics::table(lua, shared)?)?;
         globals.raw_set("history", metrics::history(lua, shared)?)?;
-        Ok((sample, changed))
+        Ok(sample)
     }
 
     /// The skin's function for the surface `name`; None when it does not draw there.

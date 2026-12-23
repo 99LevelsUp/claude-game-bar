@@ -2,8 +2,8 @@
 
 mod common;
 
-use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use common::{OneFile, values};
 use gamebar_core::cells::Cells;
@@ -54,6 +54,10 @@ impl Session {
             surfaces: self.surfaces,
             glyphs: GlyphSets::default(),
         });
+        // As the bar does, which has saved nothing yet.
+        if let Some(script) = self.stage.chosen() {
+            script.read_vars();
+        }
     }
 
     /// The rows of `surface`, without the spaces at their ends and the empty ones at the end.
@@ -78,10 +82,10 @@ impl Session {
         (words.collect::<Vec<_>>().join(" "), text.is_some())
     }
 
-    fn var(&mut self, name: &str) -> Option<Literal> {
-        let script = self.stage.chosen()?;
-        let mut edits = script.take_edits().into_iter();
-        edits.find(|e| e.key == Key::from(name))?.value
+    /// What the skin changed a variable to.
+    fn var(&self, name: &str) -> Option<Literal> {
+        let mut changes = self.stage.chosen()?.read_vars().1;
+        changes.remove(&Key::from(name))?
     }
 }
 
@@ -244,7 +248,7 @@ fn a_full_memory_starts_the_skin_again_with_its_variables() {
     assert_eq!(s.shown(), clean("2 7"));
     assert_eq!(s.on(Surface::Above), "2 7");
     assert_eq!(s.stage.take_notices(), ["doom: ran out of memory"]);
-    // What the script did before it failed was not yet taken: it is still there.
+    // What it changed before that frame goes on, and what it did as it failed does not.
     assert_eq!(s.var("starts"), Some(Literal::Number(2.0)));
     assert_eq!(s.var("lost"), None);
 
@@ -254,22 +258,27 @@ fn a_full_memory_starts_the_skin_again_with_its_variables() {
     assert_eq!(s.shown(), marked("2 7 ran out of memory"));
     assert_eq!(s.stage.next_wake(), Some(13.0));
     let mut starts = Vec::new();
+    let mut last = s.var("starts");
     while s.now < 40.0 {
         s.frame(None);
-        starts.extend(s.var("starts").map(|_| s.now));
+        let count = s.var("starts");
+        if count != last {
+            starts.push(s.now);
+            last = count;
+        }
     }
     assert_eq!(starts, [13.0, 23.0, 33.0]);
 }
 
 #[test]
-fn stored_variables_and_edits_survive_a_full_memory() {
+fn stored_variables_and_changes_survive_a_full_memory() {
     let mut doom = skin(
         "doom",
         "surfaces.under = function() return text { value = vars.a .. (vars.b or '-') } end
         animate(function() vars.b = 'new' wait(1) string.rep('x', 64 * 1024 * 1024) end)",
     );
     let stored = [(Key::from("a"), Literal::Text(b"old ".to_vec()))];
-    doom.vars.stored = BTreeMap::from(stored);
+    doom.vars.stored = Arc::new(stored.into());
     let mut s = Session::of(Some(doom), MINIMAL, 0);
     s.frame(None);
     s.frame(None);
@@ -295,8 +304,8 @@ fn a_default_is_no_stored_variable_after_a_full_memory() {
     s.frame(None);
     assert_eq!(s.stage.take_notices(), ["doom: ran out of memory"]);
     s.frame(None);
-    let edits = s.stage.chosen().unwrap().take_edits();
-    let keys: Vec<_> = edits.into_iter().map(|e| e.key).collect();
+    let changes = s.stage.chosen().unwrap().read_vars().1;
+    let keys: Vec<_> = changes.into_keys().collect();
     assert_eq!(keys, [Key::from("again")], "nothing was removed");
 }
 

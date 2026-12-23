@@ -1,14 +1,25 @@
-//! `vars`: what a script reads there, and which of its changes are kept.
+//! `vars`: what a script reads there, what is found of its changes, and what comes back.
 
 mod common;
 
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use common::Skin;
 use gamebar_core::lua::{
-    Edit, Key, Literal, Param, ParamKind, Surface, VARS_ENTRIES, VARS_SIZE, Vars, parse,
+    Entry, Key, Literal, Over, Param, ParamKind, Stored, Surface, VARS_ENTRIES, VARS_SIZE, Vars,
+    parse,
 };
 
 fn data(text: &str) -> Literal {
     parse(text.as_bytes(), 40, usize::MAX).unwrap()
+}
+
+fn vars(text: &str) -> Arc<Stored> {
+    match data(text) {
+        Literal::Table(vars) => Arc::new(vars),
+        other => panic!("{other:?}"),
+    }
 }
 
 fn param(name: &str, kind: ParamKind, default: Option<&str>) -> Param {
@@ -19,19 +30,17 @@ fn param(name: &str, kind: ParamKind, default: Option<&str>) -> Param {
     }
 }
 
-/// A skin with the parameters `size` and `title`, whose file holds `stored`, and whose function
-/// runs `code` in each frame that asks for it.
+/// A skin with the parameters `size`, `title` and `marks`, whose file holds `stored`, and whose
+/// function runs `code` in each frame.
 fn skin(stored: &str, code: &str) -> Skin {
-    let Literal::Table(stored) = data(stored) else {
-        panic!("{stored}");
-    };
     let vars = Vars {
         params: vec![
             param("size", ParamKind::Number, Some("5")),
             param("title", ParamKind::Text, None),
             param("marks", ParamKind::Table, Some("{ 1, 2 }")),
         ],
-        stored,
+        stored: vars(stored),
+        ..Vars::default()
     };
     let source = format!(
         "step = 0
@@ -57,14 +66,29 @@ fn step(skin: &Skin) -> String {
     skin.drawn(200, 1).trim_end().to_owned()
 }
 
-/// The changes since the last call, as they would be written.
-fn edits(skin: &Skin) -> String {
-    let write = |e: Edit| {
-        let value = e.value.map_or("nil".into(), |v| v.write());
-        format!("{}={value}@{}", e.key, e.at)
+/// What is changed against the file, as it would be written.
+fn changes(skin: &Skin) -> String {
+    let write = |(key, value): (Key, Option<Literal>)| {
+        let value = value.map_or("nil".into(), |v| v.write());
+        format!("{key}={value}")
     };
-    let all = skin.script.take_edits().into_iter().map(write);
+    let all = skin.script.read_vars().1.into_iter().map(write);
     all.collect::<Vec<_>>().join(" ")
+}
+
+/// The keys of what is changed.
+fn changed(skin: &Skin) -> Vec<String> {
+    let keys = skin.script.read_vars().1.into_keys();
+    keys.map(|key| key.to_string()).collect()
+}
+
+/// The file has `text` now.
+fn take(skin: &Skin, text: &str) {
+    skin.script.take_vars(vars(text), &Default::default());
+}
+
+fn notices(skin: &Skin) -> Vec<String> {
+    skin.script.take_notices()
 }
 
 #[test]
@@ -74,80 +98,131 @@ fn a_stored_value_comes_before_the_default() {
     let old = skin("{ size = 7, title = 'x', [3] = true }", "");
     assert_eq!(step(&old), "3=true marks=#2 size=7 title=x");
     // Reading and defaults change nothing.
-    step(&old);
-    assert_eq!((edits(&new).as_str(), edits(&old).as_str()), ("", ""));
-    assert!(new.script.take_notices().is_empty());
+    assert_eq!((changes(&new).as_str(), changes(&old).as_str()), ("", ""));
+    assert!(notices(&new).is_empty());
 
-    let wrong = skin("{ size = 'big' }", "");
+    // The wrong type stays in the file until someone changes it.
+    let wrong = skin("{ size = 'big' }", "if step == 2 then vars.size = 6 end");
     assert_eq!(step(&wrong), "marks=#2 size=5");
-    assert_eq!(wrong.script.take_notices(), ["vars.size must be a number"]);
+    assert_eq!(changes(&wrong), "");
+    let told = "vars.size in the file is not used: it must be a number";
+    assert_eq!(notices(&wrong), [told]);
+    step(&wrong);
+    assert_eq!(changes(&wrong), "size=6");
 }
 
 #[test]
-fn a_change_is_found_with_its_time_and_told_once() {
+fn a_change_is_what_differs_from_the_file() {
     let skin = skin(
-        "{ a = 1 }",
-        "if step == 2 then vars.a = 2 vars.size = 6 vars.b = { x = { 1 } } end
-        if step == 3 then vars.b.x[2] = 'y' table.insert(vars.marks, 3) end
-        if step == 4 then vars.a = nil vars.size = nil vars.marks = { 1, 2 } end
-        if step == 5 then vars.a = nil vars.b.x[2] = 'y' end",
+        "{ a = 1, b = 1 }",
+        "if step == 1 then
+            vars.a += 1
+            vars.b = 1
+            vars.t = { x = { 1 } }
+            table.insert(vars.marks, 3)
+            vars.came = 1
+        end
+        if step == 2 then vars.t.x[2] = 'y' vars.came = nil end
+        if step == 3 then vars.a = 1 vars.marks = { 1, 2 } end",
     );
-    assert_eq!(step(&skin), "a=1 marks=#2 size=5");
-    assert_eq!(edits(&skin), "");
     step(&skin);
-    assert_eq!(edits(&skin), "a=2@2 b={x = {1}}@2 size=6@2");
-    assert_eq!(edits(&skin), "");
+    assert_eq!(changes(&skin), "a=2 came=1 marks={1, 2, 3} t={x = {1}}");
+    // It stays one until the file has it.
+    assert_eq!(changes(&skin), "a=2 came=1 marks={1, 2, 3} t={x = {1}}");
     step(&skin);
-    assert_eq!(edits(&skin), "b={x = {1, \"y\"}}@3 marks={1, 2, 3}@3");
-    // The default is back for the next one who reads it.
+    assert_eq!(changes(&skin), "a=2 marks={1, 2, 3} t={x = {1, \"y\"}}");
     step(&skin);
-    assert_eq!(edits(&skin), "a=nil@4 marks={1, 2}@4 size=nil@4");
-    assert_eq!(step(&skin), "b=#0 marks=#2 size=5");
-    assert_eq!(edits(&skin), "");
+    assert_eq!(changes(&skin), "t={x = {1, \"y\"}}");
+    take(&skin, "{ a = 1, b = 1, t = { x = { 1, 'y' } } }");
+    assert_eq!(changes(&skin), "");
+    assert_eq!(step(&skin), "a=1 b=1 marks=#2 size=5 t=#0");
 }
 
 #[test]
-fn a_default_that_is_removed_is_no_change() {
-    let skin = skin("{}", "if step == 1 then vars.size = nil end");
-    step(&skin);
-    assert_eq!(edits(&skin), "");
-    assert_eq!(step(&skin), "marks=#2 size=5");
-}
-
-#[test]
-fn a_variable_is_read_as_it_is_now() {
-    let skin = skin("{ a = 1 }", "vars.a = vars.a + 1");
-    for n in 2..5 {
-        assert_eq!(step(&skin), format!("a={n} marks=#2 size=5"));
-    }
-}
-
-#[test]
-fn a_parameter_keeps_its_type() {
+fn a_removed_parameter_is_gone_until_that_is_saved() {
     let skin = skin(
         "{ size = 7 }",
-        "if step == 1 then vars.size = 'big' end
-        if step == 2 then vars.size = {} vars.title = {} end
-        if step == 3 then vars.size = 'big' end",
+        "if step == 1 then vars.size = nil vars.marks = nil end",
     );
     step(&skin);
-    assert_eq!(skin.script.take_notices(), ["vars.size must be a number"]);
-    assert_eq!(step(&skin), "marks=#2 size=#0 title=#0");
-    assert_eq!(skin.script.take_notices(), ["vars.title must be a string"]);
-    assert_eq!(step(&skin), "marks=#2 size=big");
-    assert_eq!(step(&skin), "marks=#2 size=7");
-    assert_eq!(edits(&skin), "");
-    assert!(skin.script.take_notices().is_empty());
+    assert_eq!(changes(&skin), "size=nil");
+    // There was nothing to save for `marks`. The file could not be written.
+    take(&skin, "{ size = 7 }");
+    assert_eq!(step(&skin), "marks=#2");
+    assert_eq!(changes(&skin), "size=nil");
+    take(&skin, "{}");
+    assert_eq!(step(&skin), "marks=#2 size=5");
+    assert_eq!(changes(&skin), "");
 }
 
 #[test]
-fn what_is_no_data_is_left_out() {
+fn a_parameter_written_while_its_removal_is_saved_stays() {
     let skin = skin(
-        "{ old = 1 }",
+        "{ size = 7 }",
+        "if step == 1 then vars.size = nil end
+        if step == 2 then vars.size = 9 end",
+    );
+    step(&skin);
+    assert_eq!(changes(&skin), "size=nil");
+    step(&skin);
+    take(&skin, "{}");
+    assert_eq!(step(&skin), "marks=#2 size=9");
+    assert_eq!(changes(&skin), "size=9");
+}
+
+#[test]
+fn a_change_made_while_another_is_saved_comes_next() {
+    let code = "if step == 1 then vars.x = 1 end if step == 2 then vars.x = 2 end";
+    let own = skin("{}", code);
+    step(&own);
+    assert_eq!(changes(&own), "x=1");
+    step(&own);
+    take(&own, "{ x = 1 }");
+    assert_eq!(changes(&own), "x=2");
+
+    // Another session was faster.
+    let late = skin("{}", code);
+    step(&late);
+    changes(&late);
+    step(&late);
+    take(&late, "{ x = 5 }");
+    assert_eq!(changes(&late), "");
+    assert_eq!(step(&late), "marks=#2 size=5 x=5");
+    assert_eq!(late.script.vars_in_trouble(), (vec![], vec!["x".into()]));
+}
+
+#[test]
+fn others_changes_come_in_beside_the_own() {
+    let skin = skin(
+        "{ a = 1, b = 1, c = 1, d = 1 }",
+        "if step == 1 then vars.a = 'own' vars.d = nil end",
+    );
+    step(&skin);
+    changes(&skin);
+    take(&skin, "{ a = 1, b = { 2 }, d = 1, size = 9, title = 1 }");
+    assert_eq!(step(&skin), "a=own b=#1 marks=#2 size=9");
+    assert_eq!(changes(&skin), "a=\"own\" d=nil");
+    let told = "vars.title in the file is not used: it must be a string";
+    assert_eq!(notices(&skin), [told]);
+    // What both changed is the file's.
+    take(&skin, "{ a = 3, b = { 2 }, d = 4 }");
+    assert_eq!(changes(&skin), "");
+    assert_eq!(step(&skin), "a=3 b=#1 d=4 marks=#2 size=5");
+    let lost = ["a", "d"].map(String::from).to_vec();
+    assert_eq!(skin.script.vars_in_trouble(), (vec![], lost));
+    assert!(notices(&skin).is_empty(), "a lost change is no news");
+}
+
+#[test]
+fn what_cannot_be_saved_stays_and_holds_up_nothing() {
+    let skin = skin(
+        "{ old = 1, size = 7 }",
         "if step == 1 then
             vars.f = function() end
             vars.old = function() end
-            vars.t = { 1, function() end, x = { y = 0/0 }, [1.5] = 2 }
+            vars.size = 'big'
+            vars.t = { x = { y = 0/0 } }
+            vars.key = { [1.5] = 2 }
             vars.loop = { a = {} }
             vars.loop.a.up = vars.loop
             local shared = { 1 }
@@ -155,372 +230,248 @@ fn what_is_no_data_is_left_out() {
             local deep = {}
             vars.deep = deep
             for i = 2, 33 do deep.d = {} deep = deep.d end
+            vars[1.5] = 1
+            vars.good = 1
         end
-        if step == 2 then
-            assert(vars.f == nil and vars.loop == nil and vars.deep == nil)
-            assert(vars.old == 1 and #vars.t == 1 and vars.t.x.y == nil)
-        end",
+        assert(type(vars.old) == 'function' and vars.loop.a.up == vars.loop)
+        if step == 3 then vars.t.x.y = 1 vars.old = 2 end",
     );
     step(&skin);
-    assert_eq!(edits(&skin), "t={1, x = {}}@1 twice={{1}, {1}}@1");
-    let mut told = skin.script.take_notices();
+    let good = "good=1 twice={{1}, {1}}";
+    skin.script.read_vars();
+    assert_eq!(changes(&skin), good);
+    let mut told = notices(&skin);
     told.sort();
-    assert_eq!(told.len(), 5, "{told:?}");
-    assert_eq!(
-        told[0],
-        "vars.deep: a table more than 32 levels deep is not kept"
-    );
-    assert_eq!(told[1], "vars.f: a function is not kept");
-    assert_eq!(told[2], "vars.loop: a table that holds itself is not kept");
-    assert_eq!(told[3], "vars.old: a function is not kept");
-    assert!(told[4].starts_with("vars.t: "), "{}", told[4]);
-    // The table holds what is kept, so nothing is said again.
-    step(&skin);
-    assert_eq!(edits(&skin), "");
-    assert!(skin.script.take_notices().is_empty());
-}
-
-#[test]
-fn a_table_is_as_deep_as_the_place_where_it_is() {
-    // 20 levels do in one place and not in the other, whichever is read first.
-    for (near, far) in [("a", "b"), ("b", "a")] {
-        let skin = skin(
-            "{}",
-            &format!(
-                "if step == 1 then
-                    local shared = {{}}
-                    for i = 2, 20 do shared = {{ d = shared }} end
-                    local deep = shared
-                    for i = 1, 13 do deep = {{ d = deep }} end
-                    vars.{near} = {{ shared, shared }}
-                    vars.{far} = deep
-                end"
-            ),
-        );
-        step(&skin);
-        let keys: Vec<_> = skin
-            .script
-            .take_edits()
-            .into_iter()
-            .map(|e| e.key)
-            .collect();
-        assert_eq!(keys, [Key::from(near)]);
-        let told = format!("vars.{far}: a table more than 32 levels deep is not kept");
-        assert_eq!(skin.script.take_notices(), [told]);
-    }
-}
-
-#[test]
-fn what_became_smaller_makes_room_for_the_others() {
-    let skin = skin(
-        "{}",
-        "local large = string.rep('x', 200000)
-        if step == 1 then for i = 1, 5 do vars['k' .. i] = large end end
-        if step == 2 then
-            for i = 1, 5 do vars['k' .. i] = nil vars['j' .. i] = large end
-        end",
-    );
-    step(&skin);
-    assert_eq!(skin.script.take_edits().len(), 5);
-    step(&skin);
-    assert!(skin.script.take_notices().is_empty());
-    assert_eq!(skin.script.take_edits().len(), 10);
-}
-
-#[test]
-fn variables_that_are_too_large_together_may_become_smaller() {
-    let skin = skin(
-        "{}",
-        "if step == 1 then vars.a = string.rep('x', 600000) end
-        if step == 2 then
-            vars.a = string.rep('x', 510000) vars.b = string.rep('x', 510000)
-        end",
-    );
-    step(&skin);
-    // Another session had as much to keep.
-    let theirs = Some(Literal::Text(vec![b'y'; 600_000]));
-    skin.script.take_over([(Key::from("b"), theirs)].into());
-    skin.script.take_edits();
-    step(&skin);
-    assert_eq!(skin.script.take_edits().len(), 2);
-    assert!(skin.script.take_notices().is_empty());
-}
-
-/// How many entries each kept change has, itself one.
-fn counts(skin: &Skin) -> Vec<(String, usize)> {
-    let count = |e: Edit| (e.key.to_string(), e.value.map_or(0, |v| 1 + v.entries()));
-    skin.script.take_edits().into_iter().map(count).collect()
-}
-
-#[test]
-fn all_variables_together_have_so_many_entries() {
-    // `size` and `marks` are four.
-    let skin = skin(
-        "{}",
-        "if step == 1 then vars.a = table.create(9991, 1) vars.b = { {}, { x = 1 } } vars.c = 1 end
-        if step == 2 then vars.b = {} vars.c = 1 end
-        if step == 3 then vars.d = 1 end
-        if step == 4 then vars.a = { 1 } vars.d = table.create(5000, { 1 }) end
-        if step == 5 then vars.d = table.create(4000, { 1 }) end",
-    );
-    let told = |key: &str| {
-        format!("vars.{key} is not kept: all of them would be over {VARS_ENTRIES} entries")
-    };
-    // Those that take the fewest bytes come first.
-    step(&skin);
-    assert_eq!(counts(&skin), [("b".into(), 4), ("c".into(), 1)]);
-    assert_eq!(skin.script.take_notices(), [told("a")]);
-    step(&skin);
-    assert_eq!(counts(&skin), [("b".into(), 1)]);
-    step(&skin);
-    assert_eq!(counts(&skin), [("d".into(), 1)]);
-    // A table counts wherever it is.
-    step(&skin);
-    assert_eq!(counts(&skin), [("a".into(), 2)]);
-    assert_eq!(
-        skin.script.take_notices(),
-        ["vars.d is not kept: it is too large"]
-    );
-    step(&skin);
-    assert_eq!(counts(&skin), [("d".into(), 8001)]);
-    assert!(skin.script.take_notices().is_empty());
-}
-
-#[test]
-fn what_fits_together_is_kept_together() {
-    // All of the entries are taken before and after, or all but one.
-    let skin = skin(
-        "{}",
-        "if step == 1 then vars.a = table.create(9994, 1) vars.b = string.rep('x', 50000) end
-        if step == 2 then
-            vars.a, vars.b = vars.b, vars.a
-            -- What is refused takes no room.
-            vars.size = string.rep('x', 1000000)
-        end
-        if step == 3 then vars.a = nil vars.c = { 1, 2 } vars.b = { 1 } end
-        if step == 4 then vars.b = table.create(9991, 1) end
-        if step == 5 then vars.a = 1 vars.c = string.rep('x', 200) vars.f = tostring end",
-    );
-    let next = || {
-        step(&skin);
-        counts(&skin)
-    };
-    assert_eq!(next(), [("a".into(), 9995), ("b".into(), 1)]);
-    assert_eq!(next(), [("a".into(), 1), ("b".into(), 9995)]);
-    next();
-    assert_eq!(next(), [("b".into(), 9992)]);
-    assert_eq!(next(), [("a".into(), 1), ("c".into(), 1)]);
-    let told = [
-        "vars.size must be a number",
-        "vars.f: a function is not kept",
+    let key = "a key in it is neither a string nor a whole number between -2^53 and 2^53";
+    let expected = [
+        "vars.deep is not saved: it is more than 32 levels deep",
+        "vars.f is not saved: a function is no data",
+        &format!("vars.key is not saved: {key}"),
+        "vars.loop is not saved: a table in it holds itself",
+        "vars.old is not saved: a function is no data",
+        "vars.size is not saved: it must be a number",
+        "vars.t is not saved: a number in it is not finite",
+        "vars: a key is not saved: a key in it is neither a string nor a whole number between \
+         -2^53 and 2^53",
     ];
-    assert_eq!(skin.script.take_notices(), told);
+    assert_eq!(told, expected);
+    let refused = ["deep", "f", "key", "loop", "old", "size", "t"];
+    assert_eq!(skin.script.vars_in_trouble().0, refused);
+    // Said once, and tried again each time.
+    step(&skin);
+    assert_eq!(changes(&skin), good);
+    take(
+        &skin,
+        "{ old = 1, size = 7, good = 1, twice = { { 1 }, { 1 } } }",
+    );
+    // `old` is a number from now on, so the skin may no longer insist on its function.
+    skin.frame_on(&[(Surface::Under, 200, 1)], None);
+    assert_eq!(changes(&skin), "old=2 t={x = {y = 1}}");
+    assert!(notices(&skin).is_empty());
 }
 
 #[test]
-fn a_removal_stays_for_those_who_know_the_variable() {
+fn a_refused_value_takes_back_an_earlier_change_and_gives_way_to_the_file() {
     let skin = skin(
-        "{}",
-        "if step == 1 or step == 3 then vars.x = 1 end
-        if step == 2 or step == 4 then vars.x = nil end",
+        "{ a = 1 }",
+        "if step == 1 then vars.a = 2 end
+        if step == 2 then vars.a = string.rep('x', 1100000) end",
     );
     step(&skin);
+    assert_eq!(changes(&skin), "a=2");
     step(&skin);
-    assert_eq!(edits(&skin), "x=nil@2");
-    step(&skin);
-    // Another session wrote it meanwhile, and the own change is newer.
-    let theirs = [(Key::from("x"), Some(Literal::Number(2.0)))];
-    skin.script.take_over(theirs.into());
-    step(&skin);
-    assert_eq!(edits(&skin), "x=nil@4");
+    take(&skin, "{ a = 1 }");
+    assert_eq!(changes(&skin), "");
+    assert_eq!(notices(&skin), ["vars.a is not saved: it is too large"]);
+    take(&skin, "{ a = 3 }");
+    assert_eq!(step(&skin), "a=3 marks=#2 size=5");
+    assert_eq!(changes(&skin), "");
+    assert_eq!(skin.script.vars_in_trouble(), (vec![], vec!["a".into()]));
 }
 
 #[test]
-fn the_last_entry_that_fits_is_kept() {
-    for (entries, is_kept) in [(9995, true), (9996, false)] {
-        let skin = skin(
-            "{}",
-            &format!("if step == 1 then vars.a = table.create({entries}, 1) end"),
-        );
-        step(&skin);
-        assert_eq!(!counts(&skin).is_empty(), is_kept, "{entries}");
-    }
+fn a_variable_without_room_is_named_and_stays() {
+    let skin = skin("{}", "if step == 1 then vars.a = { 1 } vars.b = 'x' end");
+    step(&skin);
+    changes(&skin);
+    let left_out = [
+        (Key::from("a"), Over::Entries),
+        (Key::from("b"), Over::Bytes),
+    ];
+    let full = |text| skin.script.take_vars(vars(text), &left_out.clone().into());
+    full("{}");
+    full("{}");
+    let told = [
+        format!("vars.a is not saved: all of them would be over {VARS_ENTRIES} entries"),
+        format!("vars.b is not saved: all of them would be over {VARS_SIZE} bytes"),
+    ];
+    assert_eq!(notices(&skin), told);
+    assert_eq!(changes(&skin), "a={1} b=\"x\"");
+    assert_eq!(skin.script.vars_in_trouble().0, ["a", "b"]);
+    take(&skin, "{ a = { 1 }, b = 'x' }");
+    assert_eq!(skin.script.vars_in_trouble(), Default::default());
 }
 
 #[test]
-fn too_many_entries_may_become_fewer() {
+fn a_table_that_the_script_holds_is_filled_in_place() {
     let skin = skin(
-        "{}",
-        "if step == 1 then vars.a = table.create(6000, 1) end
-        if step == 2 then table.remove(vars.a) end
-        if step == 3 then table.insert(vars.a, 1) end",
+        "{ t = { n = 1, inner = { 1, 2 }, old = true } }",
+        "if step == 1 then held = vars.t inner = vars.t.inner end
+        assert(held == vars.t and inner == vars.t.inner)
+        if step == 2 then assert(held.n == 2 and #inner == 3 and held.old == nil) end",
     );
     step(&skin);
-    let theirs = data(&format!("{{{}}}", "1,".repeat(6000)));
-    let theirs = [(Key::from("b"), Some(theirs))];
-    skin.script.take_edits();
-    skin.script.take_over(theirs.into());
+    changes(&skin);
+    take(&skin, "{ t = { n = 2, inner = { 1, 2, 3 } } }");
     step(&skin);
-    assert_eq!(counts(&skin), [("a".into(), 6000)]);
-    assert!(skin.script.take_notices().is_empty());
-    step(&skin);
-    assert!(counts(&skin).is_empty());
-    assert_eq!(skin.script.take_notices().len(), 1);
+    assert_eq!(changes(&skin), "");
 }
 
 #[test]
-fn what_is_read_of_too_much_does_not_depend_on_chance() {
+fn a_table_in_several_places_is_replaced() {
+    let skin = skin(
+        "{ a = { 1 }, b = { 1 }, c = { x = { 1 } }, d = { x = { 1 } }, f = { 1 } }",
+        "if step == 1 then table.freeze(vars.f) end
+        if step == 2 then vars.b = vars.a vars.d.x = vars.c.x end
+        if step == 3 then
+            assert(#vars.a == 2 and #vars.b == 1 and #vars.c.x == 2 and #vars.d.x == 1)
+            assert(#vars.f == 2)
+        end",
+    );
+    step(&skin);
+    changes(&skin);
+    // The script made one of two only after it was read.
+    step(&skin);
+    take(
+        &skin,
+        "{ a = { 1, 2 }, b = { 1 }, c = { x = { 1, 2 } }, d = { x = { 1 } }, f = { 1, 2 } }",
+    );
+    step(&skin);
+    assert_eq!(changes(&skin), "");
+}
+
+#[test]
+fn no_code_of_the_script_runs_for_it() {
+    let skin = skin(
+        "{ t = { 1 } }",
+        "if step == 1 then
+            local function no() error('it ran') end
+            local all = { __index = no, __newindex = no, __iter = no, __len = no, __eq = no }
+            setmetatable(vars.t, all)
+            vars.u = setmetatable({ x = 1 }, all)
+            setmetatable(vars, { __newindex = no, __index = no })
+            return text { value = '' }
+        end
+        if step == 2 then setmetatable(vars, nil) assert(rawlen(vars.t) == 2) vars.t = nil vars.u = nil end",
+    );
+    skin.frame_on(&[(Surface::Under, 200, 1)], None);
+    assert_eq!(changes(&skin), "u={x = 1}");
+    take(&skin, "{ t = { 1, 2 }, u = { x = 2 }, new = 1 }");
+    assert_eq!(step(&skin), "marks=#2 new=1 size=5");
+}
+
+#[test]
+fn another_table_takes_the_place_of_the_first() {
+    let skin = skin(
+        "{ a = 1, b = 1, size = 7 }",
+        "if step == 1 then old = vars vars = { b = 2 } end
+        if step == 2 then old.a = 5 vars = 7 return text { value = '' } end
+        if step == 3 then assert(vars.b == 2) table.freeze(vars) end
+        if step == 5 then vars = {} end",
+    );
+    skin.frame_on(&[(Surface::Under, 200, 1)], None);
+    assert_eq!(changes(&skin), "a=nil b=2 size=nil");
+    take(&skin, "{ b = 2 }");
+    skin.frame_on(&[(Surface::Under, 200, 1)], None);
+    assert_eq!(changes(&skin), "");
+    assert_eq!(notices(&skin), ["vars has to be a table"]);
+    step(&skin);
+    take(&skin, "{ b = 3 }");
+    assert_eq!(step(&skin), "b=3 marks=#2 size=5");
+    step(&skin);
+    assert_eq!(changes(&skin), "b=nil");
+}
+
+#[test]
+fn the_most_there_can_be_is_read() {
     let skin = skin(
         "{}",
         "if step == 1 then
+            vars.a = table.create(9000, 1)
+            vars.b = string.rep('x', 1000000)
+            local t = { 'x' }
+            for i = 1, 30 do t = { t, t } end
+            vars.endless = t
+            vars.z = 1
+        end",
+    );
+    step(&skin);
+    // A computer that is too slow for all of it goes on the next time.
+    let is_all = |_| {
+        let changed = changed(&skin);
+        changed == ["a", "b", "z"] && skin.script.vars_in_trouble().0 == ["endless"]
+    };
+    assert!((0..20).any(is_all));
+}
+
+#[test]
+fn of_too_much_every_variable_has_its_turn() {
+    let skin = skin(
+        "{ k01 = 1, k40 = 1 }",
+        "if step == 1 then
             local much = table.create(9000, 1)
-            for i = 1, 40 do vars['k' .. i] = { much, much } end
-            vars.few = { 1 }
+            for i = 1, 40 do vars[string.format('k%02d', i)] = much end
             vars.zero = 0
         end",
     );
     step(&skin);
-    let kept = [("few".into(), 2), ("zero".into(), 1)];
-    assert_eq!(counts(&skin), kept);
-    let told = skin.script.take_notices();
-    let late = |n: &&String| n.ends_with("too much changed at once");
-    // More of them on a computer that is too slow for the first three.
-    assert_eq!(told.len(), 40);
-    assert!(told.iter().filter(late).count() >= 37, "{told:?}");
+    let first = changed(&skin);
+    assert!(
+        first.contains(&"zero".into()) && first.len() < 41,
+        "{first:?}"
+    );
+    // Nothing is taken for removed, and no script has to run for the rest.
+    let mut all: BTreeSet<_> = first.into_iter().collect();
+    for _ in 0..60 {
+        let changes = skin.script.read_vars().1;
+        assert!(changes.values().all(Option::is_some));
+        all.extend(changes.into_keys().map(|key| key.to_string()));
+    }
+    assert_eq!(all.len(), 41);
 }
 
 #[test]
-fn a_variable_from_the_file_that_is_over_the_limit_may_become_smaller() {
-    // The bar writes such a character with four.
-    let list = format!("{{ list = {{ '{}', 1, 2 }} }}", "\u{1}".repeat(300_000));
+fn a_state_goes_on_with_what_nobody_saved() {
     let skin = skin(
-        &list,
-        "if step == 1 then table.remove(vars.list) end
-        if step == 2 then table.insert(vars.list, 23) end",
+        "{ a = 1, size = 7 }",
+        "if step == 1 and vars.a == 1 then vars.a = 2 vars.size = nil vars.new = { 1 } end",
     );
     step(&skin);
-    assert_eq!(skin.script.take_edits().len(), 1);
-    assert!(skin.script.take_notices().is_empty());
-    step(&skin);
-    assert!(skin.script.take_edits().is_empty());
-    assert_eq!(
-        skin.script.take_notices(),
-        ["vars.list is not kept: it is too large"]
-    );
-}
-
-#[test]
-fn a_value_that_is_not_kept_gives_way_to_the_last_one() {
-    let skin = skin(
-        "{ a = 1 }",
-        "if step == 2 then vars.a = string.rep('x', 1100000) end",
-    );
-    step(&skin);
-    skin.frame_on(&[(Surface::Under, 200, 1)], None);
-    // Another session had the same value all the time.
-    let same = Some(Literal::Number(1.0));
-    skin.script.take_over([(Key::from("a"), same)].into());
-    assert_eq!(step(&skin), "a=1 marks=#2 size=5");
-    assert_eq!(edits(&skin), "");
-}
-
-#[test]
-fn all_variables_together_have_a_size() {
-    let skin = skin(
-        "{}",
-        "if step == 1 then vars.a = string.rep('x', 700000) end
-        if step == 2 then vars.b = string.rep('x', 700000) vars.c = 1 end
-        if step == 3 then vars.a = nil end
-        if step == 5 then vars.a = 1 vars.d = string.rep('x', 2000000) end
-        if step == 6 then
-            local t = { 'x' }
-            for i = 1, 30 do t = { t, t } end
-            vars.e = t
-        end",
-    );
-    let keys = |skin: &Skin| -> Vec<String> {
-        let all = skin.script.take_edits().into_iter();
-        all.map(|e| e.key.to_string()).collect()
-    };
-    let run = |skin: &Skin| {
-        skin.frame_on(&[(Surface::Under, 9, 1)], None);
-        assert_eq!(skin.error(), "");
-        keys(skin)
-    };
-    assert_eq!(run(&skin), ["a"]);
-    assert_eq!(run(&skin), ["c"]);
-    let told = format!("vars.b is not kept: all of them would be over {VARS_SIZE} bytes");
-    assert_eq!(skin.script.take_notices(), [told]);
-    // It is not kept by itself when there is room again.
-    assert_eq!(run(&skin), ["a"]);
-    assert!(run(&skin).is_empty());
-    assert_eq!(run(&skin), ["a"]);
-    // One table shared over and over would never end.
-    assert!(run(&skin).is_empty());
-    let told = ["d", "e"].map(|k| format!("vars.{k} is not kept: it is too large"));
-    assert_eq!(skin.script.take_notices(), told);
-}
-
-#[test]
-fn others_changes_come_in_beside_the_own() {
-    let skin = skin(
-        "{ a = 1, b = 1, c = 1 }",
-        "if step == 2 then vars.a = 'own' end",
-    );
-    step(&skin);
-    step(&skin);
-    let changes = |all: &[(&str, Option<&str>)]| {
-        let all = all.iter().map(|(k, v)| (Key::from(*k), v.map(data)));
-        skin.script.take_over(all.collect());
-    };
-    changes(&[
-        ("a", Some("2")),
-        ("b", Some("{ 2 }")),
-        ("c", None),
-        ("size", Some("9")),
-        ("title", Some("1")),
-    ]);
-    assert_eq!(step(&skin), "a=own b=#1 marks=#2 size=9");
-    assert_eq!(edits(&skin), "a=\"own\"@2");
-    assert_eq!(skin.script.take_notices(), ["vars.title must be a string"]);
-    // Taken once, the own change is no longer newer.
-    changes(&[("a", Some("3")), ("size", None)]);
-    assert_eq!(step(&skin), "a=3 b=#1 marks=#2 size=5");
-    assert_eq!(edits(&skin), "");
+    changes(&skin);
+    let vars = skin.script.vars();
+    let source = "surfaces.under = function() return text { value =
+        `{vars.a} {vars.size} {#vars.new}` } end";
+    let next = Skin::with_vars(source, vars);
+    assert_eq!(step(&next), "2 nil 1");
+    assert_eq!(changes(&next), "a=2 new={1} size=nil");
+    // The answer to what the state before had sent.
+    take(&next, "{ a = 2, new = { 1 } }");
+    assert_eq!(changes(&next), "");
+    assert_eq!(step(&next), "2 5 1");
 }
 
 #[test]
 fn a_change_from_outside_builds_the_surfaces_again() {
-    let vars = Vars::default();
-    let skin = Skin::with_vars(
-        "surfaces.under = function() return text { value = vars.a or '-' } end",
-        vars,
-    );
+    let source = "surfaces.under = function() return text { value = vars.a or '-' } end";
+    let skin = Skin::with_vars(source, Vars::default());
     step(&skin);
-    let take = |n| {
-        let change = [(Key::from("a"), Some(Literal::Number(n)))];
-        skin.script.take_over(change.into());
+    let calls = |text| {
+        take(&skin, text);
         let before = skin.script.counts().calls;
         (step(&skin), skin.script.counts().calls - before)
     };
-    assert_eq!(take(3.0), ("3".to_owned(), 1));
-    assert_eq!(take(3.0), ("3".to_owned(), 0));
-}
-
-#[test]
-fn the_table_itself_stays() {
-    let skin = skin(
-        "{ a = 1 }",
-        "if step == 1 then vars = { a = 2 } end
-        if step == 2 then assert(vars.a == 1) table.freeze(vars) end",
-    );
-    step(&skin);
-    let told = "vars cannot be replaced, only its keys";
-    assert_eq!(skin.script.take_notices(), [told]);
-    step(&skin);
-    skin.script
-        .take_over([(Key::from("a"), Some(Literal::Number(4.0)))].into());
-    assert_eq!(step(&skin), "a=4 marks=#2 size=5");
+    assert_eq!(calls("{ a = 3 }"), ("3".to_owned(), 1));
+    assert_eq!(calls("{ a = 3 }"), ("3".to_owned(), 0));
 }
 
 #[test]
@@ -533,10 +484,27 @@ fn a_file_of_the_skin_and_a_click_change_them_too() {
     );
     let click = skin.script.surface("under").unwrap();
     skin.frame_on(&[], None);
-    assert_eq!(edits(&skin), "loaded=true@1");
+    assert_eq!(changes(&skin), "loaded=true");
     for _ in 0..2 {
-        let entry = gamebar_core::lua::Entry::Click;
-        skin.script.enter(entry, |_| click.call::<()>(())).unwrap();
+        skin.script
+            .enter(Entry::Click, |_| click.call::<()>(()))
+            .unwrap();
     }
-    assert_eq!(edits(&skin), "clicks=2@1");
+    assert_eq!(changes(&skin), "clicks=2 loaded=true");
+}
+
+#[test]
+fn a_name_is_shown_short_and_so_many_notices_are_kept() {
+    let skin = skin(
+        "{}",
+        "if step == 1 then
+            for i = 1, 200 do vars['k' .. i] = tostring end
+            vars[string.rep('n', 100000)] = tostring
+        end",
+    );
+    step(&skin);
+    changes(&skin);
+    let told = notices(&skin);
+    assert_eq!(told.len(), 50);
+    assert!(told.iter().all(|t| t.len() < 1000));
 }

@@ -125,15 +125,6 @@ impl Budget {
         result
     }
 
-    /// Runs the bar's own Luau, which ends by itself. Its caller charges for it.
-    pub fn run_own<T>(&self, call: impl FnOnce() -> mlua::Result<T>) -> mlua::Result<T> {
-        let until = Instant::now() + Entry::Load.limit();
-        let outer = self.deadline.replace(Some(until));
-        let result = call();
-        self.deadline.set(outer);
-        result
-    }
-
     /// How many calls ran so far.
     pub fn calls(&self) -> usize {
         self.calls.get()

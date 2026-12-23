@@ -1,39 +1,32 @@
-//! `vars`: a skin's lasting data and its user's parameters, one plain table.
+//! `vars`: a skin's lasting data and its user's parameters, one plain table that scripts write into.
 //!
-//! After scripts ran the bar compares the table with a copy of what it held before. What changed waits for
-//! [`Script::take_edits`], whose caller keeps it on disk. The parameters are the keys that the
-//! manifest declares; a value of another type does not stay in one. Every other key is the
-//! script's own, and holds data only.
+//! At most once a second the bar reads the table ([`Script::read_vars`]) and finds the variables that
+//! differ from the file as it last saw it. The file's side puts them together with what others
+//! changed, and what comes of it goes back into the table ([`Script::take_vars`]). The parameters are
+//! the keys that the manifest declares, with a type and a default; every other key is the script's
+//! own, and holds data only.
 //!
-//! After each reading the table holds exactly what is kept: a function is taken out of it, and a
-//! variable that cannot be kept gets its last value back.
+//! What cannot be saved stays in the table as the script wrote it, and is only not saved.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::ffi::c_void;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use mlua::{Function, Lua, Table, Value};
+use mlua::{Lua, Table, Value};
 
-use super::budget::Budget;
 use super::element;
 use super::error::{MESSAGES, shortened};
 use super::literal::{Key, Literal};
+use super::vars_merge::{Changes, ENTRIES, MOST, Over, Stored};
 use super::{Script, Surface};
 
-/// The most bytes that all of a skin's variables may take when they are written down.
-pub const MOST: usize = 1 << 20;
-/// The most entries that all of a skin's variables may have together: each variable is one, and so is
-/// each entry of a table in it. A small one takes hundreds of bytes in memory and two in the file.
-pub const ENTRIES: usize = 10_000;
 /// How deep the tables in one variable may be, its own included.
 pub const LEVELS: usize = 32;
-/// What an entry takes at most in the file besides its key, twice, and its value: its two lines with
-/// their tabs, equals signs and commas, and its time.
-const ENTRY: usize = 64;
-/// How many times the most that is kept may be read at once: what is refused was read too.
+/// How many times the most that can be saved may be read at once.
 const READ: usize = 4;
-/// How long reading may take; far more than what may be read needs.
-const TIME: Duration = Duration::from_millis(200);
+/// How long one reading may take; far more than what can be saved needs.
+const TIME: Duration = Duration::from_millis(50);
 
 /// The type of a parameter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,76 +71,48 @@ pub struct Param {
 #[derive(Clone, Debug, Default)]
 pub struct Vars {
     pub params: Vec<Param>,
-    pub stored: BTreeMap<Key, Literal>,
+    pub stored: Arc<Stored>,
+    /// What a state before changed against that, and nobody saved yet.
+    pub changes: Changes,
 }
 
-/// A variable that the script changed.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Edit {
-    pub key: Key,
-    /// None when it was removed.
-    pub value: Option<Literal>,
-    /// When, on the clock of the frames.
-    pub at: f64,
+/// Why a variable cannot be saved.
+#[derive(Clone, Copy)]
+enum Refused {
+    Kind(ParamKind),
+    /// Something in it is no data.
+    Holds(&'static str),
+    Endless,
+    Key,
+    Loop,
+    Deep,
+    Large,
+    Slow,
 }
 
-/// What variables take in the file, and how many entries they have.
-#[derive(Clone, Copy, Default)]
-struct Size {
-    bytes: usize,
-    entries: usize,
-}
-
-/// The most of both.
-const ALL: Size = Size {
-    bytes: MOST,
-    entries: ENTRIES,
-};
-
-impl Size {
-    /// The most that the variable `key` takes.
-    fn of(key: &Key, value: &Literal) -> Size {
-        Size {
-            bytes: ENTRY + 2 * key.write().len() + value.write().len(),
-            entries: 1 + value.entries(),
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Kind(kind) => write!(f, "it must be {}", kind.name()),
+            Refused::Holds(name) => write!(f, "a {name} is no data"),
+            Refused::Endless => f.write_str("a number in it is not finite"),
+            Refused::Key => f.write_str(
+                "a key in it is neither a string nor a whole number between -2^53 and 2^53",
+            ),
+            Refused::Loop => f.write_str("a table in it holds itself"),
+            Refused::Deep => write!(f, "it is more than {LEVELS} levels deep"),
+            Refused::Large => f.write_str("it is too large"),
+            Refused::Slow => f.write_str("it takes too long to read"),
         }
     }
-
-    fn add(&mut self, other: Size) {
-        self.bytes += other.bytes;
-        self.entries += other.entries;
-    }
-
-    fn take(&mut self, other: Size) {
-        self.bytes -= other.bytes;
-        self.entries -= other.entries;
-    }
 }
 
-struct Kept {
-    value: Literal,
-    size: Size,
-}
-
-/// The variables as the bar last saw them.
-pub(super) struct State {
-    /// Finds the keys under which two tables differ.
-    changed: Function,
-    /// The table that the script has.
-    table: Table,
-    /// What the script's table held, as another one.
-    copy: Table,
-    params: Vec<Param>,
-    /// The same as data, defaults too.
-    kept: BTreeMap<Key, Kept>,
-    /// The keys whose value is not only the default.
-    stored: BTreeSet<Key>,
-    /// What `kept` takes.
-    size: Size,
-    edits: BTreeMap<Key, Edit>,
-    notices: Vec<String>,
-    /// The notices that need no saying again.
-    told: BTreeSet<String>,
+/// Why reading a variable stopped.
+enum Stop {
+    /// It cannot be saved.
+    Refused(Refused),
+    /// This reading had too much to read; the next one goes on here.
+    Late,
 }
 
 fn key_of(value: &Value) -> Option<Key> {
@@ -164,239 +129,291 @@ fn key_to_lua(lua: &Lua, key: &Key) -> mlua::Result<Value> {
     })
 }
 
-fn to_lua(lua: &Lua, literal: &Literal) -> mlua::Result<Value> {
-    Ok(match literal {
-        Literal::Flag(is) => Value::Boolean(*is),
-        Literal::Number(n) => Value::Number(*n),
-        Literal::Text(text) => Value::String(lua.create_string(text)?),
-        Literal::Table(entries) => {
-            let table = lua.create_table()?;
-            for (key, value) in entries {
-                table.raw_set(key_to_lua(lua, key)?, to_lua(lua, value)?)?;
+/// The tables that `vars` reaches in more than one way; None when there are too many to tell.
+fn shared_in(vars: &Table) -> Option<HashSet<*const c_void>> {
+    let until = Instant::now() + TIME;
+    let mut seen = HashSet::from([vars.to_pointer()]);
+    let mut shared = HashSet::new();
+    let mut open = vec![vars.clone()];
+    while let Some(table) = open.pop() {
+        let mut is_over = Instant::now() > until;
+        let _ = table.for_each::<Value, Value>(|_, value| {
+            let Value::Table(inner) = value else {
+                return Ok(());
+            };
+            if !seen.insert(inner.to_pointer()) {
+                shared.insert(inner.to_pointer());
+            } else if open.len() < ENTRIES {
+                open.push(inner);
+            } else {
+                is_over = true;
+                return Err(mlua::Error::StackError);
             }
-            Value::Table(table)
+            Ok(())
+        });
+        if is_over {
+            return None;
         }
-    })
+    }
+    Some(shared)
 }
 
-/// Something that is no data. It is left out, and the rest is kept.
+/// `literal` as a value of the script. Where `now` has a table for one of its tables, that one is
+/// filled, so that a script which holds it goes on with what is new; except when it is frozen, or
+/// other variables have it too.
+fn to_lua(
+    lua: &Lua,
+    literal: &Literal,
+    now: Value,
+    shared: Option<&HashSet<*const c_void>>,
+) -> mlua::Result<Value> {
+    let entries = match literal {
+        Literal::Flag(is) => return Ok(Value::Boolean(*is)),
+        Literal::Number(n) => return Ok(Value::Number(*n)),
+        Literal::Text(text) => return Ok(Value::String(lua.create_string(text)?)),
+        Literal::Table(entries) => entries,
+    };
+    let is_free =
+        |t: &Table| !t.is_readonly() && !shared.is_none_or(|s| s.contains(&t.to_pointer()));
+    let old = now.as_table().filter(|t| is_free(t));
+    let new = lua.create_table()?;
+    for (key, value) in entries {
+        let key = key_to_lua(lua, key)?;
+        let now = old.map_or(Ok(Value::Nil), |old| old.raw_get(&key))?;
+        new.raw_set(key, to_lua(lua, value, now, shared)?)?;
+    }
+    let Some(old) = old else {
+        return Ok(Value::Table(new));
+    };
+    old.clear()?;
+    for key in entries.keys() {
+        let key = key_to_lua(lua, key)?;
+        old.raw_set(&key, new.raw_get::<Value>(&key)?)?;
+    }
+    Ok(Value::Table(old.clone()))
+}
+
+/// Bytes of texts, and entries.
 #[derive(Clone, Copy)]
-enum Skipped {
-    Endless,
-    Key,
-    Kind(&'static str),
+struct Room {
+    bytes: usize,
+    entries: usize,
 }
 
-impl std::fmt::Display for Skipped {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Skipped::Endless => f.write_str("a number that is not finite"),
-            Skipped::Key => f.write_str(
-                "a key that is neither a string nor a whole number between -2^53 and 2^53",
-            ),
-            Skipped::Kind(name) => write!(f, "a {name}"),
+impl Room {
+    /// What may be read at once, and held of all that was read.
+    const ALL: Room = Room {
+        bytes: READ * MOST,
+        entries: READ * ENTRIES,
+    };
+
+    /// What is left without `value`.
+    fn without(self, value: &Literal) -> Option<Room> {
+        match value {
+            Literal::Text(text) => self.less(text.len(), 0),
+            Literal::Table(entries) => entries.iter().try_fold(self, |room, (key, value)| {
+                room.without_key(key)?.without(value)
+            }),
+            _ => Some(self),
         }
+    }
+
+    fn without_key(self, key: &Key) -> Option<Room> {
+        match key {
+            Key::Name(name) => self.less(name.len(), 1),
+            Key::Index(_) => self.less(0, 1),
+        }
+    }
+
+    fn less(self, bytes: usize, entries: usize) -> Option<Room> {
+        Some(Room {
+            bytes: self.bytes.checked_sub(bytes)?,
+            entries: self.entries.checked_sub(entries)?,
+        })
     }
 }
 
-/// Why a variable is not kept at all.
-#[derive(Clone, Copy)]
-enum Refused {
-    Loop,
-    Deep,
-    Large,
-    /// There was too much to read before it.
-    Late,
-}
-
-/// What the script wrote into a variable.
-struct Read {
-    /// None when it is no data.
-    value: Option<Literal>,
-    skipped: Option<Skipped>,
-}
-
-/// Reads values of the script as data. A table counts again wherever it is, and nothing is copied
-/// that was not counted, so whatever the script made, memory and time have a limit.
+/// Reads values of the script as data, without running any of its code. A table counts again
+/// wherever it is, and nothing is copied that was not counted, so whatever the script made, memory
+/// and time have a limit.
 struct Reader {
     /// The tables around the one being read.
     path: Vec<*const c_void>,
     /// What this variable may still have, and all that are read.
-    left: Size,
-    left_for_all: Size,
-    /// A table can have room for far more entries than it has, and all of it is gone through.
+    left: Room,
+    left_for_all: Room,
     until: Instant,
-    /// The first thing in this variable that is no data.
-    skipped: Option<Skipped>,
+    /// The changes that were found.
+    found: BTreeSet<Key>,
 }
 
 impl Reader {
     fn new() -> Reader {
+        let most = Room {
+            bytes: MOST,
+            entries: ENTRIES,
+        };
         Reader {
             path: Vec::new(),
-            left: ALL,
-            left_for_all: Size {
-                bytes: READ * ALL.bytes,
-                entries: READ * ALL.entries,
-            },
+            left: most,
+            left_for_all: Room::ALL,
             until: Instant::now() + TIME,
-            skipped: None,
+            found: BTreeSet::new(),
         }
     }
 
-    fn spend(&mut self, bytes: usize, entries: usize) -> Result<(), Refused> {
-        let rest = |left: Size| {
-            Some(Size {
-                bytes: left.bytes.checked_sub(bytes)?,
-                entries: left.entries.checked_sub(entries)?,
-            })
-        };
-        self.left = rest(self.left).ok_or(Refused::Large)?;
-        self.left_for_all = rest(self.left_for_all).ok_or(Refused::Late)?;
+    fn is_over(&self) -> bool {
+        self.left_for_all.entries == 0 || Instant::now() > self.until
+    }
+
+    fn spend(&mut self, bytes: usize, entries: usize) -> Result<(), Stop> {
+        let left = self.left.less(bytes, entries);
+        self.left = left.ok_or(Stop::Refused(Refused::Large))?;
+        self.left_for_all = self.left_for_all.less(bytes, entries).ok_or(Stop::Late)?;
         Ok(())
     }
 
-    fn read(&mut self, value: &Value) -> Result<Read, Refused> {
+    /// The value of one variable.
+    fn read(&mut self, value: &Value) -> Result<Literal, Stop> {
         self.path.clear();
-        self.skipped = None;
-        self.left = ALL;
+        self.left = Room {
+            bytes: MOST,
+            entries: ENTRIES,
+        };
         self.spend(0, 1)?;
-        let before = self.left_for_all;
-        let value = self.data(value).inspect_err(|_| {
-            // How far a table was read depends on the order of its entries, which is chance.
-            if value.is_table() {
-                self.left_for_all = Size {
-                    bytes: before.bytes.saturating_sub(ALL.bytes),
-                    entries: before.entries.saturating_sub(ALL.entries),
-                };
-            }
-        })?;
-        Ok(Read {
-            value,
-            skipped: self.skipped,
-        })
+        self.data(value)
     }
 
-    fn text(&mut self, text: &mlua::LuaString) -> Result<Vec<u8>, Refused> {
+    fn text(&mut self, text: &mlua::LuaString) -> Result<Vec<u8>, Stop> {
         let text = text.as_bytes();
         self.spend(text.len(), 0)?;
         Ok(text.to_vec())
     }
 
-    /// The value as data; None when it is none.
-    fn data(&mut self, value: &Value) -> Result<Option<Literal>, Refused> {
-        let skipped = match value {
-            Value::Boolean(is) => return Ok(Some(Literal::Flag(*is))),
-            Value::Integer(n) => return Ok(Some(Literal::Number(*n as f64))),
-            Value::Number(n) if n.is_finite() => return Ok(Some(Literal::Number(*n))),
-            Value::String(text) => return Ok(Some(Literal::Text(self.text(text)?))),
-            Value::Table(table) => return self.table(table).map(Some),
-            Value::Number(_) => Skipped::Endless,
-            other => Skipped::Kind(other.type_name()),
-        };
-        self.skipped.get_or_insert(skipped);
-        Ok(None)
+    fn data(&mut self, value: &Value) -> Result<Literal, Stop> {
+        Ok(match value {
+            Value::Boolean(is) => Literal::Flag(*is),
+            Value::Integer(n) => Literal::Number(*n as f64),
+            Value::Number(n) if n.is_finite() => Literal::Number(*n),
+            Value::Number(_) => return Err(Stop::Refused(Refused::Endless)),
+            Value::String(text) => Literal::Text(self.text(text)?),
+            Value::Table(table) => return self.table(table),
+            other => return Err(Stop::Refused(Refused::Holds(other.type_name()))),
+        })
     }
 
-    fn table(&mut self, table: &Table) -> Result<Literal, Refused> {
+    fn table(&mut self, table: &Table) -> Result<Literal, Stop> {
         let id = table.to_pointer();
         if self.path.contains(&id) {
-            return Err(Refused::Loop);
+            return Err(Stop::Refused(Refused::Loop));
         }
         if self.path.len() == LEVELS {
-            return Err(Refused::Deep);
+            return Err(Stop::Refused(Refused::Deep));
         }
-        if Instant::now() > self.until {
-            return Err(Refused::Late);
+        if self.is_over() {
+            return Err(Stop::Late);
         }
         self.path.push(id);
         let mut entries = BTreeMap::new();
-        let mut refused = None;
+        let mut stop = None;
         let _ = table.for_each::<Value, Value>(|key, value| {
-            let entry = self.entry(&key, &value).map_err(|why| {
-                refused = Some(why);
+            let (key, value) = self.entry(&key, &value).map_err(|why| {
+                stop = Some(why);
                 mlua::Error::StackError
             })?;
-            entries.extend(entry);
+            entries.insert(key, value);
             Ok(())
         });
         self.path.pop();
-        refused.map_or(Ok(Literal::Table(entries)), Err)
+        stop.map_or(Ok(Literal::Table(entries)), Err)
     }
 
-    /// The entry as data; None when it is none.
-    fn entry(&mut self, key: &Value, value: &Value) -> Result<Option<(Key, Literal)>, Refused> {
+    fn entry(&mut self, key: &Value, value: &Value) -> Result<(Key, Literal), Stop> {
         self.spend(0, 1)?;
-        let number = element::number(key).and_then(Key::number);
-        if number.is_none() && !key.is_string() {
-            self.skipped.get_or_insert(Skipped::Key);
-            return Ok(None);
+        if self.is_over() {
+            return Err(Stop::Late);
         }
-        let Some(value) = self.data(value)? else {
-            return Ok(None);
-        };
         let key = match key {
-            Value::String(name) => Some(Key::Name(self.text(name)?)),
-            _ => number,
+            Value::String(name) => Key::Name(self.text(name)?),
+            other => {
+                let key = element::number(other).and_then(Key::number);
+                key.ok_or(Stop::Refused(Refused::Key))?
+            }
         };
-        Ok(key.map(|key| (key, value)))
+        Ok((key, self.data(value)?))
     }
+}
+
+/// The variables of one Luau state.
+pub(super) struct State {
+    /// The table that the script has.
+    table: Table,
+    params: Vec<Param>,
+    /// The file as it was last seen.
+    base: Arc<Stored>,
+    /// What the script changed against that, as of the last reading.
+    changes: Changes,
+    /// The variables that cannot be saved as they are.
+    refused: BTreeSet<Key>,
+    /// Those there is no room for.
+    crowded: BTreeSet<Key>,
+    /// Those whose change gave way to another one in the file, the last ones.
+    lost: VecDeque<Key>,
+    /// Where the last reading stopped.
+    next: Option<Key>,
+    notices: Vec<String>,
+    /// The notices that need no saying again.
+    told: BTreeSet<String>,
 }
 
 impl State {
     /// The variables a skin starts with, and the table that holds them.
-    pub fn new(lua: &Lua, changed: Function, vars: Vars) -> mlua::Result<(State, Table)> {
+    pub fn new(lua: &Lua, vars: Vars) -> mlua::Result<(State, Table)> {
         let table = lua.create_table()?;
         let mut state = State {
-            changed,
             table: table.clone(),
-            copy: lua.create_table()?,
             params: vars.params,
-            kept: BTreeMap::new(),
-            stored: BTreeSet::new(),
-            size: Size::default(),
-            edits: BTreeMap::new(),
+            base: vars.stored,
+            changes: vars.changes,
+            refused: BTreeSet::new(),
+            crowded: BTreeSet::new(),
+            lost: VecDeque::new(),
+            next: None,
             notices: Vec::new(),
             told: BTreeSet::new(),
         };
-        for (key, value) in vars.stored {
-            if state.fits(&key, &value) {
-                state.stored.insert(key.clone());
-                state.put(lua, &key, Some(value))?;
-            }
+        let params = state.params.iter().map(|p| Key::from(p.name.as_str()));
+        let keys: BTreeSet<Key> = state.base.keys().cloned().chain(params).collect();
+        let set = |key: &Key, value: Option<&Literal>| {
+            let value = value
+                .map(|v| to_lua(lua, v, Value::Nil, None))
+                .transpose()?;
+            table.raw_set(key_to_lua(lua, key)?, value)
+        };
+        for key in &keys {
+            state.check_stored(key);
+            set(key, shown(&state.params, &state.base, key))?;
         }
-        for param in state.params.clone() {
-            let key = Key::from(param.name.as_str());
-            if !state.kept.contains_key(&key) {
-                state.put(lua, &key, param.default)?;
-            }
+        for (key, value) in &state.changes {
+            set(key, value.as_ref())?;
         }
         Ok((state, table))
     }
 
-    /// What another state would start with to have the same variables.
+    /// What another state starts with to go on with the same variables.
     pub fn vars(&self) -> Vars {
-        let stored = self.kept.iter().filter(|(k, _)| self.stored.contains(k));
-        let stored = stored.map(|(k, kept)| (k.clone(), kept.value.clone()));
         Vars {
             params: self.params.clone(),
-            stored: stored.collect(),
+            stored: self.base.clone(),
+            changes: self.changes.clone(),
         }
     }
 
-    /// Takes on what `old` still had to hand over.
+    /// Takes on what `old` said and still has to say.
     pub fn go_on_from(&mut self, old: &State) {
-        self.edits.clone_from(&old.edits);
+        self.lost.clone_from(&old.lost);
         self.notices.clone_from(&old.notices);
-    }
-
-    fn param(&self, key: &Key) -> Option<&Param> {
-        let is_it = |p: &&Param| matches!(key, Key::Name(name) if *name == p.name.as_bytes());
-        self.params.iter().find(is_it)
-    }
-
-    fn default_of(&self, key: &Key) -> Option<Literal> {
-        self.param(key)?.default.clone()
+        self.told.clone_from(&old.told);
     }
 
     fn tell(&mut self, notice: String) {
@@ -407,333 +424,299 @@ impl State {
         }
     }
 
-    fn tell_kind(&mut self, key: &Key, kind: ParamKind) {
-        self.tell(format!("vars.{key} must be {}", kind.name()));
+    /// Says so when the file has a value of the wrong type for `key`.
+    fn check_stored(&mut self, key: &Key) {
+        let kind = param(&self.params, key).map(|p| p.kind);
+        if let (Some(kind), Some(value)) = (kind, self.base.get(key))
+            && !kind.has(value)
+        {
+            let why = Refused::Kind(kind);
+            self.tell(format!("vars.{key} in the file is not used: {why}"));
+        }
     }
 
-    /// Whether `value` may be the variable `key`; says so when not.
-    fn fits(&mut self, key: &Key, value: &Literal) -> bool {
-        match self.param(key).map(|p| p.kind) {
-            Some(kind) if !kind.has(value) => {
-                self.tell_kind(key, kind);
-                false
+    /// Takes in what the script made of the variable `key`; false when it could not be read now.
+    fn note(&mut self, reader: &mut Reader, key: &Key, value: &Value) -> bool {
+        let read = if value.is_nil() {
+            Ok(None)
+        } else {
+            reader.read(value).map(Some)
+        };
+        let shown = shown(&self.params, &self.base, key);
+        let why = match read {
+            Ok(read) if read.as_ref() == shown => {
+                self.changes.remove(key);
+                self.refused.remove(key);
+                return true;
             }
-            _ => true,
-        }
-    }
-
-    /// Makes the copy of the table hold `value` too.
-    fn copy(&mut self, lua: &Lua, key: &Key, value: Option<&Literal>) -> mlua::Result<()> {
-        let copy = value.map(|value| to_lua(lua, value)).transpose()?;
-        self.copy.raw_set(key_to_lua(lua, key)?, copy)
-    }
-
-    fn know(&mut self, key: &Key, value: Option<&Literal>) {
-        if let Some(old) = self.kept.remove(key) {
-            self.size.take(old.size);
-        }
-        if let Some(value) = value {
-            let size = Size::of(key, value);
-            self.size.add(size);
-            let value = value.clone();
-            self.kept.insert(key.clone(), Kept { value, size });
-        }
-    }
-
-    /// Writes `value` into the table.
-    fn put(&mut self, lua: &Lua, key: &Key, value: Option<Literal>) -> mlua::Result<()> {
-        // First, for the state after one whose memory is full starts with what is known here.
-        self.know(key, value.as_ref());
-        let new = value.as_ref().map(|value| to_lua(lua, value)).transpose()?;
-        // The script can have frozen it.
-        self.table.set_readonly(false);
-        self.table.raw_set(key_to_lua(lua, key)?, new)?;
-        self.copy(lua, key, value.as_ref())
-    }
-
-    /// Makes the script's table hold what is known, whatever is in it.
-    fn put_all_back(&self, lua: &Lua) -> mlua::Result<()> {
-        self.table.clear()?;
-        for (key, kept) in &self.kept {
-            let value = to_lua(lua, &kept.value)?;
-            self.table.raw_set(key_to_lua(lua, key)?, value)?;
-        }
-        Ok(())
-    }
-
-    /// What the variable `key` takes once `read`, which takes `size`, was taken in.
-    fn size_after(&self, key: &Key, size: Size, read: Option<&Result<Read, Refused>>) -> Size {
-        let param = self.param(key);
-        match read.map(|read| read.as_ref().map(|read| &read.value)) {
-            Some(Ok(Some(new))) if param.is_none_or(|p| p.kind.has(new)) => size,
-            Some(_) => self.kept.get(key).map_or(Size::default(), |old| old.size),
-            None => {
-                let default = param.and_then(|p| p.default.as_ref());
-                default.map_or(Size::default(), |value| Size::of(key, value))
-            }
-        }
-    }
-
-    /// Finds what the script changed until `now`.
-    fn follow(&mut self, lua: &Lua, budget: &Budget, now: f64) -> mlua::Result<()> {
-        // One name at a time, for mlua panics when it has to hold too many values.
-        let names: Table = budget.run_own(|| self.changed.call((&self.table, &self.copy)))?;
-        self.table.set_readonly(false);
-        let mut names_of = Vec::new();
-        let mut wrong = Vec::new();
-        let mut bytes = 0;
-        for i in 1..=names.raw_len() {
-            let name: Value = names.raw_get(i)?;
-            bytes += name.as_string().map_or(0, |s| s.as_bytes().len());
-            // To choose among so many would take too long itself.
-            if names.raw_len() > READ * ENTRIES || bytes > READ * MOST {
-                self.tell("vars: too much changed at once, nothing of it is kept".into());
-                return self.put_all_back(lua);
-            }
-            if name.as_string().is_some_and(|s| s.as_bytes().len() > MOST) {
-                wrong.push((i, "vars: a key is too long"));
-            } else if let Some(key) = key_of(&name) {
-                let is_table = self.table.raw_get::<Value>(name)?.is_table();
-                names_of.push((is_table, key, i));
-            } else {
-                wrong.push((
-                    i,
-                    "vars: a key is a string or a whole number between -2^53 and 2^53",
-                ));
-            }
-        }
-        for (i, notice) in wrong {
-            self.tell(notice.into());
-            self.table.raw_set(names.raw_get::<Value>(i)?, Value::Nil)?;
-        }
-        // When there is too much to read, which of it is read must not depend on chance, and plain
-        // values must not wait for large tables.
-        names_of.sort();
-        let mut reader = Reader::new();
-        let mut found = Vec::new();
-        for (_, key, i) in names_of {
-            let old = self.kept.get(&key).map_or(Size::default(), |old| old.size);
-            let value: Value = self.table.raw_get(names.raw_get::<Value>(i)?)?;
-            let mut size = Size::default();
-            let read = (!value.is_nil()).then(|| {
-                let read = reader.read(&value)?;
-                size = read.value.as_ref().map_or(size, |new| Size::of(&key, new));
-                // One from the file can be over the limit, and may become smaller.
-                if size.bytes > old.bytes.max(MOST) {
-                    return Err(Refused::Large);
+            Ok(read) => {
+                let kind = param(&self.params, key).map(|p| p.kind);
+                match kind.filter(|kind| read.as_ref().is_some_and(|v| !kind.has(v))) {
+                    None => {
+                        self.changes.insert(key.clone(), read);
+                        reader.found.insert(key.clone());
+                        self.refused.remove(key);
+                        return true;
+                    }
+                    Some(kind) => Refused::Kind(kind),
                 }
-                Ok(read)
-            });
-            let is_larger = size.bytes > old.bytes || size.entries > old.entries;
-            let growth = size.bytes as i64 - old.bytes as i64;
-            found.push(((is_larger, growth, key), size, read));
-        }
-        // Together they may fit where one of them alone does not.
-        let mut all = self.size;
-        for ((_, _, key), _, _) in &found {
-            all.take(self.kept.get(key).map_or(Size::default(), |old| old.size));
-        }
-        for ((_, _, key), size, read) in &found {
-            all.add(self.size_after(key, *size, read.as_ref()));
-        }
-        let do_all_fit =
-            all.bytes <= self.size.bytes.max(MOST) && all.entries <= self.size.entries.max(ENTRIES);
-        // Else what is gone or became smaller comes first and makes room for the others.
-        found.sort_by(|a, b| a.0.cmp(&b.0));
-        for ((_, _, key), size, read) in found {
-            if let Some(read) = read {
-                self.change(lua, &key, (size, do_all_fit), read, now)?;
+            }
+            Err(Stop::Refused(why)) => why,
+            // What was read of it before stays, as an earlier change.
+            Err(Stop::Late) => return false,
+        };
+        self.refuse(key, why);
+        true
+    }
+
+    fn refuse(&mut self, key: &Key, why: Refused) {
+        self.changes.remove(key);
+        self.refused.insert(key.clone());
+        self.tell(format!("vars.{key} is not saved: {why}"));
+    }
+
+    /// Finds what the script changed. Returns whether everything was read.
+    fn read(&mut self, lua: &Lua) -> mlua::Result<bool> {
+        let mut reader = Reader::new();
+        // Tables come last, so that no plain value waits for them.
+        let mut tables = Vec::new();
+        let mut is_all = true;
+        let params = self.params.iter().map(|p| Key::from(p.name.as_str()));
+        let known: BTreeSet<Key> = (self.base.keys().cloned())
+            .chain(params)
+            .chain(self.changes.keys().cloned())
+            .chain(self.refused.iter().cloned())
+            .collect();
+        for key in &known {
+            let value: Value = self.table.raw_get(key_to_lua(lua, key)?)?;
+            if value.is_table() {
+                tables.push(key.clone());
+            } else {
+                is_all &= self.note(&mut reader, key, &value);
+            }
+            if !value.is_nil() || self.base.contains_key(key) {
                 continue;
             }
-            if self.stored.remove(&key) {
-                self.note(&key, None, now);
+            // There is nothing to remove, so its default is back at once.
+            self.changes.remove(key);
+            self.put_default(lua, key)?;
+        }
+        let table = self.table.clone();
+        table.for_each::<Value, Value>(|key, value| {
+            if reader.is_over() {
+                is_all = false;
+                return Ok(());
             }
-            let default = self.default_of(&key);
-            self.put(lua, &key, default)?;
-        }
-        self.forget();
-        Ok(())
-    }
-
-    /// Forgets the oldest removals when there are more than the file would hold: ever new variables
-    /// that come and go would pile up.
-    fn forget(&mut self) {
-        let removed = self.edits.values().filter(|e| e.value.is_none());
-        let mut removed: Vec<_> = removed.map(|e| (e.at, &e.key)).collect();
-        let length = |key: &Key| match key {
-            Key::Name(name) => name.len(),
-            Key::Index(_) => 0,
-        };
-        let mut bytes: usize = removed.iter().map(|(_, key)| length(key)).sum();
-        let mut count = removed.len();
-        if bytes <= MOST && count <= ENTRIES {
-            return;
-        }
-        removed.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut gone = Vec::new();
-        for (_, key) in removed {
-            if bytes <= MOST && count <= ENTRIES {
-                break;
+            let is_long = key.as_string().is_some_and(|s| s.as_bytes().len() > MOST);
+            let Some(key) = (!is_long).then(|| key_of(&key)).flatten() else {
+                let why = if is_long {
+                    Refused::Large
+                } else {
+                    Refused::Key
+                };
+                self.tell(format!("vars: a key is not saved: {why}"));
+                return Ok(());
+            };
+            if known.contains(&key) {
+                return Ok(());
             }
-            bytes -= length(key);
-            count -= 1;
-            gone.push(key.clone());
+            let length = key.to_string().len();
+            match reader.left_for_all.less(length, 0) {
+                Some(left) => reader.left_for_all = left,
+                None => {
+                    is_all = false;
+                    return Ok(());
+                }
+            }
+            if value.is_table() {
+                tables.push(key);
+            } else {
+                is_all &= self.note(&mut reader, &key, &value);
+            }
+            Ok(())
+        })?;
+        tables.sort();
+        let start = self.next.take();
+        let is_first_due = start.is_some();
+        let start = start.map_or(0, |next| tables.partition_point(|key| *key < next));
+        let count = tables.len();
+        tables.rotate_left(start.min(count));
+        for (i, key) in tables.iter().enumerate() {
+            let value: Value = self.table.raw_get(key_to_lua(lua, key)?)?;
+            if self.note(&mut reader, key, &value) {
+                continue;
+            }
+            is_all = false;
+            self.next = Some(key.clone());
+            // The first one had all the time there is, and would have it again.
+            if i == 0 && is_first_due {
+                self.refuse(key, Refused::Slow);
+                self.next = tables.get(1).cloned();
+            }
+            break;
         }
-        for key in gone {
-            self.edits.remove(&key);
+        if !is_all {
+            // One text can be in many variables, and there would be a copy for each.
+            let all = &mut self.changes.iter();
+            let room = all.try_fold(Room::ALL, |room, (key, value)| {
+                let room = room.without_key(key)?;
+                value.as_ref().map_or(Some(room), |v| room.without(v))
+            });
+            if room.is_none() {
+                self.changes.retain(|key, _| reader.found.contains(key));
+            }
         }
+        Ok(is_all)
     }
 
-    fn note(&mut self, key: &Key, value: Option<Literal>, now: f64) {
-        let edit = Edit {
-            key: key.clone(),
-            value,
-            at: now,
-        };
-        self.edits.insert(key.clone(), edit);
-    }
-
-    /// Takes in what the script wrote into the variable `key`, or puts back what was there. With its
-    /// size comes whether there is room for sure.
-    fn change(
-        &mut self,
+    fn put(
+        &self,
         lua: &Lua,
         key: &Key,
-        (size, does_fit): (Size, bool),
-        read: Result<Read, Refused>,
-        now: f64,
+        shared: Option<&HashSet<*const c_void>>,
     ) -> mlua::Result<()> {
-        let old = self.kept.get(key);
-        let before = old.map_or(Size::default(), |old| old.size);
-        let old = old.map(|old| old.value.clone());
-        let read = match read {
-            Ok(read) => read,
-            Err(why) => {
-                self.tell(match why {
-                    Refused::Loop => format!("vars.{key}: a table that holds itself is not kept"),
-                    Refused::Deep => {
-                        format!("vars.{key}: a table more than {LEVELS} levels deep is not kept")
-                    }
-                    Refused::Large => format!("vars.{key} is not kept: it is too large"),
-                    Refused::Late => format!("vars.{key} is not kept: too much changed at once"),
-                });
-                return self.put(lua, key, old);
-            }
-        };
-        // With what others wrote they can be over the limit; what makes them smaller is welcome.
-        let is_over = |all: usize, before: usize, new: usize, most: usize| {
-            new > before && all - before + new > most
-        };
-        let over = if does_fit {
-            None
-        } else if is_over(self.size.bytes, before.bytes, size.bytes, MOST) {
-            Some(format!("{MOST} bytes"))
-        } else if is_over(self.size.entries, before.entries, size.entries, ENTRIES) {
-            Some(format!("{ENTRIES} entries"))
-        } else {
-            None
-        };
-        if let Some(over) = over {
-            self.tell(format!(
-                "vars.{key} is not kept: all of them would be over {over}"
-            ));
-            return self.put(lua, key, old);
-        }
-        if let Some(what) = read.skipped {
-            self.tell(format!("vars.{key}: {what} is not kept"));
-        }
-        let is_right = match (&read.value, self.param(key).map(|p| p.kind)) {
-            (Some(new), _) => self.fits(key, new),
-            (None, Some(kind)) => {
-                self.tell_kind(key, kind);
-                false
-            }
-            (None, None) => false,
-        };
-        let Some(new) = read.value.filter(|_| is_right) else {
-            return self.put(lua, key, old);
-        };
-        if old.as_ref() != Some(&new) {
-            self.stored.insert(key.clone());
-            self.note(key, Some(new.clone()), now);
-        }
-        if read.skipped.is_some() {
-            return self.put(lua, key, Some(new));
-        }
-        self.know(key, Some(&new));
-        self.copy(lua, key, Some(&new))
+        let name = key_to_lua(lua, key)?;
+        let now: Value = self.table.raw_get(&name)?;
+        let value = shown(&self.params, &self.base, key);
+        let value = value.map(|v| to_lua(lua, v, now, shared)).transpose()?;
+        // The script can have frozen it.
+        self.table.set_readonly(false);
+        self.table.raw_set(name, value)
     }
 
-    /// Takes in what other processes changed. Returns whether anything is new here.
-    fn take_over(
+    /// Puts the default of `key` into the table when the script left nothing there. Returns whether
+    /// there is one.
+    fn put_default(&self, lua: &Lua, key: &Key) -> mlua::Result<bool> {
+        let has_none = self.table.raw_get::<Value>(key_to_lua(lua, key)?)?.is_nil();
+        let is_due = has_none && shown(&self.params, &self.base, key).is_some();
+        if is_due {
+            self.put(lua, key, None)?;
+        }
+        Ok(is_due)
+    }
+
+    /// Takes in the file as it is now. Returns whether the script sees anything new.
+    fn take(
         &mut self,
         lua: &Lua,
-        changes: BTreeMap<Key, Option<Literal>>,
+        file: Arc<Stored>,
+        left_out: &BTreeMap<Key, Over>,
     ) -> mlua::Result<bool> {
-        let mut result = Ok(false);
-        for (key, value) in changes {
-            if self.edits.contains_key(&key) {
+        self.crowded = left_out.keys().cloned().collect();
+        for (key, over) in left_out {
+            let most = match over {
+                Over::Bytes => format!("{MOST} bytes"),
+                Over::Entries => format!("{ENTRIES} entries"),
+            };
+            self.tell(format!(
+                "vars.{key} is not saved: all of them would be over {most}"
+            ));
+        }
+        let old = std::mem::replace(&mut self.base, file);
+        let new = self.base.clone();
+        let keys: BTreeSet<&Key> = old.keys().chain(new.keys()).collect();
+        let changed = keys.into_iter().filter(|key| old.get(key) != new.get(key));
+        let (mut saved, mut to_put) = (Vec::new(), Vec::new());
+        for key in changed {
+            let own = self.changes.remove(key);
+            if own.as_ref().is_some_and(|own| own.as_ref() == new.get(key)) {
+                saved.push(key);
                 continue;
             }
-            let value = value.filter(|value| self.fits(&key, value));
-            if value.is_some() {
-                self.stored.insert(key.clone());
-            } else {
-                self.stored.remove(&key);
+            self.check_stored(key);
+            let is_lost = own.is_some() || self.refused.remove(key);
+            if is_lost {
+                self.lost.retain(|k| k != key);
+                self.lost.push_back(key.clone());
+                if self.lost.len() > MESSAGES {
+                    self.lost.pop_front();
+                }
             }
-            let value = value.or_else(|| self.default_of(&key));
-            if self.kept.get(&key).map(|kept| &kept.value) != value.as_ref() {
-                // The others are kept even when this one does not fit the memory.
-                let put = self.put(lua, &key, value);
-                result = result.and(put.map(|()| true));
+            if is_lost || shown(&self.params, &old, key) != shown(&self.params, &new, key) {
+                to_put.push(key);
             }
         }
-        result
+        // Only now, for the table can fail, and by then every change has to be settled.
+        let mut is_new = false;
+        for key in saved {
+            is_new |= self.put_default(lua, key)?;
+        }
+        if to_put.is_empty() {
+            return Ok(is_new);
+        }
+        let shared = shared_in(&self.table);
+        for key in to_put {
+            self.put(lua, key, shared.as_ref())?;
+        }
+        Ok(true)
     }
 }
 
+fn param<'a>(params: &'a [Param], key: &Key) -> Option<&'a Param> {
+    let Key::Name(name) = key else {
+        return None;
+    };
+    params.iter().find(|p| *name == p.name.as_bytes())
+}
+
+/// What the script finds for `key` when the file has `stored`.
+fn shown<'a>(params: &'a [Param], stored: &'a Stored, key: &Key) -> Option<&'a Literal> {
+    let param = param(params, key);
+    let is_right = |value: &&Literal| param.is_none_or(|p| p.kind.has(value));
+    let value = stored.get(key).filter(is_right);
+    value.or_else(|| param?.default.as_ref())
+}
+
 impl Script {
-    /// Takes in what the scripts did to `vars` since the last time; `is_all` even when none ran.
-    pub(super) fn follow_vars(&self, is_all: bool) {
-        if !self.shared.are_vars_touched.replace(false) && !is_all {
-            return;
-        }
-        // What the table holds after the memory was full cannot be trusted.
-        if self.is_full() {
-            return;
-        }
-        let start = Instant::now();
-        let now = self.times.get().map_or(0.0, |(_, now)| now);
+    /// What another state of the skin starts with to go on with the same variables.
+    pub fn vars(&self) -> Vars {
+        self.vars.borrow().vars()
+    }
+
+    /// The file as this script last saw it, and what the script changed in `vars` since. The table is
+    /// read when scripts ran since the last time. The file's answer has to be taken
+    /// ([`Script::take_vars`]) before this is called again.
+    pub fn read_vars(&self) -> (Arc<Stored>, Changes) {
         let mut state = self.vars.borrow_mut();
-        let globals = self.lua.globals();
-        let is_ours = |v: Value| v.to_pointer() == state.table.to_pointer();
-        if !globals.raw_get("vars").is_ok_and(is_ours) {
-            state.tell("vars cannot be replaced, only its keys".into());
-            let _ = globals.raw_set("vars", &state.table);
+        // What the table holds after the memory was full cannot be trusted.
+        if !self.is_full() && self.shared.are_vars_touched.replace(false) {
+            let globals = self.lua.globals();
+            match globals.raw_get("vars") {
+                Ok(Value::Table(table)) => state.table = table,
+                _ => {
+                    state.tell("vars has to be a table".into());
+                    let _ = globals.raw_set("vars", &state.table);
+                }
+            }
+            match state.read(&self.lua) {
+                Ok(is_all) => self.shared.are_vars_touched.set(!is_all),
+                Err(_) => self.is_full.set(true),
+            }
         }
-        // When this fails, the next time finds the rest.
-        if state.follow(&self.lua, &self.budget, now).is_err() {
-            self.shared.are_vars_touched.set(true);
-        }
-        self.budget.charge(start.elapsed());
+        (state.base.clone(), state.changes.clone())
     }
 
-    /// What the script changed in `vars` since the last call.
-    pub fn take_edits(&self) -> Vec<Edit> {
-        self.follow_vars(true);
-        let edits = std::mem::take(&mut self.vars.borrow_mut().edits);
-        edits.into_values().collect()
-    }
-
-    /// Takes in what others changed in the skin's variables, a removed one as None. The script's
-    /// own changes since the last [`Script::take_edits`] stay. Every surface is built again when
-    /// something is new.
-    pub fn take_over(&self, changes: BTreeMap<Key, Option<Literal>>) {
-        self.follow_vars(true);
-        let taken = self.vars.borrow_mut().take_over(&self.lua, changes);
+    /// Takes in the file as it is after the changes of the last reading were put into it, all but
+    /// `left_out`, for which there was no room. What others changed goes into the table, also over
+    /// what the script made of it meanwhile, and every surface is built again.
+    pub fn take_vars(&self, file: Arc<Stored>, left_out: &BTreeMap<Key, Over>) {
+        let taken = self.vars.borrow_mut().take(&self.lua, file, left_out);
+        // The table can lack something the file has: only another state knows what is right.
+        self.is_full.set(self.is_full() || taken.is_err());
         if taken.unwrap_or(true) {
             self.shared.asked.borrow_mut().extend(Surface::ALL);
         }
+    }
+
+    /// The names of the variables that are not saved, and of those whose last change gave way to
+    /// another session's.
+    pub fn vars_in_trouble(&self) -> (Vec<String>, Vec<String>) {
+        let state = self.vars.borrow();
+        let not_saved = state.refused.union(&state.crowded).map(Key::to_string);
+        (
+            not_saved.collect(),
+            state.lost.iter().map(Key::to_string).collect(),
+        )
     }
 
     /// What the user should know of the skin's variables, each once.

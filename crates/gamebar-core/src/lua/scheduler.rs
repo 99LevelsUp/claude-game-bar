@@ -268,7 +268,6 @@ impl Script {
         if self.is_full() {
             return;
         }
-        self.follow_vars(false);
         // What `enter` ran since the last frame, a click for one, changed elements as well.
         let is_touched = self.shared.is_touched.get();
         if is_touched {

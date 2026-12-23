@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use common::Skin;
 use gamebar_core::host::FsError;
-use gamebar_core::lua::{Key, Package, Script, Surface, Vars};
+use gamebar_core::lua::{Key, Literal, Package, Script, Surface, Vars};
 
 fn error(tree: &str) -> String {
     let skin = Skin::showing(tree);
@@ -122,15 +122,23 @@ fn notices(code: &str) -> Vec<String> {
     ));
     skin.frame(None);
     assert_eq!(skin.error(), "");
+    skin.script.read_vars();
     skin.script.take_notices()
 }
 
+/// The names of the variables that differ from the file.
+fn changed(skin: &Skin) -> Vec<String> {
+    let keys = skin.script.read_vars().1.into_keys();
+    keys.map(|key| key.to_string()).collect()
+}
+
 #[test]
-fn a_variable_that_is_too_large_is_not_kept() {
+fn a_variable_that_is_too_large_is_not_saved() {
     let shared = "vars.x = table.create(2000, { [string.rep('k', 50000)] = true })";
-    assert_eq!(notices(shared), ["vars.x is not kept: it is too large"]);
+    assert_eq!(notices(shared), ["vars.x is not saved: it is too large"]);
     let long = "vars[string.rep('k', 1100000)] = 1";
-    assert_eq!(notices(long), ["vars: a key is too long"]);
+    let told = "vars: a key is not saved: it is too large";
+    assert_eq!(notices(long), [told]);
     let wrong = "for i = 1, 500 do vars['v' .. i] = tostring end";
     assert_eq!(notices(wrong).len(), 50);
     let named = "vars[string.rep('k', 5000)] = tostring";
@@ -138,7 +146,7 @@ fn a_variable_that_is_too_large_is_not_kept() {
 }
 
 #[test]
-fn a_small_variable_is_kept_beside_large_ones() {
+fn a_small_variable_is_saved_beside_large_ones() {
     let skin = Skin::new(
         "surfaces.under = function() return text { value = 'x' } end
         animate(function()
@@ -152,9 +160,7 @@ fn a_small_variable_is_kept_beside_large_ones() {
     for _ in 0..6 {
         skin.frame(None);
     }
-    let edits = skin.script.take_edits();
-    let found: Vec<_> = edits.iter().map(|e| (e.key.to_string(), e.at)).collect();
-    assert_eq!(found, [("a6".into(), 4.0), ("z".into(), 1.0)]);
+    assert_eq!(changed(&skin), ["a6", "z"]);
 }
 
 #[test]
@@ -163,106 +169,42 @@ fn a_table_of_wrong_keys_is_not_read_for_nothing() {
     let shared = "local t = {} for i = 1, 5000 do t[i + 0.5] = true end
         vars.x = table.create(100, t)";
     let start = std::time::Instant::now();
-    assert_eq!(notices(shared), ["vars.x is not kept: it is too large"]);
+    assert!(notices(shared)[0].starts_with("vars.x is not saved: a key in it is neither"));
     let took = start.elapsed();
     assert!(took.as_secs() < 5, "{took:?}");
 }
 
 #[test]
-fn too_many_changes_at_once_are_all_undone() {
+fn too_many_variables_hide_no_change_of_the_others() {
     for many in [
-        "table.move(names, 1, 40001, 1, vars)",
+        "table.move(names, 1, 50000, 1, vars)",
         "for i = 1, 6 do vars[string.rep('k', 800000) .. i] = true end",
     ] {
-        let skin = Skin::new(&format!(
-            "vars.a = {{ 1 }} vars.b = 1
-            -- Made here, for a frame has little time on a slow computer.
-            local names = table.create(40001, true)
-            local step = 0
+        let stored = [("a", 1.0), ("b", 1.0), ("c", 1.0)];
+        let stored = stored.map(|(key, n)| (Key::from(key), Literal::Number(n)));
+        let vars = Vars {
+            stored: std::sync::Arc::new(stored.into()),
+            ..Vars::default()
+        };
+        let source = format!(
+            "-- Made here, for a frame has little time on a slow computer.
+            local names = table.create(50000, true)
             surfaces.under = function()
-                refresh() step += 1
-                if step == 1 then vars.a[1] = 2 vars.b = nil {many} end
-                if step == 2 then vars.c = `{{vars.a[1]}} {{vars.b}} {{vars[1]}}` end
+                vars.a = 2 vars.b = nil {many}
                 return text {{ value = 'x' }}
             end"
-        ));
-        skin.script.take_edits();
+        );
+        let skin = Skin::with_vars(&source, vars);
         skin.frame(None);
         assert_eq!(skin.error(), "");
-        assert!(skin.script.take_edits().is_empty(), "{many}");
-        let told = "vars: too much changed at once, nothing of it is kept";
-        assert_eq!(skin.script.take_notices(), [told]);
-        skin.frame(None);
-        let edits = skin.script.take_edits();
-        assert_eq!(edits.len(), 1);
-        assert_eq!(edits[0].value, Some("1 1 nil".into()));
-    }
-}
-
-#[test]
-fn ever_new_variables_do_not_pile_up() {
-    let run = |code: &str| {
-        let skin = Skin::new(&format!(
-            "local step = 0
-            surfaces.under = function()
-                refresh() step += 1 {code}
-                return text {{ value = 'x' }}
-            end"
-        ));
-        for _ in 0..5 {
-            skin.frame(None);
-            assert_eq!(skin.error(), "");
+        for _ in 0..3 {
+            let changes = skin.script.read_vars().1;
+            let removed = changes.iter().filter(|(_, value)| value.is_none());
+            assert_eq!(removed.collect::<Vec<_>>(), [(&Key::from("b"), &None)]);
+            let a = changes.get(&Key::from("a"));
+            assert_eq!(a, Some(&Some(Literal::Number(2.0))), "{many}");
         }
-        let edits = skin.script.take_edits().into_iter();
-        let removed: Vec<_> = edits.filter(|e| e.value.is_none()).collect();
-        // The first ones were removed in the second frame.
-        let first = removed.iter().filter(|e| e.at == 2.0).count();
-        (removed.len(), first)
-    };
-    let many = "for i = 1, 3000 do
-        vars[(10 - step) * 3000 + i] = nil
-        vars[(9 - step) * 3000 + i] = true
-    end";
-    // Of the twelve thousand removals the oldest are gone.
-    assert_eq!(run(many), (10_000, 1000));
-    let long = "local function name(n) return string.rep('k', 400000) .. n end
-        vars[name(step - 1)] = nil
-        vars[name(step)] = true";
-    assert_eq!(run(long), (2, 0));
-}
-
-#[test]
-fn the_order_of_a_table_does_not_decide_what_else_is_read() {
-    // Too large, too large for what is left, and holding itself.
-    for (plain, large, small) in [
-        (
-            1048576,
-            "string.rep('1', 700000)",
-            "string.rep('2', 400000)",
-        ),
-        (948576, "string.rep('1', 200000)", "string.rep('2', 150000)"),
-        (948576, "t", "string.rep('2', 50000)"),
-    ] {
-        for (first, second) in [(large, small), (small, large)] {
-            // A list is gone through from its start.
-            let skin = Skin::new(&format!(
-                "surfaces.under = function()
-                    local t = {{}}
-                    t[1] = {first} t[2] = {second}
-                    for i = 1, 3 do vars['p' .. i] = string.rep('x', 1048576) end
-                    vars.p4 = string.rep('x', {plain})
-                    if {plain} == 1048576 then vars.p4 = nil end
-                    vars.a = t
-                    vars.z = {{ string.rep('3', 60000) }}
-                    return text {{ value = 'x' }}
-                end"
-            ));
-            skin.frame(None);
-            assert_eq!(skin.error(), "");
-            let told = skin.script.take_notices();
-            let late = "vars.z is not kept: too much changed at once";
-            assert!(told.contains(&late.into()), "{first}, {second}: {told:?}");
-        }
+        assert!(skin.script.take_notices().is_empty());
     }
 }
 
@@ -311,16 +253,15 @@ fn a_table_with_room_for_much_does_not_take_long() {
         end"
     ));
     assert_eq!(vars.error(), "");
-    let edits = vars.script.take_edits();
+    let start = std::time::Instant::now();
+    let changes = vars.script.read_vars().1;
+    let took = start.elapsed();
+    assert!(took.as_secs() < 2, "{took:?}");
     // Whether there is time for `x` depends on the computer.
-    let n = edits.iter().find(|e| e.key == Key::from("n"));
-    assert_eq!(n.map(|e| e.at), Some(3.0));
+    let n = changes.get(&Key::from("n"));
+    assert_eq!(n, Some(&Some(Literal::Number(3.0))));
 
     // Many tables, and one long key in all of them.
-    let kept = |skin: &Skin| {
-        let edits = skin.script.take_edits();
-        edits.iter().map(|e| e.key.to_string()).collect::<Vec<_>>()
-    };
     let keys = quick(
         "local long, all = string.rep('k', 1100000), {}
         for i = 1, 10000 do all[i] = { [long] = i } end
@@ -332,20 +273,10 @@ fn a_table_with_room_for_much_does_not_take_long() {
         end",
     );
     assert_eq!(keys.error(), "");
-    assert_eq!(kept(&keys), ["a"]);
+    assert_eq!(changed(&keys), ["a"]);
     assert!(keys.script.take_notices()[0].ends_with("it is too large"));
 
-    // A long key costs nothing where its value is no data.
-    let nothing = quick(
-        "local t = { [string.rep('k', 400000)] = function() end }
-        surfaces.under = function()
-            for i = 1, 4000 do vars[i] = t end
-            return text { value = 'x' }
-        end",
-    );
-    assert_eq!(kept(&nothing).len(), 4000);
-
-    // Where it is data there is an end to it.
+    // A key that is not too long costs all the same, and there is an end to it.
     let much = quick(
         "local long, all = string.rep('k', 400000), {}
         for i = 1, 4000 do all[i] = { [long] = i } end
@@ -354,12 +285,13 @@ fn a_table_with_room_for_much_does_not_take_long() {
             return text { value = 'x' }
         end",
     );
-    assert_eq!(kept(&much).len(), 2);
-    let told = much.script.take_notices();
-    assert!(
-        told.iter().any(|n| n.ends_with("too much changed at once")),
-        "{told:?}"
-    );
+    let first = changed(&much);
+    assert!((1..=10).contains(&first.len()));
+    // The others have their turn, and what was read does not pile up.
+    for _ in 0..10 {
+        let next = changed(&much);
+        assert!(next.len() <= 20 && next != first, "{next:?}");
+    }
 
     // Many entries under many tables that lie in each other.
     let deep = quick(
@@ -367,7 +299,7 @@ fn a_table_with_room_for_much_does_not_take_long() {
         for i = 1, 31 do t = { t } end
         surfaces.under = function() vars.t = t return text { value = 'x' } end",
     );
-    assert_eq!(kept(&deep), ["t"]);
+    assert_eq!(changed(&deep), ["t"]);
 
     let property = quick(&format!(
         "{shared} local all = {{}} for i = 1, 4000 do all[i] = sparse end
