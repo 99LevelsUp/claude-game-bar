@@ -124,11 +124,14 @@ fn a_record_is_read_back_and_one_that_does_not_parse_names_nothing() {
     let record = Record {
         current: Some("v2".into()),
         previous: Some("v1".into()),
+        highest: Some("4.0.0".into()),
+        collected: Some(5),
     };
     record.write(&dir).unwrap();
     assert_eq!(Record::read(&dir), record);
     // The stored form, with a field this version does not know.
-    let stored = r#"{ "current": "v2", "previous": "v1", "pending": "v3" }"#;
+    let stored = r#"{ "current": "v2", "previous": "v1", "pending": "v3",
+        "highest": "4.0.0", "collected": 5 }"#;
     fs::write(dir.join(install::record::RECORD_FILE), stored).unwrap();
     assert_eq!(Record::read(&dir), record);
     fs::write(dir.join(install::record::RECORD_FILE), b"{ not json").unwrap();

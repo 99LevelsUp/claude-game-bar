@@ -110,6 +110,8 @@ impl User {
             msys_ttl: SHARED_TTL,
             version: "test".into(),
             placed: None,
+            exe: None,
+            key: None,
             recheck: Duration::from_secs(60),
             lower_priority: false,
         };

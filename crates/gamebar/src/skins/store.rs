@@ -30,7 +30,7 @@ use super::download::{PACKAGE, Server, sha256_of};
 use super::folder::{self, Downloaded, MARKER, Marker, downloaded, skins_dir};
 use super::source::{INDEX, Offer, Source, newest, offers};
 use super::unpack::{Size, measure, unpack};
-use crate::files::write_atomic;
+use crate::files::{rename, write_atomic};
 use crate::fsx::read_file;
 use crate::lock::FileLock;
 use crate::settings::{self, Settings};
@@ -127,18 +127,6 @@ pub struct How<'a> {
     pub wanted: Option<&'a dyn Fn() -> bool>,
     /// What is done with it once it is there, before anybody else can decide anything.
     pub commit: Option<&'a dyn Fn() -> Result<(), String>>,
-}
-
-/// Renames a folder. On Windows that fails while anybody has a file in it open, which is mostly over
-/// at once.
-fn rename(from: &Path, to: &Path) -> io::Result<()> {
-    for _ in 0..5 {
-        if fs::rename(from, to).is_ok() {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    fs::rename(from, to)
 }
 
 /// Where a folder was, and where it is.

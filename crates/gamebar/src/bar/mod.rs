@@ -64,6 +64,9 @@ use gamebar_core::metrics::registry::Registry;
 use serde_json::Value;
 
 use crate::host::{FORWARDED_ENV, LiveHost};
+use crate::install::folders::collect;
+use crate::install::pins::Pin;
+use crate::install::verify::{self, Key};
 use crate::rates_writer::RatesWriter;
 use crate::skins::download::Server;
 use crate::tool::ToolCommand;
@@ -141,6 +144,11 @@ pub struct Config {
     /// behind the mod's version looks for that version again.
     pub version: String,
     pub placed: Option<crate::identity::Placed>,
+    /// The binary to compare with its manifest before anything is drawn; None for one that was not
+    /// installed.
+    pub exe: Option<PathBuf>,
+    /// The key that the versions to hand over to are signed with.
+    pub key: Option<Key>,
     pub recheck: Duration,
     /// Whether the process lowers its own priority once its hello is out (off for a bar served
     /// inside another program, such as a test).
@@ -159,6 +167,7 @@ impl Config {
         let ttl = |k: &str| crate::env::env_millis(get(k).as_deref(), SHARED_TTL);
         let (git_ttl, msys_ttl) = (ttl("GAMEBAR_GIT_TTL"), ttl("GAMEBAR_MSYS_TTL"));
         let count: fn() -> Option<usize> = crate::procs::msys_count;
+        let placed = crate::identity::current().placed;
         Config {
             base_env: Arc::new(vars),
             render: render::render,
@@ -170,7 +179,9 @@ impl Config {
             git_ttl,
             msys_ttl,
             version: crate::VERSION.to_owned(),
-            placed: crate::identity::current().placed,
+            exe: placed.is_some().then(crate::identity::current_exe),
+            placed,
+            key: verify::OWNER,
             recheck: version::RECHECK,
             lower_priority: true,
         }
@@ -475,6 +486,8 @@ struct Bar {
     /// Journal lines not yet in the journal: the events since the last render.
     pending: VecDeque<Vec<u8>>,
     shared: SharedSources,
+    /// Keeps the version folder that the binary runs from in use.
+    pin: Option<Pin>,
     /// The last frame and the last error sent since it.
     last: Option<DrawnFrame>,
     last_error: Option<String>,
@@ -518,13 +531,38 @@ impl Bar {
             show,
             hangs: 0,
             runtime_dirs: HashMap::new(),
+            pin: None,
             last: None,
             last_error: None,
             warned: Vec::new(),
         }
     }
 
+    /// Checks the binary that was installed, says that it is in use, and has old versions removed.
+    fn settle_in(&mut self) {
+        let Some(exe) = &self.config.exe else {
+            return;
+        };
+        if let Err(why) = verify::undamaged(exe) {
+            self.refuse(&format!(
+                "the bar's binary is damaged: {why}; run `claude-game-bar install`"
+            ));
+            return;
+        }
+        self.pin = exe.parent().and_then(|folder| Pin::take(folder).ok());
+        // Without a pin nobody could tell that this one is in use.
+        if let Some(placed) = self.config.placed.clone().filter(|_| self.pin.is_some()) {
+            let collect = move || {
+                let _ = collect(&placed.install_dir, crate::now_ms());
+            };
+            let _ = std::thread::Builder::new()
+                .name("gamebar-collect".into())
+                .spawn(collect);
+        }
+    }
+
     fn run(&mut self, inbox: &Receiver<Inbox>) {
+        self.settle_in();
         // Something to draw that the shim has not seen: the first frame, or a change.
         let mut dirty = true;
         let mut is_woken = false;
@@ -693,7 +731,7 @@ impl Bar {
     /// `restart`, after which the process ends), or this one behind, looking again later.
     fn want_version(&mut self, wanted: &str) {
         let (own, placed) = (&self.config.version, self.config.placed.as_ref());
-        match version::look_up(wanted, own, placed) {
+        match version::look_up(wanted, own, placed, self.config.key.as_ref()) {
             version::Wanted::Own => self.behind = None,
             version::Wanted::Installed(exe) => {
                 self.out.say(&BarLine::Restart(&exe.to_string_lossy()));
@@ -940,6 +978,8 @@ mod tests {
             msys_ttl: SHARED_TTL,
             version: "4.0.0".into(),
             placed: None,
+            exe: None,
+            key: None,
             recheck: version::RECHECK,
             lower_priority: false,
         }

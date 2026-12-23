@@ -1,0 +1,157 @@
+//! What says that a binary is the owner's: the signed manifest beside it.
+//!
+//! The release job signs each binary's version, target and SHA-256 with the owner's Ed25519 key. The
+//! manifest holds the three and the signature, and stays in the version folder beside the binary.
+//! Before a version is placed, and before a running bar hands over to one, the signature is checked.
+//! The mod, which cannot check one, compares the binary with the manifest at every start. A binary
+//! compares itself with it too, which tells only of damage: a replaced one could leave that out.
+
+use std::path::Path;
+
+use gamebar_core::text::hex;
+use ring::signature::{ED25519, UnparsedPublicKey};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use super::folders::fold;
+use crate::fsx::read_file;
+
+/// The manifest's file name in a version folder.
+pub const MANIFEST: &str = "release.json";
+
+/// An Ed25519 public key.
+pub type Key = [u8; 32];
+
+/// The key that the owner's releases are signed with. None as long as there is none: then no binary
+/// is taken for the owner's.
+pub const OWNER: Option<Key> = None;
+
+/// The release target that this binary runs as.
+pub const TARGET: &str = if cfg!(all(windows, target_arch = "x86_64")) {
+    "x86_64-pc-windows-msvc"
+} else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    "x86_64-unknown-linux-musl"
+} else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+    "aarch64-unknown-linux-musl"
+} else {
+    "unsupported"
+};
+
+const MOST_MANIFEST: usize = 4 << 10;
+const MOST_BINARY: usize = 256 << 20;
+
+/// What a manifest holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Release {
+    pub version: String,
+    pub target: String,
+    /// In lower-case hexadecimal digits, as is the signature.
+    pub sha256: String,
+    pub signature: String,
+}
+
+/// The text that is signed.
+pub fn signed_text(version: &str, target: &str, sha256: &str) -> String {
+    format!("claude-game-bar release\n{version}\n{target}\n{sha256}\n")
+}
+
+impl Release {
+    pub fn parse(bytes: &[u8]) -> Result<Release, String> {
+        let bad = || "its manifest cannot be read".to_owned();
+        if bytes.len() > MOST_MANIFEST {
+            return Err(bad());
+        }
+        let value: Value = serde_json::from_slice(bytes).map_err(|_| bad())?;
+        // None of them has a line break, so no two manifests sign the same text.
+        let text = |key: &str, is_right: fn(&str) -> bool| {
+            let text = value.get(key).and_then(Value::as_str);
+            text.filter(|t| is_right(t)).map(str::to_owned)
+        };
+        let release = || {
+            Some(Release {
+                version: text("version", is_word)?,
+                target: text("target", is_word)?,
+                sha256: text("sha256", |t| is_hex(t, 64))?,
+                signature: text("signature", |t| is_hex(t, 128))?,
+            })
+        };
+        release().ok_or_else(bad)
+    }
+
+    pub fn to_json(&self) -> String {
+        let value = json!({
+            "version": self.version,
+            "target": self.target,
+            "sha256": self.sha256,
+            "signature": self.signature,
+        });
+        format!("{value:#}\n")
+    }
+
+    /// The name of the version folder that its binary belongs into.
+    pub fn folder(&self) -> String {
+        format!("{}-{}", self.version, &self.sha256[..10])
+    }
+
+    /// Whether `binary` is the one that is named here, for this system.
+    pub fn check(&self, binary: &[u8]) -> Result<(), String> {
+        if self.target != TARGET {
+            return Err(format!("it is for {} and this is {TARGET}", self.target));
+        }
+        if hex(&Sha256::digest(binary)) != self.sha256 {
+            return Err("it is not the binary that its manifest names".into());
+        }
+        Ok(())
+    }
+
+    /// Whether the holder of `key` signed this.
+    pub fn check_signature(&self, key: Option<&Key>) -> Result<(), String> {
+        let key = key.ok_or("this build knows no key that releases are signed with")?;
+        let text = signed_text(&self.version, &self.target, &self.sha256);
+        let signature = unhex(&self.signature);
+        UnparsedPublicKey::new(&ED25519, key)
+            .verify(text.as_bytes(), &signature)
+            .map_err(|_| "its signature is not the owner's".to_owned())
+    }
+}
+
+/// Whether `text` can be a version or a target, and so a part of a file name.
+fn is_word(text: &str) -> bool {
+    let is_right = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_');
+    (1..=64).contains(&text.len()) && !text.starts_with('.') && text.bytes().all(is_right)
+}
+
+fn is_hex(text: &str, len: usize) -> bool {
+    text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The bytes of a text that [`is_hex`].
+fn unhex(text: &str) -> Vec<u8> {
+    let digit = |b: u8| (b as char).to_digit(16).unwrap_or(0) as u8;
+    let (pairs, _) = text.as_bytes().as_chunks();
+    let byte = |[high, low]: &[u8; 2]| digit(*high) << 4 | digit(*low);
+    pairs.iter().map(byte).collect()
+}
+
+/// Whether the binary at `exe` in a version folder is the one that was placed there.
+pub fn undamaged(exe: &Path) -> Result<Release, String> {
+    let folder = exe.parent().ok_or("it is in no folder")?;
+    let manifest = folder.join(MANIFEST);
+    let bytes = read_file(&manifest, MOST_MANIFEST)
+        .map_err(|e| format!("its manifest cannot be read: {e}"))?;
+    let release = Release::parse(&bytes)?;
+    let name = folder.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if fold(name) != fold(&release.folder()) {
+        return Err(format!("its manifest is that of {}", release.folder()));
+    }
+    let binary = read_file(exe, MOST_BINARY).map_err(|e| format!("it cannot be read: {e}"))?;
+    release.check(&binary)?;
+    Ok(release)
+}
+
+/// [`undamaged`], and signed by the holder of `key`.
+pub fn verified(exe: &Path, key: Option<&Key>) -> Result<Release, String> {
+    let release = undamaged(exe)?;
+    release.check_signature(key)?;
+    Ok(release)
+}
