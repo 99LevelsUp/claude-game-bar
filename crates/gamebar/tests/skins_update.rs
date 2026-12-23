@@ -1,0 +1,256 @@
+//! The daily look for newer skins: who does it, what is updated and what is only told of.
+
+mod source_server;
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Barrier;
+use std::time::{Duration, SystemTime};
+
+use gamebar::settings::Settings;
+use gamebar::skins::folder::find;
+use gamebar::skins::source::Source;
+use gamebar::skins::store::{How, KEPT, Outcome, Store};
+use gamebar::skins::update::{AGAIN, EVERY, Wish, asked_of, check, find_offer};
+use source_server::{Reply, SourceServer, file, skin};
+
+const NOW: i64 = 1_800_000_000_000;
+const DAY: i64 = EVERY.as_millis() as i64;
+const HOUR: i64 = AGAIN.as_millis() as i64;
+
+struct User {
+    tmp: tempfile::TempDir,
+    server: SourceServer,
+    settings: Settings,
+}
+
+impl User {
+    /// A user with `doom` 1.0.0 from `a/skins`.
+    fn new() -> User {
+        let settings = Settings {
+            sources: ["a/skins", "b/skins"].map(source).into(),
+            ..Settings::default()
+        };
+        let u = User {
+            tmp: tempfile::tempdir().unwrap(),
+            server: SourceServer::start(),
+            settings,
+        };
+        u.offer("a/skins", "1.0.0");
+        u.offer("b/skins", "0.1.0");
+        let a = source("a/skins");
+        let wish = Wish {
+            name: "doom",
+            source: Some(&a),
+            version: None,
+        };
+        let offer = find_offer(&u.store(), &u.settings.sources, wish, NOW, true).unwrap();
+        let done = u.store().install(&offer, NOW, &How::default());
+        assert_eq!(done, Outcome::Installed);
+        u
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.tmp.path().join("user")
+    }
+
+    fn store(&self) -> Store {
+        Store::new(self.dir(), self.server.server(), false)
+    }
+
+    fn offer(&self, source: &str, version: &str) {
+        let archive = skin("doom", version, "x", vec![]);
+        self.server.offer(source, &[("doom", version, 1, &archive)]);
+    }
+
+    fn check(&self, now: i64) -> Vec<String> {
+        check(&self.store(), &self.settings, now)
+    }
+
+    fn version(&self) -> String {
+        find(&self.dir(), "doom")
+            .unwrap()
+            .manifest
+            .version
+            .to_string()
+    }
+
+    /// The requests since this was last asked that hold `what`.
+    fn asked(&self, what: &str) -> usize {
+        let all = self.server.requests();
+        all.iter().filter(|r| r.contains(what)).count()
+    }
+}
+
+fn source(text: &str) -> Source {
+    Source::parse(text).unwrap()
+}
+
+#[test]
+fn sessions_look_once_a_day_together() {
+    let u = User::new();
+    u.offer("a/skins", "1.1.0");
+    let before = u.asked("skins.json");
+    let start = Barrier::new(3);
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                start.wait();
+                assert_eq!(u.check(NOW), Vec::<String>::new());
+            });
+        }
+    });
+    assert_eq!(
+        u.asked("skins.json"),
+        before + 1,
+        "only the source it is from"
+    );
+    assert_eq!(u.version(), "1.1.0");
+    u.offer("a/skins", "1.2.0");
+    u.check(NOW + DAY - 1);
+    assert_eq!(u.version(), "1.1.0");
+    u.check(NOW + DAY);
+    assert_eq!(u.version(), "1.2.0");
+    // A clock that was set back does not hold the next look off.
+    u.offer("a/skins", "1.3.0");
+    u.check(NOW - 300 * DAY);
+    assert_eq!(u.version(), "1.3.0");
+}
+
+#[test]
+fn a_pin_and_the_switch_hold_updates_back() {
+    let mut u = User::new();
+    u.offer("a/skins", "1.1.0");
+    let before = u.server.requests().len();
+    u.settings.pins = [("doom".to_owned(), "1.0.0".to_owned())].into();
+    u.check(NOW);
+    u.settings.pins.clear();
+    u.settings.auto_update = false;
+    u.check(NOW + DAY);
+    assert_eq!(u.server.requests().len(), before, "a source was asked");
+    assert_eq!(u.version(), "1.0.0");
+    u.settings.auto_update = true;
+    u.check(NOW + 2 * DAY);
+    assert_eq!(u.version(), "1.1.0");
+}
+
+#[test]
+fn only_the_source_that_a_skin_is_from_updates_it() {
+    let mut u = User::new();
+    u.offer("b/skins", "9.0.0");
+    u.check(NOW);
+    assert_eq!(u.version(), "1.0.0");
+    assert_eq!(u.asked("/b/skins/releases"), 0);
+    // A source that the user removed is asked no more.
+    u.offer("a/skins", "2.0.0");
+    u.settings.sources.remove(0);
+    let before = u.server.requests().len();
+    u.check(NOW + DAY);
+    assert_eq!(u.server.requests().len(), before);
+    assert_eq!(u.version(), "1.0.0");
+}
+
+#[test]
+fn a_source_that_does_not_answer_is_asked_again_in_an_hour() {
+    let u = User::new();
+    let index = "/a/skins/releases/download/skins/skins.json";
+    u.server.reply(index, Reply::HangUp);
+    assert_eq!(
+        u.check(NOW),
+        Vec::<String>::new(),
+        "an offline user is told"
+    );
+    u.offer("a/skins", "1.1.0");
+    u.check(NOW + HOUR - 1);
+    assert_eq!(u.version(), "1.0.0");
+    u.check(NOW + HOUR);
+    assert_eq!(u.version(), "1.1.0");
+}
+
+#[test]
+fn a_large_update_is_told_of_once_and_waits_for_the_users_word() {
+    let u = User::new();
+    let large = |version: &str| {
+        let content = vec![0; (200 << 20) + 1];
+        let archive = skin("doom", version, "x", vec![file("package/big", &content)]);
+        u.server.offer("a/skins", &[("doom", version, 1, &archive)]);
+    };
+    large("1.1.0");
+    let told = u.check(NOW);
+    let command = "/game-bar skin update doom confirm";
+    assert_eq!(told.len(), 1, "{told:?}");
+    let size = "doom@1.1.0 from a/skins takes 201 MiB in 4 files and folders;";
+    assert!(told[0].starts_with(size), "{told:?}");
+    assert!(told[0].ends_with(command), "{told:?}");
+    let packages = u.asked("doom-1.1.0");
+    assert_eq!(u.check(NOW + DAY), Vec::<String>::new());
+    assert_eq!(
+        u.asked("doom-1.1.0"),
+        packages,
+        "downloaded again for nothing"
+    );
+    assert_eq!(u.version(), "1.0.0");
+
+    // Another session knows what the user was asked, and installs just that.
+    let a = source("a/skins");
+    let wish = Wish {
+        name: "doom",
+        source: Some(&a),
+        version: None,
+    };
+    let offer = find_offer(&u.store(), &u.settings.sources, wish, NOW, true).unwrap();
+    let how = How {
+        is_asked: true,
+        confirmed: asked_of(&u.dir(), &offer),
+    };
+    assert!(how.confirmed.is_some());
+    large("1.2.0");
+    assert_eq!(u.check(NOW + 2 * DAY).len(), 1, "a new version is told of");
+    assert_eq!(asked_of(&u.dir(), &offer), None);
+    assert_eq!(u.store().install(&offer, NOW, &how), Outcome::Installed);
+    assert_eq!(u.version(), "1.1.0");
+}
+
+#[test]
+fn a_look_removes_what_nobody_used_for_long() {
+    let u = User::new();
+    let marker = u.dir().join("skins/doom@1.0.0/skin-marker.json");
+    let old = SystemTime::now() - KEPT - Duration::from_secs(60);
+    let set = |at| {
+        let marker = fs::File::options().write(true).open(&marker).unwrap();
+        marker.set_modified(at).unwrap();
+    };
+    set(old);
+    let mut pinned = Settings {
+        auto_update: false,
+        ..u.settings.clone()
+    };
+    pinned.pins = [("doom".to_owned(), "1.0.0".to_owned())].into();
+    check(&u.store(), &pinned, NOW);
+    assert!(marker.exists(), "a pinned one is removed");
+    pinned.pins.clear();
+    check(&u.store(), &pinned, NOW + DAY);
+    assert!(!marker.exists());
+}
+
+#[test]
+fn a_name_that_several_sources_have_needs_its_source() {
+    let u = User::new();
+    fs::remove_dir_all(u.dir().join("skins/doom@1.0.0")).unwrap();
+    let find = |source: Option<&Source>, version: Option<&str>| {
+        let version = version.map(|v| v.parse().unwrap());
+        let wish = Wish {
+            name: "doom",
+            source,
+            version: version.as_ref(),
+        };
+        find_offer(&u.store(), &u.settings.sources, wish, NOW, true)
+    };
+    let why = find(None, None).unwrap_err();
+    assert!(why.contains("a/skins/doom, b/skins/doom"), "{why}");
+    let b = source("b/skins");
+    assert_eq!(find(Some(&b), None).unwrap().version.to_string(), "0.1.0");
+    assert_eq!(find(None, Some("1.0.0")).unwrap().source, source("a/skins"));
+    let why = find(Some(&b), Some("1.0.0")).unwrap_err();
+    assert_eq!(why, "b/skins: there is no doom@1.0.0");
+}

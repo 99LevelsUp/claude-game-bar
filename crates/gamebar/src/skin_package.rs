@@ -1,22 +1,55 @@
 //! A skin's package on disk, as its scripts read it.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use gamebar_core::host::FsError;
-use gamebar_core::lua::Package;
+use gamebar_core::lua::{ENTRY, Package};
 
 use crate::fsx::{read_file, resolve_inside};
 use crate::host::fs_error;
+use crate::skins::folder::MANIFEST;
+
+/// When a file was last written and how large it is; None when there is none.
+type Stamp = Option<(SystemTime, u64)>;
 
 /// The folder of one skin.
 pub struct SkinPackage {
     root: PathBuf,
+    /// The files that were asked for, as they were then.
+    seen: RefCell<BTreeMap<PathBuf, Stamp>>,
+}
+
+fn stamp(path: &Path) -> Stamp {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }
 
 impl SkinPackage {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        let package = Self {
+            root,
+            seen: RefCell::default(),
+        };
+        // Whatever becomes of the skin, these two decide what it is.
+        package.note(MANIFEST);
+        package.note(ENTRY);
+        package
+    }
+
+    fn note(&self, path: &str) {
+        let path = self.root.join(path);
+        let now = stamp(&path);
+        self.seen.borrow_mut().entry(path).or_insert(now);
+    }
+
+    /// Whether a file that the skin asked for is another one now.
+    pub fn has_changed(&self) -> bool {
+        let seen = self.seen.borrow();
+        seen.iter().any(|(path, before)| stamp(path) != *before)
     }
 
     fn read_file(&self, path: &str, most: usize) -> io::Result<Vec<u8>> {
@@ -30,6 +63,7 @@ impl SkinPackage {
 
 impl Package for SkinPackage {
     fn read(&self, path: &str, most: usize) -> Result<Vec<u8>, FsError> {
+        self.note(path);
         self.read_file(path, most).map_err(fs_error)
     }
 }

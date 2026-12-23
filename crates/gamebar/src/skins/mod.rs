@@ -6,6 +6,7 @@ pub mod folder;
 pub mod source;
 pub mod store;
 pub mod unpack;
+pub mod update;
 
 use std::path::{Path, PathBuf};
 

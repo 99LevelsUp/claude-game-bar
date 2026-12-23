@@ -10,6 +10,7 @@
 //! How much there is in it is counted while it is read, for what an archive says of itself need not
 //! be so.
 
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -49,6 +50,13 @@ impl Size {
         } else {
             Err(Stop::Large)
         }
+    }
+}
+
+impl fmt::Display for Size {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mib = self.bytes.div_ceil(1 << 20);
+        write!(f, "{mib} MiB in {} files and folders", self.files)
     }
 }
 

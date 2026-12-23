@@ -339,3 +339,103 @@ fn a_skin_has_the_defaults_that_its_manifest_declares() {
     s.set("GAMEBAR_SKIN", "counted");
     assert_eq!(s.drawn(80, 3), ["5"]);
 }
+
+/// Longer than the time between two looks at the disk.
+const LOOK: Duration = Duration::from_millis(1100);
+
+fn saying(text: &str) -> String {
+    format!("surfaces.under = function() return text {{ value = `{text}` }} end")
+}
+
+#[test]
+fn a_saved_file_of_the_users_own_skin_is_drawn() {
+    let mut s = Session::new();
+    let dir = s.skin("mine", &saying("{require('part')} {vars.n or 0}"));
+    fs::write(
+        dir.join("part.luau"),
+        "vars.n = (vars.n or 0) + 1 return 'one'",
+    )
+    .unwrap();
+    s.set("GAMEBAR_SKIN", "mine");
+    assert_eq!(s.drawn(80, 3), ["one 1"]);
+    std::thread::sleep(LOOK);
+    assert_eq!(s.drawn(80, 3), ["one 1"], "started anew for nothing");
+
+    // What it had in its variables is saved first.
+    fs::write(dir.join("part.luau"), "return 'another'").unwrap();
+    std::thread::sleep(LOOK);
+    assert_eq!(s.drawn(80, 3), ["another 1"]);
+    assert!(s.show.take_chosen_anew());
+
+    // A mistake is shown and nothing else happens; it is over once the file is right.
+    fs::write(dir.join("skin.luau"), "surfaces.under = ").unwrap();
+    std::thread::sleep(LOOK);
+    let lines = s.drawn(80, 3);
+    assert!(lines[0].starts_with("Opus 5.5"), "{lines:?}");
+    let warnings = s.show.take_warnings();
+    assert!(warnings[0].contains("skin.luau:1"), "{warnings:?}");
+    fs::write(dir.join("skin.luau"), saying("right")).unwrap();
+    std::thread::sleep(LOOK);
+    assert_eq!(s.drawn(80, 3), ["right"]);
+
+    // The same for a manifest that cannot be read.
+    let manifest = fs::read(dir.join("manifest.toml")).unwrap();
+    fs::write(dir.join("manifest.toml"), "name = ").unwrap();
+    std::thread::sleep(LOOK);
+    assert!(s.drawn(80, 3)[0].starts_with("Opus 5.5"));
+    fs::write(dir.join("manifest.toml"), manifest).unwrap();
+    std::thread::sleep(LOOK);
+    assert_eq!(s.drawn(80, 3), ["right"]);
+    assert_eq!(s.show.take_missing(), None, "an own skin is no missing one");
+}
+
+/// Makes the own skin `name` of `s` a downloaded one of `version` that draws its version.
+fn download(s: &Session, name: &str, version: &str) -> PathBuf {
+    let own = s.skin(name, &saying(version));
+    let manifest = own.join("manifest.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, text.replace("1.0.0", version)).unwrap();
+    let marker = json!({
+        "source": "a/skins", "package": name, "version": version, "sha256": "x",
+    });
+    fs::write(own.join("skin-marker.json"), marker.to_string()).unwrap();
+    let at = own.with_file_name(format!("{name}@{version}"));
+    fs::rename(own, &at).unwrap();
+    at
+}
+
+#[test]
+fn a_session_goes_on_with_the_version_that_another_one_installed() {
+    let mut s = Session::new();
+    s.set("GAMEBAR_SKIN", "doom");
+    assert!(s.drawn(80, 3)[0].starts_with("Opus 5.5"));
+    assert_eq!(s.show.take_missing().as_deref(), Some("doom"));
+    std::thread::sleep(LOOK);
+    assert!(s.drawn(80, 3)[0].starts_with("Opus 5.5"));
+    assert_eq!(s.show.take_missing(), None, "asked for each second");
+    assert_eq!(s.show.take_warnings(), ["there is no skin \"doom\""]);
+
+    let old = download(&s, "doom", "1.0.0");
+    std::thread::sleep(LOOK);
+    assert_eq!(s.drawn(80, 3), ["1.0.0"]);
+    fs::remove_dir_all(old).unwrap();
+    download(&s, "doom", "1.1.0");
+    std::thread::sleep(LOOK);
+    assert_eq!(s.drawn(80, 3), ["1.1.0"]);
+    // An own one stands before it as soon as it is there.
+    s.skin("doom", &saying("mine"));
+    std::thread::sleep(LOOK);
+    assert_eq!(s.drawn(80, 3), ["mine"]);
+    assert_eq!(s.show.take_warnings(), Vec::<String>::new());
+}
+
+#[test]
+fn a_skin_that_hung_is_tried_again_when_it_is_chosen_again() {
+    let mut s = Session::new();
+    s.skin("one", &saying("one"));
+    s.set("GAMEBAR_SKIN", "one");
+    assert!(plain(&s.hung(80, 3, 2))[0].starts_with("Opus 5.5"));
+    s.show.choose_again();
+    assert_eq!(plain(&s.hung(80, 3, 2)), ["one"]);
+    assert!(s.show.take_chosen_anew());
+}

@@ -6,6 +6,7 @@
 //! never touched, and a session that runs keeps the settings it has until it can be. A file that is
 //! gone counts only when two looks in a row do not find it: an editor may be in the middle of saving.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -25,13 +26,28 @@ const MOST: usize = 1024 * 1024;
 /// How long a change waits for another process.
 const WAIT: Duration = Duration::from_secs(1);
 
-/// What the user chose; an entry that is missing or of the wrong type is None.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// What the user chose; an entry that is missing or of the wrong type counts as not there.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     /// The skin of every session that names none itself.
     pub skin: Option<String>,
     /// Where skins are looked for; what names no repository is left out.
     pub sources: Vec<Source>,
+    /// The skins that stay as they are, each with its version.
+    pub pins: BTreeMap<String, String>,
+    /// Whether newer versions of the others are installed.
+    pub auto_update: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            skin: None,
+            sources: Vec::new(),
+            pins: BTreeMap::new(),
+            auto_update: true,
+        }
+    }
 }
 
 impl Settings {
@@ -39,9 +55,18 @@ impl Settings {
         let text = |key: &str| doc.get(key).and_then(Item::as_str).map(str::to_owned);
         let sources = doc.get("sources").and_then(Item::as_array);
         let sources = sources.into_iter().flatten().filter_map(Value::as_str);
+        let pins = doc.get("pins").and_then(Item::as_table_like);
+        let pins = pins.into_iter().flat_map(|pins| pins.iter());
+        // A version that is no text pins the skin all the same.
+        let pin = |(name, version): (&str, &Item)| {
+            let version = version.as_str().unwrap_or_default();
+            (name.to_owned(), version.to_owned())
+        };
         Settings {
             skin: text("skin"),
             sources: sources.filter_map(Source::parse).collect(),
+            pins: pins.map(pin).collect(),
+            auto_update: doc.get("auto_update").and_then(Item::as_bool) != Some(false),
         }
     }
 }

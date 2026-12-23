@@ -133,6 +133,10 @@ impl Store {
         }
     }
 
+    pub fn user_dir(&self) -> &Path {
+        &self.user_dir
+    }
+
     pub fn is_inert(&self) -> bool {
         self.is_inert
     }

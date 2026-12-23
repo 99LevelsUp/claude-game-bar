@@ -124,3 +124,20 @@ fn sources_are_repositories() {
     let sources = file.settings().sources.iter().map(|s| s.as_str());
     assert_eq!(sources.collect::<Vec<_>>(), ["a/b", "c/d"]);
 }
+
+#[test]
+fn pins_and_the_switch_for_updates_are_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut file = SettingsFile::new(tmp.path().to_path_buf());
+    let mut read = |text: &str| {
+        write(tmp.path(), text);
+        assert_eq!(file.look(), None);
+        file.settings().clone()
+    };
+    let is = read("auto_update = false\n[pins]\ndoom = '1.0.0'\nother = 3\n");
+    assert!(!is.auto_update);
+    let pins = [("doom", "1.0.0"), ("other", "")];
+    assert!(is.pins.iter().map(|(k, v)| (&k[..], &v[..])).eq(pins));
+    let is = read("auto_update = 'x'\npins = 'doom'\n");
+    assert!(is.auto_update && is.pins.is_empty());
+}

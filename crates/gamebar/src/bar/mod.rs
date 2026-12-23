@@ -26,6 +26,8 @@
 //! runtime directory is made and checked before the first render that uses it; one that is not
 //! private is hidden from every render, with a warning.
 //!
+//! Skins are downloaded and updated by a thread of its own as well ([`keeper`]).
+//!
 //! When stdin closes or stdout breaks, the render thread finishes the render it is in, so no write
 //! is left half done, and the process exits; a render that does not finish within [`EXIT_GRACE`]
 //! is left to the process's end.
@@ -33,6 +35,7 @@
 pub mod events;
 mod gh;
 mod git;
+mod keeper;
 pub mod lines;
 pub mod overlay;
 pub mod payload;
@@ -60,8 +63,10 @@ use serde_json::Value;
 
 use crate::host::{FORWARDED_ENV, LiveHost};
 use crate::rates_writer::RatesWriter;
+use crate::skins::download::Server;
 use crate::tool::ToolCommand;
 
+use keeper::{Keeper, Task};
 use lines::{BarLine, MAX_LINE, PROTOCOL, ShimLine};
 use overlay::{Overlay, SessionFiles};
 use payload::ModSession;
@@ -122,6 +127,8 @@ pub struct Config {
     pub git: ToolCommand,
     /// How gh is started; None when `GAMEBAR_INERT=1`, as it uses the network.
     pub gh: Option<ToolCommand>,
+    /// Where skins are downloaded from; None when `GAMEBAR_INERT=1`.
+    pub skins: Option<Server>,
     /// Counts the live Git Bash shells; None off Windows and when `GAMEBAR_INERT=1`.
     pub count_bash: Option<fn() -> Option<usize>>,
     /// `GAMEBAR_GIT_TTL` and `GAMEBAR_MSYS_TTL`.
@@ -155,6 +162,7 @@ impl Config {
             clock: wall_clock,
             git: ToolCommand::git(),
             gh: (!inert).then(ToolCommand::gh),
+            skins: (!inert).then(Server::github),
             count_bash: (!inert && cfg!(windows)).then_some(count),
             git_ttl,
             msys_ttl,
@@ -443,6 +451,9 @@ struct Bar {
     files: SessionFiles,
     metrics: Registry,
     show: Show,
+    keeper: Keeper,
+    /// Whether the keeper knows the user's directory.
+    is_kept: bool,
     hangs: u32,
     /// Each runtime directory checked, and whether it is private.
     runtime_dirs: HashMap<String, bool>,
@@ -479,6 +490,8 @@ impl Bar {
                 .filter(|(k, _)| FORWARDED_ENV.contains(&k.as_str()))
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
+            keeper: Keeper::start(config.skins.clone(), config.clock, out.clone()),
+            is_kept: false,
             config,
             out,
             rendering,
@@ -742,6 +755,13 @@ impl Bar {
         for text in self.show.take_warnings() {
             self.warn_once(format!("gamebar: {text}"));
         }
+        if let Some(dir) = self.show.user_dir().filter(|_| !self.is_kept) {
+            self.keeper.send(Task::Start(dir.to_owned()));
+            self.is_kept = true;
+        }
+        if let Some(name) = self.show.take_missing() {
+            self.keeper.send(Task::Fetch(name));
+        }
         if self.show.take_chosen_anew() {
             self.hangs = 0;
             self.out.say(&BarLine::Chosen);
@@ -874,6 +894,7 @@ mod tests {
             clock: wall_clock,
             git: ToolCommand::git(),
             gh: None,
+            skins: None,
             count_bash: None,
             git_ttl: SHARED_TTL,
             msys_ttl: SHARED_TTL,
@@ -897,10 +918,10 @@ mod tests {
             Config::from_vars(vars.collect())
         };
         let inert = of(&[("GAMEBAR_INERT", "1"), ("GAMEBAR_GIT_TTL", "7000")]);
-        assert!(inert.gh.is_none() && inert.count_bash.is_none());
+        assert!(inert.gh.is_none() && inert.skins.is_none() && inert.count_bash.is_none());
         assert_eq!(inert.git_ttl, Duration::from_secs(7));
         let live = of(&[]);
-        assert!(live.gh.is_some());
+        assert!(live.gh.is_some() && live.skins.is_some());
         assert_eq!(live.count_bash.is_some(), cfg!(windows));
     }
 
