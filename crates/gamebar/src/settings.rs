@@ -6,20 +6,21 @@
 //! never touched, and a session that runs keeps the settings it has until it can be. A file that is
 //! gone counts only when two looks in a row do not find it: an editor may be in the middle of saving.
 
-use std::fs::{self, File};
-use std::io::{self, Read};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use toml_edit::{DocumentMut, Item};
+use toml_edit::{DocumentMut, Item, Value};
 
 use crate::assets::write_atomic;
+use crate::fsx::read_file;
 use crate::lock::FileLock;
 
 const FILE: &str = "settings.toml";
 const LOCK: &str = "settings.lock";
-/// The largest file that is read.
-const MOST: u64 = 1024 * 1024;
+/// The largest file that is read or written.
+const MOST: usize = 1024 * 1024;
 /// How long a change waits for another process.
 const WAIT: Duration = Duration::from_secs(1);
 
@@ -39,17 +40,15 @@ impl Settings {
 
 /// The text of the file in `dir`, None when there is none.
 fn text(dir: &Path) -> Result<Option<String>, String> {
-    let file = match File::open(dir.join(FILE)) {
-        Ok(file) => file,
+    let bytes = match read_file(&dir.join(FILE), MOST) {
+        Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.to_string()),
     };
-    let mut text = String::new();
-    let read = file.take(MOST + 1).read_to_string(&mut text);
-    read.map_err(|e| e.to_string())?;
-    if text.len() as u64 > MOST {
+    if bytes.len() > MOST {
         return Err(format!("it is over {MOST} bytes"));
     }
+    let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
     Ok(Some(text))
 }
 
@@ -122,6 +121,15 @@ impl SettingsFile {
     }
 }
 
+/// Sets the entry `key`; a comment beside its old value stays.
+pub fn put(doc: &mut DocumentMut, key: &str, value: impl Into<Value>) {
+    let mut value = value.into();
+    if let Some(old) = doc.get(key).and_then(Item::as_value) {
+        *value.decor_mut() = old.decor().clone();
+    }
+    doc[key] = Item::Value(value);
+}
+
 /// Changes the settings in the user directory `dir` by `edit`.
 pub fn change(dir: &Path, edit: impl FnOnce(&mut DocumentMut)) -> Result<(), String> {
     let failed = |why: String| format!("{} is not changed: {why}", dir.join(FILE).display());
@@ -132,6 +140,9 @@ pub fn change(dir: &Path, edit: impl FnOnce(&mut DocumentMut)) -> Result<(), Str
     let mut doc = parse(&old).map_err(failed)?;
     edit(&mut doc);
     let new = doc.to_string();
+    if new.len() > MOST {
+        return Err(failed(format!("it would be over {MOST} bytes")));
+    }
     if new != old {
         write_atomic(&dir.join(FILE), &new).map_err(io_failed)?;
     }

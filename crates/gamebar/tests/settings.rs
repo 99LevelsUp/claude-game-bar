@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use gamebar::settings::{Settings, SettingsFile, change};
+use gamebar::settings::{Settings, SettingsFile, change, put};
 use toml_edit::value;
 
 fn write(dir: &Path, text: &str) {
@@ -37,10 +37,9 @@ fn a_change_keeps_what_the_user_wrote() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     write(dir, "# mine\nskin = 'doom' # for now\n\n[other]\nx = 1\n");
-    change(dir, |doc| doc["skin"] = value("minecraft")).unwrap();
-    let text = read(dir);
-    assert!(text.starts_with("# mine\nskin = \"minecraft\""), "{text}");
-    assert!(text.ends_with("\n[other]\nx = 1\n"), "{text}");
+    change(dir, |doc| put(doc, "skin", "minecraft")).unwrap();
+    let text = "# mine\nskin = \"minecraft\" # for now\n\n[other]\nx = 1\n";
+    assert_eq!(read(dir), text);
 }
 
 #[test]
@@ -79,6 +78,16 @@ fn a_broken_file_is_left_alone_and_told_of_once() {
     assert!(file.look().is_some());
     write(dir, &"#".repeat((1 << 20) + 1));
     assert!(file.look().unwrap().contains("over 1048576 bytes"));
+}
+
+#[test]
+fn a_change_that_makes_the_file_too_large_to_read_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let full = "#".repeat((1 << 20) - 1) + "\n";
+    write(tmp.path(), &full);
+    let refused = change(tmp.path(), |doc| put(doc, "skin", "doom")).unwrap_err();
+    assert!(refused.contains("would be over"), "{refused}");
+    assert_eq!(read(tmp.path()), full);
 }
 
 #[test]

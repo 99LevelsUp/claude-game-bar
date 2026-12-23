@@ -231,6 +231,11 @@ fn a_skin_that_hung_twice_is_left_out_until_another_is_chosen() {
     );
     s.set("GAMEBAR_SKIN", "one");
     assert!(plain(&s.hung(80, 3, 2))[0].starts_with("Opus 5.5"));
+    // A choice that does not count here changes nothing.
+    write_settings(&s.user(), "skin = \"two\"\n");
+    std::thread::sleep(Duration::from_millis(1100));
+    assert!(plain(&s.hung(80, 3, 2))[0].starts_with("Opus 5.5"));
+    assert!(!s.show.take_chosen_anew());
     s.set("GAMEBAR_SKIN", "two");
     assert_eq!(plain(&s.hung(80, 3, 2)), ["two"]);
 }
@@ -291,9 +296,15 @@ fn a_text_that_scrolls_goes_on_between_two_refreshes() {
             break;
         }
     }
-    s.show.hide();
-    // Without room only the variables go on.
-    let next = s.show.next_wake().unwrap();
+    // Without room only the variables go on. There is no time for them while their thread works.
+    let next = loop {
+        s.show.hide();
+        if let Some(next) = s.show.next_wake() {
+            break next;
+        }
+        assert!(Instant::now() < end, "the variables do not go on");
+        std::thread::sleep(Duration::from_millis(5));
+    };
     assert!(next > Instant::now(), "it goes on where nothing is drawn");
 }
 

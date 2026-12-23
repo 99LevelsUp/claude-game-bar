@@ -67,6 +67,8 @@ struct Playing {
     settings: SettingsFile,
     looked_at: Instant,
     names: Names,
+    /// The first of them that there is; None for the minimal skin.
+    chosen: Option<String>,
     /// Keeps the variables of the chosen skin.
     vars: Option<VarsSync>,
     room: Room,
@@ -189,6 +191,7 @@ impl Show {
                 user_dir,
                 looked_at: Instant::now(),
                 names: Names::default(),
+                chosen: None,
                 vars: None,
                 room: Room::default(),
                 glyphs: GlyphSets::default(),
@@ -205,9 +208,14 @@ impl Show {
         if !is_first && names == playing.names {
             return;
         }
-        self.warnings.extend(playing.end());
         let found = find(&playing.user_dir, &names, &mut self.warnings);
         playing.names = names;
+        let name = found.as_ref().map(|(name, _)| name.clone());
+        if !is_first && name == playing.chosen {
+            return;
+        }
+        playing.chosen = name;
+        self.warnings.extend(playing.end());
         let chosen = found.map(|(name, folder)| {
             let dir = skins::data_folder(&playing.user_dir, &name);
             let (store, stored, warning) = VarsStore::open(dir);

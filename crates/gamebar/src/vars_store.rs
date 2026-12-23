@@ -9,8 +9,8 @@
 //! A file that cannot be read is never touched. That, and a file that is gone, count only when two
 //! looks in a row find them: an editor may be in the middle of saving.
 
-use std::fs::{self, File};
-use std::io::{self, Read};
+use std::fs;
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,6 +21,7 @@ use gamebar_core::lua::{
 };
 
 use crate::assets::write_atomic_bytes;
+use crate::fsx::read_file;
 use crate::lock::FileLock;
 
 const FILE: &str = "vars.luau";
@@ -122,15 +123,11 @@ impl VarsStore {
 
     /// The variables in the file, None when there is no file.
     fn read(&mut self) -> Result<Option<Arc<Stored>>, String> {
-        let file = match File::open(self.dir.join(FILE)) {
-            Ok(file) => file,
+        let text = match read_file(&self.dir.join(FILE), VARS_SIZE) {
+            Ok(text) => text,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.to_string()),
         };
-        let mut text = Vec::new();
-        file.take(VARS_SIZE as u64 + 1)
-            .read_to_end(&mut text)
-            .map_err(|e| e.to_string())?;
         let known = self.last.as_ref().filter(|(last, _)| *last == text);
         let vars = match known {
             Some((_, vars)) => vars.clone(),
