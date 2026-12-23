@@ -132,7 +132,10 @@ fn room_for(needs: &[(f64, usize)], spans: &[Span]) -> usize {
         let has_all = |(all, need): &Span| sum[all.end] - sum[all.start] >= *need;
         given.iter().zip(needs).all(|(share, n)| *share >= n.1) && spans.iter().all(has_all)
     };
-    let (mut least, mut room) = ((least as usize).min(MOST), (most as usize + 1).min(MOST));
+    let (mut least, mut room) = (
+        (least as usize).min(MOST),
+        (most as usize).saturating_add(1).min(MOST),
+    );
     if is_enough(least) {
         return least;
     }
