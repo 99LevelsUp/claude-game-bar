@@ -331,6 +331,32 @@ fn removed_variables_never_fill_the_file() {
 }
 
 #[test]
+fn a_forgotten_deletion_may_make_the_others_longer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (mut a, _) = Session::start(dir, 0.0);
+    let mut save = |value: Option<Literal>, at: f64| {
+        let edit = |n| Edit {
+            key: Key::Index(n),
+            value: value.clone(),
+            // The first one is the oldest.
+            at: at + n as f64 / 1000.0,
+        };
+        let saved = a.0.save((1..=1000).map(edit).collect(), clock(at + 1.0));
+        assert_eq!(saved.warning, None);
+    };
+    save(Some(Literal::Flag(true)), 0.0);
+    save(None, 2.0);
+    a.taken(&[("v", "'x'", 4.0)], 4.0);
+    // Five bytes more than there is room for.
+    let long = "x".repeat(VARS_SIZE - read(dir).len() + 6);
+    a.taken(&[("v", &format!("'{long}'"), 5.0)], 5.0);
+    let text = read(dir);
+    assert!(text.len() <= VARS_SIZE && text.contains(&long));
+    assert!(text.contains("[1000] = "), "the newest are still known");
+}
+
+#[test]
 fn a_variable_deleted_by_hand_is_not_brought_back_by_an_older_change() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();

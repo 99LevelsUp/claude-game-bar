@@ -218,6 +218,18 @@ fn a_shared_table_with_room_for_much_is_gone_through_once() {
     // The last frame was still read, and found `x` as it was.
     assert_eq!(found, [("n".into(), 3.0), ("x".into(), 1.0)]);
 
+    // Many tables, and one long key in all of them.
+    let keys = quick(
+        "local long = string.rep('k', 1100000)
+        surfaces.under = function()
+            refresh()
+            for i = 1, 20000 do vars[i] = { [long] = i } end
+            return text { value = 'x' }
+        end",
+    );
+    assert_eq!(keys.error(), "");
+    assert!(keys.script.take_edits().is_empty());
+
     let property = quick(&format!(
         "{shared} local all = {{}} for i = 1, 4000 do all[i] = sparse end
         local t = text {{ value = 'x', map = all }}

@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::c_void;
+use std::rc::Rc;
 use std::time::Instant;
 
 use mlua::{Function, Lua, Table, Value};
@@ -117,6 +118,14 @@ fn key_size(key: &Key) -> usize {
     }
 }
 
+/// What an entry of a table takes besides its value, when `next` is the number that needs no key.
+fn price(key: &Key, next: i64) -> usize {
+    match key {
+        Key::Index(n) if *n == next => 2,
+        _ => AROUND + key_size(key),
+    }
+}
+
 /// The most bytes that `value` takes when written.
 fn size_of(value: &Literal) -> usize {
     match value {
@@ -124,7 +133,12 @@ fn size_of(value: &Literal) -> usize {
         Literal::Number(n) => number_size(*n),
         Literal::Text(text) => text_size(text),
         Literal::Table(entries) => {
-            let size = |(key, value)| AROUND + key_size(key) + size_of(value);
+            let mut next = 1;
+            let size = |(key, value): (&Key, &Literal)| {
+                let size = price(key, next) + size_of(value);
+                next += i64::from(*key == Key::Index(next));
+                size
+            };
             TABLE + entries.iter().map(size).sum::<usize>()
         }
     }
@@ -217,7 +231,7 @@ struct Reader {
     path: Vec<*const c_void>,
     tables: HashMap<*const c_void, Known>,
     texts: HashMap<*const c_void, usize>,
-    read: HashMap<*const c_void, Literal>,
+    entries: HashMap<*const c_void, Rc<[(Key, Value)]>>,
 }
 
 impl Reader {
@@ -267,17 +281,22 @@ impl Reader {
             skipped: None,
         };
         let mut refused = None;
+        let mut next = 1;
         let _ = table.for_each::<Value, Value>(|key, value| {
-            let key_size = match (&key, key_of(&key)) {
-                (Value::String(name), _) => self.text_size(name),
-                (_, Some(key)) => key_size(&key),
+            let number = element::number(&key).and_then(Key::number);
+            let price = match (&key, &number) {
+                (Value::String(name), _) => AROUND + self.text_size(name),
+                (_, Some(key)) => price(key, next),
                 _ => {
                     all.skipped = all.skipped.or(Some(Skipped::Key));
                     return Ok(());
                 }
             };
             let inner = self.extent(&value).and_then(|inner| {
-                all.size += AROUND + key_size + inner.size;
+                all.size += price + inner.size;
+                // After one that is left out the others need their keys.
+                let is_left_out = inner.height == 0 && inner.skipped.is_some();
+                next += i64::from(number == Some(Key::Index(next)) && !is_left_out);
                 all.height = all.height.max(1 + inner.height);
                 all.skipped = all.skipped.or(inner.skipped);
                 if all.size > MOST {
@@ -311,17 +330,17 @@ impl Reader {
             Value::String(text) => Literal::Text(text.as_bytes().to_vec()),
             Value::Table(table) => {
                 let id = table.to_pointer();
-                if let Some(known) = self.read.get(&id) {
-                    return Some(known.clone());
-                }
-                let mut entries = BTreeMap::new();
-                let _ = table.for_each::<Value, Value>(|key, value| {
-                    entries.extend(key_of(&key).and_then(|key| Some((key, self.read(&value)?))));
-                    Ok(())
+                let entries = self.entries.entry(id).or_insert_with(|| {
+                    let mut entries = Vec::new();
+                    let _ = table.for_each::<Value, Value>(|key, value| {
+                        entries.extend(key_of(&key).map(|key| (key, value)));
+                        Ok(())
+                    });
+                    entries.into()
                 });
-                let table = Literal::Table(entries);
-                self.read.insert(id, table.clone());
-                table
+                let entries = Rc::clone(entries);
+                let read = |(key, value): &(Key, Value)| Some((key.clone(), self.read(value)?));
+                Literal::Table(entries.iter().filter_map(read).collect())
             }
             _ => return None,
         })
@@ -510,15 +529,15 @@ impl State {
                 return self.put(lua, key, old);
             }
         };
-        let others = self.size - old.as_ref().map_or(0, |old| entry_size(key, size_of(old)));
-        if entry_size(key, extent.size) > MOST {
-            self.tell(format!("vars.{key} is not kept: it is too large"));
-            return self.put(lua, key, old);
-        }
-        if others + entry_size(key, extent.size) > MOST {
-            self.tell(format!(
-                "vars.{key} is not kept: all of them would be over {MOST} bytes"
-            ));
+        let before = old.as_ref().map_or(0, |old| entry_size(key, size_of(old)));
+        let size = entry_size(key, extent.size);
+        // With what others wrote they can be over the limit; what makes them smaller is welcome.
+        if size > before && self.size - before + size > MOST {
+            self.tell(if size > MOST {
+                format!("vars.{key} is not kept: it is too large")
+            } else {
+                format!("vars.{key} is not kept: all of them would be over {MOST} bytes")
+            });
             return self.put(lua, key, old);
         }
         if let Some(what) = extent.skipped {

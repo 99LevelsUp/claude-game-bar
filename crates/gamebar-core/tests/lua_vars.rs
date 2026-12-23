@@ -226,6 +226,57 @@ fn what_became_smaller_makes_room_for_the_others() {
 }
 
 #[test]
+fn variables_that_are_too_large_together_may_become_smaller() {
+    let skin = skin(
+        "{}",
+        "if step == 1 then vars.a = string.rep('x', 600000) end
+        if step == 2 then
+            vars.a = string.rep('x', 510000) vars.b = string.rep('x', 510000)
+        end",
+    );
+    step(&skin);
+    // Another session had as much to keep.
+    let theirs = Some(Literal::Text(vec![b'y'; 600_000]));
+    skin.script.take_over([(Key::from("b"), theirs)].into());
+    skin.script.take_edits();
+    step(&skin);
+    assert_eq!(skin.script.take_edits().len(), 2);
+    assert!(skin.script.take_notices().is_empty());
+}
+
+#[test]
+fn a_long_list_from_the_file_leaves_room_for_others() {
+    let list = format!("{{ list = {{{}}} }}", "1,".repeat(90_000));
+    let skin = skin(
+        &list,
+        "if step == 1 then vars.b = 1 table.remove(vars.list) end
+        if step == 2 then vars.list[1] = nil end
+        if step == 3 then
+            local list = table.create(90000, 1)
+            list[1] = print
+            vars.other = list
+        end",
+    );
+    step(&skin);
+    let sizes = || {
+        let all = skin.script.take_edits().into_iter().map(|e| match e.value {
+            Some(Literal::Table(list)) => list.len(),
+            _ => 1,
+        });
+        all.collect::<Vec<_>>()
+    };
+    assert_eq!(sizes(), [1, 89_999]);
+    // Without its first entry all the others need their keys, which is too much.
+    step(&skin);
+    assert!(sizes().is_empty());
+    assert_eq!(skin.script.take_notices().len(), 1);
+    // So it is when the first one is no data.
+    step(&skin);
+    assert!(sizes().is_empty());
+    assert_eq!(skin.script.take_notices().len(), 1);
+}
+
+#[test]
 fn a_value_that_is_not_kept_gives_way_to_the_last_one() {
     let skin = skin(
         "{ a = 1 }",
