@@ -224,10 +224,11 @@ fn a_shared_table_with_room_for_much_is_gone_through_once() {
         edits.iter().map(|e| e.key.to_string()).collect::<Vec<_>>()
     };
     let keys = quick(
-        "local long = string.rep('k', 1100000)
+        "local long, all = string.rep('k', 1100000), {}
+        for i = 1, 10000 do all[i] = { [long] = i } end
         surfaces.under = function()
             refresh()
-            for i = 1, 20000 do vars[i] = { [long] = i } end
+            for i, t in all do vars[i] = t end
             vars.a = 1
             return text { value = 'x' }
         end",
@@ -248,9 +249,10 @@ fn a_shared_table_with_room_for_much_is_gone_through_once() {
 
     // Where it is data there is an end to it.
     let much = quick(
-        "local long = string.rep('k', 400000)
+        "local long, all = string.rep('k', 400000), {}
+        for i = 1, 4000 do all[i] = { [long] = i } end
         surfaces.under = function()
-            for i = 1, 4000 do vars[i] = { [long] = i } end
+            for i, t in all do vars[i] = t end
             return text { value = 'x' }
         end",
     );
