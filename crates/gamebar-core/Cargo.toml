@@ -15,8 +15,11 @@ libm = "0.2"
 # Runs the skins' scripts. Luau itself is C++ and is compiled in. Pinned: an update can add a
 # global to the sandbox.
 mlua = { version = "=0.12.3", features = ["luau", "vendored"] }
+semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The skins' manifests.
+toml_edit.workspace = true
 # The zlib stream inside a PNG's IDAT chunks.
 miniz_oxide = "0.8"
 # The face cache's file name carries a SHA-1 of the converter's identity.

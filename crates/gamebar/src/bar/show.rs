@@ -24,7 +24,7 @@ use super::RenderInput;
 use super::render::rows_to_draw;
 use crate::settings::SettingsFile;
 use crate::skin_package::SkinPackage;
-use crate::skins;
+use crate::skins::{self, folder::SkinFolder};
 use crate::vars_store::VarsStore;
 use crate::vars_sync::VarsSync;
 
@@ -88,14 +88,14 @@ pub struct Show {
     warnings: Vec<String>,
 }
 
-/// The first of `names` that there is, with its folder; None for the minimal skin.
-fn find(user_dir: &Path, names: &Names, warnings: &mut Vec<String>) -> Option<(String, PathBuf)> {
+/// The first of `names` that there is; None for the minimal skin.
+fn find(user_dir: &Path, names: &Names, warnings: &mut Vec<String>) -> Option<SkinFolder> {
     for name in names.iter().flatten() {
         if name == MINIMAL {
             return None;
         }
-        match skins::folder(user_dir, name) {
-            Ok(folder) => return Some((name.clone(), folder)),
+        match skins::folder::find(user_dir, name) {
+            Ok(skin) => return Some(skin),
             Err(why) => warnings.push(why),
         }
     }
@@ -210,13 +210,15 @@ impl Show {
         }
         let found = find(&playing.user_dir, &names, &mut self.warnings);
         playing.names = names;
-        let name = found.as_ref().map(|(name, _)| name.clone());
+        let name = found.as_ref().map(|skin| skin.manifest.name.clone());
         if !is_first && name == playing.chosen {
             return;
         }
         playing.chosen = name;
         self.warnings.extend(playing.end());
-        let chosen = found.map(|(name, folder)| {
+        let chosen = found.map(|skin| {
+            let params = skin.manifest.params();
+            let name = skin.manifest.name;
             let dir = skins::data_folder(&playing.user_dir, &name);
             let (store, stored, warning) = VarsStore::open(dir);
             self.warnings.extend(warning);
@@ -229,8 +231,9 @@ impl Show {
             }
             Skin {
                 name,
-                package: Rc::new(SkinPackage::new(folder)),
+                package: Rc::new(SkinPackage::new(skin.path)),
                 vars: Vars {
+                    params,
                     stored,
                     ..Vars::default()
                 },

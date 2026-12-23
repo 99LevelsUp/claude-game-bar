@@ -81,6 +81,9 @@ impl Session {
         let dir = self.user().join("skins").join(name);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("skin.luau"), source).unwrap();
+        let manifest =
+            format!("name = '{name}'\nversion = '1.0.0'\ndescription = ''\ncontract = 1\n");
+        fs::write(dir.join("manifest.toml"), manifest).unwrap();
         dir
     }
 
@@ -323,4 +326,16 @@ fn the_variables_of_a_skin_are_kept() {
     let file = s.user().join("skin-data").join("keeping").join("vars.luau");
     assert!(fs::read_to_string(&file).unwrap().contains("runs = 1"));
     assert_eq!(s.drawn(80, 3), ["1"]);
+}
+
+#[test]
+fn a_skin_has_the_defaults_that_its_manifest_declares() {
+    let mut s = Session::new();
+    let source = "surfaces.under = function() return text { value = `{vars.faces}` } end";
+    let manifest = s.skin("counted", source).join("manifest.toml");
+    let declared = "[vars.faces]\ntype = 'number'\ndescription = ''\ndefault = 5\n";
+    let text = fs::read_to_string(&manifest).unwrap() + declared;
+    fs::write(&manifest, text).unwrap();
+    s.set("GAMEBAR_SKIN", "counted");
+    assert_eq!(s.drawn(80, 3), ["5"]);
 }

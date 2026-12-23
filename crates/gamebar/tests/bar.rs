@@ -515,6 +515,8 @@ fn own_skin(sb: &Sandbox, name: &str, source: &str) {
     let dir = sb.user().join("skins").join(name);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("skin.luau"), source).unwrap();
+    let manifest = format!("name = '{name}'\nversion = '1.0.0'\ndescription = ''\ncontract = 1\n");
+    std::fs::write(dir.join("manifest.toml"), manifest).unwrap();
 }
 
 #[test]
