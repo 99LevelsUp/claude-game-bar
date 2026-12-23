@@ -29,6 +29,7 @@ use gamebar_core::dirs::{runtime_dir, session_paths, state_paths};
 use gamebar_core::host::Host;
 use gamebar_core::json::{stringify, text};
 use gamebar_core::metrics::{ratelimits, tasks};
+use gamebar_core::text::{strip_ansi, vlen};
 
 const BIN: &str = env!("CARGO_BIN_EXE_claude-game-bar");
 
@@ -467,7 +468,7 @@ fn iso(secs: i64) -> String {
 }
 
 #[test]
-fn a_session_draws_its_model_and_context_on_one_line_cut_to_the_width() {
+fn a_session_draws_its_skin_within_the_width() {
     let sb = Sandbox::new();
     let mut b = sb.bar();
     b.greet("s", 80, 3);
@@ -476,21 +477,17 @@ fn a_session_draws_its_model_and_context_on_one_line_cut_to_the_width() {
         let (_, f) = line_where(&b.lines, Duration::from_secs(10), |v| {
             v["type"] == "frame"
                 && v["columns"] == columns
-                && v["text"].as_str().is_some_and(|t| t.contains("5h limit"))
+                && v["text"].as_str().is_some_and(|t| t.contains("30%"))
         })
         .expect("no frame with the usage");
-        f["text"].as_str().unwrap().to_owned()
+        strip_ansi(f["text"].as_str().unwrap())
     };
     let wide = text(&b, 80);
-    assert_eq!(wide.lines().count(), 1, "{wide}");
-    assert!(
-        wide.contains("Opus 5.5") && wide.contains("context 40%"),
-        "{wide}"
-    );
+    assert_eq!(wide.lines().count(), 2, "{wide}");
+    assert!(wide.contains("Opus 5.5") && wide.contains("40%"), "{wide}");
     b.send(&json!({ "type": "site", "columns": 36, "maxRows": 3 }));
     let narrow = text(&b, 36);
-    assert_eq!(narrow.trim_end().chars().count(), 36, "{narrow}");
-    assert!(narrow.chars().count() < wide.chars().count());
+    assert!(narrow.lines().all(|l| vlen(l) <= 36), "{narrow}");
 }
 
 #[test]
@@ -503,13 +500,70 @@ fn the_session_says_whether_joined_emoji_are_drawn_apart() {
     }));
     let drawn = |b: &Bar, start: &str| {
         line_where(&b.lines, Duration::from_secs(10), |v| {
-            v["text"].as_str().is_some_and(|t| t.starts_with(start))
+            let text = v["text"].as_str().map(strip_ansi);
+            text.is_some_and(|t| t.starts_with(start))
         })
         .is_some()
     };
-    assert!(drawn(&b, "👩\u{200d}🚀 · "));
+    assert!(drawn(&b, "👩\u{200d}🚀 "));
     b.send(&json!({ "type": "env", "env": { "GAMEBAR_JOINED_EMOJI": "0" } }));
-    assert!(drawn(&b, "👩🚀 · "));
+    assert!(drawn(&b, "👩🚀 "));
+}
+
+/// Puts a skin of the user's own into the sandbox.
+fn own_skin(sb: &Sandbox, name: &str, source: &str) {
+    let dir = sb.user().join("skins").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("skin.luau"), source).unwrap();
+}
+
+#[test]
+fn what_moves_in_a_skin_is_drawn_between_the_seconds_and_not_too_often() {
+    let sb = Sandbox::new();
+    let source = "local n = 0
+        local t = text { value = '0' }
+        surfaces.under = function() return t end
+        animate(function() while true do n += 1 t.value = tostring(n) wait(0.01) end end)";
+    own_skin(&sb, "fast", source);
+    let mut b = sb.bar();
+    b.greet("s", 80, 3);
+    b.send(&json!({ "type": "env", "env": { "GAMEBAR_SKIN": "fast" } }));
+    let next = || {
+        let is_number = |v: &Value| {
+            let text = v["text"].as_str().map(strip_ansi);
+            text.is_some_and(|t| t.trim().parse::<u32>().is_ok())
+        };
+        line_where(&b.lines, Duration::from_secs(10), is_number).expect("it does not move")
+    };
+    let (start, _) = next();
+    let mut last = start;
+    for _ in 0..12 {
+        last = next().0;
+    }
+    let took = last - start;
+    // Twelve gaps of 100 ms, less what the first line was late.
+    assert!(took >= Duration::from_millis(1000), "{took:?}");
+    assert!(took < Duration::from_secs(6), "{took:?}");
+}
+
+#[test]
+fn another_skin_is_said_to_the_mod() {
+    let sb = Sandbox::new();
+    own_skin(
+        &sb,
+        "one",
+        "surfaces.under = function() return text { value = 'one' } end",
+    );
+    let mut b = sb.bar();
+    b.greet("s", 80, 3);
+    b.frame(Duration::from_secs(10));
+    b.send(&json!({ "type": "env", "env": { "GAMEBAR_SKIN": "one" } }));
+    let is = |kind: &'static str| move |v: &Value| v["type"] == kind;
+    let within = Duration::from_secs(10);
+    assert!(line_where(&b.lines, within, is("chosen")).is_some());
+    b.send(&json!({ "type": "env", "env": { "GAMEBAR_SKIN": "missing" } }));
+    let (_, warning) = line_where(&b.lines, within, is("warning")).expect("no warning");
+    assert_eq!(warning["text"], "gamebar: there is no skin \"missing\"");
 }
 
 // In-process: a render of the test's own.

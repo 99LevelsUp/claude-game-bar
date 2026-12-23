@@ -1,0 +1,4 @@
+name = "minimal"
+version = "1.0.0"
+description = "Model, context, limits and folder. A part of the bar, for when there is no other skin."
+contract = 1

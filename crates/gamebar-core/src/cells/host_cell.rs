@@ -43,6 +43,13 @@ impl Cells {
         self.write_over(0, y, self.width, &text);
     }
 
+    /// Takes away the rows below everything that is drawn, down to `least` rows.
+    pub fn leave_out_free_rows(&mut self, least: usize) {
+        let used = self.free_row().unwrap_or(self.height);
+        self.height = used.max(least).min(self.height);
+        self.cells.truncate(self.width * self.height);
+    }
+
     /// Marks the last cell of the last row: something is wrong.
     pub fn mark_error(&mut self) {
         if let (Some(x), Some(y)) = (self.width.checked_sub(1), self.height.checked_sub(1)) {
@@ -80,6 +87,24 @@ mod tests {
             none.write_error(0, "x");
             assert!(plain(&none).concat().is_empty());
         }
+    }
+
+    #[test]
+    fn rows_below_what_is_drawn_can_be_left_out() {
+        let mut cells = Cells::new(4, 5);
+        cells.fill(0, 1, 1, 1, RED);
+        cells.leave_out_free_rows(0);
+        assert_eq!((cells.height(), cells.lines().len()), (2, 2));
+        cells.leave_out_free_rows(4);
+        assert_eq!(cells.height(), 2);
+        cells.mark_error();
+        assert_eq!(plain(&cells), ["    ", "   !"]);
+        let rows = |least| {
+            let mut empty = Cells::new(4, 5);
+            empty.leave_out_free_rows(least);
+            empty.lines().len()
+        };
+        assert_eq!((rows(0), rows(1)), (0, 1));
     }
 
     #[test]

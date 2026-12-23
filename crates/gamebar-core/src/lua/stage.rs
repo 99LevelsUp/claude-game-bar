@@ -291,7 +291,8 @@ impl Stage {
             || scripts.any(Script::has_error)
     }
 
-    /// Draws `surface`, and what is wrong with it.
+    /// Draws `surface`, and what is wrong with it. The one under the prompt gets no higher than what
+    /// is in it.
     pub fn draw(&self, surface: Surface, cells: &mut Cells) {
         if let Some(last) = &self.last_failure {
             cells.write_error(0, self.failure.as_ref().unwrap_or(last));
@@ -307,8 +308,12 @@ impl Stage {
         {
             cells.add_error(hung);
         }
-        if surface == Surface::Under && self.has_error() {
-            cells.mark_error();
+        if surface == Surface::Under {
+            let has_error = self.has_error();
+            cells.leave_out_free_rows(usize::from(has_error));
+            if has_error {
+                cells.mark_error();
+            }
         }
     }
 
@@ -335,15 +340,18 @@ impl Stage {
         players.filter_map(Player::next_wake).reduce(f64::min)
     }
 
-    /// Demands of `registry` what the skins use, when that changed.
-    pub fn demand(&mut self, registry: &mut Registry) {
+    /// Demands of `registry` what the skins use. Returns whether these are other metrics
+    /// than before.
+    pub fn demand(&mut self, registry: &mut Registry) -> bool {
         for first in std::mem::take(&mut self.gone) {
             Script::release_as(first, registry);
         }
+        let mut is_new = false;
         for (player, first) in [(&self.chosen, 0), (&self.stand_in, MINIMAL)] {
             if let Some(script) = player.as_ref().and_then(|p| p.script.as_ref()) {
-                script.demand_as(first, registry);
+                is_new |= script.demand_as(first, registry);
             }
         }
+        is_new
     }
 }

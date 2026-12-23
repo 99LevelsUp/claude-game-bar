@@ -9,6 +9,7 @@ use gamebar_core::metrics::catalogue::Source;
 use gamebar_core::metrics::registry::Registry;
 use gamebar_core::metrics::value::Item;
 use gamebar_core::metrics::value::MetricValue::{self, Count, Enum, Items, Percent};
+use gamebar_core::text::JoinedEmoji;
 
 /// A skin that says how often its function under the prompt ran, and the value of `body` in it.
 fn counting(body: &str) -> Skin {
@@ -478,6 +479,7 @@ fn nothing_is_missed_by_a_bar_that_sleeps_until_the_next_wake() {
             values: None,
             surfaces: &[(Surface::Under, 20, 1)],
             glyphs: GlyphSets::default(),
+            joined: JoinedEmoji::default(),
         });
         seen.push(skin.drawn(20, 1).trim_end().to_owned());
         let Some(at) = skin.script.next_wake() else {

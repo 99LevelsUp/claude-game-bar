@@ -13,7 +13,8 @@
 //!   been running, so the shim can tell a live process from a stuck one;
 //! - the render thread, with a stack of [`RENDER_STACK`], makes every core call. It
 //!   draws on each change and at each whole second, at most once per [`MIN_GAP`], and sends a
-//!   frame only when its bytes or its size differ from the last one sent.
+//!   frame only when its bytes or its size differ from the last one sent. In between it goes on
+//!   with what moves in the skin ([`show`]), as often.
 //!
 //! The mod's hook events ([`events`]) become lines of the session's journal, which the render folds
 //! into the session's state. What sessions measure for each other (git, the pull request, the Git
@@ -35,9 +36,9 @@ mod git;
 pub mod lines;
 pub mod overlay;
 pub mod payload;
-mod plain;
 pub mod render;
 pub mod shared;
+pub mod show;
 pub mod version;
 
 use std::collections::{HashMap, VecDeque};
@@ -66,6 +67,7 @@ use overlay::{Overlay, SessionFiles};
 use payload::ModSession;
 use render::{DrawnFrame, frame_text};
 use shared::{SharedSources, Tools, Wants};
+use show::Show;
 
 /// The stack of the render thread. A skin nests its elements, and the default 2 MiB of a spawned
 /// thread leaves little room for walking them.
@@ -96,8 +98,13 @@ pub struct RenderInput<'a> {
     pub data: Value,
     /// Seconds since the epoch, with a fraction.
     pub now: f64,
-    /// The status line's width.
+    /// The status line's width, and the rows an answer may take.
     pub columns: u32,
+    pub rows: u32,
+    /// How often this session's process was ended because a render did not end.
+    pub hangs: u32,
+    /// The session's skin.
+    pub show: Option<&'a mut Show>,
 }
 
 /// The render: a session's lines, without newlines, through the host.
@@ -144,7 +151,7 @@ impl Config {
         let count: fn() -> Option<usize> = crate::procs::msys_count;
         Config {
             base_env: Arc::new(vars),
-            render: plain::render,
+            render: render::render,
             clock: wall_clock,
             git: ToolCommand::git(),
             gh: (!inert).then(ToolCommand::gh),
@@ -254,7 +261,7 @@ pub fn serve(input: Box<dyn BufRead + Send>, out: Out, config: Config) {
             .spawn(move || keep_alive(&out, &rendering, &stopped))
     };
     let render = {
-        let (out, signal) = (out.clone(), signal.clone());
+        let (out, signal, events) = (out.clone(), signal.clone(), events.clone());
         std::thread::Builder::new()
             .name("gamebar-render".into())
             .stack_size(RENDER_STACK)
@@ -262,7 +269,12 @@ pub fn serve(input: Box<dyn BufRead + Send>, out: Out, config: Config) {
                 // Sent however the thread ends, a panic outside a render's own guard included:
                 // serve then returns, the process ends and the mod starts the next one.
                 let _done = DoneOnDrop(signal);
-                Bar::new(config, out, rendering).run(&inbox);
+                let wake = move || {
+                    let _ = events.send(Inbox::Wake);
+                };
+                let mut bar = Bar::new(config, out, rendering, Show::new(Arc::new(wake)));
+                bar.run(&inbox);
+                bar.show.end();
             })
     };
     if keepalive.is_err() || render.is_err() {
@@ -351,6 +363,8 @@ enum Inbox {
     Line(ShimLine),
     /// A line from the shim that cannot be read, and why.
     BadLine(String),
+    /// The skin has something to go on with.
+    Wake,
     /// stdin closed.
     Closed,
 }
@@ -428,6 +442,8 @@ struct Bar {
     session: ModSession,
     files: SessionFiles,
     metrics: Registry,
+    show: Show,
+    hangs: u32,
     /// Each runtime directory checked, and whether it is private.
     runtime_dirs: HashMap<String, bool>,
     /// When the process, behind the version the mod wants, looks for it again.
@@ -444,7 +460,7 @@ struct Bar {
 }
 
 impl Bar {
-    fn new(config: Config, out: Out, rendering: Rendering) -> Bar {
+    fn new(config: Config, out: Out, rendering: Rendering, show: Show) -> Bar {
         Bar {
             behind: None,
             restarting: false,
@@ -472,6 +488,8 @@ impl Bar {
             session: ModSession::default(),
             files: SessionFiles::new(),
             metrics: Registry::new(),
+            show,
+            hangs: 0,
             runtime_dirs: HashMap::new(),
             last: None,
             last_error: None,
@@ -482,6 +500,8 @@ impl Bar {
     fn run(&mut self, inbox: &Receiver<Inbox>) {
         // Something to draw that the shim has not seen: the first frame, or a change.
         let mut dirty = true;
+        // The skin has something to go on with.
+        let mut is_woken = false;
         let mut next_tick = Instant::now();
         let mut last_cycle: Option<Instant> = None;
         loop {
@@ -497,18 +517,27 @@ impl Bar {
             dirty |= self.take_news();
             let now = Instant::now();
             let earliest = last_cycle.map_or(now, |t| t + MIN_GAP);
-            let due = if dirty {
-                earliest
+            let refresh_at = if dirty { now } else { next_tick };
+            let wake = if is_woken {
+                Some(now)
             } else {
-                next_tick.max(earliest)
+                self.show.next_wake()
             };
+            let due = wake.map_or(refresh_at, |at| at.min(refresh_at));
+            let due = due.max(earliest);
             if self.drawable() && now >= due {
+                is_woken = false;
                 self.rendering.set(Some(now));
-                self.cycle();
+                if now >= refresh_at {
+                    self.cycle();
+                    dirty = self.show.take_unsettled();
+                    next_tick = next_whole_second(self.config.clock);
+                } else {
+                    self.go_on();
+                }
                 self.rendering.set(None);
+                self.tell_of_skin();
                 last_cycle = Some(Instant::now());
-                dirty = false;
-                next_tick = next_whole_second(self.config.clock);
                 continue;
             }
             let wait = if self.drawable() {
@@ -527,6 +556,7 @@ impl Bar {
                 match e {
                     Inbox::Closed => return,
                     Inbox::Line(line) => dirty |= self.take_line(line),
+                    Inbox::Wake => is_woken = true,
                     Inbox::BadLine(why) => {
                         if self.greeting != Greeting::Refused {
                             self.out.say(&BarLine::Error(&why));
@@ -558,10 +588,13 @@ impl Bar {
             (
                 Greeting::Waiting,
                 ShimLine::Hello {
-                    protocol, version, ..
+                    protocol,
+                    version,
+                    hangs,
                 },
             ) if protocol == PROTOCOL => {
                 self.greeting = Greeting::Spoken;
+                self.hangs = hangs;
                 if let Some(wanted) = version {
                     self.want_version(&wanted);
                 }
@@ -664,6 +697,7 @@ impl Bar {
         };
         let outcome = if rows == 0 {
             self.shared.want(Wants::default()); // what is not drawn is not measured
+            self.show.hide();
             Ok(DrawnFrame {
                 frame: String::new(),
                 columns,
@@ -672,6 +706,50 @@ impl Bar {
         } else {
             self.draw(payload, columns, rows, second)
         };
+        self.send(outcome);
+    }
+
+    /// Goes on with what moves in the skin and sends what changed.
+    fn go_on(&mut self) {
+        let Some((columns, rows)) = self.site else {
+            return;
+        };
+        if rows == 0 {
+            self.show.hide();
+            return;
+        }
+        let show = &mut self.show;
+        let lines = catch_unwind(AssertUnwindSafe(|| show.go_on()));
+        let outcome = match lines {
+            Ok(None) => return,
+            Ok(Some(lines)) => Ok(DrawnFrame {
+                frame: frame_text(&lines),
+                columns,
+                rows,
+            }),
+            Err(_) => Err(self.render_failed()),
+        };
+        self.send(outcome);
+    }
+
+    /// What a render that panicked leaves is not used again.
+    fn render_failed(&mut self) -> String {
+        self.show.drop_skin();
+        "the render failed".to_owned()
+    }
+
+    /// Says what the user should know of the skin, and when it is another one.
+    fn tell_of_skin(&mut self) {
+        for text in self.show.take_warnings() {
+            self.warn_once(format!("gamebar: {text}"));
+        }
+        if self.show.take_chosen_anew() {
+            self.hangs = 0;
+            self.out.say(&BarLine::Chosen);
+        }
+    }
+
+    fn send(&mut self, outcome: Result<DrawnFrame, String>) {
         match outcome {
             Ok(frame) => {
                 if self.last.as_ref() != Some(&frame) {
@@ -702,7 +780,7 @@ impl Bar {
         let render = self.config.render;
         let rates = &self.rates;
         let (files, runtime_dirs) = (&mut self.files, &mut self.runtime_dirs);
-        let metrics = &mut self.metrics;
+        let (metrics, show, hangs) = (&mut self.metrics, &mut self.show, self.hangs);
         let mut lines_in = std::mem::take(&mut self.pending);
         let (mut hidden_dir, mut shared_dir) = (None, None);
         let drawn = catch_unwind(AssertUnwindSafe(|| {
@@ -729,6 +807,9 @@ impl Bar {
                 data: payload,
                 now: now_s,
                 columns,
+                rows,
+                hangs,
+                show: Some(show),
             };
             render(&mut host, input).map(|lines| frame_text(&lines))
         }));
@@ -757,7 +838,7 @@ impl Bar {
                 rows,
             }),
             Ok(Err(e)) => Err(e),
-            Err(_) => Err("the render failed".to_owned()),
+            Err(_) => Err(self.render_failed()),
         }
     }
 
@@ -790,7 +871,7 @@ mod tests {
     fn config() -> Config {
         Config {
             base_env: Arc::new(HashMap::new()),
-            render: plain::render,
+            render: render::render,
             clock: wall_clock,
             git: ToolCommand::git(),
             gh: None,
@@ -805,7 +886,9 @@ mod tests {
     }
 
     fn bar(config: Config) -> Bar {
-        Bar::new(config, Out::new(Box::new(io::sink())), Rendering::default())
+        let out = Out::new(Box::new(io::sink()));
+        let show = Show::new(Arc::new(|| ()));
+        Bar::new(config, out, Rendering::default(), show)
     }
 
     #[test]

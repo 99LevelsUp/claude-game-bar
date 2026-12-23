@@ -191,6 +191,8 @@ pub struct Script {
     shared: Rc<Shared>,
     vars: RefCell<vars::State>,
     built: RefCell<Vec<Built>>,
+    /// The metrics that were demanded last.
+    demanded: RefCell<BTreeSet<&'static str>>,
     walks: Cell<usize>,
     /// The time of the first frame and of the last one.
     times: Cell<Option<(f64, f64)>>,
@@ -272,6 +274,7 @@ impl Script {
             shared,
             vars: RefCell::new(vars),
             built: RefCell::default(),
+            demanded: RefCell::default(),
             walks: Cell::default(),
             times: Cell::default(),
             is_full: Cell::default(),

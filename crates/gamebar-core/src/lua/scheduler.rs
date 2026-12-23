@@ -24,7 +24,7 @@ use crate::glyph_sets::GlyphSets;
 use crate::metrics::catalogue::Metric;
 use crate::metrics::registry::{Owner, Registry};
 use crate::metrics::value::{MetricValue, Values};
-use crate::text::vlen;
+use crate::text::{JoinedEmoji, vlen};
 
 /// A place where a skin can draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -217,6 +217,8 @@ pub struct Frame<'a> {
     pub surfaces: &'a [(Surface, usize, usize)],
     /// The glyph sets that may be drawn.
     pub glyphs: GlyphSets,
+    /// How joined emoji are drawn, by which texts are measured.
+    pub joined: JoinedEmoji,
 }
 
 impl Script {
@@ -290,8 +292,12 @@ impl Script {
     }
 
     fn follow_surfaces(&self, frame: &Frame) {
-        let old = std::mem::replace(&mut self.shared.context.borrow_mut().glyphs, frame.glyphs);
-        let has_new_glyphs = old != frame.glyphs;
+        let has_new_glyphs = {
+            let mut context = self.shared.context.borrow_mut();
+            let old = (context.glyphs, context.joined);
+            (context.glyphs, context.joined) = (frame.glyphs, frame.joined);
+            old != (frame.glyphs, frame.joined)
+        };
         if has_new_glyphs {
             self.shared.tree.borrow_mut().forget_sizes();
         }
@@ -922,9 +928,9 @@ impl Script {
         Some(self.shared.tree.borrow().outline(root, &context))
     }
 
-    /// Demands of `registry` what the skin uses, when that changed.
-    pub fn demand(&self, registry: &mut Registry) {
-        self.demand_as(0, registry);
+    /// Demands of `registry` what the skin uses. Returns whether these are other metrics than before.
+    pub fn demand(&self, registry: &mut Registry) -> bool {
+        self.demand_as(0, registry)
     }
 
     /// Ends what [`Script::demand_as`] demanded as `first`.
@@ -935,15 +941,17 @@ impl Script {
     }
 
     /// The same as the owner `first` and those right after it.
-    pub(super) fn demand_as(&self, first: Owner, registry: &mut Registry) {
+    pub(super) fn demand_as(&self, first: Owner, registry: &mut Registry) -> bool {
         if !self.shared.is_demand_new.replace(false) {
-            return;
+            return false;
         }
         let every = self.shared.every.borrow();
+        let mut all = BTreeSet::new();
         let mut of = |owner: Owner, keys: BTreeSet<&'static str>| {
             registry.release(first + owner);
             for key in keys {
                 registry.demand(first + owner, key, every.get(key).copied());
+                all.insert(key);
             }
         };
         of(0, self.shared.used.borrow().clone());
@@ -953,6 +961,7 @@ impl Script {
             let keys = b.into_iter().flat_map(|b| b.reads.iter().chain(&b.shows));
             of(surface.owner(), keys.map(|d| d.key).collect());
         }
+        self.demanded.replace(all.clone()) != all
     }
 }
 

@@ -623,6 +623,10 @@ async function onLine($: EngineInterface, b: Bar, text: string) {
     case 'restart':
       if (typeof line.path === 'string' && line.path !== '') await onRestart($, b, line.path)
       return
+    case 'chosen':
+      // The skin that hung is no longer the one that is drawn.
+      hangs = 0
+      break
   }
   await patchView($, () => ({ link: 'live' }))
 }

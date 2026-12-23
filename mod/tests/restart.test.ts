@@ -250,6 +250,26 @@ test('a new child hears how often a render of its session hung', async ($, on) =
   await ui.unmount()
 })
 
+test('the hangs of a skin do not count for the one chosen after it', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  const hang = async () => {
+    host.child().say({ type: 'keepalive', stuck_ms: 6_000 })
+    await settle(host)
+    await host.clock.advance(5_000)
+    await settle(host)
+    return host.child().sent[0]?.hangs
+  }
+  host.child().hello()
+  expect(await hang()).toBe(1)
+  host.child().hello()
+  host.child().say({ type: 'chosen' })
+  await settle(host)
+  expect(await hang()).toBe(1)
+  await ui.unmount()
+})
+
 test('a restart line starts the binary it names, and one from that binary is not followed', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())
