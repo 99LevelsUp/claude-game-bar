@@ -62,6 +62,8 @@ fn a_downloaded_skin_is_copied_and_drawn_by_every_session() {
 
     let why = s.ask("dev doom");
     assert!(why.contains("is there already"), "{why}");
+    s.ask("update");
+    assert_eq!(s.result(), "there is no skin to update");
     assert_eq!(fs::read_to_string(own.join("skin.luau")).unwrap(), script);
     // Its user takes it away, and the download is drawn again.
     fs::remove_dir_all(&own).unwrap();

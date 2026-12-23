@@ -111,6 +111,10 @@ fn sessions_look_once_a_day_together() {
     assert_eq!(u.version(), "1.1.0");
     u.check(NOW + DAY);
     assert_eq!(u.version(), "1.2.0");
+    // What the source took back does not come in the place of a newer one.
+    u.offer("a/skins", "1.1.0");
+    u.check(NOW + 2 * DAY);
+    assert_eq!(u.version(), "1.2.0");
     // A clock that was set back does not hold the next look off.
     u.offer("a/skins", "1.3.0");
     u.check(NOW - 300 * DAY);
@@ -170,11 +174,12 @@ fn a_source_that_does_not_answer_is_asked_again_in_an_hour() {
 #[test]
 fn a_large_update_is_told_of_once_and_waits_for_the_users_word() {
     let u = User::new();
-    let large = |version: &str| {
-        let content = vec![0; (200 << 20) + 1];
+    let large_of = |version: &str, byte: u8| {
+        let content = vec![byte; (200 << 20) + 1];
         let archive = skin("doom", version, "x", vec![file("package/big", &content)]);
         u.server.offer("a/skins", &[("doom", version, 1, &archive)]);
     };
+    let large = |version: &str| large_of(version, 0);
     large("1.1.0");
     let told = u.check(NOW);
     let command = "/game-bar skin update doom confirm";
@@ -207,6 +212,13 @@ fn a_large_update_is_told_of_once_and_waits_for_the_users_word() {
     large("1.2.0");
     assert_eq!(u.check(NOW + 2 * DAY).len(), 1, "a new version is told of");
     assert_eq!(asked_of(&u.dir(), &offer), None);
+    large_of("1.2.0", 1);
+    let told = u.check(NOW + 3 * DAY);
+    assert_eq!(
+        told,
+        Vec::<String>::new(),
+        "another package, no other version"
+    );
     assert_eq!(u.store().install(&offer, NOW, &how), Outcome::Installed);
     assert_eq!(u.version(), "1.1.0");
 }
@@ -236,7 +248,6 @@ fn a_look_removes_what_nobody_used_for_long() {
 #[test]
 fn a_name_that_several_sources_have_needs_its_source() {
     let u = User::new();
-    fs::remove_dir_all(u.dir().join("skins/doom@1.0.0")).unwrap();
     let find = |source: Option<&Source>, version: Option<&str>| {
         let version = version.map(|v| v.parse().unwrap());
         let wish = Wish {
@@ -246,6 +257,9 @@ fn a_name_that_several_sources_have_needs_its_source() {
         };
         find_offer(&u.store(), &u.settings.sources, wish, NOW, true)
     };
+    let there = find(None, None).unwrap();
+    assert_eq!(there.source, source("a/skins"), "it is from there");
+    fs::remove_dir_all(u.dir().join("skins/doom@1.0.0")).unwrap();
     let why = find(None, None).unwrap_err();
     assert!(why.contains("a/skins/doom, b/skins/doom"), "{why}");
     let b = source("b/skins");

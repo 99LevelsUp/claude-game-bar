@@ -32,6 +32,9 @@ fn a_skin_from_a_source_is_found_chosen_and_drawn() {
     s.ask("add https://github.com/A/Skins");
     let said = "a/skins is a source now; it has doom 1.0.0, plain 2.0.0";
     assert_eq!(s.result(), said);
+    s.ask("add a/skins");
+    s.result();
+    assert_eq!(settings::read(&u.dir()).unwrap().sources.len(), 1);
     let list = s.ask("list");
     assert!(
         list.contains("  doom 1.0.0, from a/skins, not installed"),
@@ -88,6 +91,11 @@ fn a_declared_variable_is_set_and_a_wrong_value_changes_nothing() {
     let mut s = u.session();
     assert_eq!(s.ask("use mine"), "mine is the skin now");
     assert!(s.shows("own"));
+    // Chosen once more, it starts anew: that is how one that hung comes back.
+    let is_chosen = |s: &session::Session| s.line(LONG, |l| l["type"] == "chosen").is_some();
+    assert!(is_chosen(&s));
+    s.ask("use mine");
+    assert!(is_chosen(&s));
     assert_eq!(s.ask("set mine faces 5"), "faces of mine is 5 now");
     let why = s.ask("set mine faces x");
     assert_eq!(why, "faces stays as it is: it must be a number");
