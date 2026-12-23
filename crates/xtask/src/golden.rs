@@ -142,6 +142,24 @@ mod tests {
     }
 
     #[test]
+    fn a_difference_is_told_of_by_its_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a.rects");
+        let of = |was: &str, is: &str| {
+            fs::write(&file, was).unwrap();
+            difference(&file, is)
+        };
+        assert_eq!(of("a\nb\n", "a\nb\n"), None);
+        let how = of("a\nb\n", "a\nc\n").unwrap();
+        assert!(how.starts_with("line 2\n  was b"), "{how}");
+        let how = of("a\n", "a\nb\n").unwrap();
+        assert!(how.starts_with("line 2\n  was nothing"), "{how}");
+        for (was, is) in [("a\nb", "a\nb\n"), ("a\nb\r\n", "a\nb\n")] {
+            assert_eq!(of(was, is).unwrap(), "line 2: only how it ends");
+        }
+    }
+
+    #[test]
     fn the_test_skin_shows_every_metric() {
         let skin = test_skin();
         let full = show(&skin, 200, 5, None);

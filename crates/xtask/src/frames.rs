@@ -190,17 +190,31 @@ fn values(n: u32, without: Option<&str>) -> Values {
 
 /// What `skin` shows in a room of `width` times `height` cells, without the metric `without`.
 pub fn show(skin: &Skin, width: usize, height: usize, without: Option<&str>) -> Shown {
-    let shown = (0..TRIES).find_map(|_| try_show(skin, width, height, without));
-    shown.unwrap_or_else(|| {
-        Shown::failed("the scripts ran out of time each time they were tried".into())
-    })
+    let mut furthest = Shown::default();
+    for _ in 0..TRIES {
+        match try_show(skin, width, height, without) {
+            Ok(shown) => return shown,
+            Err(shown) if shown.all_rects.len() >= furthest.all_rects.len() => furthest = shown,
+            Err(_) => {}
+        }
+    }
+    let error = "the scripts ran out of time each time they were tried";
+    furthest.all_errors.push(error.into());
+    furthest.error = Some(error.into());
+    furthest
 }
 
-/// None when a script ran out of time, which another try may not do.
-fn try_show(skin: &Skin, width: usize, height: usize, without: Option<&str>) -> Option<Shown> {
+/// An error is what was found until a script ran out of time, which another try may not do.
+fn try_show(
+    skin: &Skin,
+    width: usize,
+    height: usize,
+    without: Option<&str>,
+) -> Result<Shown, Shown> {
     let script = match skin.load() {
         Ok(script) => script,
-        Err(e) => return (e.kind != ErrorKind::Budget).then(|| Shown::failed(e.message)),
+        Err(e) if e.kind == ErrorKind::Budget => return Err(Shown::default()),
+        Err(e) => return Ok(Shown::failed(e.message)),
     };
     let line = |line: String| line + "\n";
     let mut rects = String::new();
@@ -216,7 +230,11 @@ fn try_show(skin: &Skin, width: usize, height: usize, without: Option<&str>) -> 
         });
         if let Some(e) = script.error(Surface::Under) {
             if e.kind == ErrorKind::Budget {
-                return None;
+                return Err(Shown {
+                    all_rects,
+                    all_errors,
+                    ..Shown::default()
+                });
             }
             let error = clean(&e.message);
             if !all_errors.contains(&error) {
@@ -228,7 +246,7 @@ fn try_show(skin: &Skin, width: usize, height: usize, without: Option<&str>) -> 
         all_rects += &rects;
     }
     if let Some(error) = all_errors.first() {
-        return Some(Shown {
+        return Ok(Shown {
             error: Some(error.clone()),
             all_rects,
             all_errors,
@@ -237,7 +255,7 @@ fn try_show(skin: &Skin, width: usize, height: usize, without: Option<&str>) -> 
     }
     let mut cells = Cells::new(width, height);
     script.draw(Surface::Under, &mut cells);
-    Some(Shown {
+    Ok(Shown {
         rects,
         all_rects,
         cells: cells.lines().into_iter().map(line).collect(),

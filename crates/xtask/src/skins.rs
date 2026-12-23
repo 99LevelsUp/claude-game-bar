@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -48,6 +49,16 @@ fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     Ok(all)
 }
 
+/// `path` in capitals, letter by letter as Windows compares names: one whose capital would be more
+/// than one letter stays as it is.
+fn capitals(path: &str) -> String {
+    let capital = |c: char| {
+        let mut all = c.to_uppercase();
+        all.next().filter(|_| all.next().is_none()).unwrap_or(c)
+    };
+    path.chars().map(capital).collect()
+}
+
 /// Two of `names`, which are paths, that are one and the same where the case of letters does not
 /// count, as on Windows. A folder counts as a path too.
 fn alike(names: &[String]) -> Option<(&str, &str)> {
@@ -55,10 +66,7 @@ fn alike(names: &[String]) -> Option<(&str, &str)> {
     for name in names {
         let ends = name.match_indices('/').map(|(at, _)| at);
         for path in ends.chain([name.len()]).map(|end| &name[..end]) {
-            // Two small letters can have one capital, and the other way round.
-            let other = *seen
-                .entry(path.to_uppercase().to_lowercase())
-                .or_insert(path);
+            let other = *seen.entry(capitals(path)).or_insert(path);
             if other != path {
                 return Some((other, path));
             }
@@ -67,9 +75,26 @@ fn alike(names: &[String]) -> Option<(&str, &str)> {
     None
 }
 
+/// Takes no more than a package may have.
+struct Package(Vec<u8>);
+
+impl Write for Package {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if (self.0.len() + bytes.len()) as u64 > PACKAGE {
+            let why = format!("its package is over {} MiB", PACKAGE >> 20);
+            return Err(io::Error::other(why));
+        }
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// The folder `dir` as a package. The same files always give the same bytes.
 fn pack(dir: &Path) -> Result<Vec<u8>, String> {
-    let mut tar = Builder::new(GzEncoder::new(Vec::new(), Compression::best()));
+    let mut tar = Builder::new(GzEncoder::new(Package(Vec::new()), Compression::best()));
     let files = files(dir)?;
     let names: Vec<String> = files.iter().map(|(name, _)| name.clone()).collect();
     if let Some((one, other)) = alike(&names) {
@@ -77,25 +102,24 @@ fn pack(dir: &Path) -> Result<Vec<u8>, String> {
     }
     for (name, path) in files {
         let failed = |e| format!("{}: {e}", path.display());
-        let bytes = fs::read(&path).map_err(failed)?;
+        let file = fs::File::open(&path).map_err(failed)?;
+        let size = file.metadata().map_err(failed)?.len();
         let mut header = Header::new_gnu();
         header.set_entry_type(EntryType::Regular);
         header.set_mode(0o644);
-        header.set_size(bytes.len() as u64);
+        header.set_size(size);
         let name = format!("package/{name}");
-        tar.append_data(&mut header, name, &bytes[..])
+        tar.append_data(&mut header, name, file.take(size))
             .map_err(failed)?;
     }
     let gz = tar.into_inner().map_err(|e| e.to_string())?;
-    gz.finish().map_err(|e| e.to_string())
+    let package = gz.finish().map_err(|e| e.to_string())?;
+    Ok(package.0)
 }
 
 /// Refuses the package `bytes` of the skin `name` when a bar would. It is unpacked into the new
 /// folder `at`, which is gone afterwards.
 fn check(bytes: &[u8], name: &str, at: &Path) -> Result<(), String> {
-    if bytes.len() as u64 > PACKAGE {
-        return Err(format!("its package is over {} MiB", PACKAGE >> 20));
-    }
     fs::create_dir(at).map_err(|e| format!("{}: {e}", at.display()))?;
     let checked = measure(bytes).and_then(|size| {
         unpack(bytes, at, size)?;
@@ -255,7 +279,16 @@ mod tests {
         assert!(alike(&["\u{c9}", "\u{e9}"]));
         // The two small forms of the Greek sigma.
         assert!(alike(&["\u{3c3}.png", "\u{3c2}.png"]));
+        assert!(!alike(&["stra\u{df}e.png", "strasse.png"]));
         assert!(!alike(&["img/a", "img/b", "imga", "a/img/a"]));
+    }
+
+    #[test]
+    fn a_package_grows_no_larger_than_a_bar_takes() {
+        let mut package = Package(vec![0; PACKAGE as usize - 1]);
+        package.write_all(b"1").unwrap();
+        let why = package.write_all(b"2").unwrap_err().to_string();
+        assert_eq!(why, "its package is over 50 MiB");
     }
 
     #[test]
