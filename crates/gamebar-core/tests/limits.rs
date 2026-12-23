@@ -213,38 +213,54 @@ fn ever_new_variables_do_not_pile_up() {
         }
         let edits = skin.script.take_edits().into_iter();
         let removed: Vec<_> = edits.filter(|e| e.value.is_none()).collect();
-        let first = removed.iter().map(|e| e.at as i64).min();
+        // The first ones were removed in the second frame.
+        let first = removed.iter().filter(|e| e.at == 2.0).count();
         (removed.len(), first)
     };
     let many = "for i = 1, 3000 do
-        vars[step * 3000 - 3000 + i] = nil
-        vars[step * 3000 + i] = true
+        vars[(10 - step) * 3000 + i] = nil
+        vars[(9 - step) * 3000 + i] = true
     end";
     // Of the twelve thousand removals the oldest are gone.
-    assert_eq!(run(many), (10_000, Some(2)));
+    assert_eq!(run(many), (10_000, 1000));
     let long = "local function name(n) return string.rep('k', 400000) .. n end
         vars[name(step - 1)] = nil
         vars[name(step)] = true";
-    assert_eq!(run(long), (2, Some(4)));
+    assert_eq!(run(long), (2, 0));
 }
 
 #[test]
 fn the_order_of_a_table_does_not_decide_what_else_is_read() {
-    for (first, second) in [("k", "x"), ("x", "k"), ("a", "b"), ("b", "a")] {
-        let skin = Skin::new(&format!(
-            "surfaces.under = function()
-                local t = {{ {first} = string.rep('1', 700000) }}
-                t.{second} = string.rep('2', 400000)
-                for i = 1, 3 do vars['p' .. i] = string.rep('x', 1048576) end
-                vars.a = t
-                vars.z = {{ string.rep('3', 500000) }}
-                return text {{ value = 'x' }}
-            end"
-        ));
-        skin.frame(None);
-        assert!(skin.script.take_edits().is_empty(), "{first} {second}");
-        let told = skin.script.take_notices();
-        assert!(told.contains(&"vars.z is not kept: too much changed at once".into()));
+    // Too large, too large for what is left, and holding itself.
+    for (plain, large, small) in [
+        (
+            1048576,
+            "string.rep('1', 700000)",
+            "string.rep('2', 400000)",
+        ),
+        (948576, "string.rep('1', 200000)", "string.rep('2', 150000)"),
+        (948576, "t", "string.rep('2', 50000)"),
+    ] {
+        for (first, second) in [(large, small), (small, large)] {
+            // A list is gone through from its start.
+            let skin = Skin::new(&format!(
+                "surfaces.under = function()
+                    local t = {{}}
+                    t[1] = {first} t[2] = {second}
+                    for i = 1, 3 do vars['p' .. i] = string.rep('x', 1048576) end
+                    vars.p4 = string.rep('x', {plain})
+                    if {plain} == 1048576 then vars.p4 = nil end
+                    vars.a = t
+                    vars.z = {{ string.rep('3', 60000) }}
+                    return text {{ value = 'x' }}
+                end"
+            ));
+            skin.frame(None);
+            assert_eq!(skin.error(), "");
+            let told = skin.script.take_notices();
+            let late = "vars.z is not kept: too much changed at once";
+            assert!(told.contains(&late.into()), "{first}, {second}: {told:?}");
+        }
     }
 }
 

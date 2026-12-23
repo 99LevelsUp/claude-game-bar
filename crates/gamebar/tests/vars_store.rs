@@ -369,23 +369,24 @@ fn a_file_with_as_many_entries_as_there_may_be_reads_back() {
         let edit = |n| Edit {
             key: Key::Index(n),
             value: value.clone(),
-            at: at + n as f64 / 1e6,
+            // The first ones are the newest.
+            at: at + (2 * most + 1 - n) as f64 / 1e3,
         };
-        a.0.save(keys.map(edit).collect(), clock(at + 1.0)).warning
+        a.0.save(keys.map(edit).collect(), clock(at + 25.0)).warning
     };
     let one = || Some(Literal::Flag(true));
     assert_eq!(save(1..=most, one(), 0.0), None);
-    assert_eq!(Session::start(dir, 2.0).1.matches("true").count(), 10_000);
+    assert_eq!(Session::start(dir, 26.0).1.matches("true").count(), 10_000);
     // Each removed one is still there beside the new ones, but for the oldest.
-    assert_eq!(save(1..=most, None, 2.0), None);
-    assert_eq!(save(most + 1..=2 * most - 5, one(), 4.0), None);
-    assert_eq!(found(dir, 6.0).matches("true").count(), 9_995);
+    assert_eq!(save(1..=most, None, 30.0), None);
+    assert_eq!(save(most + 1..=2 * most - 5, one(), 60.0), None);
+    assert_eq!(found(dir, 86.0).matches("true").count(), 9_995);
     let text = read(dir);
     let is_there = |n: i64| text.contains(&format!("[{n}] = "));
-    assert!(!is_there(most - 5) && is_there(most - 4));
+    assert!(is_there(5) && !is_there(6));
 
     // One too many is not written.
-    let warning = save(2 * most - 4..=2 * most + 1, one(), 7.0);
+    let warning = save(2 * most - 4..=2 * most + 1, one(), 90.0);
     assert!(warning.unwrap().contains("would have over 10000 entries"));
     assert_eq!(read(dir), text);
 }

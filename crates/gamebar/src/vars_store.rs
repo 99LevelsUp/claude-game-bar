@@ -141,6 +141,8 @@ impl VarsStore {
             let at = (clock.unix - (clock.now - edit.at)) * 1000.0;
             self.pending.insert(edit.key, (edit.value, at.round()));
         }
+        trim(&mut self.pending, true);
+        trim(&mut self.pending, false);
         let found = self.exchange((clock.unix * 1000.0).round());
         let (taken, why) = found.unwrap_or_else(|why| (BTreeMap::new(), Some(why)));
         if why.is_none() {
@@ -310,6 +312,28 @@ fn forget(entries: &mut Entries, mut size: usize) -> usize {
     size
 }
 
+/// Takes the oldest out of what waits to be saved, of the removals or of the values, until there is
+/// not more of them than the file may hold. What the script still has always fits.
+fn trim(pending: &mut BTreeMap<Key, (Option<Literal>, f64)>, are_removals: bool) {
+    let one = |(key, (value, at)): (&Key, &(Option<Literal>, f64))| {
+        let (length, entries) = value
+            .as_ref()
+            .map_or((0, 0), |value| (value.write().len(), value.entries()));
+        let is_it = value.is_none() == are_removals;
+        is_it.then(|| (*at, key.clone(), key.write().len() + length, 1 + entries))
+    };
+    let mut all: Vec<_> = pending.iter().filter_map(one).collect();
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let (mut size, mut count) = (0, 0);
+    for (_, key, length, entries) in all {
+        size += length;
+        count += entries;
+        if size > VARS_SIZE || count > VARS_ENTRIES {
+            pending.remove(&key);
+        }
+    }
+}
+
 /// The line of a removed variable.
 fn removal(key: &Key, at: f64) -> String {
     line(key, &Literal::Number(at))
@@ -334,6 +358,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn what_waits_for_a_file_that_cannot_be_written_has_a_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join(FILE), "broken").unwrap();
+        let clock = |now| Clock {
+            now,
+            unix: 1.8e9 + now,
+        };
+        let mut store = VarsStore::open(tmp.path().into(), clock(0.0)).0;
+        let mut save = |keys: std::ops::Range<i64>, value: Option<Literal>, at: f64| {
+            let edit = |n: i64| Edit {
+                key: Key::Index(n),
+                value: value.clone(),
+                at: at + n as f64 / 1e6,
+            };
+            store.save(keys.map(edit).collect(), clock(at + 1.0));
+            let keys = store.pending.keys();
+            keys.map(|k| k.to_string()).collect::<Vec<_>>().join(" ")
+        };
+        let text = |length| Some(Literal::Text(vec![b'x'; length]));
+        save(1..2, text(900_000), 1.0);
+        assert_eq!(save(2..3, text(100_000), 2.0), "[1] [2]");
+        assert_eq!(save(3..4, text(800_000), 3.0), "[2] [3]");
+        let list = |n| {
+            Some(Literal::Table(
+                (1..=n)
+                    .map(|n| (Key::Index(n), Literal::Flag(true)))
+                    .collect(),
+            ))
+        };
+        assert_eq!(save(4..5, list(9_997), 4.0), "[2] [3] [4]");
+        assert_eq!(save(5..6, list(1), 5.0), "[4] [5]");
+        let left = VARS_ENTRIES as i64;
+        store.seen = (1..=left + 5)
+            .map(|n| {
+                (
+                    Key::Index(n),
+                    Entry {
+                        value: text(1),
+                        named: None,
+                        at: 0.0,
+                    },
+                )
+            })
+            .collect();
+        let gone = |n: i64| Edit {
+            key: Key::Index(n),
+            value: None,
+            at: 6.0 + n as f64 / 1e3,
+        };
+        store.save((1..=left + 5).map(gone).collect(), clock(20.0));
+        assert_eq!(store.pending.len(), VARS_ENTRIES);
+        let is_there = |n| store.pending.contains_key(&Key::Index(n));
+        assert!(!is_there(5) && is_there(6));
+    }
+
+    #[test]
     fn a_process_that_only_reads_remembers_so_many_removals() {
         let tmp = tempfile::tempdir().unwrap();
         let clock = |now| Clock {
@@ -341,7 +421,7 @@ mod tests {
             unix: 1.8e9 + now,
         };
         let write = |generation: usize, at: f64| {
-            let keys = (1..=4000).map(|n| format!("[{}] = 1,", generation * 4000 + n));
+            let keys = (1..=4000).map(|n| format!("[{}] = 1,", (9 - generation) * 4000 + n));
             let text = format!("{{ values = {{ {} }} }}", keys.collect::<String>());
             fs::write(tmp.path().join(FILE), text).unwrap();
             let file = File::options().write(true).open(tmp.path().join(FILE));
@@ -357,7 +437,7 @@ mod tests {
         }
         assert_eq!(store.seen.len(), 4000 + VARS_ENTRIES);
         let is_there = |key| store.seen.contains_key(&Key::Index(key));
-        assert!(!is_there(1) && is_there(8001), "the oldest go first");
+        assert!(!is_there(36_001) && is_there(24_001), "the oldest go first");
         // After a month none is left.
         store.save(Vec::new(), clock(31.0 * 24.0 * 3600.0));
         assert_eq!(store.seen.len(), 4000);

@@ -191,7 +191,9 @@ impl std::fmt::Display for Skipped {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Skipped::Endless => f.write_str("a number that is not finite"),
-            Skipped::Key => f.write_str("a key that is neither a string nor a whole number"),
+            Skipped::Key => f.write_str(
+                "a key that is neither a string nor a whole number between -2^53 and 2^53",
+            ),
             Skipped::Kind(name) => write!(f, "a {name}"),
         }
     }
@@ -260,9 +262,9 @@ impl Reader {
         self.left = ALL;
         self.spend(0, 1)?;
         let before = self.left_for_all;
-        let value = self.data(value).inspect_err(|why| {
+        let value = self.data(value).inspect_err(|_| {
             // How far a table was read depends on the order of its entries, which is chance.
-            if value.is_table() && matches!(why, Refused::Large) {
+            if value.is_table() {
                 self.left_for_all = Size {
                     bytes: before.bytes.saturating_sub(ALL.bytes),
                     entries: before.entries.saturating_sub(ALL.entries),
