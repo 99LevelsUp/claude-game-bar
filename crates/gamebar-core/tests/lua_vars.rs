@@ -253,7 +253,7 @@ fn a_long_list_from_the_file_leaves_room_for_others() {
         if step == 2 then vars.list[1] = nil end
         if step == 3 then
             local list = table.create(90000, 1)
-            list[1] = print
+            list[1] = function() end
             vars.other = list
         end",
     );
