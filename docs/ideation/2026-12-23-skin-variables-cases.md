@@ -19,15 +19,20 @@ Owner's decision, 2026-12-23: scripts write into the table (idea 3), because tha
 - The table is read at most once a second, and only when a script ran, so a notice comes soon and the bar has a recent copy after a memory error.
 - A table that others changed is filled in place, so that a script's reference to it stays good. One that stands in several places is replaced.
 
+**What is already in the file wins a conflict** (owner's decision, 2026-12-23, over the later save winning and over the newest change by time). It is the same for edits by hand and for `/game-bar skin set`, which are ordinary changes of the file.
+
+**Changes spread within about two seconds** (owner's decision, 2026-12-23, over a save every ten seconds with a look at the file only then). A change is saved within a second. Every session looks once a second whether the file changed and takes over what is new. A skin that changes its variables all the time is saved at most once in ten seconds. The owner expected a saved variable to reach the other sessions like an event; without a server between the sessions the file takes that part. It also makes conflicts rare, since two sessions now have to change one variable within about two seconds, but it does not rule them out.
+
 What this does not give: a notice has no line number, a script sees a value that will be gone after a restart, and about a second of changes is lost with a memory error.
 
-Checked with a model of two sessions and two variables, all 1 048 576 combinations of the file, both bases and both tables: the bar never makes the file outgrow the larger of the limit and its earlier size, nothing is left out that would fit, and the state settles. 200 000 random documents with two limits kept the limit too, whatever the order of their keys. The model used the rule that the file wins a conflict, which is not decided yet. It leaves out defaults, failed writes, unreadable files and wrong types. A reading took 2 µs for a few variables, 0.6 ms for 1 500 entries and 5 ms at the limit on a desktop computer; the Raspberry Pi was not measured.
+Checked with a model of two sessions and two variables, all 1 048 576 combinations of the file, both bases and both tables: the bar never makes the file outgrow the larger of the limit and its earlier size, nothing is left out that would fit, and the state settles. 200 000 random documents with two limits kept the limit too, whatever the order of their keys. The model used the rule that the file wins a conflict. It leaves out defaults, failed writes, unreadable files and wrong types. A reading took 2 µs for a few variables, 0.6 ms for 1 500 entries and 5 ms at the limit on a desktop computer; the Raspberry Pi was not measured.
 
-This changes SCR-10 of the specification: "the previous value stays" holds for the file and no longer for the script, and a function inside a table keeps the whole variable from being saved, where it is only left out today.
+This changes SCR-10 of the specification: "the previous value stays" holds for the file and no longer for the script; a function inside a table keeps the whole variable from being saved, where it is only left out today; the change times and "the newest change wins" go; and saving every ten seconds becomes saving within a second.
+
+The cost of looking at the file once a second was not measured on the Raspberry Pi.
 
 ## Whichever way scripts write
 
-- Who wins when a session and the file both changed a variable, and whether edits by hand and `/game-bar skin set` differ from what scripts write.
 - Whether a session that always saves second may lose every time, and what authors are told about it.
 - Whether the session that loses a change shows a notice, and how often.
 - That merging goes by top-level variable, also for changes made together.
