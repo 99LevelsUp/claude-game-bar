@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-/// The largest whole number up to which every one is a number of its own.
+/// From this whole number on, others are read as the same number.
 const WHOLE: f64 = 9_007_199_254_740_992.0;
 
 /// A key of a table.
@@ -19,7 +19,7 @@ pub enum Key {
 impl Key {
     /// The key that the number `n` is; None when it is not a whole one.
     pub fn number(n: f64) -> Option<Key> {
-        (n.fract() == 0.0 && n.abs() <= WHOLE).then_some(Key::Index(n as i64))
+        (n.fract() == 0.0 && n.abs() < WHOLE).then_some(Key::Index(n as i64))
     }
 
     /// The key as it is written before an equals sign.
@@ -529,7 +529,7 @@ mod tests {
             ("{ [true] = 1 }", "a key is a string or a whole number"),
             ("{ [1.5] = 1 }", "a key is a string or a whole number"),
             (
-                "{ [9007199254740994] = 1 }",
+                "{ [9007199254740993] = 1 }",
                 "a key is a string or a whole number",
             ),
             ("{ [{}] = 1 }", "the tables are too deep"),
@@ -554,6 +554,7 @@ mod tests {
             assert!(error.contains(want), "{text:?}: {error}");
         }
         assert!(read("{{{}}}").is_ok());
+        assert!(read("{ [9007199254740991] = 1, [-9007199254740991] = 1 }").is_ok());
         let most = read("{ {1,2,3,4,5,6,7,8,9}, {1,2,3,4,5,6,7,8,9} }");
         assert_eq!(most.unwrap().entries(), 20);
         // Far deeper than the stack would bear.
