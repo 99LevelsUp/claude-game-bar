@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Barrier;
 use std::time::{Duration, SystemTime};
 
-use gamebar::settings::Settings;
+use gamebar::settings::{self, Settings};
 use gamebar::skins::folder::find;
 use gamebar::skins::source::Source;
 use gamebar::skins::store::{How, KEPT, Outcome, Store};
@@ -207,16 +207,22 @@ fn a_large_update_is_told_of_once_and_waits_for_the_users_word() {
     let how = How {
         is_asked: true,
         confirmed: asked_of(&u.dir(), &offer),
-        over: None,
+        ..How::default()
     };
     assert!(how.confirmed.is_some());
     large("1.2.0");
     assert_eq!(u.check(NOW + 2 * DAY).len(), 1, "a new version is told of");
-    assert_eq!(asked_of(&u.dir(), &offer), None);
+    // The source takes it back, and offers what the user knows of already.
+    let packages = u.asked("doom-1.1.0");
+    large("1.1.0");
+    assert_eq!(u.check(NOW + 3 * DAY), Vec::<String>::new());
+    assert_eq!(u.asked("doom-1.1.0"), packages);
+    assert_eq!(asked_of(&u.dir(), &offer), how.confirmed);
+    large("1.2.0");
     let next = find_offer(&u.store(), &u.settings.sources, wish, NOW, true).unwrap();
     let before = asked_of(&u.dir(), &next).unwrap();
     large_of("1.2.0", 1);
-    let told = u.check(NOW + 3 * DAY);
+    let told = u.check(NOW + 4 * DAY);
     assert_eq!(
         told,
         Vec::<String>::new(),
@@ -229,7 +235,7 @@ fn a_large_update_is_told_of_once_and_waits_for_the_users_word() {
     let how_now = How {
         is_asked: true,
         confirmed: agreed,
-        over: None,
+        ..How::default()
     };
     let outcome = u.store().install(&now, NOW, &how_now);
     assert!(matches!(outcome, Outcome::Large(_)), "{outcome:?}");
@@ -239,7 +245,7 @@ fn a_large_update_is_told_of_once_and_waits_for_the_users_word() {
 
 #[test]
 fn a_look_removes_what_nobody_used_for_long_once_a_day() {
-    let mut u = User::new();
+    let u = User::new();
     let marker = u.dir().join("skins/doom@1.0.0/skin-marker.json");
     // The source does not answer, so there is a look each hour.
     u.server.reply(INDEX, Reply::HangUp);
@@ -252,10 +258,11 @@ fn a_look_removes_what_nobody_used_for_long_once_a_day() {
     u.check(NOW + HOUR);
     assert_eq!(u.asked("skins.json"), asked + 1, "there was no look");
     assert!(marker.exists(), "it cleaned twice in a day");
-    u.settings.pins = [("doom".to_owned(), "1.0.0".to_owned())].into();
+    // Pinned while the look goes on, which knows older settings.
+    settings::pin(&u.dir(), "doom", Some("1.0.0")).unwrap();
     u.check(NOW + DAY);
     assert!(marker.exists(), "a pinned one is removed");
-    u.settings.pins.clear();
+    settings::pin(&u.dir(), "doom", None).unwrap();
     u.check(NOW + 2 * DAY);
     assert!(!marker.exists());
 }

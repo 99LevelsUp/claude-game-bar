@@ -68,7 +68,7 @@ use crate::rates_writer::RatesWriter;
 use crate::skins::download::Server;
 use crate::tool::ToolCommand;
 
-use command::{Again, Asked, Commands, clean, is_debug};
+use command::{Again, Asked, Commands, REPORT, clean_to, is_debug};
 use keeper::{Keeper, Task};
 use lines::{BarLine, MAX_LINE, PROTOCOL, ShimLine};
 use overlay::{Overlay, SessionFiles};
@@ -674,7 +674,7 @@ impl Bar {
     /// Answers a command, or has it answered.
     fn answer(&self, id: u32, args: String) {
         if is_debug(&args) {
-            let text = &clean(&self.show.report());
+            let text = &clean_to(&self.show.report(), REPORT);
             self.out.say(&BarLine::Reply { id, text });
             return;
         }

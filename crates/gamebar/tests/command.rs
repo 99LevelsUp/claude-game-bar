@@ -110,6 +110,10 @@ fn a_declared_variable_is_set_and_a_wrong_value_changes_nothing() {
         let why = s.ask(&format!("set mine {bad}"));
         assert!(why.contains("stays as it is"), "{bad}: {why}");
     }
+    let deep = format!("set mine at {}{}", "{".repeat(40), "}".repeat(40));
+    let why = s.ask(&deep);
+    let has = "it must be a table: ";
+    assert!(why.contains(has) && why.contains("too deep"), "{why}");
     let why = s.ask("set mine other 1");
     let has = "it has faces, title, is_loud, at";
     assert!(why.contains(has), "{why}");
@@ -227,11 +231,30 @@ fn a_skin_that_comes_late_does_not_take_the_place_of_a_later_choice() {
     let said = s.result();
     assert_eq!(
         said,
-        "doom is there; you chose another skin meanwhile, which stays"
+        "doom is not installed, as you chose another skin meanwhile"
     );
     let chosen = settings::read(&u.dir()).unwrap().skin;
     assert_eq!(chosen.as_deref(), Some("minimal"));
-    assert!(find(&u.dir(), "doom").is_ok());
+    assert!(find(&u.dir(), "doom").is_err());
+
+    // Also when both are of one name: what is there stays.
+    u.server.offer(
+        "b/skins",
+        &[("doom", "1.0.0", 1, &skin("doom", "1.0.0", "b", vec![]))],
+    );
+    u.add_source("b/skins");
+    s.ask("use a/skins/doom");
+    assert_eq!(s.result(), "doom is the skin now");
+    let slow = Reply::Slow(
+        Duration::from_secs(2),
+        Arc::new(skin("doom", "1.0.0", "b", vec![])),
+    );
+    u.server.reply(&asset("b/skins", "doom", "1.0.0"), slow);
+    s.ask("use b/skins/doom");
+    assert_eq!(s.ask("use a/skins/doom"), "doom is the skin now");
+    assert!(s.result().contains("you chose another skin meanwhile"));
+    let from = find(&u.dir(), "doom").unwrap().marker.unwrap().source;
+    assert_eq!(from, "a/skins");
 }
 
 #[test]

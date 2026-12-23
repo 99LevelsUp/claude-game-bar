@@ -30,12 +30,16 @@ use crate::fsx::real_dir;
 use crate::settings::{self, Settings};
 use crate::skins::folder::{Downloaded, SkinFolder, downloaded, downloaded_as, find, is_own, list};
 use crate::skins::source::Source;
-use crate::skins::store::known_offers;
+use crate::skins::store::{known_offers, turn};
 use crate::skins::{data_folder, dev};
 use crate::vars_store::{self, VarsStore};
 
 /// The most lines of an answer, and characters of a line.
 const LINES: usize = 400;
+/// The most lines of the report about a skin: room for every element of the largest tree, with all
+/// the rest. And the most bytes of an answer.
+pub const REPORT: usize = 5000;
+const BYTES: usize = 1 << 20;
 /// Room for the longest names together with what to write next, which is at the end.
 const WIDTH: usize = 600;
 /// How long the mod waits for an answer, less the way to it.
@@ -103,14 +107,25 @@ type Lines = Result<Vec<String>, String>;
 
 /// `lines` as they may be shown.
 pub fn clean(lines: &[String]) -> String {
+    clean_to(lines, LINES)
+}
+
+/// `lines` as they may be shown, `most` of them.
+pub fn clean_to(lines: &[String], most: usize) -> String {
     let one = |line: &String| {
         let line = line.replace(char::is_whitespace, " ");
         let line = printable(&line, JoinedEmoji::Together);
         line.chars().take(WIDTH).collect::<String>()
     };
-    let mut out: Vec<String> = lines.iter().take(LINES).map(one).collect();
-    if lines.len() > LINES {
-        out.push(format!("and {} more lines", lines.len() - LINES));
+    let mut left = BYTES;
+    let has_room = |line: &String| {
+        left = left.saturating_sub(line.len() + 1);
+        left > 0
+    };
+    let all = lines.iter().take(most).map(one);
+    let mut out: Vec<String> = all.take_while(has_room).collect();
+    if lines.len() > out.len() {
+        out.push(format!("and {} more lines", lines.len() - out.len()));
     }
     out.join("\n")
 }
@@ -171,7 +186,8 @@ pub fn with_names(why: &str, user_dir: &Path, settings: &Settings) -> String {
     format!("{why}; there are {}", names.join(", "))
 }
 
-/// Makes `name` the skin of every session. `own` is what the session's own variable names.
+/// Makes `name` the skin of every session. `own` is what the session's own variable names. The caller
+/// has the turn.
 pub fn select(user_dir: &Path, name: &str, own: Option<&str>) -> Result<String, String> {
     settings::change(user_dir, |doc| settings::put(doc, "skin", name))?;
     let said = format!("{name} is the skin now");
@@ -229,15 +245,22 @@ fn from_source(
     Ok((one, source))
 }
 
-/// What `text` is as a variable of the kind `kind`.
-fn value_of(kind: ParamKind, text: &str) -> Option<Literal> {
-    let literal = || parse(text.as_bytes(), VARS_LEVELS, VARS_ENTRIES).ok();
+/// What `text` is as a variable of the kind `kind`, or what is wrong with it.
+fn value_of(kind: ParamKind, text: &str) -> Result<Literal, String> {
+    let wrong = || format!("it must be {}", kind.name());
     let value = match kind {
-        ParamKind::Number => Literal::Number(text.parse().ok().filter(|n: &f64| n.is_finite())?),
+        ParamKind::Number => {
+            let number = text.parse().ok().filter(|n: &f64| n.is_finite());
+            Literal::Number(number.ok_or_else(wrong)?)
+        }
         ParamKind::Text if !text.starts_with(['"', '\'']) => text.into(),
-        _ => literal()?,
+        ParamKind::Table => {
+            let why = |why| format!("{}: {why}", wrong());
+            parse(text.as_bytes(), VARS_LEVELS, VARS_ENTRIES).map_err(why)?
+        }
+        _ => parse(text.as_bytes(), VARS_LEVELS, VARS_ENTRIES).map_err(|_| wrong())?,
     };
-    kind.has(&value).then_some(value)
+    kind.has(&value).then_some(value).ok_or_else(wrong)
 }
 
 fn variables(skin: &SkinFolder) -> Result<&[Declared], String> {
@@ -300,6 +323,7 @@ impl Desk {
             ["update", name] => self.update_one(dir, &settings, name, false),
             ["update", name, "confirm"] => self.update_one(dir, &settings, name, true),
             ["pin", name] => {
+                let _turn = turn(dir)?;
                 let one = not_own(dir, &settings, name)?;
                 pin(dir, name, &one.version).and_then(say)
             }
@@ -409,6 +433,12 @@ impl Desk {
     }
 
     fn select(&self, dir: &Path, name: &str, own: Option<&str>) -> Lines {
+        let _turn = turn(dir)?;
+        self.select_now(dir, name, own)
+    }
+
+    /// The caller has the turn.
+    fn select_now(&self, dir: &Path, name: &str, own: Option<&str>) -> Lines {
         self.count();
         let said = select(dir, name, own)?;
         (self.again)();
@@ -443,12 +473,13 @@ impl Desk {
             }
             return self.select(dir, name, own);
         }
+        let _turn = turn(dir)?;
         let there = downloaded_as(dir, name).filter(|d| {
             let is_from = |s: &Source| s.as_str() == d.marker.source;
             source.as_ref().is_none_or(is_from)
         });
         if there.is_some() && find(dir, name).is_ok() {
-            return self.select(dir, name, own);
+            return self.select_now(dir, name, own);
         }
         if settings.sources.is_empty() {
             let why = format!("there is no skin {name:?}");
@@ -520,8 +551,11 @@ impl Desk {
     ) -> Lines {
         let wanted = version_of(version);
         let wanted = wanted.ok_or_else(|| format!("{version:?} is not a version like 1.2.3"))?;
-        if downloaded_as(dir, name).is_some_and(|d| d.version == wanted) && !is_own(dir, name) {
-            return pin(dir, name, &wanted).and_then(say);
+        {
+            let _turn = turn(dir)?;
+            if downloaded_as(dir, name).is_some_and(|d| d.version == wanted) && !is_own(dir, name) {
+                return pin(dir, name, &wanted).and_then(say);
+            }
         }
         let (_, source) = from_source(dir, settings, name)?;
         let errand = Errand::Get {
@@ -546,7 +580,7 @@ fn source_of(text: &str) -> Result<Source, String> {
     Source::parse(text).ok_or_else(why)
 }
 
-/// Pins the skin `name` to `version`, which is there.
+/// Pins the skin `name` to `version`, which is there. The caller has the turn.
 pub fn pin(dir: &Path, name: &str, version: &Version) -> Result<String, String> {
     settings::pin(dir, name, Some(&version.to_string()))?;
     Ok(format!("{name} stays at {version} until it is unpinned"))
@@ -607,10 +641,8 @@ fn set(dir: &Path, settings: &Settings, name: &str, variable: &str, text: &str) 
             all.join(", ")
         ));
     };
-    let kind = declared.param.kind;
-    let value = value_of(kind, text);
-    let value =
-        value.ok_or_else(|| format!("{variable} stays as it is: it must be {}", kind.name()))?;
+    let value = value_of(declared.param.kind, text);
+    let value = value.map_err(|why| format!("{variable} stays as it is: {why}"))?;
     save(dir, name, &Key::from(variable), &value)?;
     say(format!("{variable} of {name} is {} now", value.write()))
 }
@@ -631,6 +663,27 @@ fn forget(dir: &Path, settings: &Settings, name: &str) -> Lines {
         }
         Err(e) => return Err(failed(e)),
     }
+    let failed = |e| format!("not all of {} is deleted: {e}", folder.display());
     vars_store::delete(&folder).map_err(failed)?;
     say(format!("everything that {name} saved is deleted"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_answer_says_what_is_left_out() {
+        let lines = vec!["x".to_owned(); REPORT + 1];
+        let last = |text: &str| text.lines().last().unwrap().to_owned();
+        let all = clean(&lines);
+        assert_eq!(all.lines().count(), LINES + 1);
+        assert_eq!(last(&all), "and 4601 more lines");
+        assert_eq!(last(&clean_to(&lines, REPORT)), "and 1 more lines");
+        assert_eq!(last(&clean_to(&lines[1..], REPORT)), "x");
+        let wide = vec!["\u{1F600}".repeat(WIDTH); REPORT];
+        let all = clean_to(&wide, REPORT);
+        assert!(all.len() < BYTES + 100, "{}", all.len());
+        assert!(last(&all).ends_with(" more lines"));
+    }
 }

@@ -88,9 +88,13 @@ pub fn delete(dir: &Path) -> io::Result<()> {
             _ => {}
         }
     }
-    // What matters is gone; another process can still have the lock's file open.
-    let _ = fs::remove_dir_all(dir);
-    Ok(())
+    // Another process can still have the lock's file open; that one holds nothing.
+    let gone = fs::remove_dir_all(dir);
+    let is_left = |entry: io::Result<fs::DirEntry>| entry.map_or(true, |e| e.file_name() != LOCK);
+    match fs::read_dir(dir).is_ok_and(|mut left| left.any(is_left)) {
+        true => gone,
+        false => Ok(()),
+    }
 }
 
 /// What a session that saw `base` and has `changes` finds in `file`.

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gamebar::lock::FileLock;
-use gamebar::vars_store::{Answer, VarsStore};
+use gamebar::vars_store::{Answer, VarsStore, delete};
 use gamebar_core::lua::{
     Changes, Key, Literal, Stored, VARS_ENTRIES, VARS_LEVELS, VARS_SIZE, parse,
 };
@@ -383,4 +383,19 @@ fn a_save_that_fails_leaves_the_file_whole() {
     assert_eq!(files, 2, "the half written file is left");
     assert_eq!(b.save(&[]), "{x = 1, y = 1}");
     assert_eq!(found(dir), "{x = 1, y = 1}");
+}
+
+#[test]
+fn what_cannot_be_deleted_is_told() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("skin");
+    let inner = dir.join("inner");
+    fs::create_dir_all(&inner).unwrap();
+    fs::write(inner.join("vars.luau"), "").unwrap();
+    let held = hold(&inner);
+    delete(&dir).unwrap_err();
+    assert!(inner.join("vars.luau").exists());
+    drop(held);
+    delete(&dir).unwrap();
+    assert!(!dir.exists());
 }

@@ -49,7 +49,11 @@ const NOTED: Duration = Duration::from_secs(24 * 3600);
 /// The largest of the store's own files.
 const RECORD: usize = 16 << 20;
 
+/// How long the turn is waited for, which nobody has for longer than it takes to look and act.
+const WAIT: Duration = Duration::from_secs(2);
+
 const LOCK: &str = ".lock";
+const TURN: &str = ".turn";
 const HASHES: &str = ".hashes.json";
 const RETRIES: &str = ".retry.json";
 const OFFERS: &str = ".offers.json";
@@ -62,14 +66,29 @@ pub struct Confirmed {
     pub size: Size,
 }
 
+/// What a new folder may take the place of. Whatever it is, one that the user pinned to another
+/// version stays.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Over {
+    #[default]
+    Any,
+    /// Whatever is there, also a pinned one: the pin is to be another one now.
+    Pinned,
+    /// This one, which it updates.
+    This(Downloaded),
+    /// Nothing that can be drawn.
+    Nothing,
+}
+
 /// How something is installed.
-#[derive(Clone, Debug, Default)]
-pub struct How {
+#[derive(Clone, Default)]
+pub struct How<'a> {
     /// The user asked for it: it is tried even shortly after it failed, and waits for others.
     pub is_asked: bool,
     pub confirmed: Option<Confirmed>,
-    /// What it updates: when something else is there by then, or its user pinned it, that stays.
-    pub over: Option<Downloaded>,
+    pub over: Over,
+    /// Whether it is still wanted.
+    pub wanted: Option<&'a dyn Fn() -> bool>,
 }
 
 /// What came of an install.
@@ -82,7 +101,7 @@ pub enum Outcome {
     Large(Confirmed),
     /// Another process installs something.
     Busy,
-    /// It is no longer what was to be updated, or its user pinned it meanwhile.
+    /// What is there by now stays ([`Over`]), or it is no longer wanted.
     Changed,
     /// It failed a short while ago, for this reason.
     Held(String),
@@ -148,6 +167,19 @@ pub(super) fn lock(skins: &Path, wait: Duration) -> io::Result<FileLock> {
         }
     }
     Ok(lock)
+}
+
+/// The turn of whoever decides which skin of a name is there, or which one stays or is chosen: they
+/// look and act while they hold it, so what they saw is still so. It is held for a moment only, and
+/// nobody who has it takes the lock of the skins folder, which is held while something downloads.
+pub fn turn(user_dir: &Path) -> Result<FileLock, String> {
+    let skins = skins_dir(user_dir);
+    let taken =
+        fs::create_dir_all(&skins).and_then(|()| FileLock::acquire(&skins.join(TURN), WAIT));
+    taken.map_err(|e| match e.kind() {
+        io::ErrorKind::TimedOut => "other sessions are changing the skins; try it again".into(),
+        _ => format!("the skins folder: {e}"),
+    })
 }
 
 fn is_tmp(name: &str) -> bool {
@@ -217,7 +249,7 @@ impl Store {
         is_held.then(|| entry["reason"].as_str().unwrap_or("it failed").to_owned())
     }
 
-    /// Notes at `now` that the download `key` failed, or that it did not. The caller has the lock.
+    /// Notes at `now` that the download `key` failed, or that it did not. The caller has the turn.
     fn note(&self, key: &str, failed: Option<&str>, now: i64) {
         let old = record(&self.at(RETRIES)).unwrap_or_default();
         let mut new = old.clone();
@@ -247,7 +279,7 @@ impl Store {
             offers(source, &bytes).map_err(|why| format!("its skins.json is not used: {why}"))
         });
         let found = found.map_err(|why| format!("{source}: {why}"));
-        if let Ok(_lock) = self.lock(Duration::from_secs(1)) {
+        if let Ok(_turn) = turn(&self.user_dir) {
             let failed = found.as_ref().err().map(String::as_str);
             self.note(&key, failed, after(now, start));
             if let Ok(offers) = &found {
@@ -257,7 +289,7 @@ impl Store {
         found
     }
 
-    /// Notes what `source` has. The caller has the lock.
+    /// Notes what `source` has. The caller has the turn.
     fn remember(&self, source: &Source, offers: &[Offer]) {
         let old = record(&self.at(OFFERS)).unwrap_or_default();
         let names: BTreeSet<&str> = offers.iter().map(|o| o.name.as_str()).collect();
@@ -291,10 +323,11 @@ impl Store {
         if downloaded(&self.user_dir).iter().any(is_it) {
             return Outcome::Present;
         }
-        let is_over =
-            |over| folder::downloaded_as(&self.user_dir, &offer.name).as_ref() == Some(over);
-        if !how.over.as_ref().is_none_or(is_over) {
-            return Outcome::Changed;
+        // Before anything is downloaded; what counts is the look before it takes its place.
+        match self.may_place(offer, how) {
+            Ok(true) => {}
+            Ok(false) => return Outcome::Changed,
+            Err(why) => return Outcome::Failed(why),
         }
         let key = format!("{} {}", offer.source, offer.folder());
         let start = Instant::now();
@@ -307,8 +340,31 @@ impl Store {
             Outcome::Failed(why) => Some(why.as_str()),
             _ => None,
         };
-        self.note(&key, failed, after(now, start));
+        if let Ok(_turn) = turn(&self.user_dir) {
+            self.note(&key, failed, after(now, start));
+        }
         outcome
+    }
+
+    /// Whether `offer` may take its place now.
+    fn may_place(&self, offer: &Offer, how: &How) -> Result<bool, String> {
+        if how.wanted.is_some_and(|is_wanted| !is_wanted()) {
+            return Ok(false);
+        }
+        let pins = settings::read(&self.user_dir)?.pins;
+        let pin = pins.get(&offer.name);
+        if how.over != Over::Pinned
+            && pin.is_some_and(|v| version_of(v).as_ref() != Some(&offer.version))
+        {
+            return Ok(false);
+        }
+        Ok(match &how.over {
+            Over::Any | Over::Pinned => true,
+            Over::This(it) => {
+                folder::downloaded_as(&self.user_dir, &offer.name).as_ref() == Some(it)
+            }
+            Over::Nothing => folder::find(&self.user_dir, &offer.name).is_err(),
+        })
     }
 
     /// Downloads `offer` and checks everything before it takes its place. The caller has the lock.
@@ -328,21 +384,22 @@ impl Store {
             .into());
         }
         let size = measure(&bytes)?;
-        let agreed = how.confirmed.as_ref().filter(|c| c.sha256 == sha256);
-        let most = agreed.map_or(ASK, |c| c.size);
-        if !size.is_within(most) && !size.is_within(ASK) {
+        // The digest says which package it is, and with it all that is in it.
+        let is_agreed = how.confirmed.as_ref().is_some_and(|c| c.sha256 == sha256);
+        if !size.is_within(ASK) && !is_agreed {
             return Ok(Outcome::Large(Confirmed { sha256, size }));
         }
         let is_new = remembered.is_none();
         let tmp = self.tmp();
         let place = || {
-            self.unpack(offer, &bytes, &sha256, size, &tmp)?;
-            // The download took its time.
-            if how.over.is_some()
-                && settings::read(&self.user_dir)?
-                    .pins
-                    .contains_key(&offer.name)
-            {
+            // With the folders that only the paths in it name.
+            let size = self.unpack(offer, &bytes, &sha256, size, &tmp)?;
+            if !size.is_within(ASK) && !is_agreed {
+                let sha256 = sha256.clone();
+                return Ok(Outcome::Large(Confirmed { sha256, size }));
+            }
+            let _turn = turn(&self.user_dir)?;
+            if !self.may_place(offer, how)? {
                 return Ok(Outcome::Changed);
             }
             if is_new {
@@ -372,15 +429,10 @@ impl Store {
         sha256: &str,
         size: Size,
         tmp: &Path,
-    ) -> Result<(), String> {
+    ) -> Result<Size, String> {
         fs::create_dir(tmp).map_err(|e| e.to_string())?;
-        unpack(bytes, tmp, size)?;
-        let names = fs::read_dir(tmp).map_err(|e| e.to_string())?;
-        for name in names.flatten().map(|entry| entry.file_name()) {
-            if name.to_string_lossy().eq_ignore_ascii_case(MARKER) {
-                return Err(format!("it holds a {MARKER}"));
-            }
-        }
+        let size = unpack(bytes, tmp, size)?;
+        folder::refuse_marker(tmp)?;
         let marker = Marker {
             source: offer.source.to_string(),
             package: offer.name.clone(),
@@ -388,10 +440,12 @@ impl Store {
             sha256: sha256.into(),
         };
         folder::load(&offer.name, tmp.into(), Some(marker.clone()))?;
-        marker.write(tmp).map_err(|e| e.to_string())
+        marker.write(tmp).map_err(|e| e.to_string())?;
+        Ok(size)
     }
 
-    /// Puts the folder `tmp` where `offer` belongs, and removes the others of its name.
+    /// Puts the folder `tmp` where `offer` belongs, and removes the others of its name. The caller
+    /// has the turn.
     fn replace(&self, offer: &Offer, tmp: &Path) -> Result<(), String> {
         let target = self.at(&offer.folder());
         let mut others = downloaded(&self.user_dir);
@@ -423,9 +477,8 @@ impl Store {
         Ok(())
     }
 
-    /// Removes the downloaded skins that nobody used for [`KEPT`], except those with a name in
-    /// `pinned`.
-    pub fn clean(&self, pinned: &BTreeSet<String>) {
+    /// Removes the downloaded skins that nobody used for [`KEPT`], except those that are pinned.
+    pub fn clean(&self) {
         if self.is_inert || !skins_dir(&self.user_dir).is_dir() {
             return;
         }
@@ -436,13 +489,27 @@ impl Store {
             let used = fs::metadata(d.path.join(MARKER)).and_then(|m| m.modified());
             used.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > KEPT))
         };
-        for old in downloaded(&self.user_dir) {
-            if !pinned.contains(&old.name) && is_old(&old) {
+        let mut gone = Vec::new();
+        {
+            let Ok(_turn) = turn(&self.user_dir) else {
+                return;
+            };
+            // Nobody knows what is pinned when the settings cannot be read.
+            let Ok(settings) = settings::read(&self.user_dir) else {
+                return;
+            };
+            for old in downloaded(&self.user_dir) {
                 let aside = self.tmp();
-                if fs::rename(&old.path, &aside).is_ok() {
-                    let _ = fs::remove_dir_all(aside);
+                if !settings.pins.contains_key(&old.name)
+                    && is_old(&old)
+                    && fs::rename(&old.path, &aside).is_ok()
+                {
+                    gone.push(aside);
                 }
             }
+        }
+        for folder in gone {
+            let _ = fs::remove_dir_all(folder);
         }
     }
 }

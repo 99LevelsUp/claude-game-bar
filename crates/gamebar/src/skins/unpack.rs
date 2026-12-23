@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 
 use flate2::read::GzDecoder;
-use tar::{Archive, EntryType};
+use tar::{Archive, EntryType, PaxExtensions};
 
 /// The largest package that is measured to its end. What is over it is never installed.
 const MEASURED: Size = Size {
@@ -77,6 +77,15 @@ fn unreadable(e: io::Error) -> String {
     format!("the tarball cannot be read ({e})")
 }
 
+/// Whether the facts in `pax` say how long the next entry is. This pass does not read them and the
+/// other one goes by them, so an archive with one could show the two different entries.
+fn has_size(pax: &[u8]) -> bool {
+    let is_size = |fact: io::Result<tar::PaxExtension>| {
+        fact.map_or(true, |fact| fact.key_bytes().eq_ignore_ascii_case(b"size"))
+    };
+    PaxExtensions::new(pax).any(is_size)
+}
+
 /// The size of the gzipped tarball `tgz`, without writing or holding any of it.
 pub fn measure(tgz: &[u8]) -> Result<Size, String> {
     let mut archive = Archive::new(GzDecoder::new(tgz));
@@ -85,8 +94,22 @@ pub fn measure(tgz: &[u8]) -> Result<Size, String> {
     for entry in archive.entries().map_err(unreadable)?.raw(true) {
         let mut entry = entry.map_err(unreadable)?;
         let kind = entry.header().entry_type();
-        if !matches!(kind, EntryType::Regular | EntryType::Directory) && entry.size() > HEADER {
-            return Err("it holds a header that is too large".into());
+        match kind {
+            EntryType::Regular | EntryType::Directory => {}
+            EntryType::GNULongName
+            | EntryType::GNULongLink
+            | EntryType::XHeader
+            | EntryType::XGlobalHeader => {
+                if entry.size() > HEADER {
+                    return Err("it holds a header that is too large".into());
+                }
+                let mut facts = Vec::new();
+                entry.read_to_end(&mut facts).map_err(unreadable)?;
+                if kind == EntryType::XHeader && has_size(&facts) {
+                    return Err("it holds a header that cannot be relied on".into());
+                }
+            }
+            _ => return Err(special(&entry.path_bytes())),
         }
         match size.add(&mut entry, &mut io::sink(), MEASURED) {
             Ok(()) => {}
@@ -97,8 +120,13 @@ pub fn measure(tgz: &[u8]) -> Result<Size, String> {
     Ok(size)
 }
 
+fn special(path: &[u8]) -> String {
+    format!("it holds a link or a special file ({})", shown(path))
+}
+
 /// Unpacks the gzipped tarball `tgz`, which [`measure`] went through, into `dest`, which must exist.
-/// Returns its size, or why it was refused; it stops as soon as it is over `most`.
+/// Returns its size, with the folders that only the paths in it name, or why it was refused; it stops
+/// as soon as there is more in it than `most` and [`UNLISTED`].
 pub fn unpack(tgz: &[u8], dest: &Path, most: Size) -> Result<Size, String> {
     let mut archive = Archive::new(GzDecoder::new(tgz));
     let mut size = Size::default();
@@ -111,12 +139,7 @@ pub fn unpack(tgz: &[u8], dest: &Path, most: Size) -> Result<Size, String> {
             // Extended headers carry metadata of the entries around them, nothing to write.
             EntryType::XGlobalHeader | EntryType::XHeader => continue,
             EntryType::Regular | EntryType::Directory => {}
-            _ => {
-                return Err(format!(
-                    "it holds a link or a special file ({})",
-                    shown(&raw)
-                ));
-            }
+            _ => return Err(special(&raw)),
         }
         let segments = package_path(&raw)?;
         if segments.is_empty() && kind == EntryType::Directory {
@@ -149,6 +172,7 @@ pub fn unpack(tgz: &[u8], dest: &Path, most: Size) -> Result<Size, String> {
             Stop::Large => "there is more in it than was said".into(),
         })?;
     }
+    size.files += unlisted;
     Ok(size)
 }
 

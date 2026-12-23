@@ -18,9 +18,9 @@ use super::command::{Again, Choice, clean, pin, select, with_names};
 use super::lines::BarLine;
 use crate::settings::{self, Settings, SettingsFile};
 use crate::skins::download::Server;
-use crate::skins::folder::{Downloaded, downloaded, is_own};
+use crate::skins::folder::{Downloaded, downloaded, downloaded_as, is_own};
 use crate::skins::source::{Offer, Source, newer, newest};
-use crate::skins::store::{Confirmed, How, Outcome, Store, known_offers};
+use crate::skins::store::{Confirmed, How, Outcome, Over, Store, known_offers, turn};
 use crate::skins::update::{self, Wish};
 
 /// How often it asks whether the daily look is due.
@@ -203,7 +203,11 @@ impl Work {
             Ok(offer) => offer,
             Err(why) => return self.warn(&why),
         };
-        match self.store.install(&offer, now, &How::default()) {
+        let how = How {
+            over: Over::Nothing,
+            ..How::default()
+        };
+        match self.store.install(&offer, now, &how) {
             Outcome::Large(large) => {
                 let ask = self.ask(&offer, large, &command);
                 self.warn(&ask);
@@ -215,7 +219,7 @@ impl Work {
 
     /// How a package that the user asked for is installed: what they agreed to counts only for the
     /// very package that they were asked about.
-    fn how(&self, offer: &Offer, is_confirmed: bool) -> How {
+    fn how(&self, offer: &Offer, is_confirmed: bool) -> How<'static> {
         let key = (offer.source.clone(), offer.folder());
         let asked = || {
             let here = self.waiting.get(&key).cloned();
@@ -224,7 +228,7 @@ impl Work {
         How {
             is_asked: true,
             confirmed: is_confirmed.then(asked).flatten(),
-            over: None,
+            ..How::default()
         }
     }
 
@@ -268,8 +272,26 @@ impl Work {
                         false => with_names(&why, &dir, &settings),
                     }
                 })?;
-                let how = self.how(&offer, is_confirmed);
-                self.install(&offer, &how, &command)?;
+                let is_wanted = || match &then {
+                    Then::Use(choice) => choice.is_last(),
+                    Then::Pin => true,
+                };
+                let how = How {
+                    over: match &then {
+                        Then::Use(_) => Over::Any,
+                        Then::Pin => Over::Pinned,
+                    },
+                    wanted: Some(&is_wanted),
+                    ..self.how(&offer, is_confirmed)
+                };
+                let installed = self.install(&offer, &how, &command);
+                if installed.is_err() && !is_wanted() {
+                    return Ok(vec![format!(
+                        "{name} is not installed, as you chose another skin meanwhile"
+                    )]);
+                }
+                installed?;
+                let _turn = turn(&dir)?;
                 match then {
                     Then::Use(choice) if !choice.is_last() => Ok(vec![format!(
                         "{name} is there; you chose another skin meanwhile, which stays"
@@ -279,7 +301,13 @@ impl Work {
                         (self.again)();
                         Ok(vec![said])
                     }
-                    Then::Pin => Ok(vec![pin(&dir, &name, &offer.version)?]),
+                    Then::Pin => {
+                        let there = downloaded_as(&dir, &name).map(|d| d.version);
+                        if there.as_ref() != Some(&offer.version) {
+                            return Err(format!("{name} was replaced meanwhile; it is not pinned"));
+                        }
+                        Ok(vec![pin(&dir, &name, &offer.version)?])
+                    }
                 }
             }
             Errand::Update { name, is_confirmed } => {
@@ -327,7 +355,7 @@ impl Work {
             return Ok(format!("{name} {} is the newest version", skin.version));
         };
         let how = How {
-            over: Some(skin.clone()),
+            over: Over::This(skin.clone()),
             ..self.how(offer, is_confirmed)
         };
         self.install(offer, &how, &update::confirm_command(name))?;

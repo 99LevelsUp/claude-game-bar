@@ -2,17 +2,17 @@
 
 mod source_server;
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use gamebar::lock::FileLock;
 use gamebar::settings;
 use gamebar::skins::folder::{downloaded_as, find};
 use gamebar::skins::source::{Offer, Source, newest};
-use gamebar::skins::store::{Confirmed, How, KEPT, Outcome, Store, note_use};
+use gamebar::skins::store::{Confirmed, How, KEPT, Outcome, Over, Store, note_use, turn};
 use source_server::{Entry, Reply, SourceServer, asset, file, skin, tgz};
 use tar::EntryType;
 
@@ -62,7 +62,13 @@ impl User {
     fn skins(&self) -> Vec<String> {
         let entries = fs::read_dir(self.dir().join("skins")).into_iter().flatten();
         let names = entries.map(|e| e.unwrap().file_name().into_string().unwrap());
-        let own = [".lock", ".hashes.json", ".retry.json", ".offers.json"];
+        let own = [
+            ".lock",
+            ".turn",
+            ".hashes.json",
+            ".retry.json",
+            ".offers.json",
+        ];
         let mut names: Vec<_> = names.filter(|n| !own.contains(&n.as_str())).collect();
         names.sort();
         names
@@ -212,7 +218,7 @@ fn an_update_takes_the_place_only_of_what_it_was_made_for() {
     u.source.offer("b/skins", &[("doom", "1.0.0", 1, old)]);
     assert_eq!(u.install(&u.doom(FROM)), Outcome::Installed);
     let how = How {
-        over: downloaded_as(&u.dir(), "doom"),
+        over: Over::This(downloaded_as(&u.dir(), "doom").unwrap()),
         ..How::default()
     };
     // Another session takes it from another source, with the same version.
@@ -234,6 +240,109 @@ fn an_update_takes_the_place_only_of_what_it_was_made_for() {
     settings::pin(&u.dir(), "doom", None).unwrap();
     assert_eq!(update(), Outcome::Installed);
     assert_eq!(u.skins(), ["doom@1.1.0"]);
+}
+
+/// Waits until `is_so`.
+fn until(is_so: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !is_so() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn what_is_decided_while_a_package_comes_stays() {
+    let archives = ["1.0.0", "1.1.0"].map(|v| skin("doom", v, "x", vec![]));
+    let [old, new] = &archives;
+    let is_unpacked = |u: &User| u.skins().iter().any(|n| n.starts_with(".tmp-"));
+
+    // An update, and its user pins what is there.
+    let u = User::new();
+    u.source.offer(FROM, &[("doom", "1.0.0", 1, old)]);
+    assert_eq!(u.install(&u.doom(FROM)), Outcome::Installed);
+    u.source.offer(FROM, &[("doom", "1.1.0", 1, new)]);
+    let offer = u.doom(FROM);
+    let over = |over| How {
+        over,
+        ..How::default()
+    };
+    let update = Over::This(downloaded_as(&u.dir(), "doom").unwrap());
+    std::thread::scope(|scope| {
+        let turn = turn(&u.dir()).unwrap();
+        let updated = scope.spawn(|| u.store().install(&offer, NOW, &over(update)));
+        until(|| is_unpacked(&u));
+        settings::pin(&u.dir(), "doom", Some("1.0.0")).unwrap();
+        drop(turn);
+        assert_eq!(updated.join().unwrap(), Outcome::Changed);
+    });
+    assert_eq!(u.skins(), ["doom@1.0.0"]);
+
+    // One that was missing, and another session installed it from elsewhere.
+    let missing = || u.store().install(&offer, NOW, &over(Over::Nothing));
+    settings::pin(&u.dir(), "doom", None).unwrap();
+    assert_eq!(missing(), Outcome::Changed);
+    // One that cannot be drawn is as good as none.
+    fs::remove_file(u.dir().join("skins/doom@1.0.0/skin.luau")).unwrap();
+    assert_eq!(missing(), Outcome::Installed);
+    assert_eq!(u.skins(), ["doom@1.1.0"]);
+
+    // One that is no longer wanted when it is there.
+    u.source.offer(FROM, &[("doom", "1.0.0", 1, old)]);
+    let offer = u.doom(FROM);
+    let is_wanted = AtomicBool::new(true);
+    std::thread::scope(|scope| {
+        let turn = turn(&u.dir()).unwrap();
+        let used = scope.spawn(|| {
+            let how = How {
+                wanted: Some(&|| is_wanted.load(Ordering::SeqCst)),
+                ..How::default()
+            };
+            u.store().install(&offer, NOW, &how)
+        });
+        until(|| is_unpacked(&u));
+        is_wanted.store(false, Ordering::SeqCst);
+        drop(turn);
+        assert_eq!(used.join().unwrap(), Outcome::Changed);
+    });
+    assert_eq!(u.skins(), ["doom@1.1.0"]);
+}
+
+#[test]
+fn an_archive_that_shows_two_readers_different_entries_is_refused() {
+    let u = User::new();
+    let size = |key: &str| {
+        let fact = format!("{key}=512\n");
+        format!("{} {fact}", fact.len() + 3).into_bytes()
+    };
+    for (key, is_taken) in [("size", false), ("gize", true)] {
+        let facts = size(key);
+        let entries = vec![
+            Entry("package/facts", EntryType::XHeader, "", &facts),
+            file("package/a", b"a"),
+        ];
+        let archive = skin("doom", "1.0.0", key, entries);
+        u.source.offer(FROM, &[("doom", "1.0.0", 1, &archive)]);
+        let outcome = u.install(&u.doom(FROM));
+        if is_taken {
+            assert_eq!(outcome, Outcome::Installed);
+        } else {
+            assert!(failed(outcome).contains("cannot be relied on"));
+        }
+    }
+}
+
+#[test]
+fn a_failed_index_is_noted_while_a_package_comes() {
+    let u = User::new();
+    let source = Source::parse(FROM).unwrap();
+    fs::create_dir_all(u.dir().join("skins")).unwrap();
+    let lock = u.dir().join("skins/.lock");
+    let _held = FileLock::acquire(&lock, Duration::ZERO).unwrap();
+    u.store().offers(&source, NOW, false).unwrap_err();
+    let asked = u.source.requests().len();
+    u.store().offers(&source, NOW + MINUTE, false).unwrap_err();
+    assert_eq!(u.source.requests().len(), asked);
 }
 
 #[test]
@@ -331,13 +440,10 @@ fn a_large_package_is_measured_and_waits_for_its_user() {
         let how = How {
             is_asked: true,
             confirmed: Some(confirmed),
-            over: None,
+            ..How::default()
         };
         u.store().install(&offer, NOW, &how)
     };
-    let mut less = asked.clone();
-    less.size.bytes -= 1;
-    assert_eq!(confirm(less), Outcome::Large(asked.clone()));
     let other = Confirmed {
         sha256: "0".repeat(64),
         ..asked.clone()
@@ -371,6 +477,14 @@ fn folders_that_only_the_paths_name_are_bounded_too() {
     let few = files(&names);
     u.source.offer(FROM, &[("doom", "1.0.0", 1, &few)]);
     assert_eq!(u.install(&u.doom(FROM)), Outcome::Installed);
+    // Together they are over what is installed without a word.
+    let half: Vec<_> = (0..5_100).map(|n| format!("package/{n}/a")).collect();
+    let half = files(&half);
+    u.source.offer("b/skins", &[("doom", "1.0.0", 1, &half)]);
+    let Outcome::Large(large) = u.install(&u.doom("b/skins")) else {
+        panic!("it was not asked about");
+    };
+    assert!(large.size.files > 10_200, "{}", large.size);
     let deep: Vec<_> = (0..5_100).map(|n| format!("package/{n}/b/a")).collect();
     let many = files(&deep);
     u.source.offer("b/skins", &[("doom", "1.0.0", 1, &many)]);
@@ -450,7 +564,7 @@ fn an_inert_store_asks_nobody_and_writes_nothing() {
     let store = Store::new(u.dir(), u.source.server(), true);
     assert_eq!(store.install(&offer, NOW, &How::default()), Outcome::Inert);
     assert!(store.offers(&offer.source, NOW, true).is_err());
-    store.clean(&BTreeSet::new());
+    store.clean();
     assert_eq!(u.source.requests().len(), asked);
     assert!(!u.dir().exists());
 }
@@ -509,7 +623,8 @@ fn a_skin_that_nobody_uses_for_a_month_is_removed() {
     fs::create_dir_all(u.dir().join("skins/mine")).unwrap();
     assert!(note_use(&at("noted")));
     assert!(!note_use(&at("missing")));
-    u.store().clean(&["pinned".to_owned()].into());
+    settings::pin(&u.dir(), "pinned", Some("1.0.0")).unwrap();
+    u.store().clean();
     let left = ["fresh@1.0.0", "mine", "noted@1.0.0", "pinned@1.0.0"];
     assert_eq!(u.skins(), left);
 }

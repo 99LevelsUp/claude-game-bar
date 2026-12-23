@@ -10,17 +10,18 @@
 //! The file also remembers the updates that wait for the user's word because of their size, so that
 //! each is told of once, by one session, and can be agreed to in any.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gamebar_core::contract;
+use gamebar_core::skin_manifest::version_of;
 use semver::Version;
 use serde_json::{Value, json};
 
 use super::folder::{Downloaded, downloaded, downloaded_as, skins_dir};
 use super::source::{Offer, Source, newer, newest};
-use super::store::{Confirmed, How, Outcome, Store};
+use super::store::{Confirmed, How, Outcome, Over, Store};
 use super::unpack::Size;
 use crate::lease::{self, Measured, Reading};
 use crate::settings::Settings;
@@ -119,8 +120,8 @@ fn file(user_dir: &Path) -> PathBuf {
     skins_dir(user_dir).join(FILE)
 }
 
-fn key(source: &str, name: &str) -> String {
-    format!("{source} {name}")
+fn key(source: &str, name: &str, version: &Version) -> String {
+    format!("{source} {name} {version}")
 }
 
 /// What the last look left.
@@ -129,8 +130,9 @@ struct Memory {
     /// When each source last answered, in milliseconds since the epoch; not there when an update from
     /// it found the skins folder locked.
     answered: BTreeMap<String, i64>,
-    /// The updates that wait, each with the skin it is for and its version.
-    waiting: BTreeMap<String, (String, Confirmed)>,
+    /// The updates that the user was asked about, by [`key`]: also those that their source took back,
+    /// for it may offer them again.
+    waiting: BTreeMap<String, Confirmed>,
     /// Whether a source did not answer, or an update found the skins folder locked.
     is_partial: bool,
     /// When what nobody used for long was last removed, in milliseconds since the epoch.
@@ -154,10 +156,7 @@ impl Memory {
                 files: v["files"].as_u64()?,
             };
             let sha256 = v["sha256"].as_str()?.to_owned();
-            Some((
-                v["version"].as_str()?.to_owned(),
-                Confirmed { sha256, size },
-            ))
+            Some(Confirmed { sha256, size })
         };
         Memory {
             answered: answered
@@ -172,9 +171,8 @@ impl Memory {
     }
 
     fn value(&self) -> Value {
-        let waiting = self.waiting.iter().map(|(k, (version, c))| {
+        let waiting = self.waiting.iter().map(|(k, c)| {
             let v = json!({
-                "version": version,
                 "sha256": c.sha256,
                 "bytes": c.size.bytes,
                 "files": c.size.files,
@@ -192,11 +190,9 @@ impl Memory {
 
 /// What the user was asked of the package `offer`, in this session or another one.
 pub fn asked_of(user_dir: &Path, offer: &Offer) -> Option<Confirmed> {
-    let memory = Memory::of(&lease::read(&file(user_dir))?.value);
-    let (version, confirmed) = memory
-        .waiting
-        .get(&key(offer.source.as_str(), &offer.name))?;
-    (*version == offer.version.to_string()).then(|| confirmed.clone())
+    let mut memory = Memory::of(&lease::read(&file(user_dir))?.value);
+    let key = key(offer.source.as_str(), &offer.name, &offer.version);
+    memory.waiting.remove(&key)
 }
 
 /// Looks for updates at `now` (milliseconds since the epoch) when that is due and no other session
@@ -226,7 +222,7 @@ pub fn check(store: &Store, settings: &Settings, now: i64) -> Vec<String> {
             &mut told,
         );
         if is_due(memory.cleaned.as_ref(), now) {
-            store.clean(&settings.pins.keys().cloned().collect::<BTreeSet<_>>());
+            store.clean();
             memory.cleaned = Some(now);
         }
         Measured::Value(memory.value())
@@ -252,8 +248,13 @@ fn update(
     told: &mut Vec<String>,
 ) -> Memory {
     memory.is_partial = false;
-    let is_there = |k: &String| there.iter().any(|d| *k == key(&d.marker.source, &d.name));
-    memory.waiting.retain(|k, _| is_there(k));
+    let is_newer = |k: &String| {
+        there.iter().any(|d| {
+            let version = k.strip_prefix(&format!("{} {} ", d.marker.source, d.name));
+            version.and_then(version_of).is_some_and(|v| v > d.version)
+        })
+    };
+    memory.waiting.retain(|k, _| is_newer(k));
     memory
         .answered
         .retain(|s, _| there.iter().any(|d| d.marker.source == *s));
@@ -278,21 +279,20 @@ fn update(
             let Some(offer) = newer(&offers, &skin.name, &skin.version) else {
                 continue;
             };
-            let key = key(source.as_str(), &skin.name);
-            let version = offer.version.to_string();
+            let key = key(source.as_str(), &skin.name, &offer.version);
             // The user knows of it. Should its source have put another package in its place, they
             // agreed to nothing yet, and are asked again when they install it.
-            if memory.waiting.get(&key).is_some_and(|(v, _)| *v == version) {
+            if memory.waiting.contains_key(&key) {
                 continue;
             }
             let how = How {
-                over: Some(skin.clone()),
+                over: Over::This(skin.clone()),
                 ..How::default()
             };
             match store.install(offer, now, &how) {
                 Outcome::Large(large) => {
                     told.push(ask(offer, large.size, &confirm_command(&skin.name)));
-                    memory.waiting.insert(key, (version, large));
+                    memory.waiting.insert(key, large);
                 }
                 Outcome::Failed(why) => told.push(why),
                 Outcome::Busy => {

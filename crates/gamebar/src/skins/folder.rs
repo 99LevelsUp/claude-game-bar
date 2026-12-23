@@ -35,6 +35,16 @@ pub struct Marker {
     pub sha256: String,
 }
 
+/// Refuses a package in `folder` that brings a marker, however that is written.
+pub fn refuse_marker(folder: &Path) -> Result<(), String> {
+    let entries = fs::read_dir(folder).map_err(|e| e.to_string())?;
+    let mut names = entries.flatten().map(|entry| entry.file_name());
+    match names.any(|name| name.to_string_lossy().eq_ignore_ascii_case(MARKER)) {
+        true => Err(format!("it holds a {MARKER}")),
+        false => Ok(()),
+    }
+}
+
 impl Marker {
     /// The marker in `folder`, when it is one that the bar could have written.
     pub(crate) fn read(folder: &Path) -> Option<Marker> {
