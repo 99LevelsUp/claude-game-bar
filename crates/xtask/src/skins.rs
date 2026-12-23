@@ -11,7 +11,7 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use gamebar::bar::show::MINIMAL;
 use gamebar::skins::download::{PACKAGE, sha256_of};
-use gamebar::skins::folder::{self, MARKER};
+use gamebar::skins::folder;
 use gamebar::skins::source::{INDEX_FILE, Offer, SCHEMA, Source, offers, package_file};
 use gamebar::skins::unpack::{measure, unpack};
 use serde_json::{Value, json};
@@ -74,9 +74,7 @@ fn check(bytes: &[u8], name: &str, at: &Path) -> Result<(), String> {
     fs::create_dir(at).map_err(|e| format!("{}: {e}", at.display()))?;
     let checked = measure(bytes).and_then(|size| {
         unpack(bytes, at, size)?;
-        if at.join(MARKER).exists() {
-            return Err(format!("it holds a {MARKER}"));
-        }
+        folder::refuse_marker(at)?;
         folder::load(name, at.into(), None).map(|_| ())
     });
     fs::remove_dir_all(at).map_err(|e| format!("{}: {e}", at.display()))?;
@@ -214,7 +212,7 @@ mod tests {
         assert!(why.starts_with("mine: skin.luau:1"), "{why}");
         // What a bar draws from a folder and refuses as a package.
         skin(&skins, "1.0.0");
-        fs::write(skins.join("mine").join(MARKER), "{}").unwrap();
+        fs::write(skins.join("mine/Skin-Marker.JSON"), "{}").unwrap();
         let why = publish(&skins, None, &out).unwrap_err();
         assert_eq!(why, "mine: it holds a skin-marker.json");
         assert_eq!(fs::read_dir(&out).unwrap().count(), 0);

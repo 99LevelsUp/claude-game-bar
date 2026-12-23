@@ -36,9 +36,20 @@ fn wrong(rects: &str) -> impl Iterator<Item = String> {
         if line.ends_with(", dropped") {
             return Some(line.trim().to_owned());
         }
-        // Without its place, so that the same cut at many sizes is told of once.
-        let (place, _) = line.split_once(", shrunk")?;
-        let name = place.trim().rsplitn(3, ' ').nth(2)?;
+        // From the end, for a name can hold anything. Without its place, so that the same cut at many
+        // sizes is told of once.
+        let mut place = line.trim();
+        while let Some((before, by)) = place.rsplit_once(", shrunk from ") {
+            let is_it = |(n, unit): (&str, &str)| n.parse::<usize>().is_ok() && !unit.contains(' ');
+            if !by.split_once(' ').is_some_and(is_it) {
+                break;
+            }
+            place = before;
+        }
+        if place == line.trim() {
+            return None;
+        }
+        let name = place.rsplitn(3, ' ').nth(2)?;
         Some(format!("{name}, cut"))
     })
 }
@@ -117,6 +128,15 @@ mod tests {
         assert_eq!(ranges(&[1, 2, 3, 5, 7, 8]), "1-3, 5, 7-8");
         let is_clean = |(_, what): &(usize, String)| !what.contains(char::is_control);
         assert!(found.keys().all(is_clean), "{found:?}");
+    }
+
+    #[test]
+    fn a_name_that_reads_like_a_finding_is_none() {
+        let lines = "  cpu, shrunk 0,0 58x1, shrunk from 60 columns, shrunk from 2 rows
+  a, shrunk from it 0,0 5x1
+  b, dropped 0,0 5x1";
+        let found: Vec<_> = wrong(lines).collect();
+        assert_eq!(found, ["cpu, shrunk, cut"]);
     }
 
     #[test]

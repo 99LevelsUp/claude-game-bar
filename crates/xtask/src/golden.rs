@@ -155,10 +155,16 @@ mod tests {
         noted: RefCell<BTreeSet<String>>,
     }
 
+    /// What `anchor` takes, which has no type of its own.
+    const ANCHOR: &str = "anchor";
+
     /// Each function that makes an element, with the type of what it takes.
     fn elements() -> Vec<(&'static str, &'static str)> {
         let one = |line: &'static str| {
             let (name, rest) = line.strip_prefix("declare function ")?.split_once("(p: ")?;
+            if name == ANCHOR {
+                return Some((name, ANCHOR));
+            }
             let (kind, _) = rest.split_once("): ")?;
             (rest == format!("{kind}): {kind} & Element")).then_some((name, kind))
         };
@@ -195,6 +201,9 @@ mod tests {
     fn properties() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
         let kinds = elements().into_iter().map(|(_, kind)| kind);
         let of = |kind| {
+            if kind == ANCHOR {
+                return (kind, ["left", "center", "right"].into());
+            }
             let start = TYPES.find(&format!("export type {kind} = {{")).unwrap();
             let names = TYPES[start..]
                 .lines()
@@ -223,16 +232,20 @@ mod tests {
         }
         let noted = noting.noted.borrow();
         let all = properties();
-        assert!(all.values().all(|names| names.len() > 8), "{all:?}");
+        assert!(all.values().all(|names| names.len() > 2), "{all:?}");
         assert!(elements().len() > 10, "{:?}", elements());
         let called = |name: &str| noted.contains(&format!("call/{name}"));
         let names = elements().into_iter().map(|(name, _)| name);
         let mut missing: Vec<String> = names.filter(|n| !called(n)).map(str::to_owned).collect();
-        let elements = || all.iter().filter(|(kind, _)| **kind != "Span");
+        let elements = || {
+            all.iter()
+                .filter(|(kind, _)| !["Span", ANCHOR].contains(*kind))
+        };
         for (kind, names) in &all {
             for name in names {
                 // One that every element has need not be tried with each of them.
-                let is_common = *kind != "Span" && elements().all(|(_, n)| n.contains(name));
+                let is_common =
+                    !["Span", ANCHOR].contains(kind) && elements().all(|(_, n)| n.contains(name));
                 let is_noted = |kind: &str| noted.contains(&format!("{kind}/{name}"));
                 if !is_noted(kind) && !(is_common && elements().any(|(kind, _)| is_noted(kind))) {
                     missing.push(format!("{kind}.{name}"));
