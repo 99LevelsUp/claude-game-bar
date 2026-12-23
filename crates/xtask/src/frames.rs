@@ -31,6 +31,8 @@ fn clean(text: &str) -> String {
 pub struct Shown {
     /// Each element's column, row, width and height, and what there was no room for.
     pub rects: String,
+    /// The same of each refresh, one after another.
+    pub all_rects: String,
     /// The lines as they go to the terminal.
     pub cells: String,
     pub error: Option<String>,
@@ -196,6 +198,9 @@ fn try_show(skin: &Skin, width: usize, height: usize, without: Option<&str>) -> 
         Ok(script) => script,
         Err(e) => return (e.kind != ErrorKind::Budget).then(|| Shown::failed(e.message)),
     };
+    let line = |line: String| line + "\n";
+    let mut rects = String::new();
+    let mut all_rects = String::new();
     for n in 1..=REFRESHES {
         script.frame(&Frame {
             now: f64::from(n),
@@ -205,15 +210,20 @@ fn try_show(skin: &Skin, width: usize, height: usize, without: Option<&str>) -> 
             joined: JoinedEmoji::default(),
         });
         if let Some(e) = script.error(Surface::Under) {
-            return (e.kind != ErrorKind::Budget).then(|| Shown::failed(e.message));
+            return (e.kind != ErrorKind::Budget).then(|| Shown {
+                all_rects,
+                ..Shown::failed(e.message)
+            });
         }
+        let lines = script.layout(Surface::Under).into_iter();
+        rects = lines.map(|l| line(clean(&l))).collect();
+        all_rects += &rects;
     }
     let mut cells = Cells::new(width, height);
     script.draw(Surface::Under, &mut cells);
-    let line = |line: String| line + "\n";
-    let rects = script.layout(Surface::Under).into_iter();
     Some(Shown {
-        rects: rects.map(|l| line(clean(&l))).collect(),
+        rects,
+        all_rects,
         cells: cells.lines().into_iter().map(line).collect(),
         error: None,
     })

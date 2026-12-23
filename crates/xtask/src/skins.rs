@@ -3,6 +3,7 @@
 //! A version that the index has already is never packed again: what was once published under a
 //! version stays what it was. So a skin is published by raising the version in its manifest.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -47,10 +48,31 @@ fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     Ok(all)
 }
 
+/// Two of `names`, which are paths, that are one and the same where the case of letters does not
+/// count, as on Windows. A folder counts as a path too.
+fn alike(names: &[String]) -> Option<(&str, &str)> {
+    let mut seen = BTreeMap::new();
+    for name in names {
+        let ends = name.match_indices('/').map(|(at, _)| at);
+        for path in ends.chain([name.len()]).map(|end| &name[..end]) {
+            let other = *seen.entry(path.to_lowercase()).or_insert(path);
+            if other != path {
+                return Some((other, path));
+            }
+        }
+    }
+    None
+}
+
 /// The folder `dir` as a package. The same files always give the same bytes.
 fn pack(dir: &Path) -> Result<Vec<u8>, String> {
     let mut tar = Builder::new(GzEncoder::new(Vec::new(), Compression::best()));
-    for (name, path) in files(dir)? {
+    let files = files(dir)?;
+    let names: Vec<String> = files.iter().map(|(name, _)| name.clone()).collect();
+    if let Some((one, other)) = alike(&names) {
+        return Err(format!("{one} and {other} are one file on Windows"));
+    }
+    for (name, path) in files {
         let failed = |e| format!("{}: {e}", path.display());
         let bytes = fs::read(&path).map_err(failed)?;
         let mut header = Header::new_gnu();
@@ -216,6 +238,19 @@ mod tests {
         let why = publish(&skins, None, &out).unwrap_err();
         assert_eq!(why, "mine: it holds a skin-marker.json");
         assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn names_that_are_one_on_windows_are_found() {
+        let alike = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|n| (*n).into()).collect();
+            super::alike(&names).is_some()
+        };
+        assert!(alike(&["img/CPU.png", "img/cpu.png"]));
+        assert!(alike(&["Img/a", "img/b"]));
+        assert!(alike(&["A/x", "a"]));
+        assert!(alike(&["\u{c9}", "\u{e9}"]));
+        assert!(!alike(&["img/a", "img/b", "imga", "a/img/a"]));
     }
 
     #[test]

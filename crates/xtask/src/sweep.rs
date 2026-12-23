@@ -60,7 +60,7 @@ fn sweep(skin: &Skin, sizes: RangeInclusive<usize>) -> BTreeMap<(usize, String),
         for width in sizes.clone() {
             let shown = show(skin, width, height, None);
             let error = shown.error.map(|e| format!("error: {e}"));
-            for what in wrong(&shown.rects).chain(error) {
+            for what in wrong(&shown.all_rects).chain(error) {
                 let widths = found.entry((height, what)).or_default();
                 if widths.last() != Some(&width) {
                     widths.push(width);
@@ -95,26 +95,45 @@ mod tests {
 
     use super::*;
 
-    struct Narrow;
+    struct Text(&'static str);
 
-    impl Package for Narrow {
+    impl Package for Text {
         fn read(&self, _: &str, _: usize) -> Result<Vec<u8>, FsError> {
-            let script = "surfaces.under = function(room)
-                if room.ch_height == 5 then error('five') end
-                return row { text { value = string.rep('a', 60), min_ch_width = 60 },
-                    text { value = 'bb', name = 'b\\27', min_ch_width = 2, priority = 1 } } end";
-            Ok(script.into())
+            Ok(self.0.into())
+        }
+    }
+
+    fn skin(script: &'static str) -> Skin {
+        let manifest = "name = 'narrow'\nversion = '1.0.0'\ndescription = ''\ncontract = 1";
+        Skin {
+            name: "narrow".into(),
+            package: Rc::new(Text(script)),
+            manifest: Manifest::parse(manifest).unwrap(),
         }
     }
 
     #[test]
+    fn what_there_is_no_room_for_at_first_is_told_of_too() {
+        let skin = skin(
+            "surfaces.under = function()
+                local t = text { value = string.rep('a', 60), min_ch_width = 60 }
+                animate(function() wait(1) t.min_ch_width = 1 t.value = 'a' end)
+                return t end",
+        );
+        let shown = show(&skin, 58, 1, None);
+        assert_eq!(wrong(&shown.rects).count(), 0, "{shown:?}");
+        let found = sweep(&skin, 58..=58);
+        assert_eq!(found.len(), HEIGHTS.count(), "{found:?}");
+    }
+
+    #[test]
     fn what_fails_is_dropped_or_is_cut_is_told_of() {
-        let manifest = "name = 'narrow'\nversion = '1.0.0'\ndescription = ''\ncontract = 1";
-        let skin = Skin {
-            name: "narrow".into(),
-            package: Rc::new(Narrow),
-            manifest: Manifest::parse(manifest).unwrap(),
-        };
+        let skin = skin(
+            "surfaces.under = function(room)
+                if room.ch_height == 5 then error('five') end
+                return row { text { value = string.rep('a', 60), min_ch_width = 60 },
+                    text { value = 'bb', name = 'b\\27', min_ch_width = 2, priority = 1 } } end",
+        );
         let found = sweep(&skin, 58..=64);
         let of = |height, part: &str| {
             let mut found = found
@@ -133,7 +152,7 @@ mod tests {
     #[test]
     fn a_name_that_reads_like_a_finding_is_none() {
         let lines = "  cpu, shrunk 0,0 58x1, shrunk from 60 columns, shrunk from 2 rows
-  a, shrunk from it 0,0 5x1
+  a b c, shrunk from it 0,0 5x1
   b, dropped 0,0 5x1";
         let found: Vec<_> = wrong(lines).collect();
         assert_eq!(found, ["cpu, shrunk, cut"]);
