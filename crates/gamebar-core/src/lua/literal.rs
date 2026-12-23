@@ -21,6 +21,27 @@ impl Key {
     pub fn number(n: f64) -> Option<Key> {
         (n.fract() == 0.0 && n.abs() <= WHOLE).then_some(Key::Index(n as i64))
     }
+
+    /// The key as it is written before an equals sign.
+    pub fn write(&self) -> String {
+        let mut out = String::new();
+        self.write_to(&mut out);
+        out
+    }
+
+    fn write_to(&self, out: &mut String) {
+        match self {
+            Key::Index(n) => {
+                let _ = write!(out, "[{n}]");
+            }
+            Key::Name(name) if is_name(name) => out.push_str(&String::from_utf8_lossy(name)),
+            Key::Name(name) => {
+                out.push('[');
+                write_text(name, out);
+                out.push(']');
+            }
+        }
+    }
 }
 
 impl From<&str> for Key {
@@ -66,30 +87,6 @@ fn is_name(text: &[u8]) -> bool {
         && !RESERVED.iter().any(|word| word.as_bytes() == text)
 }
 
-/// The most bytes that `text` takes when written.
-pub fn text_size(text: &[u8]) -> usize {
-    let in_text = |c: u8| match c {
-        b'"' | b'\\' | b'\n' | b'\r' | b'\t' => 2,
-        c if c.is_ascii_control() => 4,
-        _ => 1,
-    };
-    let chunks = text
-        .utf8_chunks()
-        .map(|chunk| chunk.valid().bytes().map(in_text).sum::<usize>() + 4 * chunk.invalid().len());
-    2 + chunks.sum::<usize>()
-}
-
-/// The most bytes that the number `n` takes when written.
-pub fn number_size(n: f64) -> usize {
-    if n.fract() == 0.0 && n.abs() < 1e15 {
-        let digits = (n.abs() as u64).checked_ilog10().unwrap_or(0) as usize + 1;
-        digits + usize::from(n.is_sign_negative())
-    } else {
-        // Such as -2.2250738585072014e-308.
-        24
-    }
-}
-
 fn write_text(text: &[u8], out: &mut String) {
     out.push('"');
     for chunk in text.utf8_chunks() {
@@ -113,15 +110,14 @@ fn write_text(text: &[u8], out: &mut String) {
 }
 
 impl Literal {
-    /// The literal as text that [`parse`] reads back. The entries of the first `open` tables, one
-    /// in the other, have a line each.
-    pub fn write(&self, open: usize) -> String {
+    /// The literal as text that [`parse`] reads back.
+    pub fn write(&self) -> String {
         let mut out = String::new();
-        self.write_to(&mut out, open, 0);
+        self.write_to(&mut out);
         out
     }
 
-    fn write_to(&self, out: &mut String, open: usize, depth: usize) {
+    fn write_to(&self, out: &mut String) {
         match self {
             Literal::Flag(is) => out.push_str(if *is { "true" } else { "false" }),
             Literal::Number(n) if n.fract() == 0.0 && n.abs() < 1e15 => {
@@ -132,39 +128,19 @@ impl Literal {
             }
             Literal::Text(text) => write_text(text, out),
             Literal::Table(entries) => {
-                let is_open = depth < open && !entries.is_empty();
                 out.push('{');
                 let mut next = 1;
                 for (at, (key, value)) in entries.iter().enumerate() {
-                    if is_open {
-                        out.push('\n');
-                        out.extend(std::iter::repeat_n('\t', depth + 1));
-                    } else if at > 0 {
+                    if at > 0 {
                         out.push_str(", ");
                     }
-                    match key {
-                        Key::Index(n) if *n == next => next += 1,
-                        Key::Index(n) => {
-                            let _ = write!(out, "[{n}] = ");
-                        }
-                        Key::Name(name) if is_name(name) => {
-                            out.push_str(&String::from_utf8_lossy(name));
-                            out.push_str(" = ");
-                        }
-                        Key::Name(name) => {
-                            out.push('[');
-                            write_text(name, out);
-                            out.push_str("] = ");
-                        }
+                    if *key == Key::Index(next) {
+                        next += 1;
+                    } else {
+                        key.write_to(out);
+                        out.push_str(" = ");
                     }
-                    value.write_to(out, open, depth + 1);
-                    if is_open {
-                        out.push(',');
-                    }
-                }
-                if is_open {
-                    out.push('\n');
-                    out.extend(std::iter::repeat_n('\t', depth));
+                    value.write_to(out);
                 }
                 out.push('}');
             }
@@ -452,39 +428,6 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_longer_than_the_size_it_is_said_to_have() {
-        for n in [
-            0.0,
-            -0.0,
-            9.0,
-            10.0,
-            -999.0,
-            1e14,
-            1e15,
-            -1e16,
-            1e-5,
-            -1.0 / 3.0,
-            f64::MAX,
-        ] {
-            let written = Literal::Number(n).write(0);
-            assert!(written.len() <= number_size(n), "{written}");
-        }
-        let least = Literal::Number(-f64::MIN_POSITIVE).write(0);
-        assert_eq!((least.len(), number_size(-f64::MIN_POSITIVE)), (24, 24));
-        assert_eq!(number_size(-1234.0), 5);
-        let bytes = |all: std::ops::RangeInclusive<u8>| all.collect::<Vec<u8>>();
-        for text in [
-            bytes(0..=127),
-            bytes(128..=255),
-            "příliš 🙂".into(),
-            Vec::new(),
-        ] {
-            let written = Literal::Text(text.clone()).write(0);
-            assert_eq!(written.len(), text_size(&text), "{written}");
-        }
-    }
-
-    #[test]
     fn a_table_with_every_kind_of_entry() {
         let text = "\u{feff}-- by hand\r\n{ 1, 'two'; name = true, ['a b'] = \"x\", --[=[ ]] ]=] [7] = {},\n\
             [-1] = -0x1F, 1_000.5e-1, }  --[[ end ]]";
@@ -533,17 +476,11 @@ mod tests {
             ("a_1".into(), Literal::Flag(false)),
             ("žluť".into(), table(vec![(Key::Index(1), "\u{7f}".into())])),
         ]);
-        for open in 0..3 {
-            assert_eq!(
-                read(&all.write(open)),
-                Ok(all.clone()),
-                "{}",
-                all.write(open)
-            );
-        }
+        assert_eq!(read(&all.write()), Ok(all.clone()), "{}", all.write());
         let inner = table(vec![(Key::Index(1), 5.0), (Key::Index(2), 6.0)].map_into());
         let outer = table(vec![("a".into(), inner), ("b".into(), table(vec![]))]);
-        assert_eq!(outer.write(1), "{\n\ta = {5, 6},\n\tb = {},\n}");
+        assert_eq!(outer.write(), "{a = {5, 6}, b = {}}");
+        assert_eq!(Key::Index(1).write(), "[1]");
     }
 
     trait MapInto {

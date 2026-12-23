@@ -28,7 +28,7 @@ fn data(text: &str) -> Literal {
 struct Session(VarsStore);
 
 fn written(values: &BTreeMap<Key, Literal>) -> String {
-    Literal::Table(values.clone()).write(0)
+    Literal::Table(values.clone()).write()
 }
 
 impl Session {
@@ -54,7 +54,7 @@ impl Session {
         let saved = self.save(edits, now);
         assert_eq!(saved.warning, None);
         let one = |(key, value): (&Key, &Option<Literal>)| {
-            let value = value.as_ref().map_or("nil".into(), |v| v.write(0));
+            let value = value.as_ref().map_or("nil".into(), |v| v.write());
             format!("{key}={value}")
         };
         saved.taken.iter().map(one).collect::<Vec<_>>().join(" ")
@@ -331,7 +331,7 @@ fn removed_variables_never_fill_the_file() {
 }
 
 #[test]
-fn a_forgotten_deletion_may_make_the_others_longer() {
+fn no_more_deletions_are_forgotten_than_must_be() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let (mut a, _) = Session::start(dir, 0.0);
@@ -348,12 +348,13 @@ fn a_forgotten_deletion_may_make_the_others_longer() {
     save(Some(Literal::Flag(true)), 0.0);
     save(None, 2.0);
     a.taken(&[("v", "'x'", 4.0)], 4.0);
-    // Five bytes more than there is room for.
-    let long = "x".repeat(VARS_SIZE - read(dir).len() + 6);
+    // More than there is room for, by one line and a half.
+    let long = "x".repeat(VARS_SIZE - read(dir).len() + 1 + 34);
     a.taken(&[("v", &format!("'{long}'"), 5.0)], 5.0);
     let text = read(dir);
     assert!(text.len() <= VARS_SIZE && text.contains(&long));
-    assert!(text.contains("[1000] = "), "the newest are still known");
+    assert!(!text.contains("[1] = ") && !text.contains("[2] = "));
+    assert!(text.contains("[3] = "));
 }
 
 #[test]

@@ -58,7 +58,7 @@ fn step(skin: &Skin) -> String {
 /// The changes since the last call, as they would be written.
 fn edits(skin: &Skin) -> String {
     let write = |e: Edit| {
-        let value = e.value.map_or("nil".into(), |v| v.write(0));
+        let value = e.value.map_or("nil".into(), |v| v.write());
         format!("{}={value}@{}", e.key, e.at)
     };
     let all = skin.script.take_edits().into_iter().map(write);
@@ -274,6 +274,26 @@ fn a_long_list_from_the_file_leaves_room_for_others() {
     step(&skin);
     assert!(sizes().is_empty());
     assert_eq!(skin.script.take_notices().len(), 1);
+}
+
+#[test]
+fn a_variable_from_the_file_that_is_over_the_limit_may_become_smaller() {
+    // The bar writes such a number with all its digits.
+    let list = format!("{{ list = {{{}}} }}", "1e14,".repeat(80_000));
+    let skin = skin(
+        &list,
+        "if step == 1 then table.remove(vars.list) end
+        if step == 2 then table.insert(vars.list, 1) end",
+    );
+    step(&skin);
+    assert_eq!(skin.script.take_edits().len(), 1);
+    assert!(skin.script.take_notices().is_empty());
+    step(&skin);
+    assert!(skin.script.take_edits().is_empty());
+    assert_eq!(
+        skin.script.take_notices(),
+        ["vars.list is not kept: it is too large"]
+    );
 }
 
 #[test]

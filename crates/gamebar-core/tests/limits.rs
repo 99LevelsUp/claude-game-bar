@@ -219,16 +219,55 @@ fn a_shared_table_with_room_for_much_is_gone_through_once() {
     assert_eq!(found, [("n".into(), 3.0), ("x".into(), 1.0)]);
 
     // Many tables, and one long key in all of them.
+    let kept = |skin: &Skin| {
+        let edits = skin.script.take_edits();
+        edits.iter().map(|e| e.key.to_string()).collect::<Vec<_>>()
+    };
     let keys = quick(
         "local long = string.rep('k', 1100000)
         surfaces.under = function()
             refresh()
             for i = 1, 20000 do vars[i] = { [long] = i } end
+            vars.a = 1
             return text { value = 'x' }
         end",
     );
     assert_eq!(keys.error(), "");
-    assert!(keys.script.take_edits().is_empty());
+    assert_eq!(kept(&keys), ["a"]);
+    assert!(keys.script.take_notices()[0].ends_with("it is too large"));
+
+    // A long key costs nothing where its value is no data.
+    let nothing = quick(
+        "local t = { [string.rep('k', 400000)] = function() end }
+        surfaces.under = function()
+            for i = 1, 4000 do vars[i] = t end
+            return text { value = 'x' }
+        end",
+    );
+    assert_eq!(kept(&nothing).len(), 4000);
+
+    // Where it is data there is an end to it.
+    let much = quick(
+        "local long = string.rep('k', 400000)
+        surfaces.under = function()
+            for i = 1, 4000 do vars[i] = { [long] = i } end
+            return text { value = 'x' }
+        end",
+    );
+    assert_eq!(kept(&much).len(), 2);
+    let told = much.script.take_notices();
+    assert!(
+        told.iter().any(|n| n.ends_with("too much changed at once")),
+        "{told:?}"
+    );
+
+    // Many entries under many tables that lie in each other.
+    let deep = quick(
+        "local t = table.create(70000, 1)
+        for i = 1, 31 do t = { t } end
+        surfaces.under = function() vars.t = t return text { value = 'x' } end",
+    );
+    assert_eq!(kept(&deep), ["t"]);
 
     let property = quick(&format!(
         "{shared} local all = {{}} for i = 1, 4000 do all[i] = sparse end

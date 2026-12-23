@@ -4,7 +4,7 @@
 //! The file holds the values and when each was last changed, in milliseconds since the epoch:
 //! `{ values = { … }, changed = { … } }`. A removed variable stays in `changed` for 30 days, so an
 //! older change that another process still holds cannot bring it back; when the file is full, the
-//! oldest ones are forgotten sooner. A save reads the file again
+//! oldest ones are forgotten sooner, no more of them than must be. A save reads the file again
 //! under the lock beside it and puts in only what this process changed, and of that only what is
 //! newer than the file's. A value that moved while its time did not was edited by hand, at the
 //! time the file was written.
@@ -264,33 +264,37 @@ impl VarsStore {
     /// large.
     fn write(&self, entries: &mut Entries) -> Result<(), String> {
         let mut text = written(entries);
-        // One that is gone can make others longer, so it is seen each time what that came to.
-        let mut count = 1;
-        while text.len() > VARS_SIZE {
+        if text.len() > VARS_SIZE {
             let removed = entries.iter().filter(|(_, e)| e.value.is_none());
             let mut removed: Vec<_> = removed.map(|(key, e)| (e.at, key.clone())).collect();
-            if removed.is_empty() {
+            removed.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut size = text.len();
+            for (at, key) in removed {
+                if size <= VARS_SIZE {
+                    break;
+                }
+                size -= line(&key, &Literal::Number(at)).len();
+                entries.remove(&key);
+            }
+            if size > VARS_SIZE {
                 return Err(format!("it would be over {VARS_SIZE} bytes"));
             }
-            removed.sort_by(|a, b| a.0.total_cmp(&b.0));
-            for (_, key) in removed.iter().take(count) {
-                entries.remove(key);
-            }
-            count *= 2;
             text = written(entries);
         }
         write_atomic_bytes(&self.dir.join(FILE), text.as_bytes()).map_err(|e| e.to_string())
     }
 }
 
+/// An entry of one of the two tables. Its key is always there, so no line depends on another.
+fn line(key: &Key, value: &Literal) -> String {
+    format!("\t\t{} = {},\n", key.write(), value.write())
+}
+
 fn written(entries: &Entries) -> String {
-    let values = entries.iter();
-    let values = values.filter_map(|(key, e)| Some((key.clone(), e.value.clone()?)));
     let times = entries.iter();
-    let times = times.filter_map(|(key, e)| Some((key.clone(), Literal::Number(e.named?))));
-    let all = [
-        (Key::from("values"), Literal::Table(values.collect())),
-        (Key::from("changed"), Literal::Table(times.collect())),
-    ];
-    Literal::Table(all.into()).write(2) + "\n"
+    let times = times.filter_map(|(key, e)| Some(line(key, &Literal::Number(e.named?))));
+    let values = entries.iter();
+    let values = values.filter_map(|(key, e)| Some(line(key, e.value.as_ref()?)));
+    let (times, values): (String, String) = (times.collect(), values.collect());
+    format!("{{\n\tchanged = {{\n{times}\t}},\n\tvalues = {{\n{values}\t}},\n}}\n")
 }
