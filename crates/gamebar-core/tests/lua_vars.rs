@@ -154,14 +154,13 @@ fn what_is_no_data_is_left_out() {
             vars.deep = deep
             for i = 2, 33 do deep.d = {} deep = deep.d end
         end
-        if step == 2 then assert(vars.loop.a.up and vars.f) end",
+        if step == 2 then
+            assert(vars.f == nil and vars.loop == nil and vars.deep == nil)
+            assert(vars.old == 1 and #vars.t == 1 and vars.t.x.y == nil)
+        end",
     );
     step(&skin);
-    let mut found = edits(&skin);
-    let deep = format!("deep={}{{}}{}@1 ", "{d = ".repeat(31), "}".repeat(31));
-    assert!(found.starts_with(&deep), "{found}");
-    found.drain(..deep.len());
-    assert_eq!(found, "loop={a = {}}@1 t={1, x = {}}@1 twice={{1}, {1}}@1");
+    assert_eq!(edits(&skin), "t={1, x = {}}@1 twice={{1}, {1}}@1");
     let mut told = skin.script.take_notices();
     told.sort();
     assert_eq!(told.len(), 5, "{told:?}");
@@ -173,10 +172,72 @@ fn what_is_no_data_is_left_out() {
     assert_eq!(told[2], "vars.loop: a table that holds itself is not kept");
     assert_eq!(told[3], "vars.old: a function is not kept");
     assert!(told[4].starts_with("vars.t: "), "{}", told[4]);
-    // They stay in the table, and nothing is said again.
+    // The table holds what is kept, so nothing is said again.
     step(&skin);
     assert_eq!(edits(&skin), "");
     assert!(skin.script.take_notices().is_empty());
+}
+
+#[test]
+fn a_table_is_as_deep_as_the_place_where_it_is() {
+    // 20 levels do in one place and not in the other, whichever is read first.
+    for (near, far) in [("a", "b"), ("b", "a")] {
+        let skin = skin(
+            "{}",
+            &format!(
+                "if step == 1 then
+                    local shared = {{}}
+                    for i = 2, 20 do shared = {{ d = shared }} end
+                    local deep = shared
+                    for i = 1, 13 do deep = {{ d = deep }} end
+                    vars.{near} = {{ shared, shared }}
+                    vars.{far} = deep
+                end"
+            ),
+        );
+        step(&skin);
+        let keys: Vec<_> = skin
+            .script
+            .take_edits()
+            .into_iter()
+            .map(|e| e.key)
+            .collect();
+        assert_eq!(keys, [Key::from(near)]);
+        let told = format!("vars.{far}: a table more than 32 levels deep is not kept");
+        assert_eq!(skin.script.take_notices(), [told]);
+    }
+}
+
+#[test]
+fn what_became_smaller_makes_room_for_the_others() {
+    let skin = skin(
+        "{}",
+        "local large = string.rep('x', 200000)
+        if step == 1 then for i = 1, 5 do vars['k' .. i] = large end end
+        if step == 2 then
+            for i = 1, 5 do vars['k' .. i] = nil vars['j' .. i] = large end
+        end",
+    );
+    step(&skin);
+    assert_eq!(skin.script.take_edits().len(), 5);
+    step(&skin);
+    assert!(skin.script.take_notices().is_empty());
+    assert_eq!(skin.script.take_edits().len(), 10);
+}
+
+#[test]
+fn a_value_that_is_not_kept_gives_way_to_the_last_one() {
+    let skin = skin(
+        "{ a = 1 }",
+        "if step == 2 then vars.a = string.rep('x', 1100000) end",
+    );
+    step(&skin);
+    skin.frame_on(&[(Surface::Under, 200, 1)], None);
+    // Another session had the same value all the time.
+    let same = Some(Literal::Number(1.0));
+    skin.script.take_over([(Key::from("a"), same)].into());
+    assert_eq!(step(&skin), "a=1 marks=#2 size=5");
+    assert_eq!(edits(&skin), "");
 }
 
 #[test]
@@ -206,10 +267,9 @@ fn all_variables_together_have_a_size() {
     assert_eq!(run(&skin), ["c"]);
     let told = format!("vars.b is not kept: all of them would be over {VARS_SIZE} bytes");
     assert_eq!(skin.script.take_notices(), [told]);
-    // There is room again, so the value that waits in the table is kept.
-    let mut both = run(&skin);
-    both.extend(run(&skin));
-    assert_eq!(both, ["a", "b"]);
+    // It is not kept by itself when there is room again.
+    assert_eq!(run(&skin), ["a"]);
+    assert!(run(&skin).is_empty());
     assert_eq!(run(&skin), ["a"]);
     // One table shared over and over would never end.
     assert!(run(&skin).is_empty());

@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ffi::c_void;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
@@ -193,7 +194,21 @@ impl Kind {
 #[derive(Clone, Debug)]
 pub enum Prop {
     One(Value),
-    Table(Vec<(Value, Prop)>),
+    Table(Rc<[(Value, Prop)]>),
+}
+
+/// The tables that properties hold, each gone through once however many share it. It is good for as
+/// long as no script runs.
+#[derive(Default)]
+pub struct Tables(HashMap<*const c_void, Known>);
+
+/// What a table holds.
+struct Known {
+    prop: Prop,
+    /// The entries in it and in the tables in it.
+    entries: usize,
+    /// How many tables lie in each other.
+    height: usize,
 }
 
 /// How deep the tables of one property may nest, and how many entries they may have together.
@@ -234,56 +249,66 @@ pub fn number(value: &Value) -> Option<f64> {
 }
 
 impl Prop {
-    pub fn read(value: Value) -> Result<Prop, String> {
-        Prop::read_nested(value, 0, &mut 0)
+    pub fn read(value: Value, tables: &mut Tables) -> Result<Prop, String> {
+        Prop::read_nested(value, 0, &mut 0, tables).map(|(prop, _)| prop)
     }
 
-    fn read_nested(value: Value, depth: usize, entries: &mut usize) -> Result<Prop, String> {
+    /// The property, and how many tables lie in each other in it.
+    fn read_nested(
+        value: Value,
+        depth: usize,
+        entries: &mut usize,
+        tables: &mut Tables,
+    ) -> Result<(Prop, usize), String> {
         let Value::Table(table) = &value else {
-            return Ok(Prop::One(value));
+            return Ok((Prop::One(value), 0));
         };
-        if depth == NESTED {
-            return Err(format!("its tables nest deeper than {NESTED}"));
+        let too_deep = || Err(format!("its tables nest deeper than {NESTED}"));
+        let too_many = || Err(format!("it has more than {ENTRIES} entries"));
+        let id = table.to_pointer();
+        if let Some(known) = tables.0.get(&id) {
+            *entries += known.entries;
+            return match known {
+                _ if depth + known.height > NESTED => too_deep(),
+                _ if *entries > ENTRIES => too_many(),
+                known => Ok((known.prop.clone(), known.height)),
+            };
         }
+        if depth == NESTED {
+            return too_deep();
+        }
+        let before = *entries;
         let mut copy = Vec::new();
+        let mut height = 1;
         let mut failed = None;
         // The callback's error only ends the iteration.
         let _ = table.for_each::<Value, Value>(|key, value| {
             *entries += 1;
             let read = if *entries > ENTRIES {
-                Err(format!("it has more than {ENTRIES} entries"))
+                too_many()
             } else {
-                Prop::read_nested(value, depth + 1, entries)
+                Prop::read_nested(value, depth + 1, entries, tables)
             };
-            read.map(|value| copy.push((key, value))).map_err(|e| {
+            read.map(|(value, inner)| {
+                height = height.max(1 + inner);
+                copy.push((key, value));
+            })
+            .map_err(|e| {
                 failed = Some(e);
-                mlua::Error::runtime("")
+                mlua::Error::StackError
             })
         });
-        failed.map_or(Ok(Prop::Table(copy)), Err)
-    }
-
-    /// Whether `value` is still what was read.
-    pub fn is(&self, value: &Value) -> bool {
-        match (self, value) {
-            (Prop::One(old), new) => !new.is_table() && is_same(old, new),
-            (Prop::Table(old), Value::Table(new)) => {
-                let mut count = 0;
-                let same = new.for_each::<Value, Value>(|key, value| {
-                    let is_kept = old
-                        .get(count)
-                        .is_some_and(|(k, v)| is_same(k, &key) && v.is(&value));
-                    count += 1;
-                    if is_kept {
-                        Ok(())
-                    } else {
-                        Err(mlua::Error::runtime(""))
-                    }
-                });
-                same.is_ok() && count == old.len()
-            }
-            _ => false,
+        if let Some(why) = failed {
+            return Err(why);
         }
+        let prop = Prop::Table(copy.into());
+        let known = Known {
+            prop: prop.clone(),
+            entries: *entries - before,
+            height,
+        };
+        tables.0.insert(id, known);
+        Ok((prop, height))
     }
 
     /// The bytes of the strings in it.
@@ -305,8 +330,9 @@ impl Prop {
     pub fn equals(&self, other: &Prop) -> bool {
         match (self, other) {
             (Prop::One(a), Prop::One(b)) => is_same(a, b),
+            (Prop::Table(a), Prop::Table(b)) if Rc::ptr_eq(a, b) => true,
             (Prop::Table(a), Prop::Table(b)) => {
-                let mut both = a.iter().zip(b);
+                let mut both = a.iter().zip(b.iter());
                 a.len() == b.len() && both.all(|(a, b)| is_same(&a.0, &b.0) && a.1.equals(&b.1))
             }
             _ => false,

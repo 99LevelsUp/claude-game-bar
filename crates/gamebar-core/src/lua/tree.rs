@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use mlua::{Function, Table, Value};
 
-use super::element::{Change, Context, Kind, Measured, Prop, Spec, number, type_name};
+use super::element::{Change, Context, Kind, Measured, Prop, Spec, Tables, number, type_name};
 use super::layout::{self, Placed, Rect, What};
 use super::level::{Curve, Samples, Scales};
 use super::list::{Scrolled, State};
@@ -136,6 +136,7 @@ pub struct Tree {
     measures: usize,
     /// How many needs of elements the layouts asked for.
     work: usize,
+    tables: Tables,
 }
 
 /// The items of a list that its function is to be called for.
@@ -231,7 +232,9 @@ impl Tree {
     /// Reads the tree under `root` and says what changed in it. Fails with a message that names
     /// the element at fault.
     pub fn compare(&mut self, root: &Value) -> Result<(Id, Change), String> {
-        self.visit(root, None, 0)
+        let result = self.visit(root, None, 0);
+        self.tables = Tables::default();
+        result
     }
 
     fn kind_of(&self, value: &Value) -> Option<(Table, Kind)> {
@@ -277,8 +280,8 @@ impl Tree {
         }
         node.walk = walk;
         node.parent = parent;
-        let entries =
-            read(kind, &table, node.props.as_deref()).map_err(|e| format!("{name}: {e}"))?;
+        let entries = read(kind, &table, node.props.as_deref(), &mut self.tables)
+            .map_err(|e| format!("{name}: {e}"))?;
         let mut change = match node.props {
             Some(_) => Change::None,
             None => Change::Size,
@@ -712,24 +715,21 @@ fn read(
     kind: Kind,
     table: &Table,
     old: Option<&[(&'static str, Value, Prop)]>,
+    tables: &mut Tables,
 ) -> Result<Entries, String> {
     let mut children: Vec<(f64, Value)> = Vec::new();
     let mut found = Vec::new();
-    let mut is_same = old.is_some();
-    let old = old.unwrap_or_default();
+    let before = old.unwrap_or_default();
     let mut failed = None;
     let mut stop = |why: String| {
         failed = Some(why);
         Err(mlua::Error::runtime(""))
     };
-    let mut count = 0;
     let _ = table.for_each::<Value, Value>(|key, value| {
         match &key {
             Value::String(name) => {
-                let before = old.get(count);
+                let before = before.get(found.len());
                 let before = before.filter(|(_, k, _)| k.to_pointer() == key.to_pointer());
-                is_same = is_same && before.is_some_and(|(_, _, prop)| prop.is(&value));
-                count += 1;
                 let name = match before {
                     Some((name, _, _)) => *name,
                     None => {
@@ -763,17 +763,17 @@ fn read(
     if !children.is_sorted_by(|a, b| a.0 < b.0) {
         children.sort_by(|a, b| a.0.total_cmp(&b.0));
     }
-    let props = if is_same && count == old.len() {
-        None
-    } else {
-        let read = found.into_iter().map(|(name, key, value)| {
-            let prop = Prop::read(value).map_err(|e| format!("{name}: {e}"))?;
-            Ok((name, key, prop))
-        });
-        Some(read.collect::<Result<_, String>>()?)
-    };
+    let read = found.into_iter().map(|(name, key, value)| {
+        let prop = Prop::read(value, tables).map_err(|e| format!("{name}: {e}"))?;
+        Ok((name, key, prop))
+    });
+    let props = read.collect::<Result<Vec<_>, String>>()?;
+    let is_same = old.is_some_and(|old| {
+        let mut both = old.iter().zip(&props);
+        old.len() == props.len() && both.all(|(a, b)| a.0 == b.0 && a.2.equals(&b.2))
+    });
     Ok(Entries {
-        props,
+        props: (!is_same).then_some(props),
         children: children.into_iter().map(|(_, v)| v).collect(),
     })
 }

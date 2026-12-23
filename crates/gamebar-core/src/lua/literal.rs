@@ -66,6 +66,30 @@ fn is_name(text: &[u8]) -> bool {
         && !RESERVED.iter().any(|word| word.as_bytes() == text)
 }
 
+/// The most bytes that `text` takes when written.
+pub fn text_size(text: &[u8]) -> usize {
+    let in_text = |c: u8| match c {
+        b'"' | b'\\' | b'\n' | b'\r' | b'\t' => 2,
+        c if c.is_ascii_control() => 4,
+        _ => 1,
+    };
+    let chunks = text
+        .utf8_chunks()
+        .map(|chunk| chunk.valid().bytes().map(in_text).sum::<usize>() + 4 * chunk.invalid().len());
+    2 + chunks.sum::<usize>()
+}
+
+/// The most bytes that the number `n` takes when written.
+pub fn number_size(n: f64) -> usize {
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        let digits = (n.abs() as u64).checked_ilog10().unwrap_or(0) as usize + 1;
+        digits + usize::from(n.is_sign_negative())
+    } else {
+        // Such as -2.2250738585072014e-308.
+        24
+    }
+}
+
 fn write_text(text: &[u8], out: &mut String) {
     out.push('"');
     for chunk in text.utf8_chunks() {
@@ -425,6 +449,39 @@ mod tests {
 
     fn table(entries: Vec<(Key, Literal)>) -> Literal {
         Literal::Table(entries.into_iter().collect())
+    }
+
+    #[test]
+    fn nothing_is_longer_than_the_size_it_is_said_to_have() {
+        for n in [
+            0.0,
+            -0.0,
+            9.0,
+            10.0,
+            -999.0,
+            1e14,
+            1e15,
+            -1e16,
+            1e-5,
+            -1.0 / 3.0,
+            f64::MAX,
+        ] {
+            let written = Literal::Number(n).write(0);
+            assert!(written.len() <= number_size(n), "{written}");
+        }
+        let least = Literal::Number(-f64::MIN_POSITIVE).write(0);
+        assert_eq!((least.len(), number_size(-f64::MIN_POSITIVE)), (24, 24));
+        assert_eq!(number_size(-1234.0), 5);
+        let bytes = |all: std::ops::RangeInclusive<u8>| all.collect::<Vec<u8>>();
+        for text in [
+            bytes(0..=127),
+            bytes(128..=255),
+            "příliš 🙂".into(),
+            Vec::new(),
+        ] {
+            let written = Literal::Text(text.clone()).write(0);
+            assert_eq!(written.len(), text_size(&text), "{written}");
+        }
     }
 
     #[test]

@@ -28,8 +28,8 @@ const LOCK: &str = "vars.lock";
 const WAIT: Duration = Duration::from_millis(50);
 /// How long a removed variable is remembered, in milliseconds.
 const REMEMBERED: f64 = 30.0 * 24.0 * 3600.0 * 1000.0;
-/// What an entry of `changed` takes besides its key.
-const TIME_SIZE: usize = 20;
+/// What is around an entry of `changed` in the file: a line of its own, two tabs and a comma.
+const LINE: usize = 4;
 
 /// The time on two clocks, in seconds: that of the frames and that since the epoch.
 #[derive(Clone, Copy, Debug)]
@@ -268,18 +268,18 @@ impl VarsStore {
         let mut text = written(entries);
         if text.len() > VARS_SIZE {
             let removed = entries.iter().filter(|(_, e)| e.value.is_none());
-            let mut removed: Vec<_> = removed.map(|(key, e)| (e.at, key.clone())).collect();
+            let mut removed: Vec<_> = removed
+                .map(|(key, e)| (e.at, key.clone(), e.named))
+                .collect();
             removed.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut over = text.len() - VARS_SIZE;
-            for (_, key) in removed {
+            for (_, key, named) in removed {
                 if over == 0 {
                     break;
                 }
-                let name = match &key {
-                    Key::Name(name) => name.len(),
-                    Key::Index(_) => 0,
-                };
-                over = over.saturating_sub(name + TIME_SIZE);
+                let time = named.map(|at| (key.clone(), Literal::Number(at)));
+                let line = Literal::Table(time.into_iter().collect()).write(0);
+                over = over.saturating_sub(line.len() - "{}".len() + LINE);
                 entries.remove(&key);
             }
             text = written(entries);

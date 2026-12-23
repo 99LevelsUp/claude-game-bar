@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use common::Skin;
 use gamebar_core::host::FsError;
-use gamebar_core::lua::{Key, Literal, Package, Script, Surface, Vars};
+use gamebar_core::lua::{Package, Script, Surface, Vars};
 
 fn error(tree: &str) -> String {
     let skin = Skin::showing(tree);
@@ -126,12 +126,9 @@ fn notices(code: &str) -> Vec<String> {
 }
 
 #[test]
-fn variables_are_read_only_so_far() {
+fn a_variable_that_is_too_large_is_not_kept() {
     let shared = "vars.x = table.create(2000, { [string.rep('k', 50000)] = true })";
     assert_eq!(notices(shared), ["vars.x is not kept: it is too large"]);
-    // One frame reads two of them, not two hundred.
-    let many = "local big = string.rep('k', 1100000) for i = 1, 200 do vars['v' .. i] = big end";
-    assert_eq!(notices(many).len(), 2);
     let long = "vars[string.rep('k', 1100000)] = 1";
     assert_eq!(notices(long), ["vars: a key is too long"]);
     let wrong = "for i = 1, 500 do vars['v' .. i] = tostring end";
@@ -141,68 +138,23 @@ fn variables_are_read_only_so_far() {
 }
 
 #[test]
-fn a_change_that_had_to_wait_keeps_its_time() {
-    let skin = Skin::new(
-        "local big = string.rep('k', 1100000)
-        surfaces.under = function()
-            if big then
-                for i = 1, 20 do vars['a' .. i] = big end
-                vars.z = 1
-                big = nil
-            end
-            return text { value = 'x' }
-        end",
-    );
-    skin.frame(None);
-    // What another session changed meanwhile is put beside it by the times of both.
-    let other = Some(Literal::Number(7.0));
-    skin.script.take_over([(Key::from("z"), other)].into());
-    for _ in 0..12 {
-        skin.frame(None);
-    }
-    let edits = skin.script.take_edits();
-    let found: Vec<_> = edits.iter().map(|e| (e.key.to_string(), e.at)).collect();
-    assert_eq!(found, [("z".into(), 1.0)]);
-    assert_eq!(edits[0].value, Some(Literal::Number(1.0)));
-}
-
-#[test]
-fn a_variable_that_became_small_is_kept_beside_others_that_did_not() {
+fn a_small_variable_is_kept_beside_large_ones() {
     let skin = Skin::new(
         "surfaces.under = function() return text { value = 'x' } end
         animate(function()
             local big = string.rep('k', 1100000)
-            for i = 1, 6 do vars['a' .. i] = big end
-            wait(9)
+            for i = 1, 20 do vars['a' .. i] = big end
+            vars.z = 1
+            wait(3)
             vars.a6 = 1
         end)",
     );
-    for _ in 0..20 {
+    for _ in 0..6 {
         skin.frame(None);
     }
     let edits = skin.script.take_edits();
-    let keys: Vec<_> = edits.iter().map(|e| e.key.to_string()).collect();
-    assert_eq!(keys, ["a6"]);
-}
-
-#[test]
-fn what_others_changed_replaces_a_waiting_value_that_cannot_be_kept() {
-    let skin = Skin::new(
-        "local big = string.rep('k', 1100000)
-        surfaces.under = function()
-            if big then
-                for i = 1, 20 do vars['a' .. i] = big end
-                vars.z = big
-                big = nil
-            end
-            return text { value = vars.z == 7 and 'theirs' or 'ours' }
-        end",
-    );
-    skin.frame(None);
-    let other = Some(Literal::Number(7.0));
-    skin.script.take_over([(Key::from("z"), other)].into());
-    skin.frame(None);
-    assert_eq!(skin.drawn(6, 1), "theirs\n");
+    let found: Vec<_> = edits.iter().map(|e| (e.key.to_string(), e.at)).collect();
+    assert_eq!(found, [("a6".into(), 4.0), ("z".into(), 1.0)]);
 }
 
 #[test]
@@ -211,9 +163,74 @@ fn a_table_of_wrong_keys_is_not_read_for_nothing() {
     let shared = "local t = {} for i = 1, 20000 do t[i + 0.5] = true end
         vars.x = table.create(10000, t)";
     let start = std::time::Instant::now();
-    assert_eq!(notices(shared).len(), 2);
+    assert_eq!(notices(shared).len(), 1);
     let took = start.elapsed();
     assert!(took.as_secs() < 5, "{took:?}");
+}
+
+/// Runs `code` in three frames of a skin and fails when they take long.
+fn quick(code: &str) -> Skin {
+    let skin = Skin::new(code);
+    let start = std::time::Instant::now();
+    for _ in 0..3 {
+        skin.frame(None);
+    }
+    let took = start.elapsed();
+    assert!(took.as_secs() < 5, "{took:?}");
+    skin
+}
+
+#[test]
+fn a_shared_table_counts_wherever_it_is() {
+    let message = error(
+        "(function()
+            local few = {} for i = 1, 1500 do few[i] = 1 end
+            return text { value = 'x', map = { few, few, few } }
+        end)()",
+    );
+    assert!(message.contains("more than 4096 entries"), "{message}");
+    // Three levels do in the first place and not in the second, seven levels down.
+    let message = error(
+        "(function()
+            local shared = { { {} } }
+            return text { value = 'x', map = { shared, { { { { { shared } } } } } } }
+        end)()",
+    );
+    assert!(message.contains("deeper than 8"), "{message}");
+}
+
+#[test]
+fn a_shared_table_with_room_for_much_is_gone_through_once() {
+    // A table with room for a million entries and one of them, in many places.
+    let shared = "local sparse = table.create(1000000) sparse[1] = 1";
+    let vars = quick(&format!(
+        "{shared} local all = {{}} for i = 1, 5000 do all[i] = sparse end
+        local step = 0
+        surfaces.under = function()
+            refresh() step += 1
+            vars.x = all vars.n = step
+            return text {{ value = 'x' }}
+        end"
+    ));
+    assert_eq!(vars.error(), "");
+    let edits = vars.script.take_edits();
+    let found: Vec<_> = edits.iter().map(|e| (e.key.to_string(), e.at)).collect();
+    // The last frame was still read, and found `x` as it was.
+    assert_eq!(found, [("n".into(), 3.0), ("x".into(), 1.0)]);
+
+    let property = quick(&format!(
+        "{shared} local all = {{}} for i = 1, 4000 do all[i] = sparse end
+        local t = text {{ value = 'x', map = all }}
+        surfaces.under = function() refresh() return t end"
+    ));
+    assert!(property.error().contains("map"), "{}", property.error());
+
+    let elements = quick(&format!(
+        "{shared} sparse[1] = nil sparse.a = 'y' local all = list {{}}
+        for i = 1, 1900 do all[i] = text {{ value = 'x', map = sparse }} end
+        surfaces.under = function() refresh() return all end"
+    ));
+    assert_eq!(elements.error(), "");
 }
 
 /// A package whose module is larger than a module may be.
