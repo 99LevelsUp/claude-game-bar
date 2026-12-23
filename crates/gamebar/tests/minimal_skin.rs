@@ -357,7 +357,8 @@ fn a_saved_file_of_the_users_own_skin_is_drawn() {
     )
     .unwrap();
     s.set("GAMEBAR_SKIN", "mine");
-    assert_eq!(s.drawn(80, 3), ["one 1"]);
+    let first = s.drawn(80, 3);
+    assert_eq!(first, ["one 1"], "{:?}", s.show.take_warnings());
     std::thread::sleep(LOOK);
     assert_eq!(s.drawn(80, 3), ["one 1"], "started anew for nothing");
 
