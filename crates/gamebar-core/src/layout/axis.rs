@@ -632,7 +632,7 @@ mod tests {
         assert_eq!(room_for(&[(1.0, 5), (1.0, 3)], &[]), 10);
         assert!(room_for(&[(0.001, 10_000), (1000.0, 1)], &[]) <= MOST + 3);
         // More than a whole number can be.
-        assert!(room_for(&[(1e-20, 1), (1.0, 1)], &[]) <= MOST + 3);
+        assert_eq!(room_for(&[(1e-20, 1), (1.0, 1)], &[]), MOST);
         // Together they need what lies over them, whatever each weighs.
         let two = [(1.0, 0), (9.0, 0)];
         assert_eq!(room_for(&two, &[(0..2, 10)]), 10);

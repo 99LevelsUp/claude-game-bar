@@ -309,7 +309,7 @@ impl Reader<'_> {
             if !self.take(b"]") {
                 return Err("a closing bracket is missing".into());
             }
-            key.ok_or("a key is a string or a whole number")?
+            key.ok_or("a key is a string or a whole number between -2^53 and 2^53")?
         } else {
             let name = self.word().to_vec();
             self.skip_space()?;
@@ -530,7 +530,7 @@ mod tests {
             ("{ [1.5] = 1 }", "a key is a string or a whole number"),
             (
                 "{ [9007199254740993] = 1 }",
-                "a key is a string or a whole number",
+                "a whole number between -2^53 and 2^53",
             ),
             ("{ [{}] = 1 }", "the tables are too deep"),
             ("{ ['a' = 1 }", "a closing bracket is missing"),
