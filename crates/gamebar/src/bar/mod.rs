@@ -500,7 +500,6 @@ impl Bar {
     fn run(&mut self, inbox: &Receiver<Inbox>) {
         // Something to draw that the shim has not seen: the first frame, or a change.
         let mut dirty = true;
-        // The skin has something to go on with.
         let mut is_woken = false;
         let mut next_tick = Instant::now();
         let mut last_cycle: Option<Instant> = None;

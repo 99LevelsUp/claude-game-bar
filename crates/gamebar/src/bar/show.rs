@@ -16,7 +16,7 @@ use gamebar_core::cells::Cells;
 use gamebar_core::dirs::user_dir;
 use gamebar_core::glyph_sets::GlyphSets;
 use gamebar_core::host::{FsError, Host, env_get};
-use gamebar_core::lua::{Change, Frame, Package, Skin, Stage, Surface, Vars};
+use gamebar_core::lua::{Change, ENTRY, Frame, Package, Skin, Stage, Surface, Vars};
 use gamebar_core::metrics::value::Values;
 use gamebar_core::text::JoinedEmoji;
 
@@ -33,13 +33,12 @@ pub const MINIMAL: &str = "minimal";
 /// The time between two looks at the settings.
 const LOOK: Duration = Duration::from_secs(1);
 
-/// The package of the minimal skin.
 struct Embedded;
 
 impl Package for Embedded {
     fn read(&self, path: &str, _: usize) -> Result<Vec<u8>, FsError> {
         match path {
-            "skin.luau" => Ok(include_bytes!("../../../../skins/minimal/skin.luau").into()),
+            ENTRY => Ok(include_bytes!("../../../../skins/minimal/skin.luau").into()),
             _ => Err(FsError::NotFound),
         }
     }
@@ -123,7 +122,7 @@ impl Show {
         self.is_hidden = false;
         let rows = rows_to_draw(host, input.rows);
         let room = (input.columns as usize, rows as usize, JoinedEmoji::of(host));
-        self.choose(host, input.hangs, room);
+        self.choose(host, input.hangs);
         let Some(playing) = &mut self.playing else {
             return Ok(Vec::new());
         };
@@ -179,7 +178,7 @@ impl Show {
     }
 
     /// Takes the skin that is asked for, when that is another one than before.
-    fn choose(&mut self, host: &mut dyn Host, hangs: u32, room: Room) {
+    fn choose(&mut self, host: &mut dyn Host, hangs: u32) {
         let is_first = self.playing.is_none();
         let playing = self.playing.get_or_insert_with(|| {
             let user_dir = PathBuf::from(user_dir(host));
@@ -191,7 +190,7 @@ impl Show {
                 looked_at: Instant::now(),
                 names: Names::default(),
                 vars: None,
-                room,
+                room: Room::default(),
                 glyphs: GlyphSets::default(),
                 drawn_for: None,
                 lines: Vec::new(),

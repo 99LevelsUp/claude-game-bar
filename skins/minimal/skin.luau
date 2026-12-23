@@ -43,14 +43,18 @@ local function reset(metric)
 	return metric and whole(text { value = metric, color = dim, priority = RESET })
 end
 
-local function line()
-	-- All in one row, so that the folder gives way before any reset does.
-	local parts = { spacing = { ch_width = 1 }, model() }
-	for _, one in {
+local function usage()
+	return {
 		{ "context", metrics.context.used },
 		{ "5h", limits.per5h, limits.reset5h },
 		{ "7d", limits.per7d, limits.reset7d },
-	} do
+	}
+end
+
+local function line()
+	-- All in one row, so that the folder gives way before any reset does.
+	local parts = { spacing = { ch_width = 1 }, model() }
+	for _, one in usage() do
 		if one[2].value then
 			table.insert(parts, whole(text { value = ` {one[1]}`, color = dim }))
 			table.insert(parts, used(one[2]))
@@ -75,9 +79,9 @@ end
 
 local function lines()
 	local gauges = { spacing = { ch_width = 3 } }
-	table.insert(gauges, gauge("context", metrics.context.used))
-	table.insert(gauges, gauge("5h", limits.per5h, limits.reset5h))
-	table.insert(gauges, gauge("7d", limits.per7d, limits.reset7d))
+	for _, one in usage() do
+		table.insert(gauges, gauge(one[1], one[2], one[3]))
+	end
 	return column { row { spacing = { ch_width = 2 }, model(), folder() }, row(gauges) }
 end
 

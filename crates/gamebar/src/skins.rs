@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use gamebar_core::lua::ENTRY;
+
 /// The longest name of a skin.
 const LONGEST: usize = 64;
 
@@ -23,7 +25,7 @@ pub fn folder(user_dir: &Path, name: &str) -> Result<PathBuf, String> {
         return Err(format!("{start:?} is not the name of a skin"));
     }
     let folder = user_dir.join("skins").join(name);
-    if folder.join("skin.luau").is_file() {
+    if folder.join(ENTRY).is_file() {
         Ok(folder)
     } else {
         Err(format!("there is no skin {name:?}"))

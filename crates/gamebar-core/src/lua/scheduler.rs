@@ -928,9 +928,9 @@ impl Script {
         Some(self.shared.tree.borrow().outline(root, &context))
     }
 
-    /// Demands of `registry` what the skin uses. Returns whether these are other metrics than before.
-    pub fn demand(&self, registry: &mut Registry) -> bool {
-        self.demand_as(0, registry)
+    /// Demands of `registry` what the skin uses, when that changed.
+    pub fn demand(&self, registry: &mut Registry) {
+        self.demand_as(0, registry);
     }
 
     /// Ends what [`Script::demand_as`] demanded as `first`.
@@ -940,7 +940,8 @@ impl Script {
         }
     }
 
-    /// The same as the owner `first` and those right after it.
+    /// The same as the owner `first` and those right after it. Returns whether these are other
+    /// metrics than before.
     pub(super) fn demand_as(&self, first: Owner, registry: &mut Registry) -> bool {
         if !self.shared.is_demand_new.replace(false) {
             return false;

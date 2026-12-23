@@ -56,7 +56,7 @@ use scheduler::{Built, Dependency, Reads};
 use tree::Tree;
 
 /// The file a skin starts with.
-const ENTRY: &str = "skin.luau";
+pub const ENTRY: &str = "skin.luau";
 /// The memory one skin's state may take.
 const MEMORY: usize = 32 * 1024 * 1024;
 /// Every state starts its random numbers here, so that equal inputs give equal frames.
