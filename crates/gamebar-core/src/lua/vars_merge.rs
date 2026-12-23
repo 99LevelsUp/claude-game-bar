@@ -5,6 +5,7 @@
 //! when it happened.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use super::literal::{Key, Literal};
 
@@ -25,6 +26,15 @@ pub type Changes = BTreeMap<Key, Option<Literal>>;
 pub enum Over {
     Bytes,
     Entries,
+}
+
+impl fmt::Display for Over {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Over::Bytes => write!(f, "{MOST} bytes"),
+            Over::Entries => write!(f, "{ENTRIES} entries"),
+        }
+    }
 }
 
 /// What came of a merge.
@@ -115,6 +125,12 @@ pub fn over(vars: &Stored) -> Option<Over> {
 /// the change that grew most in it is left out, then the next, until the rest fits; `file` alone has to
 /// fit.
 pub fn merge(base: &Stored, changes: &Changes, file: &Stored) -> Merged {
+    if changes.is_empty() {
+        return Merged {
+            vars: file.clone(),
+            left_out: BTreeMap::new(),
+        };
+    }
     let mut all = Size::of_all(file);
     let mut own = BTreeMap::new();
     for (key, value) in changes {
@@ -126,7 +142,7 @@ pub fn merge(base: &Stored, changes: &Changes, file: &Stored) -> Merged {
         all = all.plus(growth);
         own.insert(key, (value, growth));
     }
-    // For each measure what grew in it, the most and of equals the last name at the end.
+    // What leaves first is at the end.
     let mut grown = [Over::Bytes, Over::Entries].map(|over| {
         let growths = own.iter();
         let growths = growths.map(|(key, (_, growth))| (growth.in_measure(over), *key));

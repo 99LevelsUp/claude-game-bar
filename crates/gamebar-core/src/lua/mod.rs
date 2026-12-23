@@ -278,8 +278,8 @@ impl Script {
         })
     }
 
-    /// Puts what a skin builds with among the globals. Returns the function that samples a scale
-    /// and the one that compares two tables.
+    /// Puts what a skin builds with among the globals. Returns the function that samples a
+    /// scale.
     fn add_interface(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function> {
         let globals = lua.globals();
         let prelude = lua.load(include_str!("prelude.luau")).set_name("=bar");

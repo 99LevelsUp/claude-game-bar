@@ -99,7 +99,7 @@ impl Player {
             None if is_start => values.cloned(),
             new => new.clone(),
         };
-        // It can be full since the last frame, by a click for one.
+        // A click can have filled it since the last frame.
         if !script.is_full() {
             script.frame(&Frame { values, ..*frame });
         }

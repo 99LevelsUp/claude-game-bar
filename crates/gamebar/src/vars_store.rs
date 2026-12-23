@@ -6,8 +6,8 @@
 //! [`merge_vars`], and says what the file has then. It writes under the lock beside the file, after
 //! reading it again there.
 //!
-//! A file that cannot be read is never touched. That and a missing file count only when two looks in
-//! a row find them: an editor may be in the middle of saving.
+//! A file that cannot be read is never touched. That, and a file that is gone, count only when two
+//! looks in a row find them: an editor may be in the middle of saving.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -35,7 +35,7 @@ const AGAIN: Duration = Duration::from_millis(20);
 pub struct Answer {
     /// The file as it is now; as the session last saw it when nobody can tell.
     pub file: Arc<Stored>,
-    /// The changes there is no room for, and all others.
+    /// What the file is with the changes, and those there is no room for.
     pub merged: Merged,
     /// Why nothing is read or saved, once for as long as it lasts.
     pub warning: Option<String>,
@@ -71,8 +71,8 @@ fn stored(text: &[u8]) -> Result<Stored, String> {
     };
     match vars_over(&vars) {
         None => Ok(vars),
-        Some(Over::Bytes) => Err(format!("it would be over {VARS_SIZE} bytes")),
-        Some(Over::Entries) => Err(format!("it has over {VARS_ENTRIES} entries")),
+        Some(Over::Bytes) => Err(format!("it would be over {}", Over::Bytes)),
+        Some(Over::Entries) => Err(format!("it has over {}", Over::Entries)),
     }
 }
 
@@ -142,8 +142,8 @@ impl VarsStore {
     }
 
     /// The file as it is now. An error is that nobody can tell, with a warning when that is new. Only
-    /// a look that `counts` makes what is wrong older.
-    fn look(&mut self, counts: bool) -> Result<Arc<Stored>, Option<String>> {
+    /// a look that `is_counted` makes what is wrong older.
+    fn look(&mut self, is_counted: bool) -> Result<Arc<Stored>, Option<String>> {
         let (odd, why) = match self.read() {
             Ok(Some(vars)) => {
                 self.odd = None;
@@ -154,7 +154,7 @@ impl VarsStore {
             Err(why) => (Odd::Unreadable, Some(why)),
         };
         let looks = match self.odd {
-            Some((last, looks)) if last == odd => looks + u32::from(counts),
+            Some((last, looks)) if last == odd => looks + u32::from(is_counted),
             _ => 1,
         };
         self.odd = Some((odd, looks));
@@ -168,8 +168,8 @@ impl VarsStore {
         }
     }
 
-    /// Puts `changes` to `base` into the file, when it `may_write`, and finds what others changed.
-    pub fn exchange(&mut self, base: &Arc<Stored>, changes: &Changes, may_write: bool) -> Answer {
+    /// Puts `changes` to `base` into the file, when it `can_write`, and finds what others changed.
+    pub fn exchange(&mut self, base: &Arc<Stored>, changes: &Changes, can_write: bool) -> Answer {
         let file = match self.look(true) {
             Ok(file) => file,
             Err(warning) => {
@@ -181,7 +181,7 @@ impl VarsStore {
             }
         };
         let mut found = answer(base, changes, file);
-        if !found.is_done && may_write {
+        if !found.is_done && can_write {
             match self.write(base, changes) {
                 Ok(written) => found = written.unwrap_or(found),
                 Err(why) => found.warning = self.warn("written", &why),
@@ -193,8 +193,8 @@ impl VarsStore {
         found
     }
 
-    /// Writes the file with `changes`; None when another process has the lock, or the file is not
-    /// what it was a moment ago.
+    /// Writes the file with `changes`; None when another process has the lock, or nobody can
+    /// tell what is in the file.
     fn write(&mut self, base: &Stored, changes: &Changes) -> Result<Option<Answer>, String> {
         fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
         let _lock = match FileLock::acquire(&self.dir.join(LOCK), WAIT) {

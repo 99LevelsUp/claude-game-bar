@@ -3,7 +3,7 @@
 //! Once a second the script's table is read and a thread of its own looks at the file, so no frame
 //! waits for the file or its lock. There is one exchange at a time: the next one starts from what
 //! the last one found. A session has [`SAVES`] saves in reserve and gains one every [`GAIN`]
-//! seconds, so clicks are saved at once and a script that writes all the time is not.
+//! seconds, so a click is saved within a second and a script that writes all the time waits.
 
 use std::io;
 use std::sync::Arc;
@@ -30,7 +30,7 @@ const PAUSE: Duration = Duration::from_millis(10);
 struct Job {
     base: Arc<Stored>,
     changes: Changes,
-    may_write: bool,
+    can_write: bool,
 }
 
 /// Keeps the variables of a script and those in the file together. A script that takes over from
@@ -54,7 +54,7 @@ impl VarsSync {
         let (done, answers) = channel();
         let run = move || {
             for job in to_do {
-                let answer = store.exchange(&job.base, &job.changes, job.may_write);
+                let answer = store.exchange(&job.base, &job.changes, job.can_write);
                 if done.send(answer).is_err() {
                     break;
                 }
@@ -87,8 +87,8 @@ impl VarsSync {
         }
         if now >= self.next && !self.is_over {
             self.next = now + EVERY;
-            let may_write = self.full_at <= now + (SAVES - 1.0) * GAIN;
-            if !self.send(script, may_write) {
+            let can_write = self.full_at <= now + (SAVES - 1.0) * GAIN;
+            if !self.send(script, can_write) {
                 warning = Some(self.stop());
             }
         }
@@ -130,12 +130,12 @@ impl VarsSync {
         }
     }
 
-    fn send(&mut self, script: &Script, may_write: bool) -> bool {
+    fn send(&mut self, script: &Script, can_write: bool) -> bool {
         let (base, changes) = script.read_vars();
         let job = Job {
             base,
             changes,
-            may_write,
+            can_write,
         };
         self.is_waiting = self.jobs.send(job).is_ok();
         self.is_waiting
