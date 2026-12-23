@@ -308,3 +308,39 @@ fn removed_variables_never_fill_the_file() {
     assert!(saved.warning.unwrap().contains("it would be over"));
     assert_eq!(read(dir), text);
 }
+
+#[test]
+fn a_variable_deleted_by_hand_is_not_brought_back_by_an_older_change() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (mut a, _) = Session::start(dir, 0.0);
+    a.taken(&[("x", "1", 1.0), ("y", "1", 1.0), ("z", "1", 1.0)], 1.0);
+    let (mut b, _) = Session::start(dir, 2.0);
+    // Its time is gone as well.
+    edit_by_hand(dir, "{ values = { z = 1 } }", 10.0);
+    assert_eq!(b.taken(&[("x", "2", 9.0), ("y", "2", 11.0)], 12.0), "x=nil");
+    assert_eq!(b.taken(&[], 13.0), "");
+    assert_eq!(found(dir, 14.0), "{y = 2, z = 1}");
+}
+
+#[test]
+fn a_file_that_can_be_read_again_wins_over_what_was_changed_without_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    edit_by_hand(dir, "{ values = { x = 5, ", 1.0);
+    let (store, values, warning) = VarsStore::open(dir.join("skin"), clock(2.0));
+    assert!(values.is_empty() && warning.is_some());
+    let mut a = Session(store);
+    a.save(&[("x", "1", 3.0), ("y", "1", 3.0)], 3.0);
+    let changed = (START * 1000.0) as i64;
+    edit_by_hand(
+        dir,
+        &format!("{{ values = {{ x = 5 }}, changed = {{ x = {changed} }} }}"),
+        4.0,
+    );
+    assert_eq!(a.taken(&[], 5.0), "x=5");
+    assert_eq!(found(dir, 6.0), "{x = 5, y = 1}");
+    // From now on its changes count like any other's.
+    a.taken(&[("x", "7", 7.0)], 7.0);
+    assert_eq!(found(dir, 8.0), "{x = 7, y = 1}");
+}

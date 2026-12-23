@@ -71,6 +71,8 @@ pub struct VarsStore {
     /// What is not saved yet, with its time.
     pending: BTreeMap<Key, (Option<Literal>, f64)>,
     warned: Option<String>,
+    /// Whether the skin started without the file, which could not be read.
+    is_unread: bool,
 }
 
 /// The two tables of the file.
@@ -103,13 +105,17 @@ impl VarsStore {
             seen: Entries::new(),
             pending: BTreeMap::new(),
             warned: None,
+            is_unread: false,
         };
         let warning = match store.read(clock.unix * 1000.0) {
             Ok(entries) => {
                 store.seen = entries;
                 None
             }
-            Err(why) => store.warn(why),
+            Err(why) => {
+                store.is_unread = true;
+                store.warn(why)
+            }
         };
         let values = store.seen.iter();
         let values = values.filter_map(|(key, e)| Some((key.clone(), e.value.clone()?)));
@@ -160,7 +166,21 @@ impl VarsStore {
         }
         let [mut values, times] = tables(&text)?;
         let keys: BTreeSet<Key> = values.keys().chain(times.keys()).cloned().collect();
-        let entries = keys.into_iter().map(|key| {
+        // A variable that is gone without a time was removed by hand.
+        let is_removed = |(key, e): &(&Key, &Entry)| {
+            !keys.contains(key) && (e.value.is_some() || e.named.is_none())
+        };
+        let removed = self.seen.iter().filter(is_removed).map(|(key, seen)| {
+            let is_new = seen.value.is_some();
+            let entry = Entry {
+                value: None,
+                named: None,
+                at: if is_new { written.min(now) } else { seen.at },
+            };
+            (key.clone(), entry)
+        });
+        let mut entries: Entries = removed.collect();
+        entries.extend(keys.into_iter().map(|key| {
             let value = values.remove(&key);
             let named = match times.get(&key) {
                 Some(Literal::Number(at)) => Some(*at),
@@ -174,8 +194,8 @@ impl VarsStore {
             // A time still to come would win over every change until then.
             let at = at.min(now);
             (key, Entry { value, named, at })
-        });
-        Ok(entries.collect())
+        }));
+        Ok(entries)
     }
 
     /// Puts what is pending into the file. Returns what is new in it, and why it could not be
@@ -192,6 +212,11 @@ impl VarsStore {
             }
         };
         let found = self.read(now)?;
+        if std::mem::take(&mut self.is_unread) {
+            // The script changed these without knowing what they were.
+            let is_there = |key: &Key| found.get(key).is_some_and(|e| e.value.is_some());
+            self.pending.retain(|key, _| !is_there(key));
+        }
         let mut taken = BTreeMap::new();
         for (key, entry) in &found {
             let own = self.pending.get(key);
