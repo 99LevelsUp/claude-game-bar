@@ -59,11 +59,23 @@ const RETRIES: &str = ".retry.json";
 const OFFERS: &str = ".offers.json";
 const TMP: &str = ".tmp-";
 
-/// What the user agreed to: the package with this digest and this size.
+/// A package that is so large that the user has to agree to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Confirmed {
+pub struct Large {
     pub sha256: String,
     pub size: Size,
+}
+
+impl Large {
+    /// What the user writes to agree to this very package, whatever they were asked before and
+    /// whatever its source offers by then.
+    pub fn code(&self) -> &str {
+        code(&self.sha256)
+    }
+}
+
+fn code(sha256: &str) -> &str {
+    sha256.get(..12).unwrap_or(sha256)
 }
 
 /// What was so when the user asked for a skin. When another session changed any of it since, that was
@@ -107,13 +119,17 @@ pub enum Over {
 pub struct How<'a> {
     /// The user asked for it: it is tried even shortly after it failed, and waits for others.
     pub is_asked: bool,
-    pub confirmed: Option<Confirmed>,
+    /// The [`Large::code`] of the package that the user agreed to.
+    pub agreed: Option<&'a str>,
     pub over: Over,
     /// Whether it is still wanted.
     pub wanted: Option<&'a dyn Fn() -> bool>,
     /// What is done with it once it is there, before anybody else can decide anything.
     pub commit: Option<&'a dyn Fn() -> Result<(), String>>,
 }
+
+/// Where a folder was, and where it is.
+type Moved = (PathBuf, PathBuf);
 
 /// What came of an install.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,7 +138,7 @@ pub enum Outcome {
     /// It was there already.
     Present,
     /// It is so large that the user has to agree.
-    Large(Confirmed),
+    Large(Large),
     /// Another process installs something.
     Busy,
     /// What is there stays as it is, for this reason.
@@ -412,7 +428,8 @@ impl Store {
         let is_drawn = || folder::find(&self.user_dir, &offer.name).is_ok();
         let is_by_itself = !how.is_asked && matches!(how.over, Over::This(_));
         let is_pinned_so = match &how.over {
-            Over::Asked(_) => true,
+            // Another version was asked for just to be pinned.
+            Over::Asked(was) if was.chosen.is_none() => true,
             _ => pin.is_none_or(|v| version_of(v).as_ref() == Some(&offer.version)),
         };
         let is_there_so = match &how.over {
@@ -461,9 +478,16 @@ impl Store {
         }
         let size = measure(&bytes)?;
         // The digest says which package it is, and with it all that is in it.
-        let is_agreed = how.confirmed.as_ref().is_some_and(|c| c.sha256 == sha256);
+        let is_agreed = how.agreed == Some(code(&sha256));
+        // Nobody is asked about what they decided against meanwhile.
+        let ask = |size| {
+            let _turn = turn(&self.user_dir)?;
+            let sha256 = sha256.clone();
+            let large = Outcome::Large(Large { sha256, size });
+            Ok(self.against(offer, how)?.map_or(large, Outcome::Changed))
+        };
         if !size.is_within(ASK) && !is_agreed {
-            return Ok(Outcome::Large(Confirmed { sha256, size }));
+            return ask(size);
         }
         let is_new = remembered.is_none();
         let tmp = self.tmp();
@@ -472,8 +496,7 @@ impl Store {
             // With the folders that only the paths in it name.
             let size = self.unpack(offer, &bytes, &sha256, size, &tmp)?;
             if !size.is_within(ASK) && !is_agreed {
-                let sha256 = sha256.clone();
-                return Ok(Outcome::Large(Confirmed { sha256, size }));
+                return ask(size);
             }
             let _turn = turn(&self.user_dir)?;
             if let Some(why) = self.against(offer, how)? {
@@ -483,20 +506,25 @@ impl Store {
                 keep_use(&old.path, &tmp);
             }
             if is_new {
-                let old = hashes.clone();
-                let mut new = old.clone();
+                let mut new = hashes.clone();
                 new.insert(key.into(), json!(sha256));
                 write_record(&self.at(HASHES), new)?;
-                gone = self.replace(offer, &tmp).inspect_err(|_| {
+            }
+            let replaced = self.replace(offer, &tmp).and_then(|aside| {
+                let committed = how.commit.map_or(Ok(()), |commit| commit());
+                if let Err(why) = committed {
+                    self.put_back(offer, &tmp, aside);
+                    return Err(why);
+                }
+                Ok(aside)
+            });
+            let aside = replaced.inspect_err(|_| {
+                if is_new {
                     // It was no install, so the next one is the first.
-                    let _ = write_record(&self.at(HASHES), old);
-                })?;
-            } else {
-                gone = self.replace(offer, &tmp)?;
-            }
-            if let Some(commit) = how.commit {
-                commit()?;
-            }
+                    let _ = write_record(&self.at(HASHES), hashes.clone());
+                }
+            })?;
+            gone = aside.into_iter().map(|(_, at)| at).collect();
             Ok(Outcome::Installed)
         };
         let placed = place();
@@ -532,9 +560,9 @@ impl Store {
         Ok(size)
     }
 
-    /// Puts the folder `tmp` where `offer` belongs, and the others of its name aside. Returns these,
-    /// which are to be deleted. The caller has the turn.
-    fn replace(&self, offer: &Offer, tmp: &Path) -> Result<Vec<PathBuf>, String> {
+    /// Puts the folder `tmp` where `offer` belongs, and the others of its name aside. Returns where
+    /// these were and where they are now. The caller has the turn.
+    fn replace(&self, offer: &Offer, tmp: &Path) -> Result<Vec<Moved>, String> {
         let target = self.at(&offer.folder());
         let mut others = downloaded(&self.user_dir);
         others.retain(|d| d.name == offer.name);
@@ -559,7 +587,17 @@ impl Store {
             let e: io::Error = e;
             return Err(format!("the skin that is there cannot be replaced: {e}"));
         }
-        Ok(aside.into_iter().map(|(_, at)| at).collect())
+        Ok(aside)
+    }
+
+    /// Undoes [`Store::replace`], as far as the system lets it.
+    fn put_back(&self, offer: &Offer, tmp: &Path, aside: Vec<Moved>) {
+        // Two folders of one name are worse than the new one.
+        if fs::rename(self.at(&offer.folder()), tmp).is_ok() {
+            for (path, at) in aside {
+                let _ = fs::rename(at, path);
+            }
+        }
     }
 
     /// Removes the downloaded skins that nobody used for [`KEPT`], except those that are pinned.

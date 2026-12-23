@@ -11,7 +11,7 @@ use gamebar::settings::{self, Settings};
 use gamebar::skins::folder::{downloaded_as, find};
 use gamebar::skins::source::Source;
 use gamebar::skins::store::{How, KEPT, Outcome, Store};
-use gamebar::skins::update::{AGAIN, EVERY, Wish, asked_of, check, find_offer, waiting_for};
+use gamebar::skins::update::{AGAIN, EVERY, Wish, check, find_offer, waiting_for};
 use source_server::{Reply, SourceServer, file, skin};
 
 const NOW: i64 = 1_800_000_000_000;
@@ -185,11 +185,13 @@ fn a_large_update_is_told_of_once_and_waits_for_the_users_word() {
     let large = |version: &str| large_of(version, 0);
     large("1.1.0");
     let told = u.check(NOW);
-    let command = "/game-bar skin update doom confirm";
+    let command = "/game-bar skin update doom confirm ";
     assert_eq!(told.len(), 1, "{told:?}");
     let size = "doom@1.1.0 from a/skins takes 201 MiB in 4 files and folders;";
     assert!(told[0].starts_with(size), "{told:?}");
-    assert!(told[0].ends_with(command), "{told:?}");
+    assert!(told[0].contains(command), "{told:?}");
+    let code_of = |told: &str| told.rsplit(' ').next().unwrap().to_owned();
+    let code = code_of(&told[0]);
     let packages = u.asked("doom-1.1.0");
     assert_eq!(u.check(NOW + DAY), Vec::<String>::new());
     assert_eq!(
@@ -199,7 +201,7 @@ fn a_large_update_is_told_of_once_and_waits_for_the_users_word() {
     );
     assert_eq!(u.version(), "1.0.0");
 
-    // Another session knows what the user was asked, and installs just that.
+    // What the user agrees to is just the package that they were told of.
     let a = source("a/skins");
     let wish = Wish {
         name: "doom",
@@ -207,34 +209,34 @@ fn a_large_update_is_told_of_once_and_waits_for_the_users_word() {
         version: None,
     };
     let offer = find_offer(&u.store(), &u.settings.sources, wish, NOW, true).unwrap();
-    let how = How {
+    let agreed = |code| How {
         is_asked: true,
-        confirmed: asked_of(&u.dir(), &offer),
+        agreed: Some(code),
         ..How::default()
     };
-    assert!(how.confirmed.is_some());
     large("1.2.0");
-    assert_eq!(u.check(NOW + 2 * DAY).len(), 1, "a new version is told of");
+    let told = u.check(NOW + 2 * DAY);
+    assert_eq!(told.len(), 1, "a new version is told of");
+    let next_code = code_of(&told[0]);
     // The source takes it back, and offers what the user knows of already.
     let packages = u.asked("doom-1.1.0");
     large("1.1.0");
     assert_eq!(u.check(NOW + 3 * DAY), Vec::<String>::new());
     assert_eq!(u.asked("doom-1.1.0"), packages);
-    // Whoever says yes now means the version that they were told of last. The next use tells of
-    // the one that they can have.
-    assert_eq!(asked_of(&u.dir(), &offer), None);
+    // Whoever agreed to the other one gets nothing else instead. The next use tells of the one
+    // that they can have.
+    let outcome = u.store().install(&offer, NOW, &agreed(&next_code));
+    assert!(matches!(outcome, Outcome::Large(_)), "{outcome:?}");
     let there = downloaded_as(&u.dir(), "doom").unwrap();
     let waiting = || waiting_for(&u.dir(), &u.settings, &there);
     assert!(waiting().unwrap().starts_with(size), "{:?}", waiting());
+    assert_eq!(code_of(&waiting().unwrap()), code);
     let mut others = u.settings.clone();
     others.pins = [("doom".to_owned(), "1.0.0".to_owned())].into();
     assert_eq!(waiting_for(&u.dir(), &others, &there), None);
     others.pins.clear();
     others.sources.remove(0);
     assert_eq!(waiting_for(&u.dir(), &others, &there), None);
-    large("1.2.0");
-    let next = find_offer(&u.store(), &u.settings.sources, wish, NOW, true).unwrap();
-    let before = asked_of(&u.dir(), &next).unwrap();
     large_of("1.2.0", 1);
     let told = u.check(NOW + 4 * DAY);
     assert_eq!(
@@ -244,16 +246,10 @@ fn a_large_update_is_told_of_once_and_waits_for_the_users_word() {
     );
     // What the user was asked of is not what is there now.
     let now = find_offer(&u.store(), &u.settings.sources, wish, NOW, true).unwrap();
-    let agreed = asked_of(&u.dir(), &now);
-    assert_eq!(agreed, Some(before));
-    let how_now = How {
-        is_asked: true,
-        confirmed: agreed,
-        ..How::default()
-    };
-    let outcome = u.store().install(&now, NOW, &how_now);
+    let outcome = u.store().install(&now, NOW, &agreed(&next_code));
     assert!(matches!(outcome, Outcome::Large(_)), "{outcome:?}");
-    assert_eq!(u.store().install(&offer, NOW, &how), Outcome::Installed);
+    let outcome = u.store().install(&offer, NOW, &agreed(&code));
+    assert_eq!(outcome, Outcome::Installed);
     assert_eq!(u.version(), "1.1.0");
 }
 

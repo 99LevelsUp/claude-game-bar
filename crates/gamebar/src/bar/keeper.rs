@@ -21,7 +21,7 @@ use crate::settings::{self, Settings, SettingsFile};
 use crate::skins::download::Server;
 use crate::skins::folder::{Downloaded, downloaded, is_own};
 use crate::skins::source::{Offer, Source, newer, newest};
-use crate::skins::store::{Basis, Confirmed, How, Outcome, Over, Store, known_offers, turn};
+use crate::skins::store::{Basis, How, Outcome, Over, Store, known_offers, turn};
 use crate::skins::update::{self, Wish};
 
 /// How often it asks whether the daily look is due.
@@ -52,17 +52,18 @@ pub enum Errand {
         source: Option<Source>,
         name: String,
         version: Option<Version>,
-        is_confirmed: bool,
-        /// What to write to agree to a large package.
+        /// The code of the large package that the user agreed to.
+        agreed: Option<String>,
+        /// What to write to agree to one, before its code.
         command: String,
         choice: Choice,
-        basis: Basis,
+        basis: Box<Basis>,
         then: Then,
     },
     /// Updates one skin, or all that may be.
     Update {
         name: Option<String>,
-        is_confirmed: bool,
+        agreed: Option<String>,
     },
 }
 
@@ -81,8 +82,6 @@ pub struct Keeper(Option<Sender<Task>>);
 struct Work {
     store: Store,
     settings: SettingsFile,
-    /// The packages that wait for the user's word.
-    waiting: BTreeMap<(Source, String), Confirmed>,
     again: Again,
     out: Out,
     clock: fn() -> f64,
@@ -97,7 +96,6 @@ impl Keeper {
         let open = move |dir: PathBuf| Work {
             store: Store::new(dir.clone(), server.clone(), false),
             settings: SettingsFile::new(dir),
-            waiting: BTreeMap::new(),
             again: again.clone(),
             out: out.clone(),
             clock,
@@ -175,25 +173,17 @@ impl Work {
         let settings = self.settings();
         for text in update::check(&self.store, &settings, self.now()) {
             self.warn(&text);
-            // What the user agrees to from now on may be this one.
-            self.waiting.clear();
         }
-    }
-
-    /// Notes that `offer` waits for the user's word, and returns what to say of it.
-    fn ask(&mut self, offer: &Offer, large: Confirmed, command: &str) -> String {
-        let source = offer.source.as_str();
-        let ask = update::ask(&offer.folder(), source, large.size, command);
-        let key = (offer.source.clone(), offer.folder());
-        self.waiting.insert(key, large);
-        ask
     }
 
     /// Installs `offer`. The error is why it is not there, or what to write to agree to its size.
     fn install(&mut self, offer: &Offer, how: &How, command: &str) -> Result<(), String> {
         match self.store.install(offer, self.now(), how) {
             Outcome::Installed | Outcome::Present => Ok(()),
-            Outcome::Large(large) => Err(self.ask(offer, large, command)),
+            Outcome::Large(large) => {
+                let source = offer.source.as_str();
+                Err(update::ask(&offer.folder(), source, &large, command))
+            }
             Outcome::Busy => Err("another session is installing a skin; try it again".into()),
             Outcome::Changed(why) => Err(format!("{} is not installed: {why}", offer.folder())),
             Outcome::Held(why) | Outcome::Failed(why) => Err(why),
@@ -225,26 +215,11 @@ impl Work {
         };
         match self.store.install(&offer, self.now(), &how) {
             Outcome::Large(large) => {
-                let ask = self.ask(&offer, large, &command);
-                self.warn(&ask);
+                let source = offer.source.as_str();
+                self.warn(&update::ask(&offer.folder(), source, &large, &command));
             }
             Outcome::Failed(why) => self.warn(&why),
             _ => {}
-        }
-    }
-
-    /// How a package that the user asked for is installed: what they agreed to counts only for the
-    /// very package that they were asked about.
-    fn how(&self, offer: &Offer, is_confirmed: bool) -> How<'static> {
-        let key = (offer.source.clone(), offer.folder());
-        let asked = || {
-            let here = self.waiting.get(&key).cloned();
-            here.or_else(|| update::asked_of(self.store.user_dir(), offer))
-        };
-        How {
-            is_asked: true,
-            confirmed: is_confirmed.then(asked).flatten(),
-            ..How::default()
         }
     }
 
@@ -281,7 +256,7 @@ impl Work {
                 source,
                 name,
                 version,
-                is_confirmed,
+                agreed,
                 command,
                 choice,
                 basis,
@@ -311,10 +286,11 @@ impl Work {
                     Ok(())
                 };
                 let how = How {
-                    over: Over::Asked(basis),
+                    over: Over::Asked(*basis),
                     wanted: Some(&is_wanted),
                     commit: Some(&commit),
-                    ..self.how(&offer, is_confirmed)
+                    is_asked: true,
+                    agreed: agreed.as_deref(),
                 };
                 self.install(&offer, &how, &command)?;
                 if matches!(then, Then::Use { .. }) {
@@ -322,7 +298,7 @@ impl Work {
                 }
                 Ok(vec![said.take()])
             }
-            Errand::Update { name, is_confirmed } => {
+            Errand::Update { name, agreed } => {
                 let mut said = Vec::new();
                 let mut asked = BTreeMap::new();
                 for skin in downloaded(&dir) {
@@ -333,7 +309,7 @@ impl Work {
                         }
                     };
                     if is_wanted {
-                        let done = self.update(&skin, &settings, is_confirmed, &mut asked);
+                        let done = self.update(&skin, &settings, agreed.as_deref(), &mut asked);
                         said.push(done.unwrap_or_else(|why| why));
                     }
                 }
@@ -350,7 +326,7 @@ impl Work {
         &mut self,
         skin: &Downloaded,
         settings: &Settings,
-        is_confirmed: bool,
+        agreed: Option<&str>,
         asked: &mut BTreeMap<Source, Result<Vec<Offer>, String>>,
     ) -> Result<String, String> {
         let (name, from) = (&skin.name, &skin.marker.source);
@@ -368,7 +344,9 @@ impl Work {
         };
         let how = How {
             over: Over::This(skin.clone()),
-            ..self.how(offer, is_confirmed)
+            is_asked: true,
+            agreed,
+            ..How::default()
         };
         self.install(offer, &how, &update::confirm_command(name))?;
         Ok(format!(

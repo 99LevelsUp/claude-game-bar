@@ -29,7 +29,7 @@ use crate::fsx::real_dir;
 use crate::settings::{self, Settings};
 use crate::skins::folder::{Downloaded, SkinFolder, downloaded, downloaded_as, find, is_own, list};
 use crate::skins::source::Source;
-use crate::skins::store::{Basis, known_offers, turn};
+use crate::skins::store::{Basis, known_offers, note_use, turn};
 use crate::skins::update::waiting_for;
 use crate::skins::{data_folder, dev};
 use crate::vars_store::{self, VarsStore};
@@ -222,6 +222,10 @@ pub fn with_names(why: &str, user_dir: &Path, settings: &Settings) -> String {
 /// has the turn.
 pub fn select(user_dir: &Path, name: &str, own: Option<&str>) -> Result<String, String> {
     settings::change(user_dir, |doc| settings::put(doc, "skin", name))?;
+    if let Some(there) = downloaded_as(user_dir, name) {
+        // Before another session can remove it as one that nobody used for long.
+        note_use(&there.path);
+    }
     let said = format!("{name} is the skin now");
     Ok(match own.filter(|own| *own != name) {
         Some(own) => {
@@ -342,33 +346,41 @@ impl Desk {
         let settings = settings::read(dir)?;
         match words {
             ["list"] => Ok(self.list(dir, &settings, own)),
-            ["use", what] => self.choose(asked, &settings, what, false),
-            ["use", what, "confirm"] => self.choose(asked, &settings, what, true),
+            ["use", what, yes @ ..] if is_yes(yes) => {
+                self.choose(asked, &settings, what, yes.get(1).copied())
+            }
             ["next"] => self.next(dir, &settings, own),
             ["add", source] => self.add(dir, &settings, source),
             ["remove", source] => self.remove(dir, source),
-            ["update"] => self.update(dir, None, false),
+            ["update"] => self.update(dir, None, None),
             ["update", "auto", is @ ("on" | "off")] => {
                 let _turn = turn(dir)?;
                 settings::change(dir, |doc| settings::put(doc, "auto_update", *is == "on"))?;
                 say(format!("automatic updates of skins are {is}"))
             }
-            ["update", name] => self.update_one(dir, &settings, name, false),
-            ["update", name, "confirm"] => self.update_one(dir, &settings, name, true),
+            ["update", name, yes @ ..] if is_yes(yes) => {
+                self.update_one(dir, &settings, name, yes.get(1).copied())
+            }
             ["pin", name] => {
                 let _turn = turn(dir)?;
                 let one = not_own(dir, &settings, name)?;
                 self.choices.choose(Matter::Pin((*name).into()));
                 pin(dir, name, &one.version).and_then(say)
             }
-            ["pin", name, version] => self.pin(dir, &settings, name, version, false),
-            ["pin", name, version, "confirm"] => self.pin(dir, &settings, name, version, true),
+            ["pin", name, version, yes @ ..] if is_yes(yes) => {
+                self.pin(dir, &settings, name, version, yes.get(1).copied())
+            }
             ["unpin", name] => {
                 let _turn = turn(dir)?;
                 // Also when there is no pin yet: one may be on its way.
                 self.choices.choose(Matter::Pin((*name).into()));
                 if !settings::read(dir)?.pins.contains_key(*name) {
-                    return Err(format!("{name} is not pinned"));
+                    let why = format!("{name} is not pinned");
+                    let is_known = is_own(dir, name) || names(dir, &settings).contains(*name);
+                    return Err(match is_known {
+                        true => why,
+                        false => with_names(&why, dir, &settings),
+                    });
                 }
                 settings::pin(dir, name, None)?;
                 say(format!("{name} is updated again"))
@@ -477,7 +489,13 @@ impl Desk {
         say(said)
     }
 
-    fn choose(&self, asked: &Asked, settings: &Settings, what: &str, is_confirmed: bool) -> Lines {
+    fn choose(
+        &self,
+        asked: &Asked,
+        settings: &Settings,
+        what: &str,
+        agreed: Option<&str>,
+    ) -> Lines {
         let dir = asked.user_dir.as_path();
         let own = asked.own.as_deref();
         let (source, name) = match what.rsplit_once('/') {
@@ -525,10 +543,10 @@ impl Desk {
             source,
             name: name.into(),
             version,
-            is_confirmed,
+            agreed: agreed.map(str::to_owned),
             command: format!("/game-bar skin use {what} confirm"),
             choice: self.choices.choose(Matter::Skin),
-            basis: Basis::of(dir, settings, name, true),
+            basis: Basis::of(dir, settings, name, true).into(),
             then: Then::Use {
                 own: asked.own.clone(),
             },
@@ -584,23 +602,30 @@ impl Desk {
         ))
     }
 
-    fn update(&self, dir: &Path, name: Option<&str>, is_confirmed: bool) -> Lines {
+    fn update(&self, dir: &Path, name: Option<&str>, agreed: Option<&str>) -> Lines {
         let now = format!(
             "looking for a newer version of {}",
             name.unwrap_or("every skin")
         );
         let name = name.map(str::to_owned);
-        self.send(dir, Errand::Update { name, is_confirmed }, now)
+        let agreed = agreed.map(str::to_owned);
+        self.send(dir, Errand::Update { name, agreed }, now)
     }
 
-    fn update_one(&self, dir: &Path, settings: &Settings, name: &str, is_sure: bool) -> Lines {
+    fn update_one(
+        &self,
+        dir: &Path,
+        settings: &Settings,
+        name: &str,
+        agreed: Option<&str>,
+    ) -> Lines {
         from_source(dir, settings, name)?;
         if let Some(version) = settings.pins.get(name) {
             return Err(format!(
                 "{name} is pinned to {version}; /game-bar skin unpin {name} first"
             ));
         }
-        self.update(dir, Some(name), is_sure)
+        self.update(dir, Some(name), agreed)
     }
 
     fn pin(
@@ -609,7 +634,7 @@ impl Desk {
         settings: &Settings,
         name: &str,
         version: &str,
-        is_confirmed: bool,
+        agreed: Option<&str>,
     ) -> Lines {
         let wanted = version_of(version);
         let wanted = wanted.ok_or_else(|| format!("{version:?} is not a version like 1.2.3"))?;
@@ -627,13 +652,19 @@ impl Desk {
             name: name.into(),
             command: format!("/game-bar skin pin {name} {wanted} confirm"),
             version: Some(wanted),
-            is_confirmed,
+            agreed: agreed.map(str::to_owned),
             choice: self.choices.choose(Matter::Pin(name.into())),
-            basis,
+            basis: basis.into(),
             then: Then::Pin,
         };
         self.send(dir, errand, format!("downloading {name} {version}"))
     }
+}
+
+/// Whether a command that can agree to a large package may end with `words`. Without the code of the
+/// package it agrees to none, and is answered with the code.
+fn is_yes(words: &[&str]) -> bool {
+    matches!(words, [] | ["confirm"] | ["confirm", _])
 }
 
 fn usage() -> Lines {
@@ -718,7 +749,36 @@ fn forget(dir: &Path, settings: &Settings, name: &str) -> Lines {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::time::SystemTime;
+
+    use serde_json::json;
+
     use super::*;
+    use crate::skins::folder::MARKER;
+    use crate::skins::store::KEPT;
+
+    #[test]
+    fn a_skin_counts_as_used_from_when_it_is_chosen() {
+        let user = tempfile::tempdir().unwrap();
+        let there = user.path().join("skins/doom@1.0.0");
+        fs::create_dir_all(&there).unwrap();
+        let marker = there.join(MARKER);
+        let json = json!({
+            "source": "a/skins",
+            "package": "doom",
+            "version": "1.0.0",
+            "sha256": "0".repeat(64),
+        });
+        fs::write(&marker, json.to_string()).unwrap();
+        assert!(downloaded_as(user.path(), "doom").is_some());
+        let file = fs::File::options().write(true).open(&marker).unwrap();
+        file.set_modified(SystemTime::now() - 2 * KEPT).unwrap();
+        drop(file);
+        select(user.path(), "doom", None).unwrap();
+        let used = fs::metadata(marker).unwrap().modified().unwrap();
+        assert!(used.elapsed().unwrap() < KEPT / 2);
+    }
 
     #[test]
     fn a_long_answer_says_what_is_left_out() {

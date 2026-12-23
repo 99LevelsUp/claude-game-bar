@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use super::folder::{Downloaded, downloaded, downloaded_as, skins_dir};
 use super::source::{Offer, Source, newer, newest};
-use super::store::{Confirmed, How, Outcome, Over, Store, after};
+use super::store::{How, Large, Outcome, Over, Store, after};
 use super::unpack::Size;
 use crate::lease::{self, Measured, Reading};
 use crate::settings::Settings;
@@ -112,10 +112,11 @@ pub fn find_offer(
     found.pop().ok_or_else(|| wrong.join("; "))
 }
 
-/// What to say of the package of the skin `folder` from `source` that waits for the user's word;
-/// `command` is what agrees to it.
-pub fn ask(folder: &str, source: &str, size: Size, command: &str) -> String {
-    format!("{folder} from {source} takes {size}; to install it all the same: {command}")
+/// What to say of the package `large` of the skin `folder` from `source`, which waits for the user's
+/// word; `command` with its code is what agrees to it.
+pub fn ask(folder: &str, source: &str, large: &Large, command: &str) -> String {
+    let (size, code) = (large.size, large.code());
+    format!("{folder} from {source} takes {size}; to install it all the same: {command} {code}")
 }
 
 /// The command that agrees to an update of the skin `name`.
@@ -134,7 +135,7 @@ fn key(source: &str, name: &str, version: &Version) -> String {
 /// An update that the user was asked about.
 #[derive(Clone)]
 struct Told {
-    asked: Confirmed,
+    large: Large,
     /// Whether its source offered it at the last look.
     is_offered: bool,
 }
@@ -172,7 +173,7 @@ impl Memory {
             };
             let sha256 = v["sha256"].as_str()?.to_owned();
             Some(Told {
-                asked: Confirmed { sha256, size },
+                large: Large { sha256, size },
                 is_offered: v["is_offered"].as_bool().unwrap_or(false),
             })
         };
@@ -190,7 +191,7 @@ impl Memory {
 
     fn value(&self) -> Value {
         let waiting = self.waiting.iter().rev().take(WAITING).map(|(k, told)| {
-            let c = &told.asked;
+            let c = &told.large;
             let v = json!({
                 "sha256": c.sha256,
                 "bytes": c.size.bytes,
@@ -216,15 +217,6 @@ impl Memory {
     }
 }
 
-/// What the user was asked of the package `offer`, in this session or another one. None when that
-/// was a newer version at the last time, which its source took back: a yes meant that one.
-pub fn asked_of(user_dir: &Path, offer: &Offer) -> Option<Confirmed> {
-    let memory = Memory::of(&lease::read(&file(user_dir))?.value);
-    let versions = memory.versions(offer.source.as_str(), &offer.name);
-    let (last, told) = versions.last_key_value()?;
-    (*last == offer.version).then(|| told.asked.clone())
-}
-
 /// What the user was asked of an update of `skin` that they can have, for as long as they did not say
 /// yes.
 pub fn waiting_for(user_dir: &Path, settings: &Settings, skin: &Downloaded) -> Option<String> {
@@ -240,7 +232,7 @@ pub fn waiting_for(user_dir: &Path, settings: &Settings, skin: &Downloaded) -> O
         .find(|(_, told)| told.is_offered)?;
     let folder = format!("{name}@{version}");
     let command = confirm_command(name);
-    Some(ask(&folder, source, told.asked.size, &command))
+    Some(ask(&folder, source, &told.large, &command))
 }
 
 /// Looks for updates at `now` (milliseconds since the epoch) when that is due and no other session
@@ -334,8 +326,8 @@ fn update(
                 continue;
             };
             let key = key(source.as_str(), &skin.name, &offer.version);
-            // The user knows of it. Should its source have put another package in its place, they
-            // agreed to nothing yet, and are asked again when they install it.
+            // The user knows of it. Should its source have put another package in its place, what
+            // they were told to write does not agree to that one, and they are asked again.
             if let Some(told) = memory.waiting.get_mut(&key) {
                 told.is_offered = true;
                 continue;
@@ -348,9 +340,9 @@ fn update(
                 Outcome::Large(large) => {
                     let command = confirm_command(&skin.name);
                     let folder = offer.folder();
-                    told.push(ask(&folder, source.as_str(), large.size, &command));
+                    told.push(ask(&folder, source.as_str(), &large, &command));
                     let one = Told {
-                        asked: large,
+                        large,
                         is_offered: true,
                     };
                     memory.waiting.insert(key, one);
@@ -378,7 +370,7 @@ mod tests {
             files: u64::MAX,
         };
         let one = Told {
-            asked: Confirmed {
+            large: Large {
                 sha256: "0".repeat(64),
                 size,
             },

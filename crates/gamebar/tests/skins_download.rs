@@ -12,7 +12,7 @@ use gamebar::lock::FileLock;
 use gamebar::settings;
 use gamebar::skins::folder::{downloaded_as, find};
 use gamebar::skins::source::{Offer, Source, newest};
-use gamebar::skins::store::{Basis, Confirmed, How, KEPT, Outcome, Over, Store, note_use, turn};
+use gamebar::skins::store::{Basis, How, KEPT, Outcome, Over, Store, note_use, turn};
 use source_server::{Entry, Reply, SourceServer, asset, file, skin, tgz};
 use tar::EntryType;
 
@@ -570,21 +570,84 @@ fn a_large_package_is_measured_and_waits_for_its_user() {
     assert!(asked.size.bytes > SIZE as u64);
     assert_eq!(u.skins(), Vec::<String>::new());
 
-    let confirm = |confirmed| {
+    let agree = |code| {
         let how = How {
             is_asked: true,
-            confirmed: Some(confirmed),
+            agreed: Some(code),
             ..How::default()
         };
         u.store().install(&offer, NOW, &how)
     };
-    let other = Confirmed {
-        sha256: "0".repeat(64),
-        ..asked.clone()
-    };
-    assert_eq!(confirm(other), Outcome::Large(asked.clone()));
-    assert_eq!(confirm(asked), Outcome::Installed);
+    for other in ["", "0", &asked.sha256[..11], &asked.sha256] {
+        assert_eq!(agree(other), Outcome::Large(asked.clone()), "{other}");
+    }
+    assert_eq!(agree(asked.code()), Outcome::Installed);
     assert_eq!(u.skins(), ["doom@1.0.0"]);
+}
+
+#[test]
+fn nobody_is_asked_about_what_they_decided_against_meanwhile() {
+    let big = vec![0; 201 << 20];
+    let folders: Vec<_> = (0..5_100).map(|n| format!("package/{n}/a")).collect();
+    let folders = folders.iter().map(|n| file(n, b"")).collect();
+    for entries in [vec![file("package/big", &big)], folders] {
+        let u = User::new();
+        let old = skin("doom", "1.0.0", "x", vec![]);
+        u.source.offer(FROM, &[("doom", "1.0.0", 1, &old)]);
+        assert_eq!(u.install(&u.doom(FROM)), Outcome::Installed);
+        let new = skin("doom", "1.1.0", "x", entries);
+        u.source.offer(FROM, &[("doom", "1.1.0", 1, &new)]);
+        let slow = Reply::Slow(Duration::from_secs(1), Arc::new(new));
+        u.source.reply(&asset(FROM, "doom", "1.1.0"), slow);
+        let offer = u.doom(FROM);
+        let there = downloaded_as(&u.dir(), "doom").unwrap();
+        let update = || {
+            let how = How {
+                over: Over::This(there.clone()),
+                ..How::default()
+            };
+            u.store().install(&offer, NOW, &how)
+        };
+        let outcome = std::thread::scope(|scope| {
+            let updated = scope.spawn(update);
+            until(|| u.packages() == 2);
+            settings::pin(&u.dir(), "doom", Some("1.0.0")).unwrap();
+            updated.join().unwrap()
+        });
+        assert_eq!(outcome, Outcome::Changed(PINNED));
+        settings::pin(&u.dir(), "doom", None).unwrap();
+        assert!(matches!(update(), Outcome::Large(_)));
+    }
+}
+
+#[test]
+fn what_cannot_be_settled_is_not_installed() {
+    let u = User::new();
+    let archives = ["1.0.0", "1.1.0"].map(|v| skin("doom", v, "x", vec![]));
+    let [old, new] = &archives;
+    u.source.offer(FROM, &[("doom", "1.0.0", 1, old)]);
+    assert_eq!(u.install(&u.doom(FROM)), Outcome::Installed);
+    settings::pin(&u.dir(), "doom", Some("1.0.0")).unwrap();
+    let hashes = || fs::read(u.dir().join("skins/.hashes.json")).unwrap();
+    let before = hashes();
+    u.source.offer(FROM, &[("doom", "1.1.0", 1, new)]);
+    let settings = settings::read(&u.dir()).unwrap();
+    let install = |commit: &dyn Fn() -> Result<(), String>| {
+        let how = How {
+            is_asked: true,
+            over: Over::Asked(Basis::of(&u.dir(), &settings, "doom", false)),
+            commit: Some(commit),
+            ..How::default()
+        };
+        u.store().install(&u.doom(FROM), NOW, &how)
+    };
+    let why = failed(install(&|| Err("the settings are locked".into())));
+    assert!(why.ends_with("the settings are locked"), "{why}");
+    assert_eq!(u.skins(), ["doom@1.0.0"]);
+    find(&u.dir(), "doom").unwrap();
+    assert_eq!(hashes(), before);
+    assert_eq!(install(&|| Ok(())), Outcome::Installed);
+    assert_eq!(u.skins(), ["doom@1.1.0"]);
 }
 
 #[test]
