@@ -29,7 +29,7 @@ use super::RenderInput;
 use super::render::rows_to_draw;
 use crate::settings::SettingsFile;
 use crate::skin_package::SkinPackage;
-use crate::skins::folder::{SkinFolder, is_own};
+use crate::skins::folder::{Marker, SkinFolder, is_own};
 use crate::skins::{self, store};
 use crate::vars_store::VarsStore;
 use crate::vars_sync::VarsSync;
@@ -69,18 +69,21 @@ struct Chosen {
     name: String,
     path: PathBuf,
     package: Rc<SkinPackage>,
-    /// Whether it is the user's own.
-    is_own: bool,
+    /// Where it is from; None for the user's own.
+    marker: Option<Marker>,
 }
 
 impl Chosen {
     /// Whether something else is there now. Notes that a downloaded skin is used.
     fn is_outdated(&self, user_dir: &Path) -> bool {
-        if self.is_own {
+        let Some(marker) = &self.marker else {
             return self.package.has_changed();
-        }
-        // An own skin stands before it from the moment it is there.
-        !store::note_use(&self.path) || is_own(user_dir, &self.name)
+        };
+        // Another source can have the same version. An own skin stands before it from the moment it
+        // is there.
+        Marker::read(&self.path).as_ref() != Some(marker)
+            || !store::note_use(&self.path)
+            || is_own(user_dir, &self.name)
     }
 }
 
@@ -288,6 +291,7 @@ impl Show {
         }
         self.warnings.extend(playing.end());
         playing.chosen = None;
+        playing.took = Default::default();
         let chosen = found.skin.map(|skin| {
             let params = skin.manifest.params();
             let name = skin.manifest.name;
@@ -306,7 +310,7 @@ impl Show {
                 name: name.clone(),
                 path: skin.path,
                 package: package.clone(),
-                is_own: skin.marker.is_none(),
+                marker: skin.marker,
             });
             Skin {
                 name,

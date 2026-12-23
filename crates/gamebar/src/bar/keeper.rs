@@ -14,7 +14,7 @@ use gamebar_core::skin_manifest::version_of;
 use semver::Version;
 
 use super::Out;
-use super::command::{Again, clean, pin, select, with_names};
+use super::command::{Again, Choice, clean, pin, select, with_names};
 use super::lines::BarLine;
 use crate::settings::{self, Settings, SettingsFile};
 use crate::skins::download::Server;
@@ -28,8 +28,8 @@ const LOOK: Duration = Duration::from_secs(10 * 60);
 
 /// What follows once a skin is there.
 pub enum Then {
-    /// It becomes the skin of every session; with what this session's own variable names.
-    Use(Option<String>),
+    /// It becomes the skin of every session, unless another one was chosen by then.
+    Use(Choice),
     Pin,
 }
 
@@ -127,8 +127,8 @@ fn run(open: impl Fn(PathBuf) -> Work, tasks: &Receiver<Task>) {
             Ok(Task::Asked(dir, errand)) => {
                 // A session that draws nothing can be asked too.
                 let work = work.get_or_insert_with(|| open(dir));
-                let text = work.errand(errand).unwrap_or_else(|why| why);
-                work.out.say(&BarLine::Result(&clean(&[text])));
+                let lines = work.errand(errand).unwrap_or_else(|why| vec![why]);
+                work.out.say(&BarLine::Result(&clean(&lines)));
                 continue;
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -228,7 +228,7 @@ impl Work {
         }
     }
 
-    fn errand(&mut self, errand: Errand) -> Result<String, String> {
+    fn errand(&mut self, errand: Errand) -> Result<Vec<String>, String> {
         let dir = self.store.user_dir().to_owned();
         let settings = settings::read(&dir)?;
         match errand {
@@ -239,12 +239,12 @@ impl Work {
                 let skins = known_offers(&dir).remove(source.as_str());
                 let skins = skins.unwrap_or_default().into_iter();
                 let skins: Vec<String> = skins.map(|(name, v)| format!("{name} {v}")).collect();
-                Ok(match skins.is_empty() {
+                Ok(vec![match skins.is_empty() {
                     true => {
                         format!("{source} is a source now; it has no skin that this bar can draw")
                     }
                     false => format!("{source} is a source now; it has {}", skins.join(", ")),
-                })
+                }])
             }
             Errand::Get {
                 source,
@@ -271,12 +271,15 @@ impl Work {
                 let how = self.how(&offer, is_confirmed);
                 self.install(&offer, &how, &command)?;
                 match then {
-                    Then::Use(own) => {
-                        let said = select(&dir, &name, own.as_deref())?;
+                    Then::Use(choice) if !choice.is_last() => Ok(vec![format!(
+                        "{name} is there; you chose another skin meanwhile, which stays"
+                    )]),
+                    Then::Use(choice) => {
+                        let said = select(&dir, &name, choice.own.as_deref())?;
                         (self.again)();
-                        Ok(said)
+                        Ok(vec![said])
                     }
-                    Then::Pin => pin(&dir, &name, &offer.version),
+                    Then::Pin => Ok(vec![pin(&dir, &name, &offer.version)?]),
                 }
             }
             Errand::Update { name, is_confirmed } => {
@@ -294,10 +297,10 @@ impl Work {
                         said.push(done.unwrap_or_else(|why| why));
                     }
                 }
-                Ok(match said.is_empty() {
-                    true => "there is no skin to update".into(),
-                    false => said.join("; "),
-                })
+                if said.is_empty() {
+                    said.push("there is no skin to update".into());
+                }
+                Ok(said)
             }
         }
     }

@@ -11,7 +11,7 @@ use gamebar::settings;
 use gamebar::skins::folder::find;
 use serde_json::json;
 use session::{LONG, REPLY, User};
-use source_server::{Reply, file, skin};
+use source_server::{Reply, asset, file, skin};
 
 const FACES: &str = "[vars.faces]\ntype = 'number'\ndescription = 'How many.'\ndefault = 3\n\
     [vars.title]\ntype = 'string'\ndescription = 'Above.'\n\
@@ -66,6 +66,7 @@ fn a_name_that_two_sources_have_needs_the_source() {
         u.add_source(source);
     }
     let mut s = u.session();
+    let other = u.session();
     s.ask("use doom");
     let why = s.result();
     let choice = "choose one of a/skins/doom, b/skins/doom";
@@ -75,6 +76,8 @@ fn a_name_that_two_sources_have_needs_the_source() {
         s.ask(&format!("use {source}/doom"));
         assert_eq!(s.result(), "doom is the skin now");
         assert!(s.shows(source));
+        // The same version from another source is another skin, in every session.
+        assert!(other.shows(source), "{source}");
         let from = find(&u.dir(), "doom").unwrap().marker.unwrap().source;
         assert_eq!(from, source);
     }
@@ -208,6 +211,47 @@ fn a_slow_source_holds_up_neither_the_answer_nor_the_frames() {
     let said = s.result();
     assert!(said.starts_with("a/skins is a source now"), "{said}");
     assert!(start.elapsed() >= slow);
+}
+
+#[test]
+fn a_skin_that_comes_late_does_not_take_the_place_of_a_later_choice() {
+    let u = User::new();
+    u.offer("a/skins", &[("doom", "1.0.0")]);
+    u.add_source("a/skins");
+    let archive = skin("doom", "1.0.0", "a/skins", vec![]);
+    let slow = Reply::Slow(Duration::from_secs(2), Arc::new(archive));
+    u.server.reply(&asset("a/skins", "doom", "1.0.0"), slow);
+    let mut s = u.session();
+    s.ask("use doom");
+    assert_eq!(s.ask("use minimal"), "minimal is the skin now");
+    let said = s.result();
+    assert_eq!(
+        said,
+        "doom is there; you chose another skin meanwhile, which stays"
+    );
+    let chosen = settings::read(&u.dir()).unwrap().skin;
+    assert_eq!(chosen.as_deref(), Some("minimal"));
+    assert!(find(&u.dir(), "doom").is_ok());
+}
+
+#[test]
+fn each_skin_that_is_updated_has_a_line_of_its_own() {
+    let u = User::new();
+    let names: Vec<String> = ('a'..='h').map(|c| c.to_string().repeat(60)).collect();
+    let all: Vec<_> = names.iter().map(|n| (n.as_str(), "1.0.0")).collect();
+    u.offer("a/skins", &all);
+    u.add_source("a/skins");
+    let mut s = u.session();
+    for name in &names {
+        s.ask(&format!("use {name}"));
+        assert!(s.result().ends_with("is the skin now"));
+    }
+    s.ask("update");
+    let said = s.result();
+    let lines: Vec<_> = said.lines().collect();
+    assert_eq!(lines.len(), names.len(), "{said}");
+    let is_whole = |line: &&str| line.ends_with("is the newest version");
+    assert!(lines.iter().all(is_whole), "{said}");
 }
 
 #[test]

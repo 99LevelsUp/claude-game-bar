@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -35,7 +36,8 @@ use crate::vars_store::{self, VarsStore};
 
 /// The most lines of an answer, and characters of a line.
 const LINES: usize = 400;
-const WIDTH: usize = 300;
+/// Room for the longest names together with what to write next, which is at the end.
+const WIDTH: usize = 600;
 /// How long the mod waits for an answer, less the way to it.
 const WAIT: Duration = Duration::from_millis(2800);
 /// How often a change of a variable is tried while other processes save theirs, and how long after
@@ -78,6 +80,23 @@ pub struct Commands(Option<Sender<Asked>>);
 struct Desk {
     keeper: Keeper,
     again: Again,
+    /// How many skins were chosen in this session.
+    choices: Arc<AtomicU64>,
+}
+
+/// A choice of a skin that is first to be downloaded.
+pub struct Choice {
+    number: u64,
+    choices: Arc<AtomicU64>,
+    /// The skin that the session's `GAMEBAR_SKIN` names.
+    pub own: Option<String>,
+}
+
+impl Choice {
+    /// Whether nothing else was chosen in the session since.
+    pub fn is_last(&self) -> bool {
+        self.choices.load(Ordering::SeqCst) == self.number
+    }
 }
 
 type Lines = Result<Vec<String>, String>;
@@ -104,7 +123,11 @@ pub fn is_debug(args: &str) -> bool {
 impl Commands {
     pub fn start(keeper: Keeper, again: Again, out: Out) -> Commands {
         let (tell, asked) = channel::<Asked>();
-        let desk = Desk { keeper, again };
+        let desk = Desk {
+            keeper,
+            again,
+            choices: Arc::default(),
+        };
         let run = move || {
             for one in asked {
                 let lines = desk.answer(&one).unwrap_or_else(|why| vec![why]);
@@ -380,7 +403,13 @@ impl Desk {
         out
     }
 
+    /// Notes that a skin is chosen, and returns the number of that choice.
+    fn count(&self) -> u64 {
+        self.choices.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
     fn select(&self, dir: &Path, name: &str, own: Option<&str>) -> Lines {
+        self.count();
         let said = select(dir, name, own)?;
         (self.again)();
         say(said)
@@ -432,7 +461,11 @@ impl Desk {
             version,
             is_confirmed,
             command: format!("/game-bar skin use {what} confirm"),
-            then: Then::Use(asked.own.clone()),
+            then: Then::Use(Choice {
+                number: self.count(),
+                choices: Arc::clone(&self.choices),
+                own: asked.own.clone(),
+            }),
         };
         self.send(
             dir,
