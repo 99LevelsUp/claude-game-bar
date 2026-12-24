@@ -158,6 +158,7 @@ export function fakeHost(on: On, init: { installed?: Placed[]; statusLine?: unkn
     toasts,
     refuse: init.refuse,
     sessionId: 'session-1',
+    platform: 'linux',
     /** While set, `$.process.send` answers only once it settles: a child that reads slowly. */
     sendGate: undefined as Promise<void> | undefined,
     /** While set, `$.process.open` answers only once it settles: a child slow to start. */
@@ -206,7 +207,8 @@ export function fakeHost(on: On, init: { installed?: Placed[]; statusLine?: unkn
       const isFile = rest.length === 0 && !isLink
       entries.set(name, { name, kind: isLink ? 'other' : isFile ? 'file' : 'dir', size: isFile ? bytes.length : 0, mtimeMs: 0, isLink })
     }
-    return (entries.size === 0 ? { deny: 'ENOENT' } : { value: [...entries.values()] }) as never
+    const byName = [...entries.values()].sort((a, b) => (a.name < b.name ? -1 : 1))
+    return (byName.length === 0 ? { deny: 'ENOENT' } : { value: byName }) as never
   })
   on('fs.read', ($, e) => {
     const bytes = files.get(plain(e.path))
@@ -267,7 +269,7 @@ export function fakeHost(on: On, init: { installed?: Placed[]; statusLine?: unkn
   on('session.cwd', () => ({ value: '/w/p' }) as never)
   on('session.model', () => ({ value: 'Opus 5.5' }) as never)
   on('session.repo', () => ({ value: null }) as never)
-  on('session.info', () => ({ value: { transcriptPath: '/t.jsonl', platform: 'linux' } }) as never)
+  on('session.info', () => ({ value: { transcriptPath: '/t.jsonl', platform: host.platform } }) as never)
   on('session.usage', () => ({ value: { context: { window: 1_000_000 }, rateLimits: [] } }) as never)
   on('ui.render', { component: 'StatusLine' }, ($, e, next) => {
     host.handed = e.props.text

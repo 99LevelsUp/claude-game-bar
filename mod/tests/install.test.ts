@@ -44,6 +44,7 @@ const DAMAGE: [string, string, (host: Host) => void][] = [
   ['no manifest', 'manifest cannot be read', host => host.files.delete(manifestOf(WANTED.folder))],
   ['the manifest of another version', 'that of another version', host => host.files.set(manifestOf(WANTED.folder), text(JSON.stringify({ ...WANTED.manifest, version: '4.0.1' })))],
   ['a binary for another system', 'it is for x86_64-pc-windows-msvc', host => host.files.set(manifestOf(WANTED.folder), text(JSON.stringify(WINDOWS.manifest)))],
+  ['a link for a manifest', 'manifest cannot be read', host => host.links.add(manifestOf(WANTED.folder))],
   ['a link for a binary', 'its binary is missing', host => host.links.add(BRIDGE)],
 ]
 
@@ -96,6 +97,28 @@ test('a version folder that is a link is none', async ($, on) => {
   expect(await answer(host, ui)).toMatchObject({ text: expect.stringContaining('no bar binary is set up') })
   await ui.unmount()
 })
+
+const PLATFORMS = [
+  ['linux', '/src/bar', ['C:\\src\\bar.exe', 'C:/src/bar.exe', '//host/bar', 'src/bar']],
+  ['windows', 'C:\\src\\bar.exe', ['/src/bar', '\\src\\bar.exe', 'C:bar.exe', 'src\\bar.exe']],
+] as const
+
+for (const [platform, absolute, others] of PLATFORMS) {
+  test(`on ${platform} only a path that is absolute there names a binary`, async ($, on) => {
+    const host = fakeHost(on)
+    host.platform = platform
+    const ui = await $.ui.mount(statusLine())
+    for (const developmentBinary of others) {
+      host.settings.pluginConfigs = { [PLUGIN]: { options: { developmentBinary } } }
+      await host.clock.advance(60_000)
+      await settle(host)
+      expect(host.children).toHaveLength(0)
+    }
+    host.settings.pluginConfigs = { [PLUGIN]: { options: { developmentBinary: absolute } } }
+    expect((await liveChild(host)).argv).toEqual([absolute, 'bar'])
+    await ui.unmount()
+  })
+}
 
 test('a build that the development option names starts unchecked and is told so', async ($, on) => {
   const host = fakeHost(on)

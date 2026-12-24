@@ -108,6 +108,7 @@ test('a child the host refuses draws one notice line', async ($, on) => {
   const drawn = await answer(host, ui)
   expect(drawn).toMatchObject({ text: expect.stringContaining('claude-game-bar: the bar did not start') })
   expect((drawn as { text: string }).text.includes('\n')).toBe(false)
+  expect(drawn).toMatchObject({ text: expect.stringContaining('install.sh | sh') })
   await ui.unmount()
 })
 
@@ -363,6 +364,22 @@ test('a restart line with no such version installed is not followed', async ($, 
   await ui.unmount()
 })
 
+test('a wanted version that fails once takes over at its second try', async ($, on) => {
+  const { host, ui } = await handover($, on)
+  await host.clock.advance(1_000)
+  await settle(host)
+  host.child().exit(1)
+  await settle(host)
+  const again = await liveChild(host)
+  expect(again.argv).toEqual([BRIDGE, 'bar'])
+  again.hello()
+  again.frame('bar', 116, 1)
+  await settle(host)
+  expect(await answer(host, ui)).toEqual({ text: 'bar' })
+  expect(host.toasts.filter(t => t.text !== undefined)).toEqual([])
+  await ui.unmount()
+})
+
 const FAILURES = [
   ['ends before its hello', 'does not start'],
   ['does not start', 'no such file'],
@@ -374,14 +391,17 @@ for (const [how, why] of FAILURES) {
     const { host, ui, old } = await handover($, on)
     if (how === 'was changed since') host.files.set(WANTED.path, new TextEncoder().encode('the bat'))
     if (how === 'does not start') host.refuse = 'no such file'
-    await host.clock.advance(1_000)
-    await settle(host)
-    host.refuse = undefined
-    if (how === 'ends before its hello') {
+    // Twice: the first time may have been a chance.
+    for (const wait of [1_000, 2_000]) {
+      expect(host.toasts.filter(t => t.text?.includes(why))).toHaveLength(0)
+      await host.clock.advance(wait)
+      await settle(host)
+      if (how !== 'ends before its hello') continue
       expect(host.child().argv).toEqual([BRIDGE, 'bar'])
       host.child().exit(1)
       await settle(host)
     }
+    host.refuse = undefined
     const back = await liveChild(host)
     expect(back.argv).toEqual([old.path, 'bar'])
     // It is told of no version, so it does not end for the wanted one again.

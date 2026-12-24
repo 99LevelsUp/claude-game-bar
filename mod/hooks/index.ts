@@ -52,7 +52,7 @@ const FRAME_RETRY_MS = 50
 /** A line longer than this from the child is dropped. */
 const MAX_LINE = 1 << 22
 
-const LOST = 'claude-game-bar: the bar has not answered for 30 s'
+const LOST = 'claude-game-bar: the bar has not answered for 30 s; if this stays, start a new session'
 const NO_ANSWER = 'claude-game-bar: the bar did not answer'
 const NO_BAR = 'claude-game-bar: no bar is running in this session'
 const NO_HELLO =
@@ -98,6 +98,8 @@ let latched: string | undefined
 let isOver = false
 /** The folder of a child that ended because the version the mod wants is there now. */
 let handoverFrom: string | undefined
+/** How often the version that is to take over failed: the first time may have been a chance. */
+let handoverFailures = 0
 /** The folder of a version that could not take over: left out until the module reloads. */
 let failedFolder: string | undefined
 /** How often a render of this session hung: the process then leaves the skin out. */
@@ -416,7 +418,7 @@ async function start($: EngineInterface) {
     }
     const isHandedOver = handoverFrom !== undefined
     if ('why' in found) {
-      if (isHandedOver) giveUp($, found.folder, found.why)
+      if (isHandedOver) handoverFailed($, found.folder, found.why)
       else await patchView($, () => ({ notice: found.why }))
       scheduleRestart($, now)
       return
@@ -425,8 +427,9 @@ async function start($: EngineInterface) {
     try {
       ;({ token } = await $.process.open({ argv: [found.path, 'bar'] }))
     } catch (err) {
-      const why = `claude-game-bar: the bar did not start (${message(err)})`
-      if (isHandedOver) giveUp($, found.folder, why)
+      const remedy = found.folder === undefined ? 'build it again' : `run: ${await installCommand($, VERSION)}`
+      const why = `claude-game-bar: the bar did not start (${message(err)}); ${remedy}`
+      if (isHandedOver) handoverFailed($, found.folder, why)
       await patchView($, () => ({ notice: why }))
       scheduleRestart($, now)
       return
@@ -549,7 +552,7 @@ async function onExit($: EngineInterface, b: Bar) {
   await attempt(() => $.process.close({ token: b.token }))
   if (bar !== b) return
   // One that ends before it says hello cannot run here.
-  if (b.isHandedOver && b.greeting === 'waiting') giveUp($, b.folder, `${HANDOVER_FAILED}; run: ${await installCommand($, VERSION)}`)
+  if (b.isHandedOver && b.greeting === 'waiting') handoverFailed($, b.folder, `${HANDOVER_FAILED}; run: ${await installCommand($, VERSION)}`)
   retire($, b)
   scheduleRestart($, await $.clock.now())
 }
@@ -561,8 +564,13 @@ async function noHandover($: EngineInterface) {
   await patchView($, () => ({ notice, link: 'live' }))
 }
 
-/** The version in `folder` cannot take over: the one before it draws again, and the user is told why. */
-function giveUp($: EngineInterface, folder: string | undefined, why: string) {
+/**
+ * The version in `folder` did not take over. It gets one more try; after that the one before it draws
+ * again, and the user is told why.
+ */
+function handoverFailed($: EngineInterface, folder: string | undefined, why: string) {
+  handoverFailures += 1
+  if (handoverFailures < 2) return
   failedFolder = folder
   handoverFrom = undefined
   $.ui.toast(why, { place: 'bar', key: 'handover', timeoutMs: WARNING_MS })
@@ -667,6 +675,7 @@ async function onRestart($: EngineInterface, b: Bar) {
     return
   }
   handoverFrom = b.folder
+  handoverFailures = 0
   latched = undefined
 }
 

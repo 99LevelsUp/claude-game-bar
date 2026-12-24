@@ -12,11 +12,14 @@ const MOST_BINARY = 256 << 20
 /** A read answers at most 4 MiB. */
 const PIECE = 3 << 20
 
+async function isWindows($: EngineInterface): Promise<boolean> {
+  return (await $.session.info()).platform === 'windows'
+}
+
 /** What installs the binary of `version` here, for the user to run. */
 export async function installCommand($: EngineInterface, version: string): Promise<string> {
   const from = `https://github.com/99LevelsUp/claude-game-bar/releases/download/v${version}`
-  const { platform } = await $.session.info()
-  return platform === 'windows' ? `irm ${from}/install.ps1 | iex` : `curl -fsSL ${from}/install.sh | sh`
+  return (await isWindows($)) ? `irm ${from}/install.ps1 | iex` : `curl -fsSL ${from}/install.sh | sh`
 }
 
 /**
@@ -46,7 +49,8 @@ const DIFFERENT = 'it is not the binary that its manifest names'
 /** The binary with another hash that was refused last: it is not read again before it changes. */
 let refused: { stamp: string; refusal: Refusal } | undefined
 
-const isAbsolute = (path: string) => /^([A-Za-z]:[\\/]|\/(?!\/))/.test(path)
+/** Whether `path` is the same wherever the session is. On Windows `/x` depends on the drive. */
+const isAbsolute = (path: string, onWindows: boolean) => (onWindows ? /^[A-Za-z]:[\\/]/ : /^\/(?!\/)/).test(path)
 
 /** The version of a folder named `<version>-<10 hex digits>`; undefined for any other name. */
 function versionOf(folder: string): string | undefined {
@@ -56,6 +60,7 @@ function versionOf(folder: string): string | undefined {
 /** The two options that name a path, from the plugin's entry in each source's `pluginConfigs`. */
 async function readOptions($: EngineInterface): Promise<{ installDir?: string; developmentBinary?: string }> {
   const found: { installDir?: string; developmentBinary?: string } = {}
+  const onWindows = await isWindows($)
   for (const source of SOURCES) {
     const settings = await $.settings.read({ source }).catch(() => undefined)
     const configs = settings?.pluginConfigs as Record<string, { options?: Record<string, unknown> } | undefined> | undefined
@@ -64,7 +69,7 @@ async function readOptions($: EngineInterface): Promise<{ installDir?: string; d
     for (const name of [PLUGIN, `${PLUGIN}@inline`, ...names]) {
       for (const key of ['installDir', 'developmentBinary'] as const) {
         const path = configs[name]?.options?.[key]
-        if (typeof path === 'string' && isAbsolute(path.trim())) found[key] ??= path.trim()
+        if (typeof path === 'string' && isAbsolute(path.trim(), onWindows)) found[key] ??= path.trim()
       }
     }
   }
@@ -94,14 +99,13 @@ async function sha256($: EngineInterface, path: string, size: number): Promise<s
   return Array.from(digest, b => b.toString(16).padStart(2, '0')).join('')
 }
 
-/** What is wrong with the binary `exe` in `folder`; undefined when it is the installed one. */
-async function flaw($: EngineInterface, folder: string, at: string, exe: Entry): Promise<string | undefined> {
-  const manifest = await readJson($, at + MANIFEST)
+/** What is wrong with the binary `exe` among the `files` of `folder`; undefined when it is the installed one. */
+async function flaw($: EngineInterface, folder: string, at: string, files: Entry[], exe: Entry): Promise<string | undefined> {
+  const manifest = files.some(e => e.name === MANIFEST) ? await readJson($, at + MANIFEST) : {}
   const { version, target, sha256: hash } = manifest
   if (typeof version !== 'string' || typeof target !== 'string' || typeof hash !== 'string') return 'its manifest cannot be read'
   if (folder !== `${version}-${hash.slice(0, 10)}`) return 'its manifest is that of another version'
-  const { platform } = await $.session.info()
-  if ((platform === 'windows') !== target.includes('-windows-')) return `it is for ${target}`
+  if ((await isWindows($)) !== target.includes('-windows-')) return `it is for ${target}`
   if (exe.size > MOST_BINARY || (await sha256($, at + exe.name, exe.size)) !== hash) return DIFFERENT
   return undefined
 }
@@ -134,7 +138,7 @@ export async function findBinary($: EngineInterface, version: string, but?: stri
   const exe = files.find(e => e.name === 'claude-game-bar' || e.name === 'claude-game-bar.exe')
   const stamp = JSON.stringify([at, files.map(e => [e.name, e.size, e.mtimeMs])])
   if (refused?.stamp === stamp) return refused.refusal
-  const why = exe ? await flaw($, folder, at, exe).catch(() => 'it cannot be read') : 'its binary is missing'
+  const why = exe ? await flaw($, folder, at, files, exe).catch(() => 'it cannot be read') : 'its binary is missing'
   if (exe && why === undefined) return { path: at + exe.name, folder }
   const refusal = { folder, why: `claude-game-bar: ${folder} is not started: ${why}; run: ${install}` }
   // Anything else may be over in a moment, such as a file that another program holds.
