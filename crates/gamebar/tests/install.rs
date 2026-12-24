@@ -302,9 +302,11 @@ fn uninstall_removes_what_the_bar_made_and_keeps_what_the_user_did() {
     ];
     fs::write(&gone[7], "x").unwrap();
     fs::write(&gone[8], "x").unwrap();
-    let foreign = [m.at("rt/gamebar.txt"), m.at("rt/gamebar_project")];
-    fs::write(&foreign[0], "x").unwrap();
-    fs::create_dir(&foreign[1]).unwrap();
+    let foreign = ["gamebar_project", "gamebar.txt", "gamebar_recording.mp4"];
+    let foreign = foreign.map(|name| m.at("rt").join(name));
+    fs::create_dir(&foreign[0]).unwrap();
+    fs::write(&foreign[1], "x").unwrap();
+    fs::write(&foreign[2], "x").unwrap();
     for path in kept.iter().chain(&gone) {
         assert!(path.exists(), "{path:?}");
     }
@@ -388,6 +390,20 @@ fn a_bar_that_does_not_end_is_told_of() {
         "{said}"
     );
     assert!(said.contains("removed but for what is named above"));
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_user_can_replace_an_install() {
+    use std::os::unix::fs::PermissionsExt;
+    let m = Machine::new().with_claude();
+    m.install("4.0.0").0.unwrap();
+    let installs = m.user().join("installs");
+    let mode = fs::metadata(&installs).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    fs::set_permissions(&installs, fs::Permissions::from_mode(0o775)).unwrap();
+    let why = m.install("4.0.1").0.unwrap_err();
+    assert!(why.contains("installs"), "{why}");
 }
 
 #[cfg(unix)]

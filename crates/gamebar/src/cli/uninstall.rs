@@ -6,14 +6,14 @@
 //! starts.
 //!
 //! Beside the install directory and the skins that are marked as downloaded, only files that are the
-//! bar's by their names are removed: on Windows the runtime directory is the user's temporary one.
+//! bar's by their whole names are removed: on Windows the runtime directory is the user's temporary
+//! one.
 
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use gamebar_core::dirs::FILE_PREFIX;
 use gamebar_core::metrics::models::FAMILY_FILE;
 use gamebar_core::metrics::ratelimits::SHARED_RATES_PREFIX;
 
@@ -23,6 +23,7 @@ use crate::identity::{self, BIN_DIR};
 use crate::install::pins::last_use;
 use crate::install::verify::MANIFEST;
 use crate::install::{InstallLock, check_owner_only};
+use crate::lease;
 use crate::settings;
 use crate::skins::folder::{downloaded, skins_dir};
 use crate::skins::store;
@@ -45,9 +46,7 @@ pub fn uninstall(setup: &Setup, out: &mut dyn Write) -> Result<bool, String> {
     let mut files = named(user_dir, |name| {
         [FAMILY_FILE, settings::LOCK].contains(&name)
     });
-    files.extend(named(&setup.runtime_dir, |name| {
-        name.starts_with(FILE_PREFIX) || name.starts_with(SHARED_RATES_PREFIX)
-    }));
+    files.extend(named(&setup.runtime_dir, is_shared));
     // The bar makes no folder of such a name, so one is somebody else's.
     let is_file = |path: &PathBuf| fs::symlink_metadata(path).is_ok_and(|m| !m.is_dir());
     gone.extend(files.into_iter().filter(is_file));
@@ -58,11 +57,13 @@ pub fn uninstall(setup: &Setup, out: &mut dyn Write) -> Result<bool, String> {
     }
     // Only those that are empty now.
     let installs = setup.install_dir.parent();
-    for dir in installs
-        .into_iter()
-        .chain([&*skins, user_dir, &setup.runtime_dir])
-    {
+    for dir in installs.into_iter().chain([&*skins, user_dir]) {
         let _ = fs::remove_dir(dir);
+    }
+    // The temporary directory is not the bar's, however empty.
+    let is_temp = |dir: &Path| dir.canonicalize().ok() == std::env::temp_dir().canonicalize().ok();
+    if !is_temp(&setup.runtime_dir) {
+        let _ = fs::remove_dir(&setup.runtime_dir);
     }
 
     for one in &left {
@@ -133,9 +134,9 @@ fn remove_versions(
     // Windows deletes no program that runs, but lets it move.
     let placed = identity::of_exe(&setup.exe).placed;
     if cfg!(windows) && placed.is_some_and(|p| p.install_dir == *dir) {
-        let name = format!("claude-game-bar-removed-{}.exe", std::process::id());
-        let to = std::env::temp_dir().join(name);
-        if fs::rename(&setup.exe, &to).is_ok() {
+        // On its own drive only, and the temporary directory may be on another.
+        let to = move_out(&setup.exe, [&std::env::temp_dir(), &setup.user_dir]);
+        if let Some(to) = to {
             say(
                 out,
                 &format!("The program that does this is now {}", to.display()),
@@ -147,6 +148,38 @@ fn remove_versions(
         left.push(format!("{}: {e}", dir.display()));
     }
     Ok(())
+}
+
+/// Whether a bar gives a file in the runtime directory this name: a measurement or the limits that
+/// sessions share, with its lock or on its way there. The files of one session stay in memory.
+fn is_shared(name: &str) -> bool {
+    let is_random = |hex: &str| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit());
+    let written = name.strip_suffix(".tmp").and_then(|n| n.rsplit_once('.'));
+    let name = match written.filter(|(_, hex)| is_random(hex)) {
+        Some((name, _)) => name,
+        None => name.strip_suffix(".lock").unwrap_or(name),
+    };
+    let is_plain = |text: &str| {
+        let is_known = |b: u8| b.is_ascii_alphanumeric() || b"-_".contains(&b);
+        !text.is_empty() && text.bytes().all(is_known)
+    };
+    let Some(stem) = name.strip_suffix(".json") else {
+        return false;
+    };
+    if let Some(key) = stem.strip_prefix(SHARED_RATES_PREFIX) {
+        return is_plain(key);
+    }
+    let measured = stem.strip_prefix(lease::PREFIX);
+    measured
+        .and_then(|rest| rest.rsplit_once(".v"))
+        .is_some_and(|(what, version)| is_plain(what) && version.parse::<u32>().is_ok())
+}
+
+/// Moves the program `exe` into the first of `folders` that takes it.
+fn move_out(exe: &Path, folders: [&PathBuf; 2]) -> Option<PathBuf> {
+    let name = format!("claude-game-bar-removed-{}.exe", std::process::id());
+    let mut targets = folders.into_iter().map(|folder| folder.join(&name));
+    targets.find(|to| fs::rename(exe, to).is_ok())
 }
 
 /// What is in `dir` under a name that `is_wanted`, in the order of the names.
@@ -163,5 +196,52 @@ fn remove(path: &Path) -> io::Result<()> {
     match real_dir(path)? {
         Some(_) => fs::remove_dir_all(path),
         None => fs::remove_file(path).or_else(|_| fs::remove_dir(path)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_a_bar_writes_is_shared() {
+        let dir = Path::new("rt");
+        let of = |path: PathBuf| path.file_name().unwrap().to_string_lossy().into_owned();
+        let rates = gamebar_core::metrics::ratelimits::shared_rates_file_name;
+        let made = [
+            of(lease::file(dir, "git-0f")),
+            rates(None),
+            rates(Some("0f1e")),
+        ];
+        for name in &made {
+            for end in ["", ".lock", ".0123456789abcdef.tmp"] {
+                assert!(is_shared(&format!("{name}{end}")), "{name}{end}");
+            }
+            for end in [".bak", ".tmp", ".mine.tmp", ".lock.zip"] {
+                assert!(!is_shared(&format!("{name}{end}")), "{name}{end}");
+            }
+        }
+        for name in [
+            "gamebar_recording.mp4",
+            "gamebar_project.json",
+            "gamebar_shared_notes.json",
+            "gamebar_shared_my notes.v1.json",
+            "claude-game-bar-ratelimits-.json",
+            "gamebar_shared_",
+        ] {
+            assert!(!is_shared(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_program_moves_to_the_first_folder_that_takes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("exe");
+        fs::write(&exe, "x").unwrap();
+        let (none, there) = (tmp.path().join("none"), tmp.path().join("there"));
+        fs::create_dir(&there).unwrap();
+        assert_eq!(move_out(&exe, [&none, &none]), None);
+        let to = move_out(&exe, [&none, &there]).unwrap();
+        assert!(to.starts_with(&there) && to.exists() && !exe.exists());
     }
 }
