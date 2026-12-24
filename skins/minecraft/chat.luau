@@ -14,7 +14,7 @@ local git, limits = metrics.git, metrics.limits
 
 local messages = list { name = "chat", valign = "end", focus = "last", focus_align = "end" }
 
--- While the chat is not shown it looks at nothing and says nothing.
+-- Until the chat is shown for the first time it looks at nothing, so nothing is measured for it.
 local chat = { is_shown = false, messages = messages }
 
 local said = false
@@ -75,13 +75,14 @@ local function short(title: string): string
 		else title
 end
 
-type Agent = { key: string, label: string }
+type Agent = { key: string, label: string?, elapsed: number? }
 type Seen = {
 	model: string?,
 	errors: number?,
 	agents: { Agent }?,
 	branch: string?,
-	is_same_branch: boolean,
+	-- For how many seconds the branch has been the same.
+	branch_age: number,
 	ahead: number?,
 	pr: string?,
 	context: number?,
@@ -90,29 +91,19 @@ type Seen = {
 
 -- What is there now. A value that is missing for a while stays what it was in `old`; those of Git only
 -- as long as the branch is known to be the same.
-local function look(old: Seen?): Seen
-	local before: Seen = old or { is_same_branch = false }
-	local agents = before.agents
-	local running = metrics.agents.list.value
-	if running then
-		local now = {}
-		for _, agent in running do
-			table.insert(now, { key = agent.key, label = agent.label or "agent" })
-		end
-		agents = now
-	end
+local function look(old: Seen): Seen
 	local branch = git.branch.value
-	local is_same = branch ~= nil and branch == before.branch
+	local is_same = branch ~= nil and branch == old.branch
 	return {
-		model = metrics.model.name.value or before.model,
-		errors = metrics.activity.errors.value or before.errors,
-		agents = agents,
+		model = metrics.model.name.value or old.model,
+		errors = metrics.activity.errors.value or old.errors,
+		agents = metrics.agents.list.value or old.agents,
 		branch = branch,
-		is_same_branch = is_same,
-		ahead = git.ahead.value or if is_same then before.ahead else nil,
-		pr = git.pr.value or if is_same then before.pr else nil,
-		context = metrics.context.used.value or before.context,
-		limit = limits.per5h.value or before.limit,
+		branch_age = if is_same then old.branch_age + 1 else 0,
+		ahead = git.ahead.value or if is_same then old.ahead else nil,
+		pr = git.pr.value or if is_same then old.pr else nil,
+		context = metrics.context.used.value or old.context,
+		limit = limits.per5h.value or old.limit,
 	}
 end
 
@@ -135,6 +126,7 @@ end
 -- one, so an empty one says nothing.
 local open: { [string]: boolean } = {}
 
+-- The titles of the tasks that are done since the last call.
 local function finished(): { string }
 	local tasks = metrics.tasks.list.value or {}
 	local titles = {}
@@ -160,9 +152,8 @@ local DEATHS = {
 	"was pricked to death",
 }
 
--- Says what changed from `old` to `new`; false when nothing did. `age` is for how many seconds the
--- branch has been the same.
-local function tell(old: Seen, new: Seen, age: number): boolean
+-- Says what changed from `old` to `new` and which tasks are `done`; false when nothing happened.
+local function tell(old: Seen, new: Seen, done: { string }): boolean
 	said = false
 	local me, others = players()
 	if old.model and new.model and old.model ~= new.model then
@@ -174,20 +165,20 @@ local function tell(old: Seen, new: Seen, age: number): boolean
 	end
 	if old.agents and new.agents then
 		for _, agent in without(new.agents, old.agents) do
-			announce(`{short(agent.label)} joined the game`)
+			announce(`{short(agent.label or "agent")} joined the game`)
 		end
 		for _, agent in without(old.agents, new.agents) do
-			announce(`{short(agent.label)} left the game`)
+			announce(`{short(agent.label or "agent")} left the game`)
 		end
 	end
-	for _, title in finished() do
+	for _, title in done do
 		advance(me, short(title))
 	end
-	if new.is_same_branch then
+	if new.branch_age > 0 then
 		if new.ahead == 0 and old.ahead and old.ahead > 0 then
 			say(me, "nothing left to push. all my loot is in the chest")
 		end
-		if new.pr == "open" and old.pr ~= "open" and (old.pr or age > LATE) then
+		if new.pr == "open" and old.pr ~= "open" and (old.pr or new.branch_age > LATE) then
 			say(me, "a pull request is open. who wants to trade?")
 		elseif new.pr == "merged" and old.pr == "open" then
 			advance(me, "The End?")
@@ -317,13 +308,13 @@ local TALKS: { () -> { Line }? } = {
 	end,
 }
 
-local at, line = 0, 1
+local at, line = 1, 1
 
 -- Says the next line; false when it was the last one of a conversation. The lines are made anew each
 -- time, for their numbers change, and what they are about may be gone.
 local function talk(): boolean
 	for _ = 1, #TALKS + 1 do
-		local lines = if at > 0 then TALKS[at]() else nil
+		local lines = TALKS[at]()
 		local now = lines and lines[line]
 		if lines and now then
 			local me, others = players()
@@ -336,40 +327,31 @@ local function talk(): boolean
 	return false
 end
 
--- Waits until the chat is shown. What it sees first is no news.
-local function start(): Seen
-	open = {}
+animate(function()
 	while not chat.is_shown do
 		wait(1)
 	end
-	-- The metrics that nothing used before are there a second later.
-	look()
+	-- From now on it always looks, and speaks while it is shown. So what happens in between is known, and
+	-- is no news later.
+	local seen = look { branch_age = 0 }
 	finished()
 	wait(1)
-	finished()
-	return look()
-end
-
-animate(function()
-	local seen = start()
 	local me, others = players()
 	announce(`{others[1]} joined the game`)
 	say(others[1], `hey {me}!!`)
-	local quiet, age = PACE, 0
+	local quiet = PACE
 	while true do
-		wait(1)
-		if not chat.is_shown then
-			seen, age = start(), 0
-		end
-		local new = look(seen)
-		age = if new.is_same_branch then age + 1 else 0
-		quiet -= 1
-		if tell(seen, new, age) then
-			quiet = PACE
-		elseif quiet <= 0 then
-			quiet = if talk() then PACE else PAUSE
+		local new, titles = look(seen), finished()
+		if chat.is_shown then
+			quiet -= 1
+			if tell(seen, new, titles) then
+				quiet = PACE
+			elseif quiet <= 0 then
+				quiet = if talk() then PACE else PAUSE
+			end
 		end
 		seen = new
+		wait(1)
 	end
 end)
 

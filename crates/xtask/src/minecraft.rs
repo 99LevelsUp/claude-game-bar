@@ -2,12 +2,12 @@
 //! what the chat says.
 
 use gamebar_core::glyph_sets::GlyphSets;
-use gamebar_core::metrics::value::{Item, MetricValue, Values};
+use gamebar_core::metrics::value::{MetricValue, Values};
 use gamebar_core::text::strip_ansi;
 
-use crate::frames::{Skin, show};
+use crate::frames::{Skin, items, show, task};
 use crate::golden::repository;
-use crate::play::{play, play_resized, tried};
+use crate::play::{play_resized, tried};
 
 const WHITE: &str = "38;2;255;255;255";
 
@@ -15,59 +15,45 @@ fn minecraft() -> Skin {
     Skin::open(&repository().join("skins/minecraft")).unwrap()
 }
 
-/// The lines, with their colours, at the end of each of `steps`.
-fn lines_after(size: (usize, usize), steps: &[(Values, u32)]) -> Vec<Vec<String>> {
+/// The lines, with their colours, of each quarter of a second.
+fn frames(
+    size: impl Fn(u32) -> (usize, usize),
+    glyphs: GlyphSets,
+    steps: &[(Values, u32)],
+) -> Vec<Vec<String>> {
     tried(|| {
         let mut all = Vec::new();
-        play(
-            &minecraft(),
-            size,
-            GlyphSets::default(),
-            steps,
-            |_, lines| {
-                all.push(lines);
-            },
-        )?;
-        let ends = steps.iter().scan(0, |end, (_, seconds)| {
-            *end += 4 * *seconds as usize;
-            Some(*end - 1)
-        });
-        Some(ends.map(|end| all[end].clone()).collect())
+        play_resized(&minecraft(), &size, glyphs, steps, |_, lines| {
+            all.push(lines);
+        })?;
+        Some(all)
     })
+}
+
+/// The lines, with their colours, at the end of each of `steps`.
+fn lines_after(size: (usize, usize), steps: &[(Values, u32)]) -> Vec<Vec<String>> {
+    let all = frames(|_| size, GlyphSets::default(), steps);
+    let ends = steps.iter().scan(0, |end, (_, seconds)| {
+        *end += 4 * *seconds as usize;
+        Some(*end - 1)
+    });
+    ends.map(|end| all[end].clone()).collect()
 }
 
 /// The messages that were seen in the chat while `steps` followed one another, in their order.
 fn chat(steps: &[(Values, u32)]) -> Vec<String> {
-    tried(|| {
-        let mut said: Vec<String> = Vec::new();
-        // So wide that no message takes two rows.
-        play(
-            &minecraft(),
-            (300, 5),
-            GlyphSets::default(),
-            steps,
-            |_, lines| {
-                for line in lines {
-                    let line = strip_ansi(&line);
-                    // The rest of the skin is in the middle.
-                    let line: String = line.chars().take(100).collect();
-                    let line = line.trim();
-                    if !line.is_empty() && !said.iter().any(|old| old == line) {
-                        said.push(line.into());
-                    }
-                }
-            },
-        )?;
-        Some(said)
-    })
-}
-
-fn items(field: &'static str, all: &[(&str, &str)]) -> MetricValue {
-    let item = |(key, text): &(&str, &str)| Item {
-        key: (*key).into(),
-        fields: vec![(field, MetricValue::text(*text))],
-    };
-    MetricValue::Items(all.iter().map(item).collect())
+    let mut said: Vec<String> = Vec::new();
+    // So wide that no message takes two rows.
+    for line in frames(|_| (300, 5), GlyphSets::default(), steps).concat() {
+        let line = strip_ansi(&line);
+        // The rest of the skin is in the middle.
+        let line: String = line.chars().take(100).collect();
+        let line = line.trim();
+        if !line.is_empty() && !said.iter().any(|old| old == line) {
+            said.push(line.into());
+        }
+    }
+    said
 }
 
 /// A session in which nothing happens, with `more`.
@@ -88,6 +74,12 @@ fn session(more: impl IntoIterator<Item = (&'static str, MetricValue)>) -> Value
         ("agents.list", items("label", &[])),
     ];
     still.into_iter().chain(more).collect()
+}
+
+/// A session with one task.
+fn with_task(status: &str) -> Values {
+    let task = task("1", status, "Fix the door");
+    session([("tasks.list", MetricValue::Items(vec![task]))])
 }
 
 #[test]
@@ -146,21 +138,6 @@ fn the_slot_of_what_just_happened_is_in_the_hand() {
 }
 
 #[test]
-fn the_slot_stays_for_some_seconds_and_then_wanders() {
-    let ouch = ("reaction.flash", MetricValue::Enum("ouch".into()));
-    let mut steps = vec![(session([ouch]), 1), (session([]), 5)];
-    steps.extend((0..9).map(|_| (session([]), 7)));
-    let after = lines_after((80, 5), &steps);
-    let held: Vec<String> = after.iter().map(|lines| held(lines)).collect();
-    assert!(held[1].contains("💥"), "{held:?}");
-    let mut wandered = held[2..].to_vec();
-    assert!(wandered.windows(2).all(|two| two[0] != two[1]), "{held:?}");
-    wandered.sort();
-    wandered.dedup();
-    assert_eq!(wandered.len(), 9, "each slot has its turn: {held:?}");
-}
-
-#[test]
 fn each_slot_has_its_turn_however_many_there_are() {
     for (width, count) in [(58, 7), (68, 8), (80, 9)] {
         let steps: Vec<_> = (0..count).map(|_| (session([]), 7)).collect();
@@ -197,6 +174,10 @@ fn the_chat_tells_what_happens() {
         (
             vec![("context.used", percent(80.0))],
             "<Sonnet 5> Opus 5 eat something, your context is at 80%",
+        ),
+        (
+            vec![("context.used", percent(5.0))],
+            "<Opus 5> ate a golden apple. my head is clear again",
         ),
         (
             vec![("limits.per5h", percent(90.0))],
@@ -260,35 +241,24 @@ fn the_running_model_does_not_talk_to_itself() {
 
 #[test]
 fn a_task_is_announced_once_when_it_is_done() {
-    let task = |status: &str| {
-        let fields = vec![
-            ("status", MetricValue::Enum(status.into())),
-            ("title", MetricValue::text("Fix the door")),
-        ];
-        let item = Item {
-            key: "1".into(),
-            fields,
-        };
-        session([("tasks.list", MetricValue::Items(vec![item]))])
-    };
     let message = "Opus 5 has made the advancement [Fix the door]";
-    let steps = [(task("pending"), 3), (task("completed"), 3)];
+    let steps = [(with_task("pending"), 3), (with_task("completed"), 3)];
     let last = &lines_after((300, 5), &steps)[1];
     let times = last
         .iter()
         .filter(|line| strip_ansi(line).contains(message));
     assert_eq!(times.count(), 1);
     let steps = [
-        (task("pending"), 3),
+        (with_task("pending"), 3),
         (session([]), 3),
-        (task("completed"), 3),
+        (with_task("completed"), 3),
     ];
     assert!(chat(&steps).iter().any(|m| m == message));
     // Done before the session was looked at, and gone and back again.
     let steps = [
-        (task("completed"), 3),
+        (with_task("completed"), 3),
         (session([]), 3),
-        (task("completed"), 3),
+        (with_task("completed"), 3),
     ];
     assert!(!chat(&steps).iter().any(|m| m == message));
 }
@@ -358,25 +328,24 @@ fn one_row_says_what_is_used() {
 
 #[test]
 fn large_values_are_not_cut() {
-    let large = || {
-        session([
-            ("limits.reset5h", MetricValue::Duration(17_940.0)),
-            ("session.cost", MetricValue::Money(98.76)),
-            ("git.changed", MetricValue::Count(1234.0)),
-            ("git.added", MetricValue::Count(123_456.0)),
-            ("agents.running", MetricValue::Count(12.0)),
-            (
-                "tasks.progress",
-                MetricValue::Ratio {
-                    done: 12.0,
-                    total: 34.0,
-                },
-            ),
-            ("activity.errors", MetricValue::Count(1000.0)),
-            ("system.cpu", MetricValue::Percent(100.0)),
-            ("system.clock", MetricValue::Time(80_000.0)),
-        ])
-    };
+    let large = session([
+        ("limits.reset5h", MetricValue::Duration(17_940.0)),
+        ("session.cost", MetricValue::Money(98.76)),
+        ("git.changed", MetricValue::Count(1234.0)),
+        ("git.added", MetricValue::Count(123_456.0)),
+        ("agents.running", MetricValue::Count(12.0)),
+        (
+            "tasks.progress",
+            MetricValue::Ratio {
+                done: 12.0,
+                total: 34.0,
+            },
+        ),
+        ("activity.errors", MetricValue::Count(1000.0)),
+        ("system.cpu", MetricValue::Percent(100.0)),
+        ("system.clock", MetricValue::Time(80_000.0)),
+    ]);
+    let steps = [(large, 1)];
     let words = GlyphSets::named("half,eighths").unwrap();
     let short = [
         "5h", "$99", "1.2k", "123k", "12", "12", "1.0k", "100", "22:13",
@@ -386,19 +355,7 @@ fn large_values_are_not_cut() {
     ];
     for (width, texts) in [(80, short), (110, full), (200, full)] {
         for glyphs in [GlyphSets::default(), words] {
-            let lines = tried(|| {
-                let mut last = Vec::new();
-                play(
-                    &minecraft(),
-                    (width, 5),
-                    glyphs,
-                    &[(large(), 1)],
-                    |_, lines| {
-                        last = lines;
-                    },
-                )?;
-                Some(last)
-            });
+            let lines = frames(|_| (width, 5), glyphs, &steps).pop().unwrap();
             let slots = strip_ansi(lines.iter().find(|l| l.contains("22:13")).unwrap());
             let slots: Vec<&str> = slots.split('┃').skip(1).take(9).collect();
             assert!(!slots.concat().contains('…'), "{width}: {slots:?}");
@@ -411,22 +368,14 @@ fn large_values_are_not_cut() {
 
 /// The quarters of a second in which another slot comes into the hand, and its mark.
 fn changes_of_the_hand(steps: &[(Values, u32)]) -> Vec<(u32, char)> {
-    tried(|| {
-        let mut all: Vec<(u32, char)> = Vec::new();
-        play(
-            &minecraft(),
-            (82, 5),
-            GlyphSets::default(),
-            steps,
-            |quarter, lines| {
-                let mark = held(&lines).chars().next().unwrap();
-                if all.last().is_none_or(|(_, last)| *last != mark) {
-                    all.push((quarter, mark));
-                }
-            },
-        )?;
-        Some(all)
-    })
+    let mut all: Vec<(u32, char)> = Vec::new();
+    for (quarter, lines) in (0..).zip(frames(|_| (82, 5), GlyphSets::default(), steps)) {
+        let mark = held(&lines).chars().next().unwrap();
+        if all.last().is_none_or(|(_, last)| *last != mark) {
+            all.push((quarter, mark));
+        }
+    }
+    all
 }
 
 #[test]
@@ -453,19 +402,8 @@ fn the_hand_moves_every_seven_seconds_and_six_after_an_event() {
 fn another_size_leaves_the_slot_in_the_hand() {
     let size = |quarter| if quarter < 40 { (82, 5) } else { (110, 5) };
     let steps = [(session([]), 12)];
-    let held = tried(|| {
-        let mut all = Vec::new();
-        play_resized(
-            &minecraft(),
-            size,
-            GlyphSets::default(),
-            &steps,
-            |_, lines| {
-                all.push(held(&lines));
-            },
-        )?;
-        Some(all)
-    });
+    let frames = frames(size, GlyphSets::default(), &steps);
+    let held: Vec<String> = frames.iter().map(|lines| held(lines)).collect();
     assert!(held[38].contains('🌿'), "{held:?}");
     assert!(held[42].contains('🌿'), "{held:?}");
 }
@@ -529,13 +467,6 @@ fn another_branch_is_no_news() {
 }
 
 #[test]
-fn a_context_that_was_emptied_is_told() {
-    let used = |percent| session([("context.used", MetricValue::Percent(percent))]);
-    let said = chat(&[(used(70.0), 3), (used(30.0), 3)]);
-    assert!(said.iter().any(|m| m.contains("golden apple")), "{said:?}");
-}
-
-#[test]
 fn an_answer_has_the_number_of_its_own_moment() {
     let used = |percent| session([("context.used", MetricValue::Percent(percent))]);
     let after = |seconds| chat(&[(used(40.0), seconds), (used(60.0), 10)]);
@@ -566,19 +497,10 @@ fn another_size_keeps_the_chat_and_tells_nothing_of_the_time_between() {
         _ => (300, 5),
     };
     let steps = [(errors(1.0), 9), (errors(2.0), 11), (errors(3.0), 3)];
-    let frames = tried(|| {
-        let mut all = Vec::new();
-        play_resized(
-            &minecraft(),
-            size,
-            GlyphSets::default(),
-            &steps,
-            |_, lines| {
-                all.push(strip_ansi(&lines.join("\n")));
-            },
-        )?;
-        Some(all)
-    });
+    let frames: Vec<String> = frames(size, GlyphSets::default(), &steps)
+        .iter()
+        .map(|lines| strip_ansi(&lines.join("\n")))
+        .collect();
     let at = |second: usize| &frames[4 * second + 3];
     assert!(at(4).contains("hey Opus 5!!"), "{}", at(4));
     assert!(!at(7).contains("hey Opus 5!!"), "{}", at(7));
@@ -590,15 +512,15 @@ fn another_size_keeps_the_chat_and_tells_nothing_of_the_time_between() {
 }
 
 #[test]
+fn an_error_in_the_first_second_is_told() {
+    let errors = |n| session([("activity.errors", MetricValue::Count(n))]);
+    let said = chat(&[(errors(3.0), 1), (errors(4.0), 4)]);
+    let death = "Opus 5 was slain by Zombie";
+    assert!(said.iter().any(|m| m == death), "{said:?}");
+}
+
+#[test]
 fn a_task_that_was_done_while_the_chat_was_hidden_is_no_news() {
-    let task = |status: &str| {
-        let fields = vec![
-            ("status", MetricValue::Enum(status.into())),
-            ("title", MetricValue::text("Fix the door")),
-        ];
-        let key = "1".into();
-        session([("tasks.list", MetricValue::Items(vec![Item { key, fields }]))])
-    };
     let size = |quarter| {
         if (20..32).contains(&quarter) {
             (80, 5)
@@ -607,23 +529,13 @@ fn a_task_that_was_done_while_the_chat_was_hidden_is_no_news() {
         }
     };
     let steps = [
-        (task("pending"), 6),
-        (session([]), 6),
-        (task("completed"), 4),
+        (with_task("pending"), 6),
+        (with_task("completed"), 1),
+        (session([]), 4),
+        (with_task("completed"), 4),
     ];
-    let frames = tried(|| {
-        let mut all = String::new();
-        play_resized(
-            &minecraft(),
-            size,
-            GlyphSets::default(),
-            &steps,
-            |_, lines| {
-                all += &strip_ansi(&lines.join("\n"));
-            },
-        )?;
-        Some(all)
-    });
+    let frames = frames(size, GlyphSets::default(), &steps).concat();
+    let frames = strip_ansi(&frames.join("\n"));
     assert!(!frames.contains("advancement"));
 }
 
