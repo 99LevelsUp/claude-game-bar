@@ -178,6 +178,20 @@ mod tests {
     }
 
     #[test]
+    fn an_image_that_cannot_be_drawn_is_told_of() {
+        let found = sweep(
+            &skin("surfaces.under = function() return image { src = 'a.png' } end"),
+            58..=58,
+        );
+        let is_it = |(_, what): &&(usize, String)| what.starts_with("error: a.png: ");
+        assert_eq!(
+            found.keys().filter(is_it).count(),
+            HEIGHTS.count(),
+            "{found:?}"
+        );
+    }
+
+    #[test]
     fn a_name_that_reads_like_a_finding_is_none() {
         let lines = "  cpu, shrunk 0,0 58x1, shrunk from 60 columns, shrunk from 2 rows
   a b c, shrunk from it 0,0 5x1
@@ -197,14 +211,18 @@ mod tests {
         let guide = include_str!("../../../docs/skins.md").replace("\r\n", "\n");
         let manifest = blocks(&guide, "toml\n");
         let scripts = blocks(&guide, "luau\n");
-        assert_eq!((manifest.len(), scripts.len()), (1, 3));
-        let shows = ["USAGE", "●", "at most 4"];
+        assert_eq!((manifest.len(), scripts.len()), (1, 4));
+        let shows = ["USAGE", "\x1b[48;2;", "●", "at most 4"];
         for (script, shown) in scripts.iter().zip(shows) {
             let tmp = tempfile::tempdir().unwrap();
             let dir = tmp.path().join("gauges");
             std::fs::create_dir(&dir).unwrap();
             std::fs::write(dir.join("manifest.toml"), manifest[0]).unwrap();
             std::fs::write(dir.join("skin.luau"), script).unwrap();
+            for face in ["calm.png", "hurt.png"] {
+                let from = crate::golden::repository().join("skins/test").join(face);
+                std::fs::copy(from, dir.join(face)).unwrap();
+            }
             let skin = Skin::open(&dir).unwrap();
             let [_, large] = [(58, 1), (120, 5)].map(|(width, height)| {
                 let drawn = show(&skin, width, height, None);

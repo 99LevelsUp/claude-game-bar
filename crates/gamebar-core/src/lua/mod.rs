@@ -11,6 +11,7 @@ mod decor;
 mod element;
 mod error;
 mod graph;
+mod images;
 mod layout;
 mod level;
 mod list;
@@ -18,6 +19,7 @@ mod literal;
 mod metrics;
 mod package;
 mod paint;
+mod picture;
 mod report;
 mod scheduler;
 mod stage;
@@ -37,7 +39,7 @@ pub use budget::Entry;
 pub use element::{Change, Measured};
 pub use error::{ErrorKind, ScriptError};
 pub use literal::{Key, Literal, parse};
-pub use package::Package;
+pub use package::{Package, reason};
 pub use scheduler::{Frame, Surface};
 pub use stage::{Skin, Stage};
 pub use tree::{DEPTH, ELEMENTS, TEXT};
@@ -52,6 +54,7 @@ use crate::metrics::value::MetricValue;
 use animate::Animation;
 use budget::{Budget, fail};
 use element::{Context, Kind};
+use images::Images;
 use level::Scales;
 use metrics::{Field, Place};
 use report::Timing;
@@ -230,7 +233,10 @@ impl Script {
         let old = self.vars.borrow();
         let script = Self::new(&package, old.vars()).map_err(|e| ScriptError::from_lua(&e))?;
         script.vars.borrow_mut().go_on_from(&old);
-        *script.shared.context.borrow_mut() = self.shared.context.borrow().clone();
+        script.shared.context.replace_with(|new| Context {
+            images: new.images.clone(),
+            ..self.shared.context.borrow().clone()
+        });
         script.shared.is_demand_new.set(true);
         script.run(package.as_ref())?;
         Ok(script)
@@ -251,6 +257,7 @@ impl Script {
         let compiler = compiler.set_mutable_globals(["vars", "metrics", "surfaces"]);
         lua.set_compiler(compiler.set_disabled_builtins(REMOVED.iter().copied()));
         let shared = Rc::new(Shared::default());
+        shared.context.borrow_mut().images = Rc::new(Images::new(package.clone()));
         let globals = lua.globals();
         let sample = Self::add_interface(&lua, &shared)?;
         for name in REMOVED {
@@ -258,7 +265,7 @@ impl Script {
         }
         globals.raw_set("require", package::require(&lua, package.clone())?)?;
         globals.raw_set("read", package::read(&lua, package.clone())?)?;
-        globals.raw_set("write", package::write(&lua, package.clone())?)?;
+        globals.raw_set("write", package::write(&lua, &shared, package.clone())?)?;
         let math: Table = globals.raw_get("math")?;
         math.raw_get::<Function>("randomseed")?.call::<()>(SEED)?;
         lua.sandbox(true)?;

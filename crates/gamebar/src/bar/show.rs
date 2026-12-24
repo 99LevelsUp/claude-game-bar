@@ -330,7 +330,8 @@ impl Show {
                 // Before anything removes the skins that nobody used for long.
                 store::note_use(&skin.path);
             }
-            let package = Rc::new(SkinPackage::new(skin.path.clone(), skin.marker.is_none()));
+            let package = SkinPackage::new(skin.path.clone(), skin.marker.is_none());
+            let package = Rc::new(package.with_loader(Arc::clone(&self.wake)));
             playing.chosen = Some(Chosen {
                 name: name.clone(),
                 path: skin.path,

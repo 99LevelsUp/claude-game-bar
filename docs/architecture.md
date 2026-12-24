@@ -36,8 +36,8 @@ flowchart LR
 ```
 crates/gamebar-core/  the render core: metrics and reaction (metrics/), scripts, their elements and
                       their schedule (lua/), the division of a grid (layout/), cells and colours
-                      (cells/), skin manifests, images as glyphs (raster/, not used by any element
-                      yet), replay of recorded cases
+                      (cells/), skin manifests, images scaled to cells and their glyphs
+                      (raster/), replay of recorded cases
 crates/gamebar/       the claude-game-bar binary: the bar process (bar/), install and uninstall
                       (cli/), the live host (host/), the skins and their sources (skins/), the
                       settings, the files of the skins' variables, the shared rate file's writer
@@ -192,6 +192,10 @@ calls of a frame share one, and the state has a memory cap.
   draw on. When nothing of the skin can be drawn, `minimal` stands in, and when that fails too, the bar
   writes the error itself. The mod ends a process whose render does not return; the second time in a
   session, the skin is not started again.
+- **Images** (`lua/images.rs`, `lua/picture.rs`) are scaled off the frame. Each time a surface is
+  painted, it says which tiles it lacks, and that list replaces the one before. One tile at a time is
+  made by the process's image thread (`crates/gamebar/src/skin_images.rs`), and until it is there the
+  element draws the last one it had. Only the first bytes of a file, for its size, are read in the frame.
 - **Variables** (`lua/vars.rs`, `crates/gamebar/src/vars_store.rs`): `vars` is read once a second and
   compared with its file as the session last saw it. What both changed is the file's. The file is one table
   literal, read by a parser of its own and never run.
@@ -210,8 +214,9 @@ must be the same package at every later download as at the first. A failed downl
 
 ## Glyphs
 
-`crates/gamebar-core/src/raster/` converts images to block glyphs: a PNG decoder, a shape-matching
-renderer and a per-image cache. No element shows an image yet.
+An image is scaled to a tile of 8 x 8 parts for each cell (`crates/gamebar-core/src/raster/tile.rs`).
+What a cell shows is mixed part by part (`cells/`), and only when the lines are written the glyph and
+the two colours that come closest are picked (`raster/pick.rs`).
 
 The bar counts on the glyph sets `half`, `eighths`, `box`, `braille` and `emoji`
 (`crates/gamebar-core/src/glyph_sets.rs`). `GAMEBAR_GLYPHS` replaces that list with the sets the

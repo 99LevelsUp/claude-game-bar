@@ -68,7 +68,7 @@ under 200x5
   row[6] series[2] graph 118,2 12x1
   row[6] series[3] graph 118,3 12x1, shrunk from 15 columns
   row[6] series[4] text 118,4 12x1, shrunk from 13 columns
-  row[7] shapes 131,0 36x5
+  row[7] shapes 131,0 54x5
   row[7] shapes[1] grid 131,0 7x5
   row[7] shapes[1] grid[1] text 132,1 1x1
   row[7] shapes[1] grid[2] text 134,1 1x1
@@ -91,3 +91,6 @@ under 200x5
   row[7] shapes[5] column 161,0 6x5
   row[7] shapes[5] column[1] meter 161,0 6x1
   row[7] shapes[5] column[2] meter 161,1 6x1
+  row[7] shapes[5] column[3] image 161,2 6x2
+  row[7] shapes[6] sprite 168,0 10x5
+  row[7] shapes[7] sprite 179,2 6x3

@@ -199,6 +199,22 @@ local function series(room: Room): Element?
 	}
 end
 
+-- Outside the function, so that they have their picture at once when it runs again.
+local face = sprite {
+	frames = {
+		dead = "hurt.png",
+		god = "calm.png",
+		other = "calm.png",
+		ouch = "hurt.png",
+		kill = "calm.png",
+		evl = "calm.png",
+		tl = "calm.png",
+		tr = "calm.png",
+	},
+	frame = metrics.reaction.flash,
+}
+local die = sprite { src = "dice.png", columns = 3, rows = 1, frame = 2, valign = "end" }
+
 local function shapes()
 	return row {
 		name = "shapes",
@@ -235,7 +251,10 @@ local function shapes()
 		column {
 			meter { low = 2, high = 4, min = 0, max = 6, count = 6 },
 			meter { value = system.disk, direction = "right", scale = linear, fallback = 50, count = 6 },
+			image { src = "calm.png", ch_height = 2 },
 		},
+		face,
+		die,
 	}
 end
 

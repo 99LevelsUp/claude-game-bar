@@ -335,6 +335,74 @@ export type List = {
 	scroll_step: ("item" | "page" | number)?,
 }
 
+--- An image is a PNG file of the skin: at most 4096 pixels a side, 2 million in all and 4 MiB. It is
+--- never larger than one cell for each pixel of its width, and has two colours in a cell.
+export type Image = {
+	--- What messages about the element call it.
+	name: string?,
+	align: Align?,
+	valign: Align?,
+	background: Color?,
+	color: Color?,
+	link: string?,
+	on_click: (() -> ())?,
+	ch_width: number?,
+	min_ch_width: number?,
+	max_ch_width: number?,
+	ch_height: number?,
+	min_ch_height: number?,
+	max_ch_height: number?,
+	--- The share of the room that is left which it takes.
+	grow: number?,
+	--- An element with a priority may be left out where there is no room, the lowest one first.
+	priority: number?,
+	col: number?,
+	row: number?,
+	col_span: number?,
+	row_span: number?,
+	cell_border: LineStyle?,
+	cell_color: Color?,
+	cell_fill: (Color | { Color })?,
+	--- The path of the file in the skin.
+	src: string,
+}
+
+--- Frames of one size, each standing in the middle of the bottom edge. They are the files in
+--- `frames`, by number or by name, or equal parts of the file `src`, counted along its rows.
+export type Sprite = {
+	--- What messages about the element call it.
+	name: string?,
+	align: Align?,
+	valign: Align?,
+	background: Color?,
+	color: Color?,
+	link: string?,
+	on_click: (() -> ())?,
+	ch_width: number?,
+	min_ch_width: number?,
+	max_ch_width: number?,
+	ch_height: number?,
+	min_ch_height: number?,
+	max_ch_height: number?,
+	--- The share of the room that is left which it takes.
+	grow: number?,
+	--- An element with a priority may be left out where there is no room, the lowest one first.
+	priority: number?,
+	col: number?,
+	row: number?,
+	col_span: number?,
+	row_span: number?,
+	cell_border: LineStyle?,
+	cell_color: Color?,
+	cell_fill: (Color | { Color })?,
+	--- The frame to show: its name, or its number from 1.
+	frame: (Field<string> | Field<number>)?,
+	frames: ({ string } | { [string]: string })?,
+	src: string?,
+	columns: number?,
+	rows: number?,
+}
+
 --- An item of `metrics.agents.list`.
 export type Agent = { read key: string, read label: Field<string>, read elapsed: Field<number> }
 --- An item of `metrics.model.family`.
@@ -348,6 +416,8 @@ declare function bar(p: Bar): Bar & Element
 declare function meter(p: Meter): Meter & Element
 declare function graph(p: Graph): Graph & Element
 declare function list(p: List): List & Element
+declare function image(p: Image): Image & Element
+declare function sprite(p: Sprite): Sprite & Element
 
 --- Children beside each other, each as wide as it needs.
 declare function row(p: Grid): Grid & Element

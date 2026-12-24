@@ -15,7 +15,7 @@ use super::element::{Change, Context, Measured, number};
 use super::layout::{Laid, Placed, Rect, What};
 use super::level::{SAMPLES, Samples};
 use super::list::Mark;
-use super::paint::paint;
+use super::paint::{jobs, paint};
 use super::stage::AGAIN;
 use super::tree::{Id, Missing, Tree};
 use super::{Entry, ErrorKind, Script, ScriptError};
@@ -253,6 +253,7 @@ impl Script {
         let start = self.times.get().map_or(frame.now, |(start, _)| start);
         self.times.set(Some((start, frame.now)));
         self.follow_surfaces(frame);
+        self.take_images();
         self.find_triggers(is_refresh);
         let due: Vec<_> = {
             let built = self.built.borrow();
@@ -284,6 +285,11 @@ impl Script {
         }
         if is_refresh {
             self.follow_values();
+        }
+        if self.shared.context.borrow().images.take_resized() {
+            for b in self.built.borrow_mut().iter_mut() {
+                b.note(Change::Size);
+            }
         }
         self.lay_out();
         if is_refresh {
@@ -335,6 +341,17 @@ impl Script {
                     moves_at: None,
                 }),
             }
+        }
+    }
+
+    /// Takes in the images that are ready.
+    fn take_images(&self) {
+        let images = self.shared.context.borrow().images.clone();
+        let mut built = self.built.borrow_mut();
+        images.keep_surfaces(|surface| built.iter().any(|b| b.surface == surface));
+        let ready = images.collect();
+        for b in built.iter_mut().filter(|b| ready.contains(&b.surface)) {
+            b.note(Change::Look);
         }
     }
 
@@ -804,11 +821,18 @@ impl Script {
     pub fn draw(&self, surface: Surface, cells: &mut Cells) {
         let built = self.built.borrow();
         let placed = built.iter().find(|b| b.surface == surface);
-        if let Some(placed) = placed.and_then(|b| b.placed.as_ref()) {
-            let context = self.shared.context.borrow();
-            let tree = self.shared.tree.borrow();
-            paint(&tree, placed, self.time(), &context, cells);
-        }
+        let placed = placed.and_then(|b| b.placed.as_deref()).unwrap_or_default();
+        let context = self.shared.context.borrow();
+        let tree = self.shared.tree.borrow();
+        let jobs = jobs(&tree, placed, &context);
+        let drawn = |what| match what {
+            What::Element(id) => tree.node(id)?.tile.borrow().clone(),
+            What::Function { .. } => None,
+        };
+        let asked = placed.iter().zip(&jobs);
+        let asked = asked.filter_map(|(p, job)| Some((job.as_ref()?, drawn(p.what))));
+        context.images.ask(surface, asked);
+        paint(&tree, placed, &jobs, self.time(), &context, cells);
     }
 
     /// Scrolls the list whose sign for more items is at `x`, `y` of `surface`; false when there is
@@ -899,7 +923,9 @@ impl Script {
         let asked = self.shared.asked.borrow();
         let is_asked = |b: &&Built| asked.contains(&b.surface) && b.builds_at().is_none();
         let asked = built.iter().filter(is_asked).map(|_| f64::NEG_INFINITY);
-        let wakes = wakes.chain(builds).chain(asked);
+        let is_resized = self.shared.context.borrow().images.is_resized();
+        let resized = is_resized.then_some(f64::NEG_INFINITY);
+        let wakes = wakes.chain(builds).chain(asked).chain(resized);
         wakes.chain(tree.returns()).reduce(f64::min)
     }
 

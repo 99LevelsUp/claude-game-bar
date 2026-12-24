@@ -12,6 +12,8 @@ use crate::cells::Rgba;
 
 /// The parts of a cell on each side.
 const SIDE: usize = 8;
+/// The most bytes of a file with an image.
+pub const MAX_FILE: usize = 4 << 20;
 /// The most cells of one tile.
 pub const MAX_CELLS: usize = 4096;
 
@@ -47,6 +49,11 @@ impl Tile {
     #[cfg(test)]
     pub(crate) fn of(columns: usize, cells: Vec<Picture>) -> Tile {
         Tile { columns, cells }
+    }
+
+    /// The bytes of a tile of so many cells.
+    pub fn bytes_of((columns, rows): Size) -> usize {
+        columns * rows * size_of::<Picture>()
     }
 
     pub fn bytes(&self) -> usize {

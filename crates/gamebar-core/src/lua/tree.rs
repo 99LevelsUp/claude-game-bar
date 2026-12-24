@@ -4,6 +4,7 @@
 //! run the bar walks the trees and compares each table with what it read of it before. The walk
 //! only reads tables, past their metatables: it never runs any of the skin's code.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
@@ -18,6 +19,7 @@ use super::metrics::Place;
 use super::scheduler::Dependency;
 use crate::metrics::catalogue::Metric;
 use crate::metrics::history::History;
+use crate::raster::tile::Tile;
 
 /// How deep elements may nest, and how many of them one skin may show.
 pub const DEPTH: usize = 32;
@@ -116,6 +118,8 @@ pub struct Node {
     text: usize,
     /// What a list knows of its items.
     pub list: Option<Box<State>>,
+    /// What an image drew last.
+    pub tile: RefCell<Option<Rc<Tile>>>,
     measured: Option<Measured>,
     /// The width a text with a metric was laid out in, and the rows it took there.
     laid: Option<(usize, usize)>,
@@ -273,6 +277,7 @@ impl Tree {
             children: Vec::new(),
             text: 0,
             list: (kind == Kind::List).then(Box::default),
+            tile: RefCell::default(),
             measured: None,
             laid: None,
             walk: 0,

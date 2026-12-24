@@ -9,11 +9,13 @@ use std::time::SystemTime;
 
 use gamebar_core::host::FsError;
 use gamebar_core::lua::{ENTRY, Package};
+use gamebar_core::raster::tile::{Job, Tile};
 
 use crate::files::write_atomic_bytes;
 use crate::fsx::{below, is_link, plain_name, read_file, refusal, resolve_inside};
 use crate::host::fs_error;
 use crate::install::folders::fold;
+use crate::skin_images::{Done, Loader, Wake, draw};
 use crate::skins::folder::MANIFEST;
 
 /// When a file was last written and how large it is; None when there is none.
@@ -43,12 +45,23 @@ pub struct SkinPackage {
     written: RefCell<BTreeSet<String>>,
     /// The last of the files that was looked at.
     last: RefCell<String>,
+    /// Scales the images; without it they are scaled at once.
+    loader: Option<Loader>,
 }
 
 /// What the file `path` of the package in `root` is now; none when it is where nothing is read.
 fn stamp(root: &Path, path: &str) -> Stamp {
     let meta = std::fs::metadata(below(root, Path::new(path)).ok()?).ok()?;
     Some((meta.modified().ok()?, meta.len()))
+}
+
+/// The file `path` of the package at `root`, when it has at most `most` bytes.
+pub(crate) fn read_inside(root: &Path, path: &str, most: usize) -> io::Result<Vec<u8>> {
+    let bytes = read_file(&resolve_inside(root, Path::new(path))?, most)?;
+    if bytes.len() > most {
+        return Err(io::Error::other("the file is too large"));
+    }
+    Ok(bytes)
 }
 
 impl SkinPackage {
@@ -59,11 +72,18 @@ impl SkinPackage {
             seen: RefCell::default(),
             written: RefCell::default(),
             last: RefCell::default(),
+            loader: None,
         };
         // Whatever becomes of the skin, these two decide what it is.
         package.note(MANIFEST);
         package.note(ENTRY);
         package
+    }
+
+    /// Has its images scaled by a thread, which calls `wake` when one is ready.
+    pub fn with_loader(mut self, wake: Wake) -> Self {
+        self.loader = Some(Loader::new(wake));
+        self
     }
 
     fn note(&self, path: &str) {
@@ -101,14 +121,6 @@ impl SkinPackage {
             .any(|(_, file)| now(&file.path) != file.stamp)
     }
 
-    fn read_file(&self, path: &str, most: usize) -> io::Result<Vec<u8>> {
-        let bytes = read_file(&resolve_inside(&self.root, Path::new(path))?, most)?;
-        if bytes.len() > most {
-            return Err(io::Error::other("the file is too large"));
-        }
-        Ok(bytes)
-    }
-
     fn write_file(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
         let path = Path::new(path);
         let last = path.components().next_back();
@@ -130,7 +142,7 @@ impl SkinPackage {
 impl Package for SkinPackage {
     fn read(&self, path: &str, most: usize) -> Result<Vec<u8>, FsError> {
         self.note(path);
-        self.read_file(path, most).map_err(fs_error)
+        read_inside(&self.root, path, most).map_err(fs_error)
     }
 
     fn write(&self, path: &str, bytes: &[u8]) -> Result<(), FsError> {
@@ -148,12 +160,40 @@ impl Package for SkinPackage {
         }
         Ok(())
     }
+
+    fn head(&self, path: &str, most: usize) -> Result<Vec<u8>, FsError> {
+        self.note(path);
+        let file = resolve_inside(&self.root, Path::new(path));
+        let bytes = file.and_then(|file| read_file(&file, most));
+        let mut bytes = bytes.map_err(fs_error)?;
+        // It has one more when the file has.
+        bytes.truncate(most);
+        Ok(bytes)
+    }
+
+    fn start(&self, number: u64, job: &Job) -> Option<Result<Tile, String>> {
+        self.note(&job.path);
+        match &self.loader {
+            Some(loader) => loader.start(number, &self.root, job),
+            None => Some(draw(&self.root, job)),
+        }
+    }
+
+    fn finished(&self) -> Vec<Done> {
+        self.loader
+            .as_ref()
+            .map(Loader::finished)
+            .unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::rc::Rc;
+    use std::sync::Arc;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
 
     use gamebar_core::lua::{Entry, Script, Vars};
 
@@ -196,6 +236,90 @@ mod tests {
                 assert!(error.contains("inside its folder"), "{call}: {error}");
             }
         }
+    }
+
+    const CALM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../skins/test/calm.png");
+
+    fn job(path: &str) -> Job {
+        Job {
+            path: path.into(),
+            sheet: None,
+            canvas: (10, 10),
+            cells: (4, 2),
+        }
+    }
+
+    #[test]
+    fn images_are_scaled_beside_the_drawing() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::copy(CALM, tmp.path().join("a.png")).unwrap();
+        let of = || {
+            let (sender, woken) = channel();
+            let wake: Wake = Arc::new(move || _ = sender.send(()));
+            let package = SkinPackage::new(tmp.path().to_path_buf(), true);
+            (package.with_loader(wake), woken)
+        };
+        let (one, woken) = of();
+        let (other, other_woken) = of();
+        assert!(one.finished().is_empty());
+        for (package, number, path) in
+            [(&one, 1, "a.png"), (&other, 2, "a.png"), (&one, 3, "b.png")]
+        {
+            assert!(
+                package.start(number, &job(path)).is_none(),
+                "it takes a while"
+            );
+        }
+        for woken in [&woken, &woken, &other_woken] {
+            woken.recv_timeout(Duration::from_secs(60)).unwrap();
+        }
+        let done = one.finished();
+        assert_eq!(done.iter().map(|(n, _)| *n).collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(done[0].1.as_ref().unwrap().size(), (4, 2));
+        let missing = done[1].1.as_ref().err().unwrap();
+        assert_eq!(missing, "no such file in the skin");
+        // Each has what it asked for.
+        assert_eq!(other.finished()[0].0, 2);
+        assert!(one.finished().is_empty());
+        // Both files are watched, also the one that is not there yet.
+        assert!(!one.has_changed());
+        fs::copy(CALM, tmp.path().join("b.png")).unwrap();
+        assert!(one.has_changed());
+    }
+
+    #[test]
+    fn an_image_behind_a_link_is_not_drawn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, outside) = (tmp.path().join("skin"), tmp.path().join("outside"));
+        fs::create_dir_all(root.join("img")).unwrap();
+        fs::create_dir(&outside).unwrap();
+        for folder in [&root.join("img"), &outside] {
+            fs::copy(CALM, folder.join("a.png")).unwrap();
+        }
+        link_dir(&outside, &root.join("out"));
+        let package = SkinPackage::new(root.clone(), true);
+        let start = |path: &str| {
+            package
+                .start(0, &job(path))
+                .unwrap()
+                .map(|tile| tile.size())
+        };
+        assert!(package.head("out/a.png", 33).is_err());
+        assert!(
+            start("out/a.png")
+                .unwrap_err()
+                .contains("inside its folder")
+        );
+        // One that became a link after somebody looked at it.
+        assert_eq!(package.head("img/a.png", 33).unwrap().len(), 33);
+        assert_eq!(start("img/a.png"), Ok((4, 2)));
+        fs::remove_dir_all(root.join("img")).unwrap();
+        link_dir(&outside, &root.join("img"));
+        assert!(
+            start("img/a.png")
+                .unwrap_err()
+                .contains("inside its folder")
+        );
     }
 
     #[test]

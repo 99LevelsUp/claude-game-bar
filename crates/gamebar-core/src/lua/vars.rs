@@ -799,8 +799,10 @@ impl Script {
         own.collect()
     }
 
-    /// What the user should know of the skin's variables, each once.
+    /// What the user should know of the skin's variables and images, each once.
     pub fn take_notices(&self) -> Vec<String> {
-        std::mem::take(&mut self.vars.borrow_mut().notices)
+        let mut notices = std::mem::take(&mut self.vars.borrow_mut().notices);
+        notices.extend(self.shared.context.borrow().images.take_notices());
+        notices
     }
 }

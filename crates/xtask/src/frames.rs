@@ -220,6 +220,7 @@ fn try_show(
     let mut rects = String::new();
     let mut all_rects = String::new();
     let mut all_errors = Vec::new();
+    let mut cells = Cells::new(width, height);
     for n in 1..=REFRESHES {
         script.frame(&Frame {
             now: f64::from(n),
@@ -244,6 +245,10 @@ fn try_show(
                 all_errors.push(error);
             }
         }
+        // An image that cannot be drawn is found when it is.
+        cells = Cells::new(width, height);
+        script.draw(Surface::Under, &mut cells);
+        all_errors.extend(script.take_notices().iter().map(|notice| clean(notice)));
     }
     if let Some(error) = all_errors.first() {
         return Ok(Shown {
@@ -253,8 +258,6 @@ fn try_show(
             ..Shown::default()
         });
     }
-    let mut cells = Cells::new(width, height);
-    script.draw(Surface::Under, &mut cells);
     Ok(Shown {
         rects,
         all_rects,
