@@ -10,7 +10,7 @@ use crate::text::{glyphs, rides};
 
 impl Rgba {
     /// This colour laid over `beneath`; None when what results is not known.
-    fn over(self, beneath: Option<Rgb>) -> Option<Rgb> {
+    pub(crate) fn over(self, beneath: Option<Rgb>) -> Option<Rgb> {
         let Rgba([top @ .., alpha]) = self;
         if alpha == 255 {
             return Some(top);
