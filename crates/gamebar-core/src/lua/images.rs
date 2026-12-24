@@ -182,14 +182,14 @@ impl Images {
             let Some(running) = state.running.take_if(|r| r.number == number) else {
                 continue;
             };
-            // What cannot be drawn cannot be at any size, and then nobody waits for it any more.
-            let is_it = |job: &Job| {
-                *job == running.job
-                    || result.is_err()
-                        && (&job.path, job.sheet) == (&running.job.path, running.job.sheet)
-            };
-            let asked = state.asked.iter().filter(|asked| is_it(&asked.job));
-            surfaces.extend(asked.map(|asked| asked.surface));
+            if result.is_err() {
+                // It cannot be drawn at any size, and one that does not even ask for it may still
+                // draw what it had.
+                surfaces.extend(state.shown.keys());
+            } else {
+                let asked = state.asked.iter().filter(|a| a.job == running.job);
+                surfaces.extend(asked.map(|asked| asked.surface));
+            }
             if !running.is_stale {
                 state.take(running.job, result);
             }
@@ -1007,11 +1007,13 @@ mod tests {
                         assert!(tile.is_none());
                         continue;
                     };
-                    if self.is_broken(&job.path) {
+                    let bytes = Tile::bytes_of(job.cells);
+                    if has_failed(&self.images, job) {
                         assert!(tile.is_none(), "{job:?} cannot be drawn");
                         continue;
                     }
-                    let bytes = Tile::bytes_of(job.cells);
+                    // One that no surface has room for is not tried, so nobody knows.
+                    assert!(!self.is_broken(&job.path) || bytes > room, "{job:?}");
                     if !wanted.contains(job) && bytes <= room {
                         room -= bytes;
                         wanted.insert(job);
@@ -1086,6 +1088,18 @@ mod tests {
         }
         wall.slow.finish();
         assert_eq!(again.collect(), [Surface::Under, Surface::Pane]);
+        // Also one that has no room for it, and draws there what it had.
+        let mut full = Wall::new();
+        let broken = wall.slow.files.borrow()["0"].clone();
+        full.slow.files.borrow_mut().insert("0".into(), broken);
+        let small = [job("1", (1, 1)), job("1", (1, 1))];
+        full.settle(&[&large("567")[..], &small].concat());
+        full.settle(&large("56780"));
+        assert_eq!(full.drawn[4].as_ref().unwrap().size(), (1, 1));
+        full.images.show(Surface::Pane, &shows(&[job("0", (1, 1))]));
+        assert!(full.finish().contains(&Surface::Under));
+        full.paint(&large("56780"));
+        assert!(full.drawn[4].is_none());
         let notices = wall.images.take_notices();
         assert_eq!(notices.len(), 1, "{notices:?}");
         assert!(notices[0].starts_with("0: "));
