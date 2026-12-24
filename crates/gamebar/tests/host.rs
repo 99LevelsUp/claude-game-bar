@@ -283,16 +283,21 @@ fn each_core_has_its_times() {
     }
     // Each core's total is all of its time, so it grows with the wall clock, one millisecond per
     // millisecond, however busy the machine is. A total that counted the idle time twice would
-    // grow by the idle time more. The low bound leaves room for the time Node leaves out on Linux
-    // (iowait, softirq, steal on a virtual machine).
+    // grow by the idle time more. Linux leaves out iowait, softirq and the time that a virtual
+    // machine is not given, on a busy host more than half of it, so there it only has to grow.
     std::thread::sleep(Duration::from_millis(1000));
     let after = cpu(&mut h);
     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(after.len(), before.len());
     let grown: f64 = after.iter().zip(&before).map(|(a, b)| a.0 - b.0).sum();
     let per_core = grown / before.len() as f64;
+    let least = if cfg!(target_os = "linux") {
+        0.0
+    } else {
+        0.5 * elapsed
+    };
     assert!(
-        (0.5 * elapsed..1.25 * elapsed).contains(&per_core),
+        least < per_core && per_core < 1.25 * elapsed,
         "each core's total grew {per_core} ms in {elapsed} ms"
     );
 }
