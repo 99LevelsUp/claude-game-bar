@@ -182,7 +182,13 @@ impl Images {
             let Some(running) = state.running.take_if(|r| r.number == number) else {
                 continue;
             };
-            let asked = state.asked.iter().filter(|a| a.job == running.job);
+            // What cannot be drawn cannot be at any size, and then nobody waits for it any more.
+            let is_it = |job: &Job| {
+                *job == running.job
+                    || result.is_err()
+                        && (&job.path, job.sheet) == (&running.job.path, running.job.sheet)
+            };
+            let asked = state.asked.iter().filter(|asked| is_it(&asked.job));
             surfaces.extend(asked.map(|asked| asked.surface));
             if !running.is_stale {
                 state.take(running.job, result);
@@ -902,6 +908,13 @@ mod tests {
                 wall.finish();
             }
         }
+        // Every surface learns of it, whatever size it wants.
+        let again = Images::new(wall.slow.clone());
+        for (surface, width) in [(Surface::Under, 1), (Surface::Pane, 2)] {
+            again.show(surface, &shows(&[job("0", (width, 1))]));
+        }
+        wall.slow.finish();
+        assert_eq!(again.collect(), [Surface::Under, Surface::Pane]);
         let notices = wall.images.take_notices();
         assert_eq!(notices.len(), 1, "{notices:?}");
         assert!(notices[0].starts_with("0: "));
