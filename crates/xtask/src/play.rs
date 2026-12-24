@@ -15,7 +15,18 @@ use crate::frames::{Skin, TRIES};
 /// of time.
 pub fn play(
     skin: &Skin,
-    (width, height): (usize, usize),
+    size: (usize, usize),
+    glyphs: GlyphSets,
+    steps: &[(Values, u32)],
+    each: impl FnMut(u32, Vec<String>),
+) -> Option<()> {
+    play_resized(skin, |_| size, glyphs, steps, each)
+}
+
+/// As [`play`], with the size that `size` gives for a quarter of a second.
+pub fn play_resized(
+    skin: &Skin,
+    size: impl Fn(u32) -> (usize, usize),
     glyphs: GlyphSets,
     steps: &[(Values, u32)],
     mut each: impl FnMut(u32, Vec<String>),
@@ -28,6 +39,7 @@ pub fn play(
         std::iter::repeat_n(Rc::new(values.clone()), 4 * *seconds as usize)
     });
     for (quarter, values) in (0..).zip(quarters) {
+        let (width, height) = size(quarter);
         script.frame(&Frame {
             now: f64::from(quarter) / 4.0,
             values: Some(values),

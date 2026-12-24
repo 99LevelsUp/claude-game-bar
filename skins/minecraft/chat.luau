@@ -6,14 +6,15 @@
 local GRAY, YELLOW, GREEN, RED = "#aaaaaa", "#ffff55", "#55ff55", "#ff5555"
 -- How many messages are kept, and seconds between two of them and between two conversations.
 local KEPT, PACE, PAUSE = 12, 4, 25
--- The state of the pull request comes from the network. For so many seconds it is no news.
+-- The state of the pull request comes from the network, some time after its branch is known. For so
+-- many seconds it is no news.
 local LATE = 30
 
 local git, limits = metrics.git, metrics.limits
 
 local messages = list { name = "chat", valign = "end", focus = "last", focus_align = "end" }
 
--- Nothing is measured for the chat while it is not shown.
+-- While the chat is not shown it looks at nothing and says nothing.
 local chat = { is_shown = false, messages = messages }
 
 local said = false
@@ -74,45 +75,72 @@ local function short(title: string): string
 		else title
 end
 
+type Agent = { key: string, label: string }
 type Seen = {
 	model: string?,
-	errors: number,
-	agents: { [string]: string },
+	errors: number?,
+	agents: { Agent },
+	branch: string?,
 	ahead: number?,
 	pr: string?,
 	context: number?,
 	limit: number?,
 }
 
-local function look(): Seen
+-- What is there now. A value that is missing for a while stays what it was in `old`; those of Git only
+-- as long as the branch is the same.
+local function look(old: Seen?): Seen
 	local agents = {}
 	for _, agent in metrics.agents.list.value or {} do
-		agents[agent.key] = agent.label or "agent"
+		table.insert(agents, { key = agent.key, label = agent.label or "agent" })
 	end
+	local before: Seen = old or { agents = {} }
+	local branch = git.branch.value or before.branch
+	local is_same = branch == before.branch
 	return {
-		model = metrics.model.name.value,
-		errors = metrics.activity.errors.value or 0,
+		model = metrics.model.name.value or before.model,
+		errors = metrics.activity.errors.value or before.errors,
 		agents = agents,
-		ahead = git.ahead.value,
-		pr = git.pr.value,
-		context = metrics.context.used.value,
-		limit = limits.per5h.value,
+		branch = branch,
+		ahead = git.ahead.value or if is_same then before.ahead else nil,
+		pr = git.pr.value or if is_same then before.pr else nil,
+		context = metrics.context.used.value or before.context,
+		limit = limits.per5h.value or before.limit,
 	}
 end
 
--- The tasks that were seen before they were done. The list goes away when all are done and comes back
--- with the next one, so one that is missing in between is not news.
+-- The agents of `all` that are not in `others`.
+local function without(all: { Agent }, others: { Agent }): { Agent }
+	local left = {}
+	for _, agent in all do
+		local is_there = false
+		for _, other in others do
+			is_there = is_there or other.key == agent.key
+		end
+		if not is_there then
+			table.insert(left, agent)
+		end
+	end
+	return left
+end
+
+-- The tasks that were not done yet. The list goes away when all are done and comes back with the next
+-- one, so an empty one says nothing.
 local open: { [string]: boolean } = {}
 
 local function finished(): { string }
+	local tasks = metrics.tasks.list.value or {}
 	local titles = {}
-	for _, task in metrics.tasks.list.value or {} do
+	local still_open = {}
+	for _, task in tasks do
 		if task.status ~= "completed" then
-			open[task.key] = true
+			still_open[task.key] = true
 		elseif open[task.key] then
-			open[task.key] = nil
 			table.insert(titles, task.title or "a task")
 		end
+	end
+	if #tasks > 0 then
+		open = still_open
 	end
 	return titles
 end
@@ -125,7 +153,8 @@ local DEATHS = {
 	"was pricked to death",
 }
 
--- Says what changed from `old` to `new`; false when nothing did. `age` is for how long it has looked.
+-- Says what changed from `old` to `new`; false when nothing did. `age` is for how
+-- many seconds the branch has been the same.
 local function tell(old: Seen, new: Seen, age: number): boolean
 	said = false
 	local me, others = players()
@@ -133,30 +162,27 @@ local function tell(old: Seen, new: Seen, age: number): boolean
 		announce(`{old.model} left the game`)
 		announce(`{new.model} joined the game`)
 	end
-	if new.errors > old.errors then
+	if old.errors and new.errors and new.errors > old.errors then
 		announce(`{me} {DEATHS[(new.errors - 1) % #DEATHS + 1]}`, RED)
 	end
-	for key, label in new.agents do
-		if not old.agents[key] then
-			announce(`{short(label)} joined the game`)
-		end
+	for _, agent in without(new.agents, old.agents) do
+		announce(`{short(agent.label)} joined the game`)
 	end
-	for key, label in old.agents do
-		if not new.agents[key] then
-			announce(`{short(label)} left the game`)
-		end
+	for _, agent in without(old.agents, new.agents) do
+		announce(`{short(agent.label)} left the game`)
 	end
 	for _, title in finished() do
 		advance(me, short(title))
 	end
-	-- True as well when another branch was checked out.
-	if new.ahead == 0 and old.ahead and old.ahead > 0 then
-		say(me, "nothing left to push. the chest is synced")
-	end
-	if new.pr == "open" and old.pr ~= "open" and age > LATE then
-		say(me, "a pull request is open. who wants to trade?")
-	elseif new.pr == "merged" and old.pr == "open" then
-		advance(me, "The End?")
+	if new.branch == old.branch then
+		if new.ahead == 0 and old.ahead and old.ahead > 0 then
+			say(me, "nothing left to push. all my loot is in the chest")
+		end
+		if new.pr == "open" and old.pr ~= "open" and age > LATE then
+			say(me, "a pull request is open. who wants to trade?")
+		elseif new.pr == "merged" and old.pr == "open" then
+			advance(me, "The End?")
+		end
 	end
 	if old.context and new.context then
 		if new.context >= 75 and old.context < 75 then
@@ -248,8 +274,8 @@ local TALKS: { () -> { Line }? } = {
 			}
 	end,
 	function()
-		local errors = metrics.activity.errors.value or 0
-		return {
+		local errors = metrics.activity.errors.value
+		return errors and {
 			{ 1, "any errors?" },
 			{ 0, if errors > 0 then `{errors}. creepers got me` else "none. clean run" },
 			if errors > 0 then { 1, "respawn and try again" } else { 1, "gg" },
@@ -282,16 +308,23 @@ local TALKS: { () -> { Line }? } = {
 	end,
 }
 
--- The next conversation there is something to say in.
-local function next_talk(after: number): (number, { Line })
-	for step = 1, #TALKS do
-		local i = (after + step - 1) % #TALKS + 1
-		local talk = TALKS[i]()
-		if talk then
-			return i, talk
+local at, line = 0, 1
+
+-- Says the next line; false when it was the last one of a conversation. The lines are made anew each
+-- time, for their numbers change, and what they are about may be gone.
+local function talk(): boolean
+	for _ = 1, #TALKS + 1 do
+		local lines = if at > 0 then TALKS[at]() else nil
+		local now = lines and lines[line]
+		if lines and now then
+			local me, others = players()
+			say(if now[1] == 0 then me else others[now[1]], now[2])
+			line += 1
+			return lines[line] ~= nil
 		end
+		at, line = at % #TALKS + 1, 1
 	end
-	return after, {}
+	return false
 end
 
 -- Waits until the chat is shown. What it sees first is no news.
@@ -312,29 +345,19 @@ animate(function()
 	local me, others = players()
 	announce(`{others[1]} joined the game`)
 	say(others[1], `hey {me}!!`)
-	local talk: { Line } = {}
-	local at, quiet, age = 0, PACE, 0
+	local quiet, age = PACE, 0
 	while true do
 		wait(1)
 		if not chat.is_shown then
 			seen, age = start(), 0
 		end
-		age += 1
-		local new = look()
+		local new = look(seen)
+		age = if new.branch == seen.branch then age + 1 else 0
+		quiet -= 1
 		if tell(seen, new, age) then
 			quiet = PACE
-		elseif quiet > 0 then
-			quiet -= 1
-		else
-			if #talk == 0 then
-				at, talk = next_talk(at)
-			end
-			local line = table.remove(talk, 1)
-			if line then
-				me, others = players()
-				say(if line[1] == 0 then me else others[line[1]], line[2])
-			end
-			quiet = if #talk > 0 then PACE else PAUSE
+		elseif quiet <= 0 then
+			quiet = if talk() then PACE else PAUSE
 		end
 		seen = new
 	end

@@ -33,21 +33,33 @@ local SLOTS: { Slot } = {
 	{ id = "clock", emoji = "🕓", word = "", value = metrics.system.clock },
 }
 
+local function place(id: string): number
+	for i, one in SLOTS do
+		if one.id == id then
+			return i
+		end
+	end
+	error(`no slot {id}`)
+end
+
 -- The slot of each expression. It stays in the hand for some seconds after the expression is gone.
-local HAPPENED: { [string]: string } = { ouch = "errors", kill = "added", evl = "tasks", dead = "reset" }
+local HAPPENED: { [string]: number } = {
+	ouch = place("errors"),
+	kill = place("added"),
+	evl = place("tasks"),
+	dead = place("reset"),
+}
 local HOLD, WANDER = 6, 7
 
-local cells: { [string]: any } = {}
-local drawn = 0
-local held = "reset"
+local cells: { any } = {}
+local held = 1
 
-local function take(id: string)
-	for name, cell in cells do
-		local is_held = name == id
-		cell.cell_border = if is_held then "heavy" else nil
-		cell.cell_color = if is_held then WHITE else nil
+local function take(at: number)
+	for i, cell in cells do
+		cell.cell_border = if i == at then "heavy" else nil
+		cell.cell_color = if i == at then WHITE else nil
 	end
-	held = id
+	held = at
 end
 
 local function slot(one: Slot, width: number): Element
@@ -56,18 +68,16 @@ local function slot(one: Slot, width: number): Element
 	if one.id == "clock" and width < 8 then
 		shown = ""
 	end
-	local cell = row {
+	return row {
 		spacing = 1,
 		align = "stretch",
 		if shown ~= "" then text { value = shown, color = GRAY } else nil,
 		text { value = one.value, fallback = "-", color = WHITE, align = "center", grow = 1, max_ch_height = 1 },
 	}
-	cells[one.id] = cell
-	return cell
 end
 
 local function hotbar(count: number, width: number, is_framed: boolean): Element
-	cells, drawn = {}, count
+	cells = {}
 	local all: any = {
 		name = "hotbar",
 		column_defs = table.create(count, width),
@@ -77,28 +87,27 @@ local function hotbar(count: number, width: number, is_framed: boolean): Element
 		fill = SLOT,
 	}
 	for i = 1, count do
-		all[i] = slot(SLOTS[i], width)
+		cells[i] = slot(SLOTS[i], width)
+		all[i] = cells[i]
 	end
 	local bar_of_slots = grid(all)
-	take(if cells[held] then held else SLOTS[1].id)
+	take(if cells[held] then held else 1)
 	return bar_of_slots
 end
 
 animate(function()
-	local quiet, at = 0, 1
+	local quiet = 0
 	while true do
 		local flash = metrics.reaction.flash.value
-		local id = if flash then HAPPENED[flash] else nil
-		if id and cells[id] then
-			if held ~= id then
-				take(id)
+		local at = if flash then HAPPENED[flash] else nil
+		quiet -= 0.5
+		if at and cells[at] then
+			if held ~= at then
+				take(at)
 			end
 			quiet = HOLD
-		elseif quiet > 0 then
-			quiet -= 0.5
-		elseif drawn > 0 then
-			at = at % drawn + 1
-			take(SLOTS[at].id)
+		elseif quiet <= 0 and #cells > 0 then
+			take(held % #cells + 1)
 			quiet = WANDER
 		end
 		wait(0.5)
@@ -107,6 +116,7 @@ end)
 
 -- The rest ---------------------------------------------------------------------------------------
 
+-- What is not known is not there: no hearts, no hunger, and a level of "-".
 local function status(): Element
 	return grid {
 		name = "status",
@@ -116,7 +126,6 @@ local function status(): Element
 			value = limits.per5h,
 			direction = "right",
 			scale = rest,
-			fallback = 0,
 			count = 10,
 			glyphs = { full = "♥", empty = "♡" },
 			color = HEART,
@@ -127,7 +136,6 @@ local function status(): Element
 			col = 3,
 			value = metrics.context.used,
 			direction = "right",
-			fallback = 0,
 			count = 10,
 			glyphs = if has_emoji then { full = "🍖", empty = "🦴" } else { full = "●", empty = "○" },
 			color = FOOD,
@@ -142,7 +150,7 @@ local function level(): Element
 		text {
 			value = limits.per7d,
 			format = " {value} ",
-			fallback = " 0 ",
+			fallback = " - ",
 			color = WHITE,
 			background = XP_TRACK,
 			align = "center",
@@ -150,15 +158,33 @@ local function level(): Element
 	}
 end
 
+-- How much is used, not what is left, so without the marks of the hearts and the hunger.
 local function numbers(): Element
 	return row {
 		spacing = 2,
 		text { value = metrics.model.name, max_ch_height = 1 },
-		text { value = limits.per5h, format = "♥ {value}%", color = HEART },
-		text { value = metrics.context.used, format = "● {value}%", color = FOOD },
-		text { value = limits.per7d, format = "lv {value}", color = XP },
+		text { value = limits.per5h, format = "5h {value}%", color = HEART },
+		text { value = metrics.context.used, format = "ctx {value}%", color = FOOD },
+		text { value = limits.per7d, format = "7d {value}%", color = XP },
 		text { value = metrics.tasks.progress, color = GRAY, priority = 1 },
 	}
+end
+
+-- A chat narrower than 18 is not worth reading, and there are 2 between it and the rest.
+local CHAT = 18 + 2
+
+-- With 9 cells every value is written in full, with 7 in short. A chat comes before wide slots.
+local function slot_width(columns: number): number
+	local function around(width: number): number
+		return (columns - #SLOTS * (width + 1) - 1) // 2
+	end
+	local least = if around(7) >= CHAT then CHAT else 0
+	for _, width in { 9, 8 } do
+		if around(width) >= least then
+			return width
+		end
+	end
+	return 7
 end
 
 function surfaces.under(room: Room): Element?
@@ -168,7 +194,7 @@ function surfaces.under(room: Room): Element?
 		chat.is_shown = false
 		return numbers()
 	end
-	local width = if room.ch_width >= 122 then 8 else 7
+	local width = slot_width(room.ch_width)
 	local count = math.clamp((room.ch_width - 1) // (width + 1), 1, #SLOTS)
 	local hud_width = count * (width + 1) + 1
 	local hud = column {
@@ -176,11 +202,10 @@ function surfaces.under(room: Room): Element?
 		ch_width = hud_width,
 		align = "center",
 		status(),
-		if rows ~= 4 then level() else nil,
-		if rows > 2 then hotbar(count, width, rows > 3) else nil,
+		level(),
+		if rows > 2 then hotbar(count, width, rows > 4) else nil,
 	}
-	-- A chat narrower than 18 is not worth reading.
-	chat.is_shown = (room.ch_width - hud_width) // 2 >= 18 + 2
+	chat.is_shown = (room.ch_width - hud_width) // 2 >= CHAT
 	if not chat.is_shown then
 		return hud
 	end

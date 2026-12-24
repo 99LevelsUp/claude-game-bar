@@ -7,7 +7,7 @@ use gamebar_core::text::strip_ansi;
 
 use crate::frames::{Skin, show};
 use crate::golden::repository;
-use crate::play::{play, tried};
+use crate::play::{play, play_resized, tried};
 
 const WHITE: &str = "38;2;255;255;255";
 
@@ -90,12 +90,7 @@ fn session(more: impl IntoIterator<Item = (&'static str, MetricValue)>) -> Value
 
 #[test]
 fn hearts_are_what_is_left_of_the_limit_and_hunger_of_the_context() {
-    for (used, left) in [
-        (None, 10),
-        (Some(0.0), 10),
-        (Some(30.0), 7),
-        (Some(100.0), 0),
-    ] {
+    for (used, left) in [(Some(0.0), 10), (Some(30.0), 7), (Some(100.0), 0)] {
         let used = used.map(MetricValue::Percent);
         let of = |key| used.clone().map(|used| (key, used));
         let values: Values = of("limits.per5h")
@@ -188,7 +183,7 @@ fn the_chat_tells_what_happens() {
         ),
         (
             vec![("git.ahead", count(0.0))],
-            "<Opus 5> nothing left to push. the chest is synced",
+            "<Opus 5> nothing left to push. all my loot is in the chest",
         ),
         (
             vec![("git.pr", MetricValue::Enum("open".into()))],
@@ -268,6 +263,12 @@ fn a_task_is_announced_once_when_it_is_done() {
         .iter()
         .filter(|line| strip_ansi(line).contains(message));
     assert_eq!(times.count(), 1);
+    let steps = [
+        (task("pending"), 3),
+        (session([]), 3),
+        (task("completed"), 3),
+    ];
+    assert!(chat(&steps).iter().any(|m| m == message));
     // Done before the session was looked at, and gone and back again.
     let steps = [
         (task("completed"), 3),
@@ -323,10 +324,250 @@ fn old_messages_go_away() {
 }
 
 #[test]
+fn what_is_not_known_is_not_shown_as_nothing_used() {
+    let lines = &lines_after((80, 5), &[(Values::default(), 1)])[0];
+    let text = strip_ansi(&lines.join("\n"));
+    assert!(!text.contains(['♥', '♡', '🍖', '🦴']), "{text}");
+    assert!(text.contains(" - "), "{text}");
+}
+
+#[test]
+fn one_row_says_what_is_used() {
+    let week = ("limits.per7d", MetricValue::Percent(20.0));
+    let line = &lines_after((80, 1), &[(session([week]), 1)])[0][0];
+    let line = strip_ansi(line);
+    assert!(line.contains("5h 30%"), "{line}");
+    assert!(line.contains("ctx 40%"), "{line}");
+    assert!(line.contains("7d 20%"), "{line}");
+}
+
+#[test]
+fn large_values_are_not_cut() {
+    let large = || {
+        session([
+            ("limits.reset5h", MetricValue::Duration(17_940.0)),
+            ("session.cost", MetricValue::Money(98.76)),
+            ("git.changed", MetricValue::Count(1234.0)),
+            ("git.added", MetricValue::Count(123_456.0)),
+            ("agents.running", MetricValue::Count(12.0)),
+            (
+                "tasks.progress",
+                MetricValue::Ratio {
+                    done: 12.0,
+                    total: 34.0,
+                },
+            ),
+            ("activity.errors", MetricValue::Count(1000.0)),
+            ("system.cpu", MetricValue::Percent(100.0)),
+            ("system.clock", MetricValue::Time(80_000.0)),
+        ])
+    };
+    let words = GlyphSets::named("half,eighths").unwrap();
+    let short = [
+        "5h", "$99", "1.2k", "123k", "12", "12", "1.0k", "100", "22:13",
+    ];
+    let full = [
+        "4h59m", "$98.76", "1.2k", "123k", "12", "12/34", "1.0k", "100%", "22:13",
+    ];
+    for (width, texts) in [(80, short), (110, full), (200, full)] {
+        for glyphs in [GlyphSets::default(), words] {
+            let lines = tried(|| {
+                let mut last = Vec::new();
+                play(
+                    &minecraft(),
+                    (width, 5),
+                    glyphs,
+                    &[(large(), 1)],
+                    |_, lines| {
+                        last = lines;
+                    },
+                )?;
+                Some(last)
+            });
+            let slots = strip_ansi(lines.iter().find(|l| l.contains("22:13")).unwrap());
+            let slots: Vec<&str> = slots.split('┃').skip(1).take(9).collect();
+            assert!(!slots.concat().contains('…'), "{width}: {slots:?}");
+            for (slot, text) in slots.iter().zip(texts) {
+                assert!(slot.contains(text), "{width}: {text} {slots:?}");
+            }
+        }
+    }
+}
+
+/// The quarters of a second in which another slot comes into the hand, and its mark.
+fn changes_of_the_hand(steps: &[(Values, u32)]) -> Vec<(u32, char)> {
+    tried(|| {
+        let mut all: Vec<(u32, char)> = Vec::new();
+        play(
+            &minecraft(),
+            (82, 5),
+            GlyphSets::default(),
+            steps,
+            |quarter, lines| {
+                let mark = held(&lines).chars().next().unwrap();
+                if all.last().is_none_or(|(_, last)| *last != mark) {
+                    all.push((quarter, mark));
+                }
+            },
+        )?;
+        Some(all)
+    })
+}
+
+#[test]
+fn the_hand_moves_every_seven_seconds_and_six_after_an_event() {
+    let about = |changes: &[(u32, char)], expected: &[(u32, char)]| {
+        assert_eq!(changes.len(), expected.len(), "{changes:?}");
+        for ((quarter, mark), (second, expected)) in changes.iter().zip(expected) {
+            assert_eq!(mark, expected, "{changes:?}");
+            assert!(
+                (4 * second..=4 * second + 2).contains(quarter),
+                "{changes:?}"
+            );
+        }
+    };
+    let quiet = changes_of_the_hand(&[(session([]), 20)]);
+    about(&quiet, &[(0, '💎'), (7, '🌿'), (14, '🧱')]);
+    // Had it gone on from where it was, the slot of the event would have had two turns.
+    let kill = ("reaction.flash", MetricValue::Enum("kill".into()));
+    let after = changes_of_the_hand(&[(session([]), 8), (session([kill]), 1), (session([]), 8)]);
+    about(&after, &[(0, '💎'), (7, '🌿'), (8, '🧱'), (14, '🐺')]);
+}
+
+#[test]
+fn another_size_leaves_the_slot_in_the_hand() {
+    let size = |quarter| if quarter < 40 { (82, 5) } else { (110, 5) };
+    let steps = [(session([]), 12)];
+    let held = tried(|| {
+        let mut all = Vec::new();
+        play_resized(
+            &minecraft(),
+            size,
+            GlyphSets::default(),
+            &steps,
+            |_, lines| {
+                all.push(held(&lines));
+            },
+        )?;
+        Some(all)
+    });
+    assert!(held[38].contains('🌿'), "{held:?}");
+    assert!(held[42].contains('🌿'), "{held:?}");
+}
+
+#[test]
+fn another_branch_is_no_news() {
+    let on = |branch: &str, pr: Option<&str>, ahead: f64| {
+        let pr = pr.map(|pr| ("git.pr", MetricValue::Enum(pr.into())));
+        let git = [
+            ("git.branch", MetricValue::text(branch)),
+            ("git.ahead", MetricValue::Count(ahead)),
+        ];
+        session(git.into_iter().chain(pr))
+    };
+    let is_news = |steps: &[(Values, u32)], part: &str| {
+        let said = chat(steps);
+        said.iter().any(|m| m.contains(part))
+    };
+    let open = || (on("a", Some("open"), 2.0), 35);
+    assert!(is_news(
+        &[open(), (on("a", Some("merged"), 2.0), 3)],
+        "The End?"
+    ));
+    assert!(!is_news(
+        &[open(), (on("b", Some("merged"), 2.0), 3)],
+        "The End?"
+    ));
+    assert!(!is_news(&[open(), (on("b", Some("open"), 0.0), 3)], "loot"));
+    // It is known a while after the branch.
+    let late = [
+        (on("a", None, 2.0), 35),
+        (on("b", None, 2.0), 5),
+        (on("b", Some("open"), 2.0), 3),
+    ];
+    assert!(!is_news(&late, "who wants to trade?"));
+    let late = [
+        open(),
+        (on("b", None, 2.0), 5),
+        (on("b", Some("merged"), 2.0), 3),
+    ];
+    assert!(!is_news(&late, "The End?"));
+    // Not to be reached for a while.
+    let gone = [
+        open(),
+        (on("a", None, 2.0), 5),
+        (on("a", Some("open"), 2.0), 3),
+    ];
+    assert!(!is_news(&gone, "who wants to trade?"));
+}
+
+#[test]
+fn a_context_that_was_emptied_is_told() {
+    let used = |percent| session([("context.used", MetricValue::Percent(percent))]);
+    let said = chat(&[(used(70.0), 3), (used(30.0), 3)]);
+    assert!(said.iter().any(|m| m.contains("golden apple")), "{said:?}");
+}
+
+#[test]
+fn an_answer_has_the_number_of_its_own_moment() {
+    let used = |percent| session([("context.used", MetricValue::Percent(percent))]);
+    let after = |seconds| chat(&[(used(40.0), seconds), (used(60.0), 10)]);
+    // The second after which the question is there.
+    let asked = (1..60).find(|s| {
+        let said = chat(&[(used(40.0), *s)]);
+        said.iter().any(|m| m.contains("how full is your head?"))
+    });
+    let said = after(asked.unwrap());
+    assert!(
+        said.iter().any(|m| m.contains("context 60% full")),
+        "{said:?}"
+    );
+    assert!(
+        !said.iter().any(|m| m.contains("context 40% full")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn another_size_keeps_the_chat_and_tells_nothing_of_the_time_between() {
+    let errors = |n| session([("activity.errors", MetricValue::Count(n))]);
+    // Wide, then too narrow for the chat, one row, few slots, and wide again.
+    let size = |quarter| match quarter / 4 {
+        5..8 => (80, 5),
+        8..11 => (80, 1),
+        11..14 => (58, 3),
+        _ => (300, 5),
+    };
+    let steps = [(errors(1.0), 9), (errors(2.0), 11), (errors(3.0), 3)];
+    let frames = tried(|| {
+        let mut all = Vec::new();
+        play_resized(
+            &minecraft(),
+            size,
+            GlyphSets::default(),
+            &steps,
+            |_, lines| {
+                all.push(strip_ansi(&lines.join("\n")));
+            },
+        )?;
+        Some(all)
+    });
+    let at = |second: usize| &frames[4 * second + 3];
+    assert!(at(4).contains("hey Opus 5!!"), "{}", at(4));
+    assert!(!at(7).contains("hey Opus 5!!"), "{}", at(7));
+    assert!(at(15).contains("hey Opus 5!!"), "{}", at(15));
+    // The second error came while the chat was not there.
+    let deaths = ["hit the ground too hard", "tried to swim in lava"];
+    assert!(!frames.iter().any(|f| f.contains(deaths[0])));
+    assert!(at(22).contains(deaths[1]), "{}", at(22));
+}
+
+#[test]
 fn it_is_drawn_at_every_size() {
     let skin = minecraft();
     let sizes = (10..=240)
-        .step_by(5)
+        .step_by(10)
+        .chain(58..=150)
         .flat_map(|w| [1, 2, 3, 4, 5, 9].map(|h| (w, h)));
     for (width, height) in sizes {
         let shown = show(&skin, width, height, None);
@@ -339,6 +580,10 @@ fn it_is_drawn_at_every_size() {
                 .find(|l| l.contains(&format!(" {name} ")))
         };
         assert_eq!(of("status").is_some(), height > 1, "{width}x{height}");
+        assert_eq!(of("level").is_some(), height > 1, "{width}x{height}");
+        assert_eq!(of("hotbar").is_some(), height > 2, "{width}x{height}");
+        let has_chat = width >= 113 && height > 1;
+        assert_eq!(of("chat").is_some(), has_chat, "{width}x{height}");
         if let Some(hotbar) = of("hotbar") {
             assert!(
                 !hotbar.contains("shrunk") && !hotbar.contains("dropped"),
