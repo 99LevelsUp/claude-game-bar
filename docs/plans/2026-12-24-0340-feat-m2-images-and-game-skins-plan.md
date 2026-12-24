@@ -188,6 +188,40 @@ Nothing of it is in the binary, and the bar learns nothing about DOOM.
 a merge publishes the skin with them. 3.x did so with a credit in its README. The credit goes into the
 description of the skin and into `docs/skins.md`; whether that is enough is not a technical question.
 
+## X1 and X2: the chat and the Minecraft skin
+
+One pull request, for a chat without a skin that shows it can not be looked at. A downloaded skin in
+`skins/minecraft/`: `skin.luau`, `chat.luau` and `manifest.toml`. It needs no picture; the marks are
+emoji and signs that every supported terminal draws.
+
+- **The chat source is a module of the skin** (EL-41, answers O-4). It looks at the metrics once a
+  second, finds what changed since the last look and says it as a line of the game. So the mod sends
+  nothing new, and the bar learns nothing of a game. What it needs is there: the model, failed tools,
+  agents, tasks, the Git state, the pull request, the context and the 5-hour limit. What it cannot tell
+  is what the user or the model writes; the bar does not read that, and should not.
+- While nothing happens the players talk about the session in lines written beforehand, those of 3.x
+  in short. No model is asked.
+- A line has the number of the moment at which it was said, so it is a text and not a binding.
+- What was so when the bar started is no news. A line must be true also when the cause is another one
+  than the usual, for example another branch that was checked out.
+- **The screen**: hearts are what is left of the 5-hour limit, hunger from the right end what is left
+  of the context, the level bar the 7-day limit. Below is a hotbar of nine slots with a frame. The
+  surface under the prompt has five rows at most, so a slot is one row, with its mark beside its
+  value and not above it as in 3.x.
+- **The slot in the hand** is that of what just happened, for six seconds; otherwise another one every
+  seven seconds.
+- **Order of giving way**: the chat, then the slots from the right, then the frame of the hotbar. Hearts,
+  hunger and the level stay down to two rows; one row has the numbers.
+
+| Unit | What | Proof |
+|---|---|---|
+| W1 | the chat | each event gives its line, and none when it was so from the start; ten minutes of a session in which nothing happens |
+| W2 | the screen | hearts and hunger at four values; the slot in the hand after each event and over a minute; every size without an error; golden files at five sizes; the owner looks at the frames |
+| W3 | documents, types in the CI, the cost on both machines | as V3 and V4 |
+
+Before the merge the owner decides about the name: Minecraft is a trademark of Microsoft. The skin has no
+picture and no sound of the game, and its description says that it is no product of theirs.
+
 ## Limits (closes the limits of RAS-4)
 
 One job at a time, waiting only what is on the screen, 1 MiB of tiles that nobody draws, for each
