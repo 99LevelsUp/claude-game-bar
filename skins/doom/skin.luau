@@ -157,7 +157,7 @@ local function project(rows: number): Element
 		line(
 			text { value = git.added, format = "+{value}", color = GOOD, min_ch_width = 5 },
 			text { value = git.removed, format = "-{value}", color = BAD, min_ch_width = 5 },
-			text { value = git.pr, format = "PR {value}", color = DIM, priority = LEAST }
+			text { value = git.pr, format = "PR {value}", color = DIM, priority = LEAST, min_ch_width = 9 }
 		),
 		line(
 			text { value = git.changed, format = "~{value}", min_ch_width = 4 },

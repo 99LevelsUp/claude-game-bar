@@ -36,8 +36,8 @@ under 80x5
   anchor[2] grid[1] grid 34,0 12x5
   anchor[2] grid[1] grid[1] face 35,0 10x5
   anchor[3] grid 47,0 33x5
-  anchor[3] grid[1] row 47,0 33x5, shrunk from 50 columns, shrunk from 10 rows
-  anchor[3] grid[1] row[1] project 47,0 16x5, shrunk from 29 columns, shrunk from 10 rows
+  anchor[3] grid[1] row 47,0 33x5, shrunk from 50 columns
+  anchor[3] grid[1] row[1] project 47,0 16x5, shrunk from 29 columns
   anchor[3] grid[1] row[1] project[1] text 51,0 7x1
   anchor[3] grid[1] row[1] project[2] row 48,1 14x1
   anchor[3] grid[1] row[1] project[2] row[1] text 48,1 2x1
@@ -45,10 +45,9 @@ under 80x5
   anchor[3] grid[1] row[1] project[3] row 48,2 14x1, shrunk from 27 columns
   anchor[3] grid[1] row[1] project[3] row[1] text 48,2 2x1
   anchor[3] grid[1] row[1] project[3] row[2] text 51,2 11x1, shrunk from 24 columns
-  anchor[3] grid[1] row[1] project[4] row 48,3 14x1, shrunk from 21 columns, shrunk from 6 rows
+  anchor[3] grid[1] row[1] project[4] row 48,3 14x1
   anchor[3] grid[1] row[1] project[4] row[1] text 48,3 6x1
-  anchor[3] grid[1] row[1] project[4] row[2] text 55,3 5x1, shrunk from 6 columns
-  anchor[3] grid[1] row[1] project[4] row[3] text 61,3 1x1, shrunk from 7 columns, shrunk from 6 rows
+  anchor[3] grid[1] row[1] project[4] row[2] text 55,3 6x1
   anchor[3] grid[1] row[1] project[5] row 48,4 14x1, shrunk from 20 columns
   anchor[3] grid[1] row[1] project[5] row[1] text 48,4 4x1, shrunk from 6 columns
   anchor[3] grid[1] row[1] project[5] row[2] text 53,4 4x1, shrunk from 6 columns
@@ -66,3 +65,4 @@ under 80x5
   anchor[3] grid[1] row[2] activity[4] row 65,3 14x1
   anchor[3] grid[1] row[2] activity[4] row[1] text 65,3 2x1
   anchor[3] grid[1] row[2] activity[4] row[2] text 68,3 11x1
+  anchor[3] grid[1] row[1] project[4] row[3] text, dropped
