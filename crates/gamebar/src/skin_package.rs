@@ -13,6 +13,7 @@ use gamebar_core::lua::{ENTRY, Package};
 use crate::files::write_atomic_bytes;
 use crate::fsx::{below, is_link, plain_name, read_file, refusal, resolve_inside};
 use crate::host::fs_error;
+use crate::install::folders::fold;
 use crate::skins::folder::MANIFEST;
 
 /// When a file was last written and how large it is; None when there is none.
@@ -28,7 +29,8 @@ pub struct SkinPackage {
     root: PathBuf,
     /// Whether it is the user's own, whose scripts may write.
     is_own: bool,
-    /// The files that an own skin asked for, as they were then.
+    /// The files that an own skin asked for, as they were then. Here and in `written` a file has one
+    /// name, however the script spells it.
     seen: RefCell<BTreeMap<String, Stamp>>,
     /// The files that its scripts wrote. Nobody looks at them: every session that draws the skin
     /// writes them, and would start the others anew for it.
@@ -60,13 +62,16 @@ impl SkinPackage {
 
     fn note(&self, path: &str) {
         // A downloaded skin is replaced as a whole, so nobody asks about its files.
-        if self.is_own && !self.written.borrow().contains(path) {
-            let mut seen = self.seen.borrow_mut();
-            if seen.len() < SEEN && !seen.contains_key(path) {
-                let root = self.root.canonicalize();
-                let stamp = root.ok().and_then(|root| stamp(&root, path));
-                seen.insert(path.into(), stamp);
-            }
+        if !self.is_own {
+            return;
+        }
+        let path = fold(path);
+        let mut seen = self.seen.borrow_mut();
+        let is_known = seen.contains_key(&path) || self.written.borrow().contains(&path);
+        if seen.len() < SEEN && !is_known {
+            let root = self.root.canonicalize();
+            let stamp = root.ok().and_then(|root| stamp(&root, &path));
+            seen.insert(path, stamp);
         }
     }
 
@@ -127,10 +132,11 @@ impl Package for SkinPackage {
             ));
         }
         self.write_file(path, bytes).map_err(fs_error)?;
-        self.seen.borrow_mut().remove(path);
+        let path = fold(path);
+        self.seen.borrow_mut().remove(&path);
         let mut written = self.written.borrow_mut();
         if written.len() < SEEN {
-            written.insert(path.into());
+            written.insert(path);
         }
         Ok(())
     }
@@ -273,6 +279,12 @@ mod tests {
             fs::write(root.join(path), "one more").unwrap();
         }
         assert!(!package.has_changed());
+        // Windows finds the same file under both names.
+        if cfg!(windows) {
+            assert_eq!(package.read("State", 9), Err(FsError::NotFound));
+            package.write("state", b"1").unwrap();
+            assert!(!package.has_changed());
+        }
         assert_eq!(package.read("c", 9), Err(FsError::NotFound));
         fs::write(root.join("c"), "by hand").unwrap();
         assert!(package.has_changed());
