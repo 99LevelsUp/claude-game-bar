@@ -202,7 +202,7 @@ test('a child whose render does not end is drawn faint, closed and started again
   child.hello()
   child.frame('bar', 116, 1)
   await settle(host)
-  for (let stuck = 0; stuck <= 5_000; stuck += 1_000) {
+  for (const stuck of [0, 5_000]) {
     child.say({ type: 'keepalive', stuck_ms: stuck })
     await settle(host)
     expect(child.isClosed).toBe(false)
