@@ -382,6 +382,7 @@ test('a wanted version that fails once takes over at its second try', async ($, 
 
 const FAILURES = [
   ['ends before its hello', 'does not start'],
+  ['never says hello', 'does not start'],
   ['does not start', 'no such file'],
   ['was changed since', 'is not the binary that its manifest names'],
 ] as const
@@ -396,9 +397,10 @@ for (const [how, why] of FAILURES) {
       expect(host.toasts.filter(t => t.text?.includes(why))).toHaveLength(0)
       await host.clock.advance(wait)
       await settle(host)
-      if (how !== 'ends before its hello') continue
+      if (!how.endsWith('hello')) continue
       expect(host.child().argv).toEqual([BRIDGE, 'bar'])
-      host.child().exit(1)
+      if (how === 'never says hello') await host.clock.advance(5_000)
+      else host.child().exit(1)
       await settle(host)
     }
     host.refuse = undefined

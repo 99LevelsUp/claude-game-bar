@@ -550,11 +550,20 @@ function decodeLines(b: Bar, piece: Uint8Array): string {
 
 async function onExit($: EngineInterface, b: Bar) {
   await attempt(() => $.process.close({ token: b.token }))
-  if (bar !== b) return
-  // One that ends before it says hello cannot run here.
-  if (b.isHandedOver && b.greeting === 'waiting') handoverFailed($, b.folder, `${HANDOVER_FAILED}; run: ${await installCommand($, VERSION)}`)
+  if (await giveUp($, b)) scheduleRestart($, await $.clock.now())
+}
+
+/**
+ * Lets go of a child that ended or hangs, unless that is done already. One that never said hello did
+ * not take over.
+ */
+async function giveUp($: EngineInterface, b: Bar): Promise<boolean> {
+  const isSilent = () => b.isHandedOver && b.greeting === 'waiting'
+  const remedy = isSilent() ? await installCommand($, VERSION) : ''
+  if (bar !== b) return false
+  if (isSilent()) handoverFailed($, b.folder, `${HANDOVER_FAILED}; run: ${remedy}`)
   retire($, b)
-  scheduleRestart($, await $.clock.now())
+  return true
 }
 
 /** A handover that leads nowhere is held until the module reloads. */
@@ -723,7 +732,7 @@ function raiseWarning($: EngineInterface, b: Bar, text: string) {
 
 /** Closes a child that hangs, its whole tree, and starts another after the backoff. */
 async function closeSilent($: EngineInterface, b: Bar, now: number) {
-  retire($, b)
+  if (!(await giveUp($, b))) return
   await attempt(() => $.process.close({ token: b.token }))
   scheduleRestart($, now)
 }
