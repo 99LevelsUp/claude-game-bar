@@ -46,7 +46,7 @@ pub fn shape(text: &str) -> Option<u64> {
     let (Some(glyph), None) = (chars.next(), chars.next()) else {
         return None;
     };
-    // Every other text is told from these at once.
+    // No shape comes before it, and most texts do.
     if glyph < '▀' {
         return None;
     }
@@ -121,6 +121,7 @@ mod tests {
             assert_eq!(mask >> inside & 1, 1, "{text}");
             assert!(outside == 64 || mask >> outside & 1 == 0, "{text}");
         }
+        assert!(SETS.into_iter().flat_map(of_set).all(|s| s.glyph >= '▀'));
         // They are what the half blocks are said to be elsewhere.
         for shape in eighths() {
             let half = of_set("half").into_iter().find(|h| h.glyph == shape.glyph);

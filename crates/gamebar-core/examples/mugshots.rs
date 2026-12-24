@@ -92,7 +92,7 @@ fn main() {
                 start.elapsed()
             };
             let first = tiles.iter().map(&mut pass).max().unwrap();
-            let again = (0..9).map(|_| pass(&tiles[41])).min().unwrap();
+            let again = (0..9).map(|_| pass(tiles.last().unwrap())).min().unwrap();
             let (columns, rows) = tiles[0].size();
             println!(
                 "{columns} x {rows}, {name}: conversion {converted:?}, picking at most {first:?}, \

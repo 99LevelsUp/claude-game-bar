@@ -8,14 +8,14 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use gamebar_core::host::FsError;
-use gamebar_core::lua::{ENTRY, Package};
+use gamebar_core::lua::{Done, ENTRY, Package};
 use gamebar_core::raster::tile::{Job, Tile};
 
 use crate::files::write_atomic_bytes;
 use crate::fsx::{below, is_link, plain_name, read_file, refusal, resolve_inside};
 use crate::host::fs_error;
 use crate::install::folders::fold;
-use crate::skin_images::{Done, Loader, Wake, draw};
+use crate::skin_images::{Loader, Wake, draw};
 use crate::skins::folder::MANIFEST;
 
 /// When a file was last written and how large it is; None when there is none.

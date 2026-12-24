@@ -344,7 +344,6 @@ impl Script {
         }
     }
 
-    /// Takes in the images that are ready.
     fn take_images(&self) {
         let images = self.shared.context.borrow().images.clone();
         let mut built = self.built.borrow_mut();

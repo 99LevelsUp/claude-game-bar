@@ -121,9 +121,8 @@ impl Cell {
         let there: Vec<Rgba> = there
             .map(|Rgba([r, g, b, _])| Rgba::opaque([*r, *g, *b]))
             .collect();
-        (there.len() >= HALF)
-            .then(|| mean(&there).over(None))
-            .flatten()
+        let Rgba([r, g, b, _]) = mean(&there);
+        (there.len() >= HALF).then_some([r, g, b])
     }
 
     /// Mixes `of` each part over the picture or the shape that is there.

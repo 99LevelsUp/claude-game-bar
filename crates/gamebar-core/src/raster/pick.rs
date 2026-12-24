@@ -18,8 +18,10 @@ use super::shapes::Shapes;
 use crate::cells::{Rgb, Rgba};
 use crate::glyph_sets::GlyphSets;
 
-/// The parts of a cell, 8 rows of 8.
-pub const PARTS: usize = 64;
+/// The parts of a cell on each side.
+pub const SIDE: usize = 8;
+/// The parts of a cell, row by row.
+pub const PARTS: usize = SIDE * SIDE;
 /// The colours of a cell's parts.
 pub type Picture = [Rgba; PARTS];
 
@@ -240,10 +242,9 @@ impl Picker {
     /// Draws only with `sets` from now on.
     pub fn use_sets(&mut self, sets: GlyphSets) {
         if self.shapes.sets() != sets {
-            *self = Picker {
-                shapes: Shapes::of(sets),
-                ..Picker::default()
-            };
+            self.shapes = Shapes::of(sets);
+            self.recent.clear();
+            self.older.clear();
         }
     }
 
@@ -393,7 +394,12 @@ mod tests {
         let left = picture(|x, y| if x < 4 && y < 4 { RED } else { CLEAR });
         let first = picker.pick(&left, Some([0, 0, 200]));
         assert_eq!(picker.recent.len(), 1);
-        assert_eq!(picker.pick(&left, Some([0, 0, 200])), first);
+        // What is remembered is given back, of this generation and of the one before.
+        let marked = Picked::plain(Some([1, 2, 3]));
+        *picker.recent.values_mut().next().unwrap() = marked;
+        assert_eq!(picker.pick(&left, Some([0, 0, 200])), marked);
+        picker.older = std::mem::take(&mut picker.recent);
+        assert_eq!(picker.pick(&left, Some([0, 0, 200])), marked);
         assert_eq!(picker.recent.len(), 1);
         assert_ne!(picker.pick(&left, None), first);
         let black = picker.pick(&left, Some([0; 3]));

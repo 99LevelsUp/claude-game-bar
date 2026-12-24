@@ -6,12 +6,12 @@
 //! keep the others waiting. Until its tile is there, an element draws the last one it had.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::error::{MESSAGES, shortened};
+use super::error::{Notices, shortened};
 use super::package::{Package, reason};
 use super::scheduler::Surface;
 use crate::raster::decode::{HEADER, header};
@@ -70,21 +70,11 @@ struct State {
     failed: VecDeque<(Part, String)>,
     /// Whether a file was written whose size was known.
     is_resized: bool,
-    told: BTreeSet<String>,
-    notices: Vec<String>,
+    notices: Notices,
 }
 
 /// A file and which frame of it.
 type Part = (String, Option<(Size, usize)>);
-
-fn part(job: &Job) -> Part {
-    (job.path.clone(), job.sheet)
-}
-
-/// Whether two paths may name one file: a system may not tell large letters from small ones.
-fn is_same_file(a: &str, b: &str) -> bool {
-    a == b || a.to_lowercase() == b.to_lowercase()
-}
 
 /// Whether only the cache has `tile`, and no element draws it.
 fn is_free(tile: &Rc<Tile>) -> bool {
@@ -136,7 +126,7 @@ impl Images {
         let size = match head.map_err(reason).and_then(|head| header(&head)) {
             Ok(header) => Ok((header.width, header.height)),
             Err(why) => {
-                state.tell(&format!("{path}: {why}"));
+                state.notices.tell(&format!("{path}: {why}"));
                 Err(shortened(&why).to_owned())
             }
         };
@@ -266,7 +256,9 @@ impl Images {
     /// another size now.
     pub fn note_written(&self, path: &str) -> bool {
         let state = &mut *self.state.borrow_mut();
-        let is_it = |other: &str| is_same_file(other, path);
+        // A system may not tell large letters from small ones.
+        let lower = path.to_lowercase();
+        let is_it = |other: &str| other == path || other.to_lowercase() == lower;
         let count = state.sizes.len();
         state.sizes.retain(|other, _| !is_it(other));
         let is_resized = state.sizes.len() < count;
@@ -291,31 +283,33 @@ impl Images {
 
     /// Says once what is wrong with an image.
     pub fn tell(&self, notice: &str) {
-        self.state.borrow_mut().tell(notice);
+        self.state.borrow_mut().notices.tell(notice);
     }
 
     /// What the user should know, each once.
     pub fn take_notices(&self) -> Vec<String> {
-        std::mem::take(&mut self.state.borrow_mut().notices)
+        self.state.borrow_mut().notices.take()
     }
 }
 
 impl State {
-    fn tell(&mut self, notice: &str) {
-        let notice = shortened(notice);
-        if self.told.len() < MESSAGES && !self.told.contains(notice) {
-            self.told.insert(notice.into());
-            self.notices.push(notice.into());
-        }
+    fn has_failed(&self, job: &Job) -> bool {
+        let is_it = |(path, sheet): &Part| *path == job.path && *sheet == job.sheet;
+        self.failed.iter().any(|(part, _)| is_it(part))
     }
 
-    fn has_failed(&self, job: &Job) -> bool {
-        self.failed.iter().any(|(failed, _)| *failed == part(job))
+    /// Every tile there is, of files as they are and as they were.
+    fn all(&self) -> impl Iterator<Item = &Rc<Tile>> {
+        let kept = self.tiles.values().map(|kept| &kept.tile);
+        kept.chain(&self.old)
     }
 
     /// The first tile that is missing after the place of the last one, round the list.
     fn next(&mut self) -> Option<(usize, Job)> {
         let count = self.asked.len();
+        if count == 0 {
+            return None;
+        }
         let from = self.last.as_ref().map_or(0, |(at, job)| {
             let is_at = self.asked.iter().position(|asked| asked.job == *job);
             is_at.unwrap_or(*at) + 1
@@ -333,7 +327,7 @@ impl State {
             is_too_much = true;
         }
         if is_too_much {
-            self.tell(&format!(
+            self.notices.tell(&format!(
                 "its images take more than {} MiB, so not all of them are drawn",
                 DRAWN >> 20
             ));
@@ -343,8 +337,7 @@ impl State {
 
     /// The bytes of the tiles that are drawn, once those that came since the last painting are.
     fn drawn(&self) -> usize {
-        let kept = self.tiles.values().map(|kept| &kept.tile);
-        let drawn = kept.chain(&self.old).filter(|tile| !is_free(tile));
+        let drawn = self.all().filter(|tile| !is_free(tile));
         let mut bytes: usize = drawn.map(|tile| tile.bytes()).sum();
         for asked in &self.asked {
             if let Some(kept) = self.tiles.get(&asked.job).filter(|k| is_free(&k.tile)) {
@@ -365,12 +358,12 @@ impl State {
                 self.shrink();
             }
             Err(why) => {
-                self.tell(&format!("{}: {why}", job.path));
+                self.notices.tell(&format!("{}: {why}", job.path));
                 if self.failed.len() == FAILED {
                     self.failed.pop_front();
                 }
-                self.failed
-                    .push_back((part(&job), shortened(&why).to_owned()));
+                let part = (job.path, job.sheet);
+                self.failed.push_back((part, shortened(&why).to_owned()));
             }
         }
     }
@@ -378,8 +371,7 @@ impl State {
     /// Lets go of what nobody draws, the longest unused first, when it is too much.
     fn shrink(&mut self) {
         self.old.retain(|tile| !is_free(tile));
-        let all = self.tiles.values().map(|kept| &kept.tile).chain(&self.old);
-        let mut bytes: usize = all.map(|tile| tile.bytes()).sum();
+        let mut bytes: usize = self.all().map(|tile| tile.bytes()).sum();
         if bytes <= KEPT {
             return;
         }
@@ -399,6 +391,8 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use super::super::error::MESSAGES;
+    use super::super::package::Done;
     use super::super::scheduler::Frame;
     use super::super::{Change, ENTRY, Script, Vars};
     use super::*;
@@ -414,7 +408,7 @@ mod tests {
     struct Slow {
         files: RefCell<HashMap<String, Vec<u8>>>,
         started: RefCell<Vec<(u64, Job)>>,
-        finished: RefCell<Vec<(u64, Result<Tile, String>)>>,
+        finished: RefCell<Vec<Done>>,
         heads: RefCell<Vec<String>>,
     }
 
@@ -432,7 +426,7 @@ mod tests {
             self.files.borrow_mut().insert(name.into(), file);
         }
 
-        /// The jobs that were started since this was last asked: the file and the cells.
+        /// The jobs that run: the file and the cells.
         fn started(&self) -> Vec<(String, Size)> {
             let all = self.started.borrow();
             all.iter().map(|(_, j)| (j.path.clone(), j.cells)).collect()
@@ -469,7 +463,7 @@ mod tests {
             None
         }
 
-        fn finished(&self) -> Vec<(u64, Result<Tile, String>)> {
+        fn finished(&self) -> Vec<Done> {
             self.finished.take()
         }
     }
@@ -503,13 +497,8 @@ mod tests {
         }
 
         fn paint(&mut self, jobs: &[Job]) {
-            let drawn = self.drawn.clone().into_iter();
-            // Only the element itself has its tile while it asks.
-            let drawn: Vec<_> = drawn.collect();
-            let held = std::mem::take(&mut self.drawn);
-            let frees = jobs.iter().zip(drawn);
-            self.images.ask(Surface::Under, frees);
-            self.drawn = held;
+            let asking = jobs.iter().zip(self.drawn.iter().cloned());
+            self.images.ask(Surface::Under, asking);
             for (drawn, job) in self.drawn.iter_mut().zip(jobs) {
                 if let Some(tile) = self.images.tile(job) {
                     *drawn = Some(tile);
@@ -1083,7 +1072,7 @@ mod tests {
             skin.lines(4, height)
         };
         let whole = draw(8);
-        assert_eq!(BTreeSet::from_iter(&whole).len(), 8, "{whole:?}");
+        assert_eq!(HashSet::<&String>::from_iter(&whole).len(), 8, "{whole:?}");
         let cut = draw(3);
         assert!(
             cut.iter().any(|line| !line.is_empty()) && cut.iter().all(|l| whole.contains(l)),
@@ -1095,17 +1084,41 @@ mod tests {
     #[test]
     fn a_sprite_follows_what_chooses_its_frame() {
         let slow = Slow::with(&[("a.png", (1, 2)), ("sheet.png", (3, 2))]);
-        for (sprite, told) in [
-            ("frames = { 'a.png', 'a.png' }, frame = 2", None),
-            ("frames = { 'a.png', 'a.png' }, frame = 2.9", None),
-            ("frames = { 'a.png', 'a.png' }, frame = 3", Some("3")),
-            ("frames = { 'a.png', 'a.png' }, frame = 0", Some("0")),
-            ("frames = { 'a.png' }, frame = '1'", Some("\"1\"")),
-            ("frames = { x = 'a.png' }, frame = 1", Some("1")),
-            ("frames = { x = 'a.png' }", None),
-            ("frames = { x = 'a.png' }, frame = metrics.git.branch", None),
-            ("src = 'sheet.png', columns = 3, frame = 3", None),
-            ("src = 'sheet.png', columns = 3, frame = 4", Some("4")),
+        for (sprite, told, chosen) in [
+            (
+                "frames = { 'a.png', 'sheet.png' }, frame = 2",
+                None,
+                Some(("sheet.png", None)),
+            ),
+            (
+                "frames = { 'a.png', 'sheet.png' }, frame = 2.9",
+                None,
+                Some(("sheet.png", None)),
+            ),
+            (
+                "frames = { 'a.png', 'sheet.png' }, frame = 3",
+                Some("3"),
+                None,
+            ),
+            (
+                "frames = { 'a.png', 'sheet.png' }, frame = 0",
+                Some("0"),
+                None,
+            ),
+            ("frames = { 'a.png' }, frame = '1'", Some("\"1\""), None),
+            ("frames = { x = 'a.png' }, frame = 1", Some("1"), None),
+            ("frames = { x = 'a.png' }", None, None),
+            (
+                "frames = { x = 'a.png' }, frame = metrics.git.branch",
+                None,
+                None,
+            ),
+            (
+                "src = 'sheet.png', columns = 3, frame = 3",
+                None,
+                Some(("sheet.png", Some(((3, 1), 2)))),
+            ),
+            ("src = 'sheet.png', columns = 3, frame = 4", Some("4"), None),
         ] {
             let source = format!("surfaces.under = function() return sprite{{ {sprite} }} end");
             let mut skin = Skin::new(slow.clone(), &source);
@@ -1114,7 +1127,9 @@ mod tests {
             skin.lines(3, 1);
             let told = told.map(|name| format!("sprite: there is no frame {name}"));
             assert_eq!(skin.script.take_notices(), Vec::from_iter(told), "{sprite}");
-            slow.started.take();
+            let started = slow.started.take().pop();
+            let started = started.as_ref().map(|(_, j)| (j.path.as_str(), j.sheet));
+            assert_eq!(started, chosen, "{sprite}");
         }
     }
 

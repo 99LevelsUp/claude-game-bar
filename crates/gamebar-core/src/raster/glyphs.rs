@@ -12,10 +12,8 @@
 //! terminals or fonts draw; they are left out. U+1FB9A/B are left out of the wedges because Windows
 //! Terminal's built-in glyphs stop at U+1FB94.
 
+use super::pick::SIDE;
 use super::shapes::Shape;
-
-/// The parts of a cell on each side.
-const SIDE: usize = 8;
 
 /// A point of the unit cell.
 type Point = [f64; 2];

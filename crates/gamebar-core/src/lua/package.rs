@@ -16,6 +16,9 @@ const SOURCE: usize = 1 << 20;
 /// The longest path in bytes, so that a message about it has room for the reason.
 const PATH: usize = 200;
 
+/// The number of an image job and what came of it.
+pub type Done = (u64, Result<Tile, String>);
+
 /// The files of one skin.
 pub trait Package {
     /// The bytes of the file at `path`, plain names joined with `/`. Fails when the file has more
@@ -48,7 +51,7 @@ pub trait Package {
     }
 
     /// The jobs that are done since this was last asked.
-    fn finished(&self) -> Vec<(u64, Result<Tile, String>)> {
+    fn finished(&self) -> Vec<Done> {
         Vec::new()
     }
 }

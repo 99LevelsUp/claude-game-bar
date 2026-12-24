@@ -9,14 +9,12 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, OnceLock};
 
-use gamebar_core::lua::reason;
+use gamebar_core::lua::{Done, reason};
 use gamebar_core::raster::tile::{Job, MAX_FILE, Tile, convert};
 
 use crate::host::fs_error;
 use crate::skin_package::read_inside;
 
-/// The number of a job and what came of it.
-pub type Done = (u64, Result<Tile, String>);
 /// Called from any thread when there is something to collect.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -41,8 +39,8 @@ fn work(requests: &Receiver<Request>) {
     while let Ok(request) = requests.recv() {
         let drawn = catch_unwind(AssertUnwindSafe(|| draw(&request.root, &request.job)));
         let failed = |_: Box<dyn Any + Send>| Err("it could not be drawn".to_owned());
-        // A skin that is gone wants nothing any more.
         let done = (request.number, drawn.unwrap_or_else(failed));
+        // A skin that is gone wants nothing any more.
         if request.to.send(done).is_ok() {
             (request.wake)();
         }

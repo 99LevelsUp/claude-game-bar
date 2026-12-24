@@ -7,11 +7,9 @@ use std::collections::BTreeMap;
 use std::ops::Index;
 
 use super::decode::{header, lines};
-use super::pick::{PARTS, Picture};
+use super::pick::{PARTS, Picture, SIDE};
 use crate::cells::Rgba;
 
-/// The parts of a cell on each side.
-const SIDE: usize = 8;
 /// The most bytes of a file with an image.
 pub const MAX_FILE: usize = 4 << 20;
 /// The most cells of one tile.
@@ -295,14 +293,12 @@ mod tests {
         let blue: Vec<u8> = (0..8).map(|x| part(&tile, x, 3)[2]).collect();
         assert_eq!(blue, [0, 0, 25, 75, 125, 175, 200, 200]);
         // 3 pixels over 2 parts: the middle one is shared.
-        let shares = shares(3, 2, 0, 3);
-        let thirds = |all: &[(usize, f32)]| -> Vec<(usize, i32)> {
-            let third = |(part, share): &(usize, f32)| (*part, (share * 3.0).round() as i32);
-            all.iter().map(third).collect()
-        };
-        assert_eq!(thirds(&shares[0]), [(0, 2)]);
-        assert_eq!(thirds(&shares[1]), [(0, 1), (1, 1)]);
-        assert_eq!(thirds(&shares[2]), [(1, 2)]);
+        let file = picture(12, 24, |x, _| {
+            [[200, 0, 0, 255], [0, 200, 0, 255], BLUE][x % 3]
+        });
+        let tile = convert(&file, &job((12, 24), (1, 1))).unwrap();
+        assert_eq!(part(&tile, 0, 0), [133, 67, 0, 255]);
+        assert_eq!(part(&tile, 1, 0), [0, 67, 133, 255]);
     }
 
     #[test]

@@ -39,7 +39,7 @@ pub use budget::Entry;
 pub use element::{Change, Measured};
 pub use error::{ErrorKind, ScriptError};
 pub use literal::{Key, Literal, parse};
-pub use package::{Package, reason};
+pub use package::{Done, Package, reason};
 pub use scheduler::{Frame, Surface};
 pub use stage::{Skin, Stage};
 pub use tree::{DEPTH, ELEMENTS, TEXT};
