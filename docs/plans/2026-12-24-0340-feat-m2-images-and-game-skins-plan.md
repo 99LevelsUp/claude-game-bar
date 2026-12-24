@@ -218,7 +218,7 @@ emoji and signs that every supported terminal draws.
 
 | Unit | What | Proof |
 |---|---|---|
-| W1 | the chat | each event gives its line, and none when it was so from the start; ten minutes of a session in which nothing happens |
+| W1 | the chat | each event gives its line, and none when it was so from the start; a session in which nothing happens for as long as all conversations take |
 | W2 | the screen | hearts and hunger at four values; the slot in the hand after each event and over a minute; every size without an error; golden files at five sizes; the owner looks at the frames |
 | W3 | documents, types in the CI, the cost on both machines | as V3 and V4 |
 
