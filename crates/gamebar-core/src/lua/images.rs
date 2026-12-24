@@ -431,7 +431,8 @@ mod tests {
     #[derive(Default)]
     struct Slow {
         files: RefCell<HashMap<String, Vec<u8>>>,
-        started: RefCell<Vec<(u64, Job)>>,
+        /// With what the file holds then.
+        started: RefCell<Vec<(u64, Job, Vec<u8>)>>,
         finished: RefCell<Vec<Done>>,
         heads: RefCell<Vec<String>>,
     }
@@ -453,14 +454,15 @@ mod tests {
         /// The jobs that run: the file and the cells.
         fn started(&self) -> Vec<(String, Size)> {
             let all = self.started.borrow();
-            all.iter().map(|(_, j)| (j.path.clone(), j.cells)).collect()
+            let of = |job: &Job| (job.path.clone(), job.cells);
+            all.iter().map(|(_, job, _)| of(job)).collect()
         }
 
         /// Does the one job that runs.
         fn finish(&self) {
-            let (number, job) = self.started.borrow_mut().pop().expect("a job runs");
+            let (number, job, bytes) = self.started.borrow_mut().pop().expect("a job runs");
             assert!(self.started.borrow().is_empty(), "one at a time");
-            let tile = convert(&self.files.borrow()[&job.path], &job);
+            let tile = convert(&bytes, &job);
             self.finished.borrow_mut().push((number, tile));
         }
     }
@@ -483,7 +485,8 @@ mod tests {
         }
 
         fn start(&self, number: u64, job: &Job) -> Option<Result<Tile, String>> {
-            self.started.borrow_mut().push((number, job.clone()));
+            let bytes = self.files.borrow()[&job.path].clone();
+            self.started.borrow_mut().push((number, job.clone(), bytes));
             None
         }
 
@@ -604,6 +607,8 @@ mod tests {
                 assert_eq!(count("2"), 1, "{order:?}");
                 assert!(!order[20..].contains(&"2".to_owned()), "{order:?}");
                 assert!(count("0") >= 10, "{order:?}");
+                let still = if is_last { 0 } else { 2 };
+                assert_eq!(wall.drawn[still].as_ref().unwrap().size(), (1, 1));
             }
         }
     }
@@ -890,6 +895,172 @@ mod tests {
         wall.paint(&jobs);
         assert_eq!(kept(&wall.images), bytes);
         assert_eq!(wall.files(&jobs), "0");
+    }
+
+    /// Surfaces that show anything, in any order of what can happen.
+    struct Any {
+        slow: Rc<Slow>,
+        images: Images,
+        shows: BTreeMap<Surface, Vec<Option<(u64, Job)>>>,
+        drawn: BTreeMap<Surface, Vec<Option<Rc<Tile>>>>,
+        made: HashMap<(Size, bool), Result<Tile, String>>,
+        seed: u64,
+    }
+
+    impl Any {
+        fn below(&mut self, most: usize) -> usize {
+            self.seed ^= self.seed << 13;
+            self.seed ^= self.seed >> 7;
+            self.seed ^= self.seed << 17;
+            (self.seed >> 8) as usize % most
+        }
+
+        fn paint(&mut self, surface: Surface) {
+            self.drawn.remove(&surface);
+            let drawn = self.images.show(surface, &self.shows[&surface]);
+            self.drawn.insert(surface, drawn);
+        }
+
+        /// Does the job that runs, and makes each tile only once, for that takes long.
+        fn finish(&mut self) {
+            let (number, job, bytes) = self.slow.started.borrow_mut().pop().unwrap();
+            let known = (job.cells, bytes.len() == 60);
+            let tile = self
+                .made
+                .entry(known)
+                .or_insert_with(|| convert(&bytes, &job));
+            self.slow.finished.borrow_mut().push((number, tile.clone()));
+            for surface in self.images.collect() {
+                self.paint(surface);
+            }
+        }
+
+        fn step(&mut self) {
+            let surface = Surface::ALL[self.below(3)];
+            match self.below(10) {
+                0..4 => {
+                    let count = self.below(16);
+                    let shows = (0..count).map(|n| {
+                        let cells = [(1, 1), (9, 5), (32, 32), (64, 63), LARGE][self.below(5)];
+                        let path = self.below(9).to_string();
+                        // Elements may go, and others take their place.
+                        let number = (2 * n + self.below(2)) as u64;
+                        (self.below(9) > 0).then(|| (number, job(&path, cells)))
+                    });
+                    let shows = shows.collect();
+                    self.shows.insert(surface, shows);
+                    self.paint(surface);
+                }
+                4 => {
+                    self.shows.remove(&surface);
+                    self.drawn.remove(&surface);
+                    let there = &self.shows;
+                    self.images.keep_surfaces(|s| there.contains_key(&s));
+                }
+                5 => {
+                    let path = self.below(9).to_string();
+                    self.slow.put(&path, 64, 128);
+                    if self.below(2) == 0 {
+                        let mut files = self.slow.files.borrow_mut();
+                        files.get_mut(&path).unwrap().truncate(60);
+                    }
+                    self.images.note_written(&path);
+                    for surface in Vec::from_iter(self.shows.keys().copied()) {
+                        self.paint(surface);
+                    }
+                }
+                _ if self.slow.started().is_empty() => {}
+                _ => self.finish(),
+            }
+        }
+
+        fn is_broken(&self, path: &str) -> bool {
+            self.slow.files.borrow()[path].len() == 60
+        }
+
+        /// The limits, which hold at any time.
+        fn check_room(&self) {
+            let state = self.images.state.borrow();
+            let mut held = HashSet::new();
+            for (surface, tiles) in &state.shown {
+                let own: HashMap<_, _> = tiles.values().map(|t| (Rc::as_ptr(t), t)).collect();
+                let bytes: usize = own.values().map(|tile| tile.bytes()).sum();
+                assert!(bytes <= 2 * DRAWN, "{bytes}");
+                assert!(self.shows.contains_key(surface));
+                held.extend(own.into_keys());
+            }
+            let asked: HashSet<_> = state.asked.iter().map(|asked| &asked.job).collect();
+            let free = state.tiles.iter().filter(|(job, kept)| {
+                !held.contains(&Rc::as_ptr(&kept.tile)) && !asked.contains(job)
+            });
+            let free: usize = free.map(|(_, kept)| kept.tile.bytes()).sum();
+            assert!(free <= KEPT, "{free}");
+        }
+
+        /// What each surface draws when there is nothing more to do.
+        fn check_drawn(&self) {
+            let mut waited = HashSet::new();
+            for (surface, shows) in &self.shows {
+                let (mut room, mut wanted) = (DRAWN, HashSet::new());
+                for (show, tile) in shows.iter().zip(&self.drawn[surface]) {
+                    let Some((_, job)) = show else {
+                        assert!(tile.is_none());
+                        continue;
+                    };
+                    if self.is_broken(&job.path) {
+                        assert!(tile.is_none(), "{job:?} cannot be drawn");
+                        continue;
+                    }
+                    let bytes = Tile::bytes_of(job.cells);
+                    if !wanted.contains(job) && bytes <= room {
+                        room -= bytes;
+                        wanted.insert(job);
+                    }
+                    if wanted.contains(job) {
+                        let state = self.images.state.borrow();
+                        let own = &state.tiles[job].tile;
+                        assert!(tile.as_ref().is_some_and(|tile| Rc::ptr_eq(tile, own)));
+                    }
+                }
+                waited.extend(wanted);
+            }
+            let state = self.images.state.borrow();
+            assert!(state.asked.iter().all(|asked| waited.contains(&asked.job)));
+        }
+    }
+
+    #[test]
+    fn whatever_happens_each_surface_comes_to_draw_what_it_shows() {
+        let mut made = HashMap::new();
+        for seed in 1..=100 {
+            let Wall { slow, images, .. } = Wall::new();
+            let (shows, drawn) = Default::default();
+            let mut any = Any {
+                slow,
+                images,
+                shows,
+                drawn,
+                made,
+                seed,
+            };
+            for _ in 0..12 {
+                for _ in 0..any.below(12) {
+                    any.step();
+                    any.check_room();
+                }
+                // Nothing is painted but what is told to be.
+                for left in (0..100).rev() {
+                    if any.slow.started().is_empty() {
+                        break;
+                    }
+                    assert!(left > 0, "it does not come to an end");
+                    any.finish();
+                    any.check_room();
+                }
+                any.check_drawn();
+            }
+            made = any.made;
+        }
     }
 
     #[test]
@@ -1327,7 +1498,7 @@ mod tests {
             let told = told.map(|name| format!("sprite: there is no frame {name}"));
             assert_eq!(skin.script.take_notices(), Vec::from_iter(told), "{sprite}");
             let started = slow.started.take().pop();
-            let started = started.as_ref().map(|(_, j)| (j.path.as_str(), j.sheet));
+            let started = started.as_ref().map(|(_, j, _)| (j.path.as_str(), j.sheet));
             assert_eq!(started, chosen, "{sprite}");
         }
     }

@@ -16,7 +16,9 @@ people use should do.
 | Raspberry Pi 5, `images`, 200 x 40 cells | 1.4 | 3.0 MiB | 3.3 MiB | 1.1 / 2.8 ms |
 
 The means are those of the largest session. No frame was ready more than 100 ms after its time. An
-earlier run of `test` on Windows took 1.6 to 1.8 % of a core.
+earlier run of `test` on Windows took 1.6 to 1.8 % of a core. After the limits of images were changed
+all was measured again and lay in the same ranges, but for `images` at 120 x 5 cells on the Raspberry
+Pi with 0.8 % instead of 0.7 %.
 
 - The skin `test` needs about as much as before it had images ([m1-skins.md](m1-skins.md)): 0.4 MiB
   more at the peak on Windows, 0.1 MiB on the Raspberry Pi.
