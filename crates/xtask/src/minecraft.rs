@@ -218,11 +218,19 @@ fn the_chat_tells_what_happens() {
         assert!(said.iter().any(|m| m == message), "{message}: {said:?}");
     }
     let agent = agents(&[("a", "reviewer")]);
-    let said = chat(&[(session([agent]), 3), (session([]), 3)]);
+    let said = chat(&[(session([agent.clone()]), 3), (session([agents(&[])]), 3)]);
     assert!(
         said.iter().any(|m| m == "reviewer left the game"),
         "{said:?}"
     );
+    // A list that is missing for a while says nothing of the agents.
+    let steps = [
+        (session([agent.clone()]), 3),
+        (session([]), 3),
+        (session([agent]), 3),
+    ];
+    let said = chat(&steps);
+    assert!(!said.iter().any(|m| m.contains("reviewer")), "{said:?}");
     // A limit that is not known is not one that is back.
     let unknown = Values::from_iter([("model.name", MetricValue::text("Opus 5"))]);
     let said = chat(&[(session([]), 3), (unknown, 3)]);
@@ -503,6 +511,11 @@ fn another_branch_is_no_news() {
         (on("b", Some("merged"), 2.0), 3),
     ];
     assert!(!is_news(&late, "The End?"));
+    let ready = [
+        (on("a", Some("draft"), 2.0), 8),
+        (on("a", Some("open"), 2.0), 3),
+    ];
+    assert!(is_news(&ready, "who wants to trade?"));
     // Not to be reached for a while.
     let gone = [
         open(),

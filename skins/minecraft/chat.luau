@@ -7,7 +7,7 @@ local GRAY, YELLOW, GREEN, RED = "#aaaaaa", "#ffff55", "#55ff55", "#ff5555"
 -- How many messages are kept, and seconds between two of them and between two conversations.
 local KEPT, PACE, PAUSE = 12, 4, 25
 -- The state of the pull request comes from the network, some time after its branch is known. For so
--- many seconds it is no news.
+-- many seconds it is no news, unless another state was known.
 local LATE = 30
 
 local git, limits = metrics.git, metrics.limits
@@ -91,11 +91,15 @@ type Seen = {
 -- What is there now. A value that is missing for a while stays what it was in `old`; those of Git only
 -- as long as the branch is known to be the same.
 local function look(old: Seen?): Seen
-	local agents = {}
-	for _, agent in metrics.agents.list.value or {} do
-		table.insert(agents, { key = agent.key, label = agent.label or "agent" })
-	end
 	local before: Seen = old or { agents = {}, is_same_branch = false }
+	local agents = before.agents
+	local running = metrics.agents.list.value
+	if running then
+		agents = {}
+		for _, agent in running do
+			table.insert(agents, { key = agent.key, label = agent.label or "agent" })
+		end
+	end
 	local branch = git.branch.value
 	local is_same = branch ~= nil and branch == before.branch
 	return {
@@ -180,7 +184,7 @@ local function tell(old: Seen, new: Seen, age: number): boolean
 		if new.ahead == 0 and old.ahead and old.ahead > 0 then
 			say(me, "nothing left to push. all my loot is in the chest")
 		end
-		if new.pr == "open" and old.pr ~= "open" and age > LATE then
+		if new.pr == "open" and old.pr ~= "open" and (old.pr or age > LATE) then
 			say(me, "a pull request is open. who wants to trade?")
 		elseif new.pr == "merged" and old.pr == "open" then
 			advance(me, "The End?")
