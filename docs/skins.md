@@ -63,7 +63,7 @@ the functions took and what is wrong.
 `/game-bar skin dev <skin>` makes a copy of a downloaded skin to go on from; yours is drawn instead of
 the download from then on. `skins/minimal/` in this repository is a small complete skin, and
 `skins/test/` uses everything there is at least once. `skins/doom/` is a large one, with a picture that
-changes and panels that give way to it.
+changes, from DOOM (1993), id Software, and panels that give way to it.
 
 ## Elements
 

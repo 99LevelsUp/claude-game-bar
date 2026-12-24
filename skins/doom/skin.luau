@@ -59,7 +59,8 @@ animate(function()
 			wait(0.25)
 		end
 		seed = seed * 75 % 65537
-		glance = seed % 3
+		-- One of the two others.
+		glance = (glance + 1 + seed % 2) % 3
 	end
 end)
 
@@ -69,17 +70,15 @@ type Lines = { Element? }
 
 local has_emoji = true
 
--- A text that is never cut.
-local function whole(p: Text): Element
-	local element = text(p)
-	element.min_ch_width = element.measured.ch_width
-	return element
-end
-
--- A picture for what follows, or a word where the terminal draws none.
+-- A picture for what follows, or a word where the terminal draws none. It gives way to nothing.
 local function mark(emoji: string, word: string): Element?
 	local shown = if has_emoji then emoji else word
-	return if shown == "" then nil else whole { value = shown, color = DIM }
+	if shown == "" then
+		return nil
+	end
+	local element = text { value = shown, color = DIM }
+	element.min_ch_width = element.measured.ch_width
+	return element
 end
 
 local function line(...: Element?): Element
@@ -156,14 +155,14 @@ local function project(rows: number): Element
 		named("📁", "dir", { value = metrics.project.folder }),
 		named("🌿", "git", { value = git.branch, scroll = true }),
 		line(
-			whole { value = git.added, format = "+{value}", color = GOOD },
-			whole { value = git.removed, format = "-{value}", color = BAD },
+			text { value = git.added, format = "+{value}", color = GOOD, min_ch_width = 5 },
+			text { value = git.removed, format = "-{value}", color = BAD, min_ch_width = 5 },
 			text { value = git.pr, format = "PR {value}", color = DIM, priority = LEAST }
 		),
 		line(
-			text { value = git.changed, format = "~{value}" },
-			text { value = git.ahead, format = "↑{value}" },
-			text { value = git.behind, format = "↓{value}" }
+			text { value = git.changed, format = "~{value}", min_ch_width = 4 },
+			text { value = git.ahead, format = "↑{value}", min_ch_width = 4 },
+			text { value = git.behind, format = "↓{value}", min_ch_width = 4 }
 		),
 	})
 end
@@ -182,12 +181,12 @@ local function deeds(rows: number): Element
 			}
 		),
 		line(
-			mark("👹", "agt"),
-			text { value = metrics.agents.running, fallback = 0 },
-			mark("🎯", "tsk"),
-			whole { value = metrics.tasks.progress, fallback = "-" }
+			mark("👹", "ag"),
+			text { value = metrics.agents.running, fallback = "-", ch_width = 2 },
+			mark("🎯", "tk"),
+			text { value = metrics.tasks.progress, fallback = "-" }
 		),
-		named("💢", "err", { value = activity.errors, colors = { [0] = DIM, [1] = FAIR, [5] = BAD }, fallback = 0 }),
+		named("💢", "err", { value = activity.errors, colors = { [0] = DIM, [1] = FAIR, [5] = BAD }, fallback = "-" }),
 	})
 end
 
@@ -198,7 +197,7 @@ local function agents(rows: number): Element
 			return line(
 				mark("👹", "*"),
 				text { value = agent.label, grow = 1, max_ch_height = 1 },
-				whole { value = agent.elapsed, color = DIM }
+				text { value = agent.elapsed, color = DIM }
 			)
 		end,
 		grow = 1,
@@ -270,7 +269,7 @@ local function in_one_line(): Element
 	local function short(emoji: string, word: string, value: Metric<number>, resets: Metric<number>?): Element
 		return line(
 			mark(emoji, word),
-			whole { value = value, colors = by_use },
+			text { value = value, colors = by_use },
 			if resets then text { value = resets, color = DIM, max_ch_height = 1, priority = LEAST } else nil
 		)
 	end
@@ -279,7 +278,7 @@ local function in_one_line(): Element
 		color = TEXT,
 		padding = { ch_width = 1 },
 		spacing = { ch_width = 2 },
-		whole { value = metrics.model.name },
+		text { value = metrics.model.name, max_ch_height = 1 },
 		short("🧠", "ctx", metrics.context.used),
 		short("🕔", "5h", limits.per5h, limits.reset5h),
 		short("📅", "7d", limits.per7d, limits.reset7d),

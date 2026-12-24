@@ -60,9 +60,9 @@ under 160x5
   anchor[3] grid[1] row[1] activity[2] row[2] sparkline 91,1 17x1
   anchor[3] grid[1] row[1] activity[3] row 88,2 20x1
   anchor[3] grid[1] row[1] activity[3] row[1] text 88,2 2x1
-  anchor[3] grid[1] row[1] activity[3] row[2] text 91,2 5x1
-  anchor[3] grid[1] row[1] activity[3] row[3] text 97,2 2x1
-  anchor[3] grid[1] row[1] activity[3] row[4] text 100,2 5x1
+  anchor[3] grid[1] row[1] activity[3] row[2] text 91,2 2x1
+  anchor[3] grid[1] row[1] activity[3] row[3] text 94,2 2x1
+  anchor[3] grid[1] row[1] activity[3] row[4] text 97,2 5x1
   anchor[3] grid[1] row[1] activity[4] row 88,3 20x1
   anchor[3] grid[1] row[1] activity[4] row[1] text 88,3 2x1
   anchor[3] grid[1] row[1] activity[4] row[2] text 91,3 17x1
