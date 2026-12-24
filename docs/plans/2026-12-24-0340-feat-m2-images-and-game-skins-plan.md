@@ -43,33 +43,39 @@ by their content. U1 measures it before anything is built on this split.
 
 - An image or a shape in a known colour (blocks, quadrants, sextants, octants, wedges, eighths) laid
   on a cell with a shape or a picture makes a picture. Parts mix by source-over and keep their alpha;
-  the ground comes in only when the glyph is picked. So two faint layers give what one of their sum
-  would, over a known and an unknown ground.
+  the ground comes in only when the glyph is picked, so several faint layers of a picture add up as
+  source-over says, over a known and an unknown ground.
+- A cell without a picture keeps the rule it has: a faint colour over an unknown ground is not there.
 - Any other glyph, and a shape in the terminal's own text colour, counts as a letter. A letter over a
   picture turns the picture into its mean colour, which becomes the ground; the ground is unknown
   when less than half of the cell is covered.
 - A picture over a letter: where the picture covers at least half of a cell, the letter goes, a wide
   one whole and with its link; else the letter stays, and the ground takes the picture's mean colour
-  with its mean alpha.
+  with its mean alpha. A wide letter shows the ground, the colour and the link of its first cell, so
+  what faintly covers only its second half is not seen.
+- A cell that only one image covers refers to its tile. It gets parts of its own when something is
+  mixed into them.
 - A `fill` now mixes with all that lies beneath it: an opaque one hides glyphs and pictures, a
   partly transparent one tints them. Until now a glyph shone through any later fill. With that, a
   glyph's background is always the ground of its cell and needs no field of its own.
 
 **D-2. Picking the glyph.** For each cell with a picture, when the lines are written:
 
-- With the ground known, or every part opaque, all 64 colours are known. The two parts that differ
-  most split the cell; the five shapes nearest to that split, in either orientation, are scored by
-  the colour error, each side in its mean colour. This is the search of today's converter. It finds
-  the best of five, not of all, which keeps outlines clean.
+- With the ground known, or every part opaque, all 64 colours are known. The darkest and the lightest
+  part of the channel that varies most split the cell, each part going to the nearer of the two; the
+  five shapes nearest to that split, in either orientation, are scored by the summed squared colour
+  error, each side in its mean colour. This is the search of today's converter but for the
+  orientation. It finds the best of five, not of all, which keeps outlines clean.
 - Over an unknown ground a part with alpha of at least 128 is opaque and any other is clear. When
   some are clear, the glyph itself is the opaque side and its background the terminal's: the five
-  shapes nearest to the opaque parts are scored by their colour error plus a fixed amount for each
-  part that is painted and should be clear, or the other way round. A cell without opaque parts is
-  blank.
+  shapes nearest to the opaque parts, in their own orientation only, are scored by the colour error of
+  the opaque parts they paint plus 3 x 64 x 64 for each part that is painted and should be clear, or
+  the other way round. Painting the whole cell, as a space on a background, and leaving it blank are
+  scored by the same rule.
 - A space on a background is always there, whatever sets are confirmed. So a terminal with none of
   the shapes draws one colour per cell.
 - Each set brings its own shapes. A pattern that Unicode gives to a character of another set belongs
-  to that set. The eighths join the shapes; a shape whose opposite is there is searched once.
+  to that set. The eighths join the shapes.
 - Ties go to the first in the order of the table. Masks are 64-bit numbers.
 - Results are kept by a 128-bit hash of the parts, the ground and the sets, in two generations of
   2048, about 130 KB.
@@ -81,13 +87,15 @@ pixels, the width rounded up to a whole cell.
 
 - The header is parsed in one place, for the layout and for the decoder: `IHDR` is the first chunk
   and the only one. A side has at most 4096 pixels, an image at most 2 million, a file at most 4 MiB;
-  all are checked before anything is unpacked. Lines are unfiltered where they lie and scaled from
-  there, so decoding holds the file and its unpacked lines and no third copy.
+  all are checked before anything is unpacked. The file is unpacked line by line, and each line is
+  added to the parts it belongs to, so decoding holds the file, two lines and the tile.
 - A tile has at most 4096 cells (1 MiB). A larger one is fitted into that; the documentation says so.
 
 **D-4. Who asks, and when.** No element subscribes to anything. Each time a surface is painted, the
 images it shows say which tile they need: path, canvas, cells. That list replaces the one before. One
-tile is converted at a time, the first of the list that is not there.
+tile is converted at a time in the whole process. The next one is the first missing one after the
+place of the last, round the list, so an image that changes its size with every frame does not keep
+the others waiting. The list has at most 256 tiles; the rest ask again.
 
 - So what nobody shows any more is not converted, two elements with the same tile share it, and what
   waits is never more than what is on the screen. A tile that was finished too late goes into the
@@ -95,26 +103,31 @@ tile is converted at a time, the first of the list that is not there.
 - An element holds the tile it drew last and draws it until the one it needs is there, cut to its
   cell and centred when the size is another one. Before its first it draws nothing.
 - Tiles nobody holds go, longest unused first, when all tiles together have more than 1 MiB. When
-  those that are held have more than 4 MiB, no further one is started; that is told once.
+  those that are held would have more than 4 MiB with a new one in place of what its element holds,
+  it is not started; that is told once.
 - `Package` gets three calls: `head(path, most)`, the first bytes of a file; `start(job)`, which
   answers at once or not yet; and `finished()`. By default a job is done at once: tests, golden
   frames and the program's own skin. The skin on disk has a thread, started with its first job. It
   gets the package's folder and the job, opens the file under the rules of `read`, and wakes the bar.
-  It ends when the package goes; nobody waits for it.
+  There is one for the process, and a skin that starts anew goes on with it.
 - Each job has a number that no other one in the process has. An answer to a number that the scripts
   did not ask for, because they were started anew, is dropped.
 - `head` and `start` note the file with the watcher, as `read` does, so a changed file of an own skin
-  starts it anew. Files that a script writes are not watched: `write` raises the revision of that
-  path, which is a part of what a tile is known by.
+  starts it anew. Files that a script writes are not watched. `write` drops the tiles and the size of
+  that file, an answer that is on its way too, and has the images measured again. What another
+  session writes there is seen when the skin starts anew; the documentation says so.
 - A tile that cannot be made is an error of the skin: told once, listed in `debug`, not tried again
-  until the skin starts anew or writes that file. The element stays empty.
+  until the skin starts anew or writes that file. The last 256 failures are known. The element stays
+  empty.
 
 **D-5. The elements.**
 
 - `image{ src = "images/a.png" }`.
 - `sprite{ frames = { idle = "images/a.png", hurt = "images/b.png" }, frame = "hurt" }`, or a list and
-  a number from 1. Names and numbers together are refused, as are more than 256 frames. `frame` can be bound like
-  any other property. A frame that is not there draws nothing and is told once.
+  a number from 1. Names and numbers together are refused, as are more than 256 frames. `frame` can be
+  bound like any other property. A frame that is not there draws nothing and is told once.
+- `sprite{ src = "images/all.png", columns = 4, rows = 2, frame = 3 }`: the frames are equal parts of
+  one file, counted from the left and from the top.
 - Frames are drawn on a common canvas, as wide and as high as the largest of those that can be read,
   each in the middle of the bottom edge. The canvas is never made; its empty parts are only counted.
 - The sizes are read with the element, once per file, as `read` and `require` do. PERF-4 names what a
@@ -132,10 +145,10 @@ tile is converted at a time, the first of the list that is not there.
 | Unit | What | Proof |
 |---|---|---|
 | U0 | what the test and the minimal skin draw now, for a sweep of widths, as text from the commit before | compared byte for byte after each unit that touches cells; a difference is explained or a bug |
-| U1 | shapes by set as 64-bit masks; the pick (D-2); a benchmark on both machines; a sheet of the mugshots at 3, 5 and 16 rows with the baseline and with all sets | against the same targets and the same shapes the error is not above that of today's converter; partly clear cells keep their outline; every single set and none; ties; opposite shapes; nothing is drawn from a set that is not confirmed |
-| U2 | layers (D-1) and the cache | a table of layers in both orders: image, shape, letter, wide letter by halves, opaque and faint fill, links; two faint layers against their sum; windows |
-| U3 | header, decoder and scaling (D-3) | conflicting and cut headers, sizes past each limit, a file that unpacks to more than it says; an edge pixel keeps its colour; padding costs nothing |
-| U4 | asking, keeping and the thread (D-4) | a package whose answers the test gives, late and in another order; a size that changes with every frame; two elements with one tile; a script that starts anew while a job runs; a written file; limits; a file behind a link, also one that became a link after `head` |
+| U1 | shapes by set as 64-bit masks; the pick (D-2); a benchmark on both machines; a sheet of the mugshots at 3, 5 and 16 rows with the baseline and with all sets | against the same targets and the same shapes the summed error of all mugshots is not above that of today's converter; partly clear cells keep their outline; every single set and none; ties; opposite shapes; nothing is drawn from a set that is not confirmed |
+| U2 | layers (D-1) and the cache | a table of layers in both orders: image, shape, letter, wide letter by halves, opaque and faint fill, links; faint layers against source-over worked out by hand; windows; the size of a cell without a picture |
+| U3 | header, decoder and scaling (D-3) | every kind of colour and every filter, with transparency, against known pixels; conflicting and cut headers, sizes past each limit, a file that unpacks to more than it says; an edge pixel keeps its colour; fits worked out by hand for odd and extreme proportions, never larger than the pixels; the most memory held |
+| U4 | asking, keeping and the thread (D-4) | a package whose answers the test gives, late and in another order; a size that changes with every frame; an image that never settles beside one that does; two elements with one tile; a script that starts anew while a job runs; a written file with another size; getting out of the limit again; a file behind a link, also one that became a link after `head` |
 | U5 | `image` and `sprite` (D-5), types, documents with the limit of two colours per cell, both elements in the test skin | layout by width, by height and in a cell; a list's window shows the same cut as the whole image; common canvas |
 | U6 | the old converter, its disk cache and its test host go; the measurements of DEV-9 for 60 s on both machines | processor, private memory with its peak, late frames, for the test skin and for a surface full of changing images |
 
@@ -154,7 +167,14 @@ U6 may change them and says why.
   the baseline is what every supported terminal draws.
 - With halves and eighths alone a face at five rows is coarse. The sheet of U1 shows it to the owner,
   who then decides whether the test card has to come before the DOOM skin.
-- Memory: one session of the test skin takes 3.2 MiB on the Raspberry Pi already, over the proposed 3.
-  The limit is the owner's open decision (O-3).
-- EL-51 says "frames of one image". The skin that exists has one file per frame, so a sprite takes
-  files. One file with all frames can be added without changing this.
+- Memory: one session of the test skin takes 3.2 MiB on the Raspberry Pi already. The limit there,
+  3 MiB in the specification and 4 MiB as proposed after measuring, is the owner's open decision (O-3).
+- Between the check of a path and the opening of the file another program of the same user could put a
+  link there. That is so for every file a skin reads, and such a program could read the file itself.
+
+## Review
+
+Two rounds of an external review, 23 and 18 findings. The first changed the design of D-1 and D-4, the
+second is worked in above. Not taken: a safe opening by handles against programs of the same user
+(see Risks); picking glyphs in the thread (it depends on everything drawn in the frame; U1 measures);
+reading headers in the thread (as `read`; U1 measures).
