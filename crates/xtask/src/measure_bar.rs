@@ -358,6 +358,8 @@ fn start(cfg: &Config, sandbox: &Path, i: usize) -> Result<Session, String> {
                     Some("frame") => frames.fetch_add(1, Ordering::Relaxed),
                     Some("keepalive") => keepalives.fetch_add(1, Ordering::Relaxed),
                     Some("warning" | "notice" | "error") => {
+                        // A skin that fails costs less than one that draws.
+                        eprintln!("session {i}: {line}");
                         complaints.fetch_add(1, Ordering::Relaxed)
                     }
                     _ => 0,

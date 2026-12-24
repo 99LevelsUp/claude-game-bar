@@ -265,10 +265,8 @@ impl Picker {
 
 #[cfg(test)]
 mod tests {
-    use super::super::glyph_render::{convert_image, face_size};
-    use super::super::glyphs::glyph_by_char;
-    use super::super::png::{Image, decode_png};
-    use super::super::shapes::mask_of;
+    use super::super::decode::header;
+    use super::super::tile::{Job, convert, fit};
     use super::*;
 
     const RED: Rgba = Rgba([200, 0, 0, 255]);
@@ -412,19 +410,19 @@ mod tests {
     }
 
     /// The cells of a mugshot at a height, as opaque colours over `ground`.
-    fn cells(image: &Image, rows: i64, ground: Rgb) -> Vec<[Rgb; PARTS]> {
-        let (w, h) = (image.width, image.height);
-        let size = face_size(w as f64, h as f64, rows);
-        let (cols, rows) = (size.cols as usize, size.rows as usize);
-        let part = |col: usize, row: usize, i: usize| {
-            let x = ((col * 8 + i % 8) * 2 + 1) * w / (cols * 16);
-            let y = ((row * 8 + i / 8) * 2 + 1) * h / (rows * 16);
-            let at = (y * w + x) * 4;
-            let color = Rgba(image.rgba[at..at + 4].try_into().unwrap());
-            color.over(Some(ground)).unwrap()
+    fn cells(file: &[u8], rows: usize, ground: Rgb) -> Vec<[Rgb; PARTS]> {
+        let image = header(file).unwrap();
+        let canvas = (image.width, image.height);
+        let job = Job {
+            path: String::new(),
+            sheet: None,
+            canvas,
+            cells: fit(canvas, (200, rows)),
         };
-        (0..rows * cols)
-            .map(|n| std::array::from_fn(|i| part(n % cols, n / cols, i)))
+        let tile = convert(file, &job).unwrap();
+        let (columns, rows) = tile.size();
+        let all = (0..rows).flat_map(|y| (0..columns).map(move |x| [x, y]));
+        all.map(|at| tile[at].map(|part| part.over(Some(ground)).unwrap()))
             .collect()
     }
 
@@ -436,53 +434,51 @@ mod tests {
             .sum()
     }
 
+    /// The errors are those of the converter of 3.x for the same targets and shapes, summed over all
+    /// mugshots, at each height.
     #[test]
-    fn mugshots_come_out_no_worse_than_from_the_converter_before() {
+    fn mugshots_come_out_no_worse_than_in_3x() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mugshot");
         let files = std::fs::read_dir(dir).unwrap();
-        let images: Vec<Image> = files
-            .map(|f| decode_png(&std::fs::read(f.unwrap().path()).unwrap()).unwrap())
+        let files: Vec<Vec<u8>> = files
+            .map(|f| std::fs::read(f.unwrap().path()).unwrap())
             .collect();
-        assert!(images.len() > 20);
+        assert_eq!(files.len(), 42);
         let ground = [24, 32, 72];
-        for (step, sets) in [
-            ("half", "half"),
-            ("quadrant", "half quadrant"),
-            ("sextant", "half quadrant sextant"),
-            ("wedge", "half quadrant sextant wedge"),
-            ("octant", "half quadrant sextant wedge octant"),
+        for (sets, was) in [
+            ("half", [104_103_890, 172_107_064, 277_725_211]),
+            ("half quadrant", [92_013_720, 159_041_866, 268_692_229]),
+            (
+                "half quadrant sextant",
+                [79_968_984, 129_459_284, 232_114_613],
+            ),
+            (
+                "half quadrant sextant wedge",
+                [73_688_647, 120_850_676, 218_023_321],
+            ),
+            (
+                "half quadrant sextant wedge octant",
+                [65_090_845, 110_781_620, 210_537_672],
+            ),
         ] {
             let shapes = shapes(sets);
-            let (mut all_were, mut all_are) = (0, 0);
-            for rows in [3, 5, 16] {
-                let (mut was, mut is) = (0, 0);
-                for target in images.iter().flat_map(|image| cells(image, rows, ground)) {
-                    // Each row twice: a cell of the converter is twice as high as it is wide.
-                    let doubled = (0..16).flat_map(|y| &target[y / 2 * 8..][..8]);
-                    let rgba = doubled.flat_map(|&[r, g, b]| [r, g, b, 255]).collect();
-                    let image = Image {
-                        width: 8,
-                        height: 16,
-                        rgba,
-                    };
-                    let old = convert_image(&image, 1, step, [0.0; 3]).unwrap();
-                    let (glyph, color, background) = &old.rows[0][0];
-                    let mask = mask_of(glyph_by_char(glyph).unwrap());
-                    let rgb = |c: Option<[f64; 3]>| c.map(|c| c.map(|c| c as u8));
-                    was += error(&target, mask, rgb(*color), rgb(*background));
-
-                    let new = pick(&target.map(Rgba::opaque), None, &shapes);
-                    let mask = shapes.all().iter().find(|s| s.glyph == new.glyph);
-                    let mask = mask.map_or(0, |s| s.mask);
-                    is += error(&target, mask, new.color, new.background);
-                }
-                assert!(
-                    is <= was + was / 1000,
-                    "{step}, {rows} rows: {is}, was {was}"
-                );
-                (all_were, all_are) = (all_were + was, all_are + is);
+            let error_at = |rows| -> i64 {
+                let targets = files.iter().flat_map(|file| cells(file, rows, ground));
+                targets
+                    .map(|target| {
+                        let new = pick(&target.map(Rgba::opaque), None, &shapes);
+                        let mask = shapes.all().iter().find(|s| s.glyph == new.glyph);
+                        let mask = mask.map_or(0, |s| s.mask);
+                        error(&target, mask, new.color, new.background)
+                    })
+                    .sum()
+            };
+            let is = [3, 5, 16].map(error_at);
+            for (is, was) in is.into_iter().zip(was) {
+                assert!(is <= was + was / 1000, "{sets}: {is}, was {was}");
             }
-            assert!(all_are <= all_were, "{step}: {all_are}, was {all_were}");
+            let (is, was): (i64, i64) = (is.iter().sum(), was.iter().sum());
+            assert!(is <= was, "{sets}: {is}, was {was}");
         }
     }
 }

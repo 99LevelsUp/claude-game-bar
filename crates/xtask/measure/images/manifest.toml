@@ -1,0 +1,4 @@
+name = "images"
+version = "1.0.0"
+description = "Images that change all the time. For measuring the bar, not for looking at it."
+contract = 1

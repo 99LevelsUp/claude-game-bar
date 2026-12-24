@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-use super::glyphs::{Glyph, class_glyphs};
+use super::glyphs::glyphs;
 use crate::glyph_sets::GlyphSets;
 
 /// The sets with shapes, in the order in which they are tried.
@@ -16,12 +16,6 @@ const EIGHTHS: [&str; 2] = ["▏▎▍▌▋▊▉", "▁▂▃▄▅▆▇"];
 pub struct Shape {
     pub glyph: char,
     pub mask: u64,
-}
-
-/// The parts that `glyph` fills.
-pub fn mask_of(glyph: &Glyph) -> u64 {
-    let bits = glyph.mask.iter().enumerate();
-    bits.fold(0, |mask, (i, bit)| mask | u64::from(*bit) << i)
 }
 
 fn eighths() -> Vec<Shape> {
@@ -39,18 +33,10 @@ fn eighths() -> Vec<Shape> {
 
 /// The shapes of one set.
 fn of_set(name: &str) -> Vec<Shape> {
-    if name == "eighths" {
-        return eighths();
+    match name {
+        "eighths" => eighths(),
+        _ => glyphs(name),
     }
-    let glyphs = class_glyphs(name).unwrap_or_default().iter();
-    glyphs
-        .filter_map(|glyph| {
-            Some(Shape {
-                glyph: char::from_u32(glyph.cp)?,
-                mask: mask_of(glyph),
-            })
-        })
-        .collect()
 }
 
 /// The parts that the glyph `text` fills; None for one that is no shape.

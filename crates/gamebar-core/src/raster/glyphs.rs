@@ -1,9 +1,6 @@
-//! The glyph steps, from half blocks to octants, and each step's glyphs with their masks.
+//! The glyphs that fill a part of their cell, in the sets that terminals draw or do not draw.
 //!
-//! Every glyph is described by the polygons it fills inside a unit cell (x right, y down, 0..1),
-//! so the same shapes give the 8x8 masks the conversion searches and, at any finer resolution,
-//! the render-back used to score a converted image. Glyph classes form a ladder of steps; each
-//! step includes every step below it, so a terminal that draws one step draws all lower ones too:
+//! Every glyph is described by the polygons it fills inside a unit cell (x right, y down, 0..1):
 //!
 //! - `half`      the four half blocks
 //! - `quadrant`  quadrant blocks (2x2)
@@ -11,42 +8,17 @@
 //! - `wedge`     smooth-mosaic diagonals and centre triangles (U+1FB3C..U+1FB6F)
 //! - `octant`    Unicode 16 octants (2x4) and the eighth blocks four octant patterns reuse
 //!
-//! Space and the full block are allowed at every step. Six octant patterns would reuse
-//! characters from U+1CEA0..U+1CEAB or U+1FBE6/7, which few terminals or fonts draw; they are
-//! left out, and the search covers those cells with other glyphs. U+1FB9A/B are left out of the
-//! wedges because Windows Terminal's built-in glyphs stop at U+1FB94.
+//! Six octant patterns would reuse characters from U+1CEA0..U+1CEAB or U+1FBE6/7, which few
+//! terminals or fonts draw; they are left out. U+1FB9A/B are left out of the wedges because Windows
+//! Terminal's built-in glyphs stop at U+1FB94.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
+use super::shapes::Shape;
 
-use crate::ansi::{sgr_bg, sgr_fg};
-
-/// The glyph steps, poorest first.
-pub const STEPS: [&str; 5] = ["half", "quadrant", "sextant", "wedge", "octant"];
-
-/// Sub-pixels per cell side in a mask.
-pub const GRID: usize = 8;
-
-/// The index of `step` in [`STEPS`], or -1.
-pub fn step_index(step: &str) -> i64 {
-    STEPS
-        .iter()
-        .position(|s| *s == step)
-        .map_or(-1, |i| i as i64)
-}
+/// The parts of a cell on each side.
+const SIDE: usize = 8;
 
 /// A point of the unit cell.
-pub type Point = [f64; 2];
-
-/// One glyph: its character, the polygons it fills and its 8x8 mask (1 = foreground).
-#[derive(Clone, Debug)]
-pub struct Glyph {
-    pub ch: String,
-    pub cp: u32,
-    pub polys: Vec<Vec<Point>>,
-    pub step: &'static str,
-    pub mask: [u8; GRID * GRID],
-}
+type Point = [f64; 2];
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Point> {
     vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
@@ -244,184 +216,65 @@ fn inside_poly(poly: &[Point], x: f64, y: f64) -> bool {
     inside
 }
 
-/// Whether a point of the unit cell (0..1 each way) lies inside the glyph's shape.
-pub fn covers(glyph: &Glyph, x: f64, y: f64) -> bool {
-    glyph.polys.iter().any(|p| inside_poly(p, x, y))
+/// A bit for each of the 8 x 8 parts of a cell whose centre lies in one of `polys`.
+fn mask_of<P: AsRef<[Point]>>(polys: &[P]) -> u64 {
+    let center = |n: usize| (n as f64 + 0.5) / SIDE as f64;
+    let is_in = |i: &usize| {
+        let (x, y) = (center(i % SIDE), center(i / SIDE));
+        polys.iter().any(|poly| inside_poly(poly.as_ref(), x, y))
+    };
+    (0..SIDE * SIDE)
+        .filter(is_in)
+        .fold(0, |mask, i| mask | 1 << i)
 }
 
-/// The shape on the 8x8 grid of sub-pixels, sampled at sub-pixel centres: 1 = foreground.
-fn mask_of(polys: &[Vec<Point>]) -> [u8; GRID * GRID] {
-    let n = GRID as f64;
-    let mut m = [0u8; GRID * GRID];
-    for y in 0..GRID {
-        for x in 0..GRID {
-            let (px, py) = ((x as f64 + 0.5) / n, (y as f64 + 0.5) / n);
-            m[y * GRID + x] = u8::from(polys.iter().any(|p| inside_poly(p, px, py)));
-        }
-    }
-    m
-}
-
-fn make(cp: u32, polys: Vec<Vec<Point>>, step: &'static str) -> Glyph {
-    let mask = mask_of(&polys);
-    Glyph {
-        ch: char::from_u32(cp).map(String::from).unwrap_or_default(),
-        cp,
-        polys,
-        step,
-        mask,
-    }
-}
-
-struct Table {
-    space: Glyph,
-    full: Glyph,
-    /// The classes in [`STEPS`] order.
-    classes: [Vec<Glyph>; 5],
-}
-
-fn build() -> Table {
-    let half = HALF
-        .iter()
-        .map(|&(cp, bits)| make(cp, grid_polys(bits, 2), "half"))
-        .collect();
-    let quadrant = QUADRANT
-        .iter()
-        .map(|&(cp, bits)| make(cp, grid_polys(bits, 2), "quadrant"))
-        .collect();
-    let mut sextant = Vec::new();
-    for bits in 1..63 {
-        if bits == 21 || bits == 42 {
-            continue; // the left and right half blocks
-        }
-        sextant.push(make(
-            sextant_code_point(bits),
-            grid_polys(bits, 3),
-            "sextant",
-        ));
-    }
-    let wedge = WEDGES
-        .iter()
-        .map(|(cp, polys)| make(*cp, polys.iter().map(|p| p.to_vec()).collect(), "wedge"))
-        .collect();
-    let mut octant = Vec::new();
-    let mut index = 0;
-    for bits in 0..256 {
-        if octant_reused(bits).is_some() {
-            continue;
-        }
-        octant.push(make(0x1cd00 + index, grid_polys(bits, 4), "octant"));
-        index += 1;
-    }
-    for bits in OCTANT_EIGHTH_BLOCKS {
-        let cp = octant_reused(bits).flatten().unwrap_or_default();
-        octant.push(make(cp, grid_polys(bits, 4), "octant"));
-    }
-    Table {
-        space: make(0x20, Vec::new(), "half"),
-        full: make(0x2588, vec![rect(0.0, 0.0, 1.0, 1.0)], "half"),
-        classes: [half, quadrant, sextant, wedge, octant],
-    }
-}
-
-/// The tables are built on first use, so a process that only reads cached faces never pays for
-/// them.
-fn table() -> &'static Table {
-    static TABLE: OnceLock<Table> = OnceLock::new();
-    TABLE.get_or_init(build)
-}
-
-/// Shapes of the octant patterns the search leaves out; chafa may still print them, and scoring
-/// its output needs their shape.
-const LEFT_OUT_OCTANTS: [(u32, u32); 6] = [
-    (0x01, 0x1cea8),
-    (0x02, 0x1ceab),
-    (0x40, 0x1cea3),
-    (0x80, 0x1cea0),
-    (0x14, 0x1fbe6),
-    (0x28, 0x1fbe7),
-];
-
-/// Any glyph this table knows by its character, the left-out octant characters included; None
-/// for a character it does not know. A character two glyphs share is the later one's.
-pub fn glyph_by_char(ch: &str) -> Option<&'static Glyph> {
-    static LEFT_OUT: OnceLock<Vec<Glyph>> = OnceLock::new();
-    static BY_CHAR: OnceLock<HashMap<String, &'static Glyph>> = OnceLock::new();
-    let by_char = BY_CHAR.get_or_init(|| {
-        let left_out = LEFT_OUT.get_or_init(|| {
-            LEFT_OUT_OCTANTS
-                .iter()
-                .map(|&(bits, cp)| make(cp, grid_polys(bits, 4), "octant"))
+/// The glyphs of the set `name`; none for one without shapes, and for `eighths`.
+pub fn glyphs(name: &str) -> Vec<Shape> {
+    let grid = |(cp, bits), rows| (cp, mask_of(&grid_polys(bits, rows)));
+    let all: Vec<(u32, u64)> = match name {
+        "half" => HALF.into_iter().map(|glyph| grid(glyph, 2)).collect(),
+        "quadrant" => QUADRANT.into_iter().map(|glyph| grid(glyph, 2)).collect(),
+        "sextant" => {
+            // Without the left and the right half block.
+            let all = (1..63).filter(|bits| ![21, 42].contains(bits));
+            all.map(|bits| grid((sextant_code_point(bits), bits), 3))
                 .collect()
-        });
-        let t = table();
-        let all = [&t.space, &t.full]
-            .into_iter()
-            .chain(t.classes.iter().flatten())
-            .chain(left_out.iter());
-        all.map(|g| (g.ch.clone(), g)).collect()
-    });
-    by_char.get(ch).copied()
-}
-
-/// The glyphs a step adds over the one below it, in table order (for the test card); None for
-/// an unknown step.
-pub fn class_glyphs(step: &str) -> Option<&'static [Glyph]> {
-    let i = step_index(step);
-    (i >= 0).then(|| table().classes[i as usize].as_slice())
-}
-
-/// Every glyph usable at `step`: space, the full block and all classes up to the step, each 8x8
-/// mask once (the first glyph in ladder order keeps it). None for an unknown step.
-pub fn glyphs_for(step: &str) -> Option<&'static [&'static Glyph]> {
-    static FOR_STEP: [OnceLock<Vec<&'static Glyph>>; 5] = [const { OnceLock::new() }; 5];
-    let top = usize::try_from(step_index(step)).ok()?;
-    let list = FOR_STEP[top].get_or_init(|| {
-        let t = table();
-        let mut seen = HashSet::new();
-        [&t.space, &t.full]
-            .into_iter()
-            .chain(t.classes[..=top].iter().flatten())
-            .filter(|g| seen.insert(g.mask))
-            .collect()
-    });
-    Some(list.as_slice())
-}
-
-/// The test card's colours: one colour on another, so a glyph the terminal or font cannot draw
-/// stands out as a box, a question mark or a gap.
-const CARD_FG: [f64; 3] = [255.0, 176.0, 0.0];
-const CARD_BG: [f64; 3] = [24.0, 32.0, 72.0];
-
-/// The test card: for each step, a label and the glyphs it adds, `per_row` to a row (the pinned
-/// digest uses 26). The steps a terminal draws correctly, read from the top, are the steps it can
-/// be given. A `per_row` of 0 counts as 1.
-pub fn test_card_lines(per_row: usize) -> Vec<String> {
-    let per_row = per_row.max(1);
-    let paint = sgr_fg(CARD_FG) + &sgr_bg(CARD_BG);
-    let mut lines = Vec::new();
-    for (i, step) in STEPS.iter().enumerate() {
-        let glyphs = &table().classes[i];
-        lines.push(format!("{}. {step} ({} glyphs)", i + 1, glyphs.len()));
-        for chunk in glyphs.chunks(per_row) {
-            let row: Vec<&str> = chunk.iter().map(|g| g.ch.as_str()).collect();
-            lines.push(format!("   {paint} {} \x1b[0m", row.join(" ")));
         }
-    }
-    lines
+        "wedge" => WEDGES.map(|(cp, polys)| (cp, mask_of(polys))).into(),
+        "octant" => {
+            let own = (0..256).filter(|bits| octant_reused(*bits).is_none());
+            let own = (0x1cd00..).zip(own);
+            let reused = OCTANT_EIGHTH_BLOCKS.into_iter();
+            let reused = reused.filter_map(|bits| Some((octant_reused(bits)??, bits)));
+            own.chain(reused).map(|glyph| grid(glyph, 4)).collect()
+        }
+        _ => Vec::new(),
+    };
+    let shape = |(cp, mask)| Some((char::from_u32(cp)?, mask));
+    let all = all.into_iter().filter_map(shape);
+    all.map(|(glyph, mask)| Shape { glyph, mask }).collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
+    use sha1::{Digest, Sha1};
+
     use super::*;
 
-    fn ones(g: &Glyph) -> u32 {
-        g.mask.iter().map(|&b| u32::from(b)).sum()
+    fn mask(set: &str, cp: u32) -> u64 {
+        let found = glyphs(set).into_iter().find(|s| s.glyph as u32 == cp);
+        found.expect("it is in the set").mask
+    }
+
+    fn is_on(mask: u64, x: usize, y: usize) -> bool {
+        mask >> (y * SIDE + x) & 1 == 1
     }
 
     #[test]
     fn sextants_follow_their_bit_pattern() {
-        let sextants = class_glyphs("sextant").unwrap();
+        let sextants = glyphs("sextant");
         assert_eq!(sextants.len(), 60);
         let want = [
             (1, 0x1fb00),
@@ -433,124 +286,69 @@ mod tests {
         ];
         let rows = [(0, 3), (3, 5), (5, 8)];
         for (bits, code) in want {
-            let g = sextants.iter().find(|s| s.cp == code).expect("sextant");
+            let mask = mask("sextant", code);
             for i in 0..6 {
                 let (r0, r1) = rows[i / 2];
                 let c0 = (i % 2) * 4;
-                let on = u8::from(bits & (1 << i) != 0);
                 for y in r0..r1 {
                     for x in c0..c0 + 4 {
-                        assert_eq!(g.mask[y * GRID + x], on, "pattern {bits} at {x},{y}");
+                        let on = bits & (1 << i) != 0;
+                        assert_eq!(is_on(mask, x, y), on, "pattern {bits} at {x},{y}");
                     }
                 }
             }
         }
-        assert!(!sextants.iter().any(|s| s.cp == 0x258c || s.cp == 0x2590));
+        assert!(!sextants.iter().any(|s| "▌▐".contains(s.glyph)));
     }
 
     #[test]
     fn octants_leave_out_the_rare_characters() {
-        let octants = class_glyphs("octant").unwrap();
-        let proper: Vec<u32> = octants
-            .iter()
-            .map(|g| g.cp)
-            .filter(|n| (0x1cd00..=0x1cde5).contains(n))
-            .collect();
-        let distinct: HashSet<_> = proper.iter().collect();
-        assert_eq!((proper.len(), distinct.len()), (230, 230));
-        let mut eighths: Vec<u32> = octants
-            .iter()
-            .map(|g| g.cp)
-            .filter(|n| !(0x1cd00..=0x1cde5).contains(n))
-            .collect();
-        eighths.sort();
-        assert_eq!(eighths, vec![0x2582, 0x2586, 0x1fb82, 0x1fb85]);
-        let excluded = [0x1cea0, 0x1cea3, 0x1cea8, 0x1ceab, 0x1fbe6, 0x1fbe7];
-        for s in STEPS {
-            assert!(
-                !glyphs_for(s)
-                    .unwrap()
-                    .iter()
-                    .any(|g| excluded.contains(&g.cp))
-            );
-        }
-        let first = octants.iter().find(|g| g.cp == 0x1cd00).unwrap();
-        assert!(first.mask[2 * GRID] == 1 && first.mask[0] == 0 && ones(first) == 8);
-    }
-
-    #[test]
-    fn each_step_includes_the_one_below() {
-        for i in 1..STEPS.len() {
-            let cps =
-                |s: &str| -> Vec<u32> { glyphs_for(s).unwrap().iter().map(|g| g.cp).collect() };
-            let (lower, upper) = (cps(STEPS[i - 1]), cps(STEPS[i]));
-            assert!(lower.iter().all(|c| upper.contains(c)), "{}", STEPS[i]);
-        }
-        for s in STEPS {
-            let list = glyphs_for(s).unwrap();
-            let keys: HashSet<_> = list.iter().map(|g| g.mask).collect();
-            assert_eq!(keys.len(), list.len(), "{s}");
-            assert!(
-                list.iter()
-                    .filter(|g| g.ch != " " && g.ch != "█")
-                    .all(|g| ones(g) > 0 && ones(g) < (GRID * GRID) as u32)
-            );
-        }
-        let half: String = glyphs_for("half")
-            .unwrap()
-            .iter()
-            .map(|g| g.ch.as_str())
-            .collect();
-        assert_eq!(half, " █▀▄▌▐");
-        assert!(glyphs_for("huge").is_none() && class_glyphs("huge").is_none());
+        let all = glyphs("octant").into_iter().map(|s| s.glyph as u32);
+        let (own, mut reused): (Vec<u32>, Vec<u32>) =
+            all.partition(|cp| (0x1cd00..=0x1cde5).contains(cp));
+        let distinct: HashSet<_> = own.iter().collect();
+        assert_eq!((own.len(), distinct.len()), (230, 230));
+        reused.sort();
+        assert_eq!(reused, [0x2582, 0x2586, 0x1fb82, 0x1fb85]);
+        let first = mask("octant", 0x1cd00);
+        assert!(is_on(first, 0, 2) && !is_on(first, 0, 0) && first.count_ones() == 8);
     }
 
     #[test]
     fn wedges_come_from_their_polygons() {
-        let w = class_glyphs("wedge").unwrap();
-        assert_eq!(w.len(), 52);
-        let g = w.iter().find(|x| x.cp == 0x1fb3c).unwrap();
-        let on = |x: usize, y: usize| g.mask[y * GRID + x] == 1;
+        assert_eq!(glyphs("wedge").len(), 52);
+        let corner = mask("wedge", 0x1fb3c);
+        let on = |x, y| is_on(corner, x, y);
         assert!(on(0, 7) && on(0, 6) && !on(0, 4) && !on(5, 7) && !on(7, 0));
-        let tri = w.iter().find(|x| x.cp == 0x1fb6c).unwrap();
-        assert!(tri.mask[3 * GRID] == 1 && tri.mask[3 * GRID + 7] == 0);
+        let left = mask("wedge", 0x1fb6c);
+        assert!(is_on(left, 0, 3) && !is_on(left, 7, 3));
     }
 
+    /// Digests that were recorded from the implementation of 3.x: a blank, the full block and the
+    /// glyphs of all sets up to this one, each pattern once, as the glyph and its 64 bits.
     #[test]
-    fn glyphs_are_found_by_character() {
-        assert_eq!(glyph_by_char("▀").map(|g| g.cp), Some(0x2580));
-        assert_eq!(glyph_by_char("\u{1cea8}").map(|g| g.step), Some("octant"));
-        assert!(glyph_by_char("x").is_none());
-    }
-
-    fn sha1_hex(text: &str) -> String {
-        use sha1::{Digest, Sha1};
-        crate::text::hex(&Sha1::digest(text.as_bytes()))
-    }
-
-    /// Pinned digests of the tables (each step's glyphs as `ch` followed by its mask, one per
-    /// line, and the test card at 26 per row, joined by newlines), recorded from the former
-    /// implementation, which is no longer in the repository.
-    #[test]
-    fn the_tables_and_the_test_card_are_3xs() {
-        let want = [
+    fn the_tables_are_those_of_3x() {
+        let mut lines = vec![(' ', 0), ('█', !0)];
+        for (set, digest) in [
             ("half", "ed972633effe062676bd6c05d5a3446778a4205e"),
             ("quadrant", "4204b3332db28a25aabf6a23cd8e197c2b8f78ee"),
             ("sextant", "e835ec829452d3f34048c03f8b4f05ae55d35626"),
             ("wedge", "8b2b11569c36441d0faa20de663f8dd09a5e85e9"),
             ("octant", "fd0e5d1cafc185eb3b6f6f5879be0c4c75f6daaa"),
-        ];
-        for (step, digest) in want {
-            let lines: Vec<String> = glyphs_for(step)
-                .unwrap()
-                .iter()
-                .map(|g| g.ch.clone() + &g.mask.iter().map(|b| b.to_string()).collect::<String>())
-                .collect();
-            assert_eq!(sha1_hex(&lines.join("\n")), digest, "{step}");
+        ] {
+            for Shape { glyph, mask } in glyphs(set) {
+                if !lines.iter().any(|(_, known)| *known == mask) {
+                    lines.push((glyph, mask));
+                }
+            }
+            let bits = |mask: u64| (0..64).map(move |i| char::from(b'0' + (mask >> i & 1) as u8));
+            let text = lines.iter().map(|(glyph, mask)| {
+                let line = std::iter::once(*glyph).chain(bits(*mask));
+                line.collect::<String>()
+            });
+            let text = Vec::from_iter(text).join("\n");
+            let is = crate::text::hex(&Sha1::digest(text.as_bytes()));
+            assert_eq!(is, digest, "{set}");
         }
-        assert_eq!(
-            sha1_hex(&test_card_lines(26).join("\n")),
-            "7c028277c7d103ad1671fee8ad7c34c8ae3a2e95"
-        );
     }
 }

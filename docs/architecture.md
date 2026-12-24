@@ -44,7 +44,7 @@ crates/gamebar/       the claude-game-bar binary: the bar process (bar/), instal
                       (rates_writer.rs), the file lock, the runtime directory, versions and their
                       signatures (install/, identity.rs)
 crates/xtask/         developer tooling: `cargo xtask measure`, `golden`, `sweep`, `skins` and
-                      `release`
+                      `release`; the skins that only `measure` draws (measure/)
 skins/                the skins of this repository: minimal (compiled into the binary) and test
 golden/               what those two show at some sizes
 skin-lib/             what every Luau skin finds: the standard library (stdlib.luau, compiled into
