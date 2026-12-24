@@ -1,7 +1,7 @@
 //! A skin's package on disk, as its scripts read it and, in the user's own skin, write it.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
@@ -30,7 +30,10 @@ pub struct SkinPackage {
     is_own: bool,
     /// The files that an own skin asked for, as they were then.
     seen: RefCell<BTreeMap<String, Stamp>>,
-    /// The last of them that was looked at.
+    /// The files that its scripts wrote. Nobody looks at them: every session that draws the skin
+    /// writes them, and would start the others anew for it.
+    written: RefCell<BTreeSet<String>>,
+    /// The last of the files that was looked at.
     last: RefCell<String>,
 }
 
@@ -46,6 +49,7 @@ impl SkinPackage {
             root,
             is_own,
             seen: RefCell::default(),
+            written: RefCell::default(),
             last: RefCell::default(),
         };
         // Whatever becomes of the skin, these two decide what it is.
@@ -56,7 +60,7 @@ impl SkinPackage {
 
     fn note(&self, path: &str) {
         // A downloaded skin is replaced as a whole, so nobody asks about its files.
-        if self.is_own {
+        if self.is_own && !self.written.borrow().contains(path) {
             let mut seen = self.seen.borrow_mut();
             if seen.len() < SEEN && !seen.contains_key(path) {
                 let root = self.root.canonicalize();
@@ -123,10 +127,10 @@ impl Package for SkinPackage {
             ));
         }
         self.write_file(path, bytes).map_err(fs_error)?;
-        // What the skin wrote itself does not start it anew.
-        if let Some(seen) = self.seen.borrow_mut().get_mut(path) {
-            let root = self.root.canonicalize();
-            *seen = root.ok().and_then(|root| stamp(&root, path));
+        self.seen.borrow_mut().remove(path);
+        let mut written = self.written.borrow_mut();
+        if written.len() < SEEN {
+            written.insert(path.into());
         }
         Ok(())
     }
@@ -231,8 +235,11 @@ mod tests {
         let root = tmp.path().join("skin");
         fs::create_dir_all(root.join("lib")).unwrap();
         let package = SkinPackage::new(root.clone(), true);
-        for path in ["a", "lib/a"] {
-            assert_eq!(package.read(path, 9), Err(FsError::NotFound));
+        for path in ["a", "lib/a", "b"] {
+            // One is written before anybody asked for it.
+            if path != "b" {
+                assert_eq!(package.read(path, 9), Err(FsError::NotFound));
+            }
             package.write(path, b"1").unwrap();
             package.write(path, b"\xff\0").unwrap();
             assert_eq!(package.read(path, 9).unwrap(), b"\xff\0");
@@ -259,7 +266,15 @@ mod tests {
         }
         assert_eq!(fs::read(tmp.path().join("outside")).unwrap(), b"x");
         assert_eq!(fs::read_dir(root.join("lib")).unwrap().count(), 1);
-        fs::write(root.join("a"), "by hand").unwrap();
+        // Another session's scripts write them too.
+        for path in ["a", "b"] {
+            fs::write(root.join(path), "another").unwrap();
+            assert_eq!(package.read(path, 9).unwrap(), b"another");
+            fs::write(root.join(path), "one more").unwrap();
+        }
+        assert!(!package.has_changed());
+        assert_eq!(package.read("c", 9), Err(FsError::NotFound));
+        fs::write(root.join("c"), "by hand").unwrap();
         assert!(package.has_changed());
     }
 }

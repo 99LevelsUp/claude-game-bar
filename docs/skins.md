@@ -91,7 +91,8 @@ their least size, then those with a `priority` are left out, the lowest first, a
 where that does not depend on what is in it.
 
 **Colours** are `#rrggbb`, `#rrggbbaa`, a CSS name or `transparent`. The bar does not know the terminal's
-background, so on it a partly transparent colour is as good as none.
+background, so on it a partly transparent colour is as good as none. A cell of a terminal has two
+colours at most, one of the glyph and one behind it, whatever lies on top of what.
 
 ## Values
 
@@ -99,8 +100,9 @@ background, so on it a partly transparent colour is as good as none.
 `metrics.context.used.value` is what it is now, for a decision; it is `nil` while there is none.
 A metric is measured only while something uses it.
 
-A surface function runs again when its surface changes size, when a value it uses comes or goes, when a
-text that it read with `.value` changes, and after `refresh()`. It does not run for every new number, so
+A surface function runs again when its surface changes size, when a value it uses comes or goes and
+stays so for two refreshes, when a text that it read with `.value` changes, and after `refresh()`. It
+does not run for every new number, so
 do not compute texts from numbers: `format`, `colors`, `map`, `trend` and `history(metric, seconds)` do
 that in the element.
 
@@ -163,6 +165,8 @@ end
 
 `require("looks")` loads `looks.luau` of the skin, and `read("note.txt")` gives the content of any of its
 files. A path never leads out of the folder. `write(path, bytes)` works only in a skin of the user's own.
+A file that the skin's scripts wrote no longer starts the skin anew when it changes: every session
+writes it. To load one that you changed by hand, choose another skin and then this one again.
 
 There is no network, no process and no other file, and no `loadstring`, `getfenv`, `setfenv` or
 `rawset`. Loading may take 200 ms, a surface function 20 ms, a coroutine 5 ms between two `wait`s, all
