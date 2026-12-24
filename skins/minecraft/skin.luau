@@ -120,6 +120,8 @@ end)
 local function status(): Element
 	return grid {
 		name = "status",
+		-- It keeps its row while nothing is known, so that nothing jumps later.
+		ch_height = 1,
 		align = "stretch",
 		column_defs = { "auto", "*", "auto" },
 		meter {

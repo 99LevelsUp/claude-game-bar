@@ -81,6 +81,7 @@ type Seen = {
 	errors: number?,
 	agents: { Agent },
 	branch: string?,
+	is_same_branch: boolean,
 	ahead: number?,
 	pr: string?,
 	context: number?,
@@ -88,20 +89,21 @@ type Seen = {
 }
 
 -- What is there now. A value that is missing for a while stays what it was in `old`; those of Git only
--- as long as the branch is the same.
+-- as long as the branch is known to be the same.
 local function look(old: Seen?): Seen
 	local agents = {}
 	for _, agent in metrics.agents.list.value or {} do
 		table.insert(agents, { key = agent.key, label = agent.label or "agent" })
 	end
-	local before: Seen = old or { agents = {} }
-	local branch = git.branch.value or before.branch
-	local is_same = branch == before.branch
+	local before: Seen = old or { agents = {}, is_same_branch = false }
+	local branch = git.branch.value
+	local is_same = branch ~= nil and branch == before.branch
 	return {
 		model = metrics.model.name.value or before.model,
 		errors = metrics.activity.errors.value or before.errors,
 		agents = agents,
 		branch = branch,
+		is_same_branch = is_same,
 		ahead = git.ahead.value or if is_same then before.ahead else nil,
 		pr = git.pr.value or if is_same then before.pr else nil,
 		context = metrics.context.used.value or before.context,
@@ -153,8 +155,8 @@ local DEATHS = {
 	"was pricked to death",
 }
 
--- Says what changed from `old` to `new`; false when nothing did. `age` is for how
--- many seconds the branch has been the same.
+-- Says what changed from `old` to `new`; false when nothing did. `age` is for how many seconds the
+-- branch has been the same.
 local function tell(old: Seen, new: Seen, age: number): boolean
 	said = false
 	local me, others = players()
@@ -174,7 +176,7 @@ local function tell(old: Seen, new: Seen, age: number): boolean
 	for _, title in finished() do
 		advance(me, short(title))
 	end
-	if new.branch == old.branch then
+	if new.is_same_branch then
 		if new.ahead == 0 and old.ahead and old.ahead > 0 then
 			say(me, "nothing left to push. all my loot is in the chest")
 		end
@@ -329,6 +331,7 @@ end
 
 -- Waits until the chat is shown. What it sees first is no news.
 local function start(): Seen
+	open = {}
 	while not chat.is_shown do
 		wait(1)
 	end
@@ -352,7 +355,7 @@ animate(function()
 			seen, age = start(), 0
 		end
 		local new = look(seen)
-		age = if new.branch == seen.branch then age + 1 else 0
+		age = if new.is_same_branch then age + 1 else 0
 		quiet -= 1
 		if tell(seen, new, age) then
 			quiet = PACE

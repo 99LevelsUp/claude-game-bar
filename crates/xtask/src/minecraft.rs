@@ -83,6 +83,7 @@ fn session(more: impl IntoIterator<Item = (&'static str, MetricValue)>) -> Value
         ("context.used", MetricValue::Percent(40.0)),
         ("limits.per5h", MetricValue::Percent(30.0)),
         ("activity.errors", MetricValue::Count(3.0)),
+        ("git.branch", MetricValue::text("main")),
         ("git.ahead", MetricValue::Count(2.0)),
     ];
     still.into_iter().chain(more).collect()
@@ -90,20 +91,23 @@ fn session(more: impl IntoIterator<Item = (&'static str, MetricValue)>) -> Value
 
 #[test]
 fn hearts_are_what_is_left_of_the_limit_and_hunger_of_the_context() {
-    for (used, left) in [(Some(0.0), 10), (Some(30.0), 7), (Some(100.0), 0)] {
-        let used = used.map(MetricValue::Percent);
-        let of = |key| used.clone().map(|used| (key, used));
-        let values: Values = of("limits.per5h")
-            .into_iter()
-            .chain(of("context.used"))
-            .collect();
-        let lines = &lines_after((80, 5), &[(values, 1)])[0];
+    let percent = MetricValue::Percent;
+    for (limit, context, hearts, hunger) in [
+        (0.0, 100.0, 10, 0),
+        (30.0, 60.0, 7, 4),
+        (80.0, 10.0, 2, 9),
+        (100.0, 0.0, 0, 10),
+    ] {
+        let values = [
+            ("limits.per5h", percent(limit)),
+            ("context.used", percent(context)),
+        ];
+        let lines = &lines_after((80, 5), &[(session(values), 1)])[0];
         let status = strip_ansi(&lines[0]);
         let marks: String = status.chars().filter(|c| "♥♡🍖🦴".contains(*c)).collect();
-        let gone = 10 - left;
-        let hearts = "♥".repeat(left) + &"♡".repeat(gone);
-        let hunger = "🦴".repeat(gone) + &"🍖".repeat(left);
-        assert_eq!(marks, hearts + &hunger, "{used:?}");
+        let hearts = "♥".repeat(hearts) + &"♡".repeat(10 - hearts);
+        let hunger = "🦴".repeat(10 - hunger) + &"🍖".repeat(hunger);
+        assert_eq!(marks, hearts + &hunger, "{limit} {context}");
     }
 }
 
@@ -326,9 +330,9 @@ fn old_messages_go_away() {
 #[test]
 fn what_is_not_known_is_not_shown_as_nothing_used() {
     let lines = &lines_after((80, 5), &[(Values::default(), 1)])[0];
-    let text = strip_ansi(&lines.join("\n"));
-    assert!(!text.contains(['♥', '♡', '🍖', '🦴']), "{text}");
-    assert!(text.contains(" - "), "{text}");
+    let status = strip_ansi(&lines[0]);
+    assert!(!status.contains(['♥', '♡', '🍖', '🦴']), "{status}");
+    assert_eq!(strip_ansi(&lines[1]).trim(), "-");
 }
 
 #[test]
@@ -486,6 +490,13 @@ fn another_branch_is_no_news() {
         (on("b", Some("open"), 2.0), 3),
     ];
     assert!(!is_news(&late, "who wants to trade?"));
+    let mut nowhere = session([
+        ("git.pr", MetricValue::Enum("merged".into())),
+        ("git.ahead", MetricValue::Count(0.0)),
+    ]);
+    nowhere.shift_remove("git.branch");
+    let lost = [open(), (nowhere.clone(), 3), (nowhere, 3)];
+    assert!(!is_news(&lost, "The End?") && !is_news(&lost, "loot"));
     let late = [
         open(),
         (on("b", None, 2.0), 5),
@@ -560,6 +571,44 @@ fn another_size_keeps_the_chat_and_tells_nothing_of_the_time_between() {
     let deaths = ["hit the ground too hard", "tried to swim in lava"];
     assert!(!frames.iter().any(|f| f.contains(deaths[0])));
     assert!(at(22).contains(deaths[1]), "{}", at(22));
+}
+
+#[test]
+fn a_task_that_was_done_while_the_chat_was_hidden_is_no_news() {
+    let task = |status: &str| {
+        let fields = vec![
+            ("status", MetricValue::Enum(status.into())),
+            ("title", MetricValue::text("Fix the door")),
+        ];
+        let key = "1".into();
+        session([("tasks.list", MetricValue::Items(vec![Item { key, fields }]))])
+    };
+    let size = |quarter| {
+        if (20..32).contains(&quarter) {
+            (80, 5)
+        } else {
+            (300, 5)
+        }
+    };
+    let steps = [
+        (task("pending"), 6),
+        (session([]), 6),
+        (task("completed"), 4),
+    ];
+    let frames = tried(|| {
+        let mut all = String::new();
+        play_resized(
+            &minecraft(),
+            size,
+            GlyphSets::default(),
+            &steps,
+            |_, lines| {
+                all += &strip_ansi(&lines.join("\n"));
+            },
+        )?;
+        Some(all)
+    });
+    assert!(!frames.contains("advancement"));
 }
 
 #[test]
