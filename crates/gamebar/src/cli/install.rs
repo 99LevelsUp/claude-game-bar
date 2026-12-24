@@ -24,9 +24,12 @@ pub fn install(setup: &Setup, out: &mut dyn Write) -> Result<bool, String> {
         .map_err(not_released)?;
 
     let dir = &setup.install_dir;
-    let made = dir.parent().map_or(Ok(()), fs::create_dir_all);
-    made.and_then(|()| ensure_owner_only(dir))
-        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    fs::create_dir_all(&setup.user_dir)
+        .map_err(|e| format!("{}: {e}", setup.user_dir.display()))?;
+    // Whoever may write to the folder of the installs could put another in the place of this one.
+    for dir in dir.parent().into_iter().chain([dir.as_path()]) {
+        ensure_owner_only(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
     let lock = InstallLock::acquire(dir, LOCKED).map_err(|e| e.to_string())?;
     let folder = place(&lock, &binary, &release, None, setup.key.as_ref())?;
     drop(lock);

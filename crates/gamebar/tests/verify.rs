@@ -137,6 +137,17 @@ fn a_damaged_version_is_placed_anew() {
     assert_eq!(fs::read(&exe).unwrap(), b"binary");
     // The damaged one lies aside until old versions are removed.
     assert_eq!(folders(&dir).len(), 2);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |mode| fs::Permissions::from_mode(mode);
+        fs::set_permissions(&exe, mode(0o400)).unwrap();
+        assert_eq!(put(), name);
+        assert_eq!(
+            fs::metadata(&exe).unwrap().permissions().mode() & 0o777,
+            0o500
+        );
+    }
 }
 
 #[test]

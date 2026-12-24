@@ -73,8 +73,10 @@ pub fn place(
     ensure_owner_only(&bin).map_err(failed)?;
     let name = release.folder();
     let target = bin.join(&name);
+    let exe = target.join(binary_name());
     let is_there = check_owner_only(&target).is_ok()
-        && verified(&target.join(binary_name()), key).is_ok_and(|there| there == *release);
+        && verified(&exe, key).is_ok_and(|there| there == *release)
+        && may_start(&exe);
     if !is_there {
         let staging = aside(&bin);
         let placed = stage(&staging, binary, release).and_then(|()| {
@@ -97,6 +99,18 @@ pub fn place(
         record.write(lock.install_dir()).map_err(failed)?;
     }
     Ok(name)
+}
+
+/// Whether the user may start `exe`; a copy of a backup may have lost that.
+#[cfg(unix)]
+fn may_start(exe: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(exe).is_ok_and(|m| m.permissions().mode() & 0o100 != 0)
+}
+
+#[cfg(windows)]
+fn may_start(_: &Path) -> bool {
+    true
 }
 
 /// A path in `bin` that nobody can know before.
