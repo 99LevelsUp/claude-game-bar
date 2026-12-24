@@ -244,12 +244,25 @@ fn a_large_update_is_told_of_once_and_waits_for_the_users_word() {
         Vec::<String>::new(),
         "another package, no other version"
     );
-    // What the user was asked of is not what is there now.
     let now = find_offer(&u.store(), &u.settings.sources, wish, NOW, true).unwrap();
+    assert_eq!(code_of(&waiting().unwrap()), now.sha256[..32]);
+    // What the user was asked of is not what is there now.
     let outcome = u.store().install(&now, NOW, &agreed(&next_code));
     assert!(matches!(outcome, Outcome::Large(_)), "{outcome:?}");
     let outcome = u.store().install(&offer, NOW, &agreed(&code));
     assert_eq!(outcome, Outcome::Installed);
+    assert_eq!(u.version(), "1.1.0");
+}
+
+#[test]
+fn an_update_that_is_no_longer_large_needs_no_word() {
+    let u = User::new();
+    let content = vec![0; (200 << 20) + 1];
+    let large = skin("doom", "1.1.0", "x", vec![file("package/big", &content)]);
+    u.server.offer("a/skins", &[("doom", "1.1.0", 1, &large)]);
+    assert_eq!(u.check(NOW).len(), 1);
+    u.offer("a/skins", "1.1.0");
+    assert_eq!(u.check(NOW + DAY), Vec::<String>::new());
     assert_eq!(u.version(), "1.1.0");
 }
 

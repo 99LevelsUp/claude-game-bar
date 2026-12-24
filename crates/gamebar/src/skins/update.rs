@@ -326,11 +326,13 @@ fn update(
                 continue;
             };
             let key = key(source.as_str(), &skin.name, &offer.version);
-            // The user knows of it. Should its source have put another package in its place, what
-            // they were told to write does not agree to that one, and they are asked again.
+            // The user knows of it, unless its source put another package in its place: that one may
+            // need no word of theirs, or another one than they were told.
             if let Some(told) = memory.waiting.get_mut(&key) {
-                told.is_offered = true;
-                continue;
+                told.is_offered = told.large.sha256 == offer.sha256;
+                if told.is_offered {
+                    continue;
+                }
             }
             let how = How {
                 over: Over::This(skin.clone()),
@@ -339,13 +341,14 @@ fn update(
             match store.install(offer, after(now, start), &how) {
                 Outcome::Large(large) => {
                     let command = confirm_command(&skin.name);
-                    let folder = offer.folder();
-                    told.push(ask(&folder, source.as_str(), &large, &command));
+                    let text = ask(&offer.folder(), source.as_str(), &large, &command);
                     let one = Told {
                         large,
                         is_offered: true,
                     };
-                    memory.waiting.insert(key, one);
+                    if memory.waiting.insert(key, one).is_none() {
+                        told.push(text);
+                    }
                 }
                 Outcome::Failed(why) => told.push(why),
                 Outcome::Busy => {
