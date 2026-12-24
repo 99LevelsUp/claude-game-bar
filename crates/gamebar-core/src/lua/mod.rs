@@ -56,7 +56,7 @@ use scheduler::{Built, Dependency, Reads};
 use tree::Tree;
 
 /// The file a skin starts with.
-const ENTRY: &str = "skin.luau";
+pub const ENTRY: &str = "skin.luau";
 /// The memory one skin's state may take.
 const MEMORY: usize = 32 * 1024 * 1024;
 /// Every state starts its random numbers here, so that equal inputs give equal frames.
@@ -191,6 +191,8 @@ pub struct Script {
     shared: Rc<Shared>,
     vars: RefCell<vars::State>,
     built: RefCell<Vec<Built>>,
+    /// The metrics that were demanded last.
+    demanded: RefCell<BTreeSet<&'static str>>,
     walks: Cell<usize>,
     /// The time of the first frame and of the last one.
     times: Cell<Option<(f64, f64)>>,
@@ -272,6 +274,7 @@ impl Script {
             shared,
             vars: RefCell::new(vars),
             built: RefCell::default(),
+            demanded: RefCell::default(),
             walks: Cell::default(),
             times: Cell::default(),
             is_full: Cell::default(),

@@ -13,7 +13,7 @@ use gamebar_core::lua::{
 };
 use gamebar_core::metrics::registry::Registry;
 use gamebar_core::metrics::value::{MetricValue, Values};
-use gamebar_core::text::strip_ansi;
+use gamebar_core::text::{JoinedEmoji, strip_ansi};
 
 const MINIMAL: &str = "surfaces.under = function() return text { value = 'minimal' } end";
 const BOTH: &[(Surface, usize, usize)] = &[(Surface::Under, 40, 3), (Surface::Above, 40, 3)];
@@ -53,6 +53,7 @@ impl Session {
             values,
             surfaces: self.surfaces,
             glyphs: GlyphSets::default(),
+            joined: JoinedEmoji::default(),
         });
         // As the bar does, which has saved nothing yet.
         if let Some(script) = self.stage.chosen() {
@@ -211,11 +212,9 @@ fn a_coroutine_that_fails_stops_and_shows_on_its_surface() {
     assert_eq!(s.shown(), clean("1"));
     for _ in 0..3 {
         s.frame(None);
-        assert_eq!(
-            s.under().lines().collect::<Vec<_>>()[..2],
-            ["2", "skin.luau:7: tripped"]
-        );
-        assert!(s.shown().1);
+        // The mark is on the last row that is drawn.
+        let row = format!("{:39}!", "skin.luau:7: tripped");
+        assert_eq!(s.under(), format!("2\n{row}"));
         assert_eq!(s.on(Surface::Above), "above");
     }
     assert_eq!(s.stage.next_wake(), None);

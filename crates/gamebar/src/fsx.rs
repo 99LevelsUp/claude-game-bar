@@ -2,8 +2,8 @@
 //!
 //! For folders others can plant files in: a link there must not lead out of the folder.
 
-use std::fs::{self, Metadata};
-use std::io;
+use std::fs::{self, Metadata, OpenOptions};
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 /// Whether `meta`, taken without following links, is a link: a symbolic link, or on Windows any
@@ -26,6 +26,29 @@ pub fn is_link(meta: &Metadata) -> bool {
 pub fn real_dir(dir: &Path) -> io::Result<Option<Metadata>> {
     let meta = fs::symlink_metadata(dir)?;
     Ok((meta.is_dir() && !is_link(&meta)).then_some(meta))
+}
+
+/// The content of the file `path`, at most one byte over `most` of it, so that the caller can tell
+/// that it is too large. Anything but a file is refused, without waiting: opening a pipe takes until
+/// somebody opens its other end.
+pub fn read_file(path: &Path, most: usize) -> io::Result<Vec<u8>> {
+    let refused = || io::Error::other("not a file");
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    // Windows does not open a folder and says only that access is denied.
+    #[cfg(windows)]
+    if !fs::metadata(path)?.is_file() {
+        return Err(refused());
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(refused());
+    }
+    let mut bytes = Vec::new();
+    file.take(most as u64 + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// The real path of `relative` inside `root`, resolved now. Refuses a `relative` that is not made
@@ -137,6 +160,26 @@ pub(crate) mod tests {
         refused(&root, "in/b.luau");
         assert!(real_dir(&root.join("in")).unwrap().is_none());
         assert!(real_dir(&root.join("a")).unwrap().is_some());
+    }
+
+    #[test]
+    fn what_is_no_file_is_not_opened() {
+        let (tmp, root) = package();
+        assert_eq!(read_file(&tmp.path().join("x"), 7).unwrap(), b"outside");
+        assert_eq!(read_file(&tmp.path().join("x"), 3).unwrap(), b"outs");
+        let missing = read_file(&root.join("none"), 1).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        assert_eq!(read_file(&root, 1).unwrap_err().to_string(), "not a file");
+        #[cfg(unix)]
+        {
+            let pipe = root.join("pipe");
+            let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+            assert!(made.unwrap().success());
+            let (tell, told) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tell.send(read_file(&pipe, 1).is_err()));
+            let wait = std::time::Duration::from_secs(10);
+            assert_eq!(told.recv_timeout(wait), Ok(true));
+        }
     }
 
     #[cfg(unix)]

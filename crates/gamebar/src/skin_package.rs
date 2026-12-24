@@ -1,13 +1,12 @@
 //! A skin's package on disk, as its scripts read it.
 
-use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use gamebar_core::host::FsError;
 use gamebar_core::lua::Package;
 
-use crate::fsx::resolve_inside;
+use crate::fsx::{read_file, resolve_inside};
 use crate::host::fs_error;
 
 /// The folder of one skin.
@@ -21,15 +20,7 @@ impl SkinPackage {
     }
 
     fn read_file(&self, path: &str, most: usize) -> io::Result<Vec<u8>> {
-        let file = resolve_inside(&self.root, Path::new(path))?;
-        // Opening anything else could wait for a writer that never comes.
-        if !file.metadata()?.is_file() {
-            return Err(io::Error::other("not a file"));
-        }
-        let mut bytes = Vec::new();
-        File::open(file)?
-            .take(most as u64 + 1)
-            .read_to_end(&mut bytes)?;
+        let bytes = read_file(&resolve_inside(&self.root, Path::new(path))?, most)?;
         if bytes.len() > most {
             return Err(io::Error::other("the file is too large"));
         }

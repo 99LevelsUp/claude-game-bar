@@ -11,7 +11,7 @@ use gamebar_core::glyph_sets::GlyphSets;
 use gamebar_core::host::FsError;
 use gamebar_core::lua::{Change, Frame, Package, Script, Surface, Vars};
 use gamebar_core::metrics::value::{MetricValue, Values};
-use gamebar_core::text::strip_ansi;
+use gamebar_core::text::{JoinedEmoji, strip_ansi};
 
 pub struct OneFile(pub String);
 
@@ -60,6 +60,7 @@ impl Skin {
             values,
             surfaces,
             glyphs: self.glyphs.get(),
+            joined: JoinedEmoji::default(),
         });
     }
 
