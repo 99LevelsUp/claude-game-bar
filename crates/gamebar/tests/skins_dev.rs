@@ -78,7 +78,11 @@ fn a_downloaded_skin_is_copied_and_drawn_by_every_session() {
     // Its user takes it away, and the download is drawn again.
     fs::remove_dir_all(&own).unwrap();
     assert!(s.shows("a/skins"));
-    for (name, part) in [("dom", "there is no skin"), ("../doom", "is not the name")] {
+    for (name, part) in [
+        ("dom", "there is no skin"),
+        ("../doom", "is not the name"),
+        ("..", "is not the name"),
+    ] {
         let why = s.ask(&format!("dev {name}"));
         assert!(why.contains(part), "{why}");
     }

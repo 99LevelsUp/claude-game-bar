@@ -40,6 +40,9 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
 pub fn start(user_dir: &Path, name: &str) -> Result<(), String> {
     let skins = skins_dir(user_dir);
     let failed = |why: String| format!("{name} is not copied: {why}");
+    if !gamebar_core::skin_manifest::is_name(name) {
+        return Err(format!("{name:?} is not the name of a skin"));
+    }
     // While it is held, nobody replaces what is copied.
     let _lock = store::lock(&skins, Duration::from_secs(1)).map_err(|e| failed(e.to_string()))?;
     let own = skins.join(name);

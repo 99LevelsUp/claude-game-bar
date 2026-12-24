@@ -197,7 +197,14 @@ impl Work {
         if settings.sources.is_empty() {
             return;
         }
-        let version = settings.pins.get(name).and_then(|v| version_of(v));
+        let pin = settings.pins.get(name);
+        let version = pin.and_then(|v| version_of(v));
+        if pin.is_some() && version.is_none() {
+            let why = format!(
+                "{name} is not downloaded: its pin is no version; /game-bar skin unpin {name}"
+            );
+            return self.warn(&why);
+        }
         let wish = Wish {
             name,
             source: None,

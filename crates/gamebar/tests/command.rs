@@ -219,6 +219,17 @@ fn a_pin_that_is_no_version_is_told_of() {
     let said = s.ask("use doom");
     let why = r#"doom is pinned to "1.0", which is no version; /game-bar skin unpin doom"#;
     assert_eq!(said, why);
+
+    // Nor is it downloaded because a session asks for it.
+    let s = u.session_with(&[("GAMEBAR_SKIN", "doom")], true);
+    let is_it = |l: &serde_json::Value| {
+        l["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("its pin is no version"))
+    };
+    s.line(LONG, |l| l["type"] == "warning" && is_it(l))
+        .expect("no warning");
+    assert!(find(&u.dir(), "doom").is_err());
 }
 
 #[test]
