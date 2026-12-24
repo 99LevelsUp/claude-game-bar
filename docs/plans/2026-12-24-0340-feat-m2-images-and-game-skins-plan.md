@@ -208,8 +208,8 @@ emoji and signs that every supported terminal draws.
   of the context, the level bar the 7-day limit. Below is a hotbar of nine slots with a frame. The
   surface under the prompt has five rows at most, so a slot is one row, with its mark beside its
   value and not above it as in 3.x.
-- **The slot in the hand** is that of what just happened, for six seconds; otherwise another one every
-  seven seconds.
+- **The slot in the hand** is that of what just happened, until six seconds after the expression is gone;
+  otherwise another one every seven seconds.
 - **Order of giving way**: wide slots with whole values, the chat, then the slots from the right; the
   frame of the hotbar below five rows, the hotbar below three. Hearts, hunger and the level stay down to
   two rows; one row has the numbers, and those say what is used.
