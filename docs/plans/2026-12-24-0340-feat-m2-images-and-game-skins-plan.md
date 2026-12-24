@@ -28,7 +28,8 @@ after them.
 | G2 | `canvas`, `marks`, the fast surfaces, clicks, the test card, fonts, replay | EL-52, EL-53, EL-60, EL-61, SURF-12, SURF-13, RAS-5, PERF-7, DEV-11 |
 
 Each PR starts from the one before. D1 changes what a metric means, so its analysis goes to the owner
-before the skin is drawn with it. This plan details G1; D1 to X2 get their own section when they start.
+before the skin is drawn with it. This plan details G1 and D2; the others get their own section when they start. D2 does not wait
+for the owner's answer on D1: the skin shows the health level, however that is worked out.
 
 ## G1: how it works
 
@@ -159,6 +160,33 @@ After U1: when picking takes more than 2 ms for 16 rows of a new mugshot on the 
 reading 42 headers more than 20 ms on Windows, that part moves into the thread before U2 starts.
 Measured with all sets: 1.1 ms on the Raspberry Pi and 0.9 to 1.2 ms on Windows for a new mugshot of
 24 x 16 cells, 0.13 ms and 0.07 ms when it is known; 42 headers take 0.1 ms and 4 ms. Both stay.
+
+## D2: the DOOM skin
+
+A downloaded skin in `skins/doom/`: `skin.luau`, `manifest.toml` and the 42 pictures of the 3.x skin.
+Nothing of it is in the binary, and the bar learns nothing about DOOM.
+
+- **The face** stands exactly in the middle and is never cut; the panels beside it give way. Its
+  picture is `dead` or `god` without a health; `ouch`, `kill`, `evl`, `tl` and `tr` with the health
+  level; for any other expression the calm face that looks ahead; and without an expression one of
+  three glances, a new one every two seconds. An `animate` looks at the two metrics four times a
+  second, for an expression lasts 1.5 s and a surface is built anew only after two refreshes.
+- **The panels** are those of 3.x: MODEL and USAGE left of the face, PROJECT and ACTIVITY right of it;
+  from 134 columns on also PROJECT to the far left and TASKS, AGENTS and SYSTEM to the right. SAVE is
+  left out, for 4.0 has no metric for it. They fill the width. Titles only from five rows on.
+- **Below three rows** there is one line without the face.
+- **Order of giving way**: SYSTEM, AGENTS, TASKS, PROJECT, MODEL. USAGE and ACTIVITY stay.
+
+| Unit | What | Proof |
+|---|---|---|
+| V1 | the skin | the types; every size from 58 x 1 to 200 x 5 without an error; the places as golden files at five sizes; the owner looks at the frames |
+| V2 | the face | for each expression with each health the very file that is converted; at every size from three rows on nothing of the face is cut or dropped |
+| V3 | the documents and the check of the types in the CI | the check runs over the skin |
+| V4 | the cost | the measurement of DEV-9 with this skin on both machines |
+
+**Before the merge** the owner decides about the pictures: they are from DOOM (1993), id Software, and
+a merge publishes the skin with them. 3.x did so with a credit in its README. The credit goes into the
+description of the skin and into `docs/skins.md`; whether that is enough is not a technical question.
 
 ## Limits (closes the limits of RAS-4)
 
