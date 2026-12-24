@@ -1,7 +1,7 @@
 // A child speaking another protocol, and the child's own notices.
 import { expect, test } from 'claude-code/testing'
 
-import { answer, fakeHost, settle, statusLine } from './fake'
+import { BRIDGE, WANTED, answer, fakeHost, release, settle, statusLine } from './fake'
 
 test('a child of an unknown protocol draws one notice line and no frame', async ($, on) => {
   const host = fakeHost(on)
@@ -24,18 +24,18 @@ test('a child of an unknown protocol draws one notice line and no frame', async 
 })
 
 test('a child of another protocol that names the wanted binary hands over to it', async ($, on) => {
-  const host = fakeHost(on)
+  const host = fakeHost(on, { installed: [await release('3.9.0')] })
   const ui = await $.ui.mount(statusLine())
   await settle(host)
-  const wanted = '/opt/gamebar/bin/4.0.0-alpha.0-0123456789/claude-game-bar'
+  host.place(WANTED)
   host.child().hello(2)
-  host.child().say({ type: 'restart', path: wanted })
+  host.child().say({ type: 'restart', path: BRIDGE })
   host.child().exit(0)
   await settle(host)
   await host.clock.advance(1_000)
   await settle(host)
   expect(host.children).toHaveLength(2)
-  expect(host.child().argv).toEqual([wanted, 'bar'])
+  expect(host.child().argv).toEqual([BRIDGE, 'bar'])
   host.child().hello()
   host.child().frame('bar', 116, 1)
   await settle(host)
@@ -97,18 +97,18 @@ test('a protocol notice the host refuses to store is stored again', async ($, on
 })
 
 for (const isStuck of [false, true]) test(`a child whose first line${isStuck ? ', after a stuck keepalive,' : ''} names the wanted binary hands over to it`, async ($, on) => {
-  const host = fakeHost(on)
+  const host = fakeHost(on, { installed: [await release('3.9.0')] })
   const ui = await $.ui.mount(statusLine())
   await settle(host)
-  const wanted = '/opt/gamebar/bin/4.0.0-alpha.0-0123456789/claude-game-bar'
+  host.place(WANTED)
   if (isStuck) host.child().say({ type: 'keepalive', stuck_ms: 6_000 })
-  host.child().say({ type: 'restart', path: wanted })
+  host.child().say({ type: 'restart', path: BRIDGE })
   host.child().exit(0)
   await settle(host)
   await host.clock.advance(1_000)
   await settle(host)
   expect(host.children).toHaveLength(2)
-  expect(host.child().argv).toEqual([wanted, 'bar'])
+  expect(host.child().argv).toEqual([BRIDGE, 'bar'])
   host.child().hello()
   host.child().frame('bar', 116, 1)
   await settle(host)

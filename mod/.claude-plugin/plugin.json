@@ -6,10 +6,16 @@
   "engines": { "claude-code": ">=2.1.348" },
   "types": "./types/index.d.ts",
   "userConfig": {
-    "bridgePath": {
+    "installDir": {
       "type": "string",
-      "title": "Bridge executable",
-      "description": "Absolute path of the claude-game-bar binary the mod starts as its bridge. claude-game-bar install writes it.",
+      "title": "Install directory",
+      "description": "Absolute path of the directory that holds the bar's versions. claude-game-bar install writes it. Read from your own settings, never from a project's.",
+      "default": ""
+    },
+    "developmentBinary": {
+      "type": "string",
+      "title": "Development build",
+      "description": "Absolute path of a claude-game-bar binary that you built yourself. It is started unchecked in place of the installed one, and the bar marks it. Read from your own settings, never from a project's.",
       "default": ""
     }
   }

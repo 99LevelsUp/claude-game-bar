@@ -72,14 +72,23 @@ line is not `hello`, or whose `hello` names another protocol version, draws no f
 notice until it reloads, unless the process hands over to another binary.
 
 The mod (`mod/hooks/index.ts`) holds one such child per session. It starts it at the first status
-line ask on a terminal, as `<binary> bar`, with the binary's path from its `bridgePath` option, and
+line ask on a terminal, as `<binary> bar`, and
 draws the newest frame as the status line's text. When the session's id changes (`/clear`, a
 resume), it ends the old child's input and starts a new child that is sent the new id first; the
 id is compared on the mod's 1 s tick, so no single event is relied on. A child that sends no line
 for 5 s is closed and started again with a 1 to 30 s backoff; without a line the mod draws the last
-frame faint after 5 s and a notice after 30 s. A `restart` line hands over to the binary it names;
-a binary handed over to that names yet another is not followed, and a notice says so until the mod
-reloads.
+frame faint after 5 s and a notice after 30 s. After a `restart` line the version the mod wants
+starts; one that wants to hand over again is not followed, and a notice says so until the mod
+reloads. When the wanted version cannot take over, the one before it goes on, and the mod no longer
+names a version to it.
+
+Which binary it starts, the mod finds out at every start (`mod/hooks/install.ts`). The install
+directory holds one owner-only folder per version, `bin/<version>-<hash>/`, with the binary and its
+manifest `release.json`: the version, the target, the binary's SHA-256 and the owner's Ed25519
+signature over the three (`crates/gamebar/src/install/verify.rs`). The signature is checked before a
+version is placed and before a running process hands over to one. The mod cannot check a signature,
+so it compares the binary with its manifest right before it starts it. A folder that no process ran
+from for 30 days is removed, at most once a day; the current version stays.
 
 - From the mod's data the process composes the payload the render reads
   (`crates/gamebar/src/bar/payload.rs`, whose header lists each field and its source). A field the
@@ -132,8 +141,7 @@ reloads.
 - The mod's `hello` names the plugin's version (`crates/gamebar/src/bar/version.rs`). A process of
   another version looks for that version among its install's owner-only version folders and, when
   it is there, answers `restart` with its binary and ends. When it is not, the process draws anyway
-  with a warning that it is behind and looks again about once a minute. No version is promoted
-  into a folder yet.
+  with a warning that it is behind and looks again about once a minute.
 - The process lowers its own priority once its `hello` is out, so the bar yields to the work the
   machine is for. It never reads Claude Code's `settings.json`.
 - The runtime directory is made before the first render that uses it, owner-only. One that is not

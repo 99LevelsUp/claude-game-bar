@@ -7,7 +7,7 @@
 //! The shim sends:
 //!
 //! ```json
-//! {"type": "hello", "protocol": 1, "version": "0.1.0", "hangs": 0}
+//! {"type": "hello", "protocol": 1, "version": "0.1.0", "hangs": 0, "development": true}
 //! {"type": "site", "columns": 116, "maxRows": 5}
 //! {"type": "session", "id": "<id>", "cwd": "/w/p", "transcriptPath": "/t.jsonl",
 //!  "model": "Opus 5.5", "repo": {"root": "/w/p", "remote": "git@host:o/p.git", "internal": false, "name": null}}
@@ -48,7 +48,8 @@
 //! drawn for. `restart` names the binary to start in this process's place; the process ends right
 //! after it. `chosen` says that another skin is drawn from now on, or the same one anew, so the hangs
 //! that were counted no longer count. The shim's `hello` names the plugin's version, the version it
-//! wants, and says how often this session's process was ended because a render did not end.
+//! wants, and says how often this session's process was ended because a render did not end. It names
+//! no version when the one it wants cannot run, and says so when the binary is a development build.
 
 use std::collections::HashMap;
 
@@ -72,6 +73,8 @@ pub enum ShimLine {
         version: Option<String>,
         /// How often a render of this session hung.
         hangs: u32,
+        /// Whether the user named this binary as a build of their own.
+        development: bool,
     },
     /// The status line's site: its width and the rows an answer may take.
     Site {
@@ -134,6 +137,7 @@ impl ShimLine {
                     None => 0,
                     Some(_) => size(&obj, "hangs")?,
                 },
+                development: obj.get("development") == Some(&Value::Bool(true)),
             }),
             "site" => Ok(ShimLine::Site {
                 columns: size(&obj, "columns")?,
@@ -295,11 +299,15 @@ mod tests {
             ShimLine::Hello {
                 protocol: 1,
                 version: Some("x".into()),
-                hangs: 0
+                hangs: 0,
+                development: false
             }
         );
         let again = ShimLine::decode(r#"{"type":"hello","protocol":1,"hangs":2}"#).unwrap();
         assert!(matches!(again, ShimLine::Hello { hangs: 2, .. }));
+        let build = ShimLine::decode(r#"{"type":"hello","protocol":1,"development":true}"#);
+        let is_build = |l| matches!(l, ShimLine::Hello { development, .. } if development);
+        assert!(is_build(build.unwrap()));
         assert_eq!(
             ShimLine::decode(r#"{"type":"site","columns":80,"maxRows":3}"#).unwrap(),
             ShimLine::Site {

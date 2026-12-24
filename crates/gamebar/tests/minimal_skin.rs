@@ -222,6 +222,17 @@ fn a_change_of_the_settings_is_seen_within_a_second() {
 }
 
 #[test]
+fn a_development_build_is_marked_unless_there_is_an_error_to_mark() {
+    let mut s = Session::new();
+    s.show.is_development = true;
+    let last = |lines: Vec<String>| lines.last().unwrap().chars().last();
+    assert_eq!(last(s.drawn(80, 3)), Some('d'));
+    s.skin("bad", "surfaces.under = function() error('no') end");
+    s.set("GAMEBAR_SKIN", "bad");
+    assert_eq!(last(s.drawn(80, 3)), Some('!'));
+}
+
+#[test]
 fn a_skin_that_hung_twice_is_left_out_until_another_is_chosen() {
     let mut s = Session::new();
     s.skin(

@@ -125,6 +125,8 @@ struct Playing {
 /// The skin that a session shows, once it has drawn.
 pub struct Show {
     wake: Arc<dyn Fn() + Send + Sync>,
+    /// Whether to mark the bar as drawn by a development build.
+    pub is_development: bool,
     playing: Option<Playing>,
     /// Whether there is no room to draw in.
     is_hidden: bool,
@@ -161,6 +163,7 @@ impl Show {
     pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Show {
         Show {
             wake,
+            is_development: false,
             playing: None,
             is_hidden: false,
             is_unsettled: false,
@@ -221,7 +224,7 @@ impl Show {
         };
         let notices = playing.stage.take_notices();
         self.warnings.extend(notices);
-        playing.draw();
+        playing.draw(self.is_development);
         playing.lines.clone()
     }
 
@@ -424,7 +427,7 @@ impl Playing {
         self.took[0].note(start.elapsed());
     }
 
-    fn draw(&mut self) {
+    fn draw(&mut self, is_development: bool) {
         let is_same = self.stage.take_change(Surface::Under) == Change::None;
         if is_same && self.drawn_for == Some(self.room) {
             return;
@@ -433,6 +436,9 @@ impl Playing {
         let start = Instant::now();
         let mut cells = Cells::new(width, height).with_joined_emoji(joined);
         self.stage.draw(Surface::Under, &mut cells);
+        if is_development && !self.stage.has_error() {
+            cells.mark_development();
+        }
         self.took[1].note(start.elapsed());
         let start = Instant::now();
         self.lines = cells.lines();

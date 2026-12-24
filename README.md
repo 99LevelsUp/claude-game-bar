@@ -76,17 +76,17 @@ The selected hotbar slot jumps to what just happened and wanders on its own when
    claude --plugin-dir mod
    ```
 
-3. Point the mod at the binary: set the plugin's `bridgePath` option to the binary's absolute path. The mod reads it from the settings' `pluginConfigs`, under the key `game-bar`, `game-bar@inline` or `game-bar@<marketplace>`, as `options.bridgePath`:
+3. Point the mod at the binary: set the plugin's `developmentBinary` option to the binary's absolute path, in your own `settings.json`, under `pluginConfigs`:
 
    ```json
    {
      "pluginConfigs": {
-       "game-bar": { "options": { "bridgePath": "<absolute path to claude-game-bar>" } }
+       "game-bar": { "options": { "developmentBinary": "<absolute path to claude-game-bar>" } }
      }
    }
    ```
 
-   The mod reads the path again every time it starts the bar, so a new build takes effect at the next start. [mod/README.md](mod/README.md) describes the mod.
+   A `d` in the bar's last cell says that a development build draws. The mod reads the path again every time it starts the bar, so a new build takes effect at the next start. [mod/README.md](mod/README.md) describes the mod.
 
 ## Choosing a skin
 

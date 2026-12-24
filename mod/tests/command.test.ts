@@ -90,7 +90,7 @@ test('a bar that ends, or none, is told at once', async ($, on) => {
 })
 
 test('without a binary the command says what the status line says', async ($, on) => {
-  const host = fakeHost(on, { bridgePath: null })
+  const host = fakeHost(on, { installed: [] })
   const ui = await $.ui.mount(statusLine())
   await settle(host)
   expect((await run($, 'skin list')).text).toContain('no bar binary is set up')

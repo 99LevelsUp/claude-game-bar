@@ -5,9 +5,10 @@ use super::{Cell, Cells, Glyph, Ink, Rgba, printable};
 use crate::text::{Ellipsis, cut};
 
 const RED: Rgba = Rgba::opaque([255, 85, 85]);
+const YELLOW: Rgba = Rgba::opaque([241, 250, 140]);
 
 impl Cells {
-    fn write_over(&mut self, x: usize, y: usize, width: usize, text: &str) {
+    fn write_over(&mut self, x: usize, y: usize, width: usize, text: &str, color: Rgba) {
         self.look_through(None);
         for x in x..self.width.min(x + width) {
             if let Some(i) = self.index(x, y) {
@@ -16,7 +17,7 @@ impl Cells {
             }
         }
         let ink = Ink {
-            color: Some(RED),
+            color: Some(color),
             ..Ink::default()
         };
         self.draw(x, y, text, &ink);
@@ -40,7 +41,7 @@ impl Cells {
     pub fn write_error(&mut self, y: usize, text: &str) {
         let text = printable(text, self.joined);
         let text = cut(&text, self.width.saturating_sub(2), Ellipsis::Right);
-        self.write_over(0, y, self.width, &text);
+        self.write_over(0, y, self.width, &text, RED);
     }
 
     /// Takes away the rows below everything that is drawn, down to `least` rows.
@@ -52,8 +53,17 @@ impl Cells {
 
     /// Marks the last cell of the last row: something is wrong.
     pub fn mark_error(&mut self) {
+        self.mark("!", RED);
+    }
+
+    /// Marks the same cell: a development build draws.
+    pub fn mark_development(&mut self) {
+        self.mark("d", YELLOW);
+    }
+
+    fn mark(&mut self, text: &str, color: Rgba) {
         if let (Some(x), Some(y)) = (self.width.checked_sub(1), self.height.checked_sub(1)) {
-            self.write_over(x, y, 1, "!");
+            self.write_over(x, y, 1, text, color);
         }
     }
 }

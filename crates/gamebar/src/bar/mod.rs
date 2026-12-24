@@ -659,9 +659,11 @@ impl Bar {
                     protocol,
                     version,
                     hangs,
+                    development,
                 },
             ) if protocol == PROTOCOL => {
                 self.greeting = Greeting::Spoken;
+                self.show.is_development = development;
                 self.hangs = hangs;
                 if let Some(wanted) = version {
                     self.want_version(&wanted);
