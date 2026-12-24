@@ -195,10 +195,10 @@ fn pick(picture: &Picture, ground: Option<Rgb>, shapes: &Shapes) -> Picked {
     let mut opaque = 0;
     let mut colors = [Rgb::default(); PARTS];
     for (i, part) in picture.iter().enumerate() {
-        let Rgba([r, g, b, alpha]) = *part;
+        let Rgba([r, g, b, _]) = *part;
         match part.over(ground) {
             Some(color) => colors[i] = color,
-            None if alpha >= 128 => colors[i] = [r, g, b],
+            None if part.is_there() => colors[i] = [r, g, b],
             None => continue,
         }
         opaque |= 1 << i;

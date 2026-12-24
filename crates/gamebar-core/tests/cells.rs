@@ -42,13 +42,22 @@ fn the_later_glyph_is_shown_and_a_space_shows_the_one_beneath() {
 }
 
 #[test]
-fn a_glyph_keeps_the_background_it_was_drawn_on() {
-    let l = line(2, |c| {
-        c.fill(0, 0, 2, 1, RED);
-        c.draw(0, 0, "a", &Ink::default());
-        c.draw(0, 0, "  ", &on(BLUE));
-    });
-    assert_eq!(l, "\x1b[48;2;255;0;0ma\x1b[48;2;0;0;255m \x1b[0m");
+fn a_later_colour_hides_or_tints_the_glyph_beneath() {
+    let over_a = |draw: fn(&mut Cells)| {
+        line(2, |c| {
+            c.fill(0, 0, 2, 1, RED);
+            c.draw(0, 0, "a", &ink(BLUE));
+            draw(c);
+        })
+    };
+    let hidden = over_a(|c| _ = c.draw(0, 0, " ", &on(BLUE)));
+    assert_eq!(hidden, "\x1b[48;2;0;0;255m \x1b[48;2;255;0;0m \x1b[0m");
+    assert_eq!(over_a(|c| c.fill(0, 0, 1, 1, BLUE)), hidden);
+    let tinted = over_a(|c| c.fill(0, 0, 1, 1, HALF_WHITE));
+    assert_eq!(
+        tinted,
+        "\x1b[48;2;255;128;128m\x1b[38;2;128;128;255ma\x1b[48;2;255;0;0m \x1b[0m"
+    );
 }
 
 #[test]
@@ -58,10 +67,11 @@ fn a_half_transparent_colour_mixes_only_with_a_known_one() {
         c.fill(0, 0, 1, 1, HALF_WHITE);
     });
     assert_eq!(known, "\x1b[48;2;255;128;128m \x1b[0m");
-    let mut rounded = Cells::new(1, 1);
-    rounded.fill(0, 0, 1, 1, Rgba::opaque([50, 0, 255]));
-    rounded.fill(0, 0, 1, 1, Rgba([101, 1, 255, 128]));
-    assert_eq!(rounded.ground(0, 0), Some([76, 1, 255]));
+    let rounded = line(1, |c| {
+        c.fill(0, 0, 1, 1, Rgba::opaque([50, 0, 255]));
+        c.fill(0, 0, 1, 1, Rgba([101, 1, 255, 128]));
+    });
+    assert_eq!(rounded, "\x1b[48;2;76;1;255m \x1b[0m");
     let unknown = line(1, |c| c.fill(0, 0, 1, 1, HALF_WHITE));
     assert_eq!(unknown, " ");
 
@@ -86,14 +96,18 @@ fn a_half_transparent_colour_mixes_only_with_a_known_one() {
 }
 
 #[test]
-fn the_colour_beneath_is_known_once_something_opaque_lies_there() {
+fn all_but_a_shape_is_drawn_only_over_a_colour_that_is_known() {
     let mut c = Cells::new(2, 1);
-    assert_eq!(c.ground(0, 0), None);
+    assert!(!c.draw_around(0, 0, "▌", &ink(BLUE)));
     c.fill(0, 0, 9, 9, RED);
-    c.draw(1, 0, "a", &on(BLUE));
-    assert_eq!(c.ground(0, 0), Some([255, 0, 0]));
-    assert_eq!(c.ground(1, 0), Some([0, 0, 255]));
-    assert_eq!(c.ground(2, 0), None);
+    assert!(c.draw_around(0, 0, "▌", &ink(BLUE)));
+    assert_eq!(
+        c.lines(),
+        ["\x1b[48;2;0;0;255m\x1b[38;2;255;0;0m▌\x1b[48;2;255;0;0m \x1b[0m"]
+    );
+    assert!(!c.draw_around(1, 0, "a", &ink(BLUE)));
+    assert!(!c.draw_around(1, 0, "▌", &Ink::default()));
+    assert!(c.draw_around(2, 0, "▌", &ink(BLUE)), "outside is nothing");
 }
 
 #[test]
@@ -129,7 +143,12 @@ fn a_wide_glyph_takes_two_cells_and_is_never_half_drawn() {
         c.draw(0, 0, "🖤", &plain);
         c.draw(1, 0, " ", &on(RED));
     });
-    assert_eq!(beneath_a_space, "🖤");
+    assert_eq!(beneath_a_space, " \x1b[48;2;255;0;0m \x1b[0m");
+    let beneath_a_faint_one = line(2, |c| {
+        c.draw(0, 0, "🖤", &plain);
+        c.draw(1, 0, " ", &on(HALF_WHITE));
+    });
+    assert_eq!(beneath_a_faint_one, "🖤");
 }
 
 #[test]
@@ -264,11 +283,11 @@ fn no_control_character_reaches_the_terminal() {
 #[test]
 fn what_lies_outside_is_left_out() {
     let mut c = Cells::new(2, 1);
+    c.fill(1, 0, usize::MAX, usize::MAX, RED);
     c.draw(1, 0, "abc", &Ink::default());
     c.draw(0, 1, "x", &Ink::default());
     c.draw(5, 0, "x", &Ink::default());
     assert_eq!(c.draw(usize::MAX, 0, "🖤x", &Ink::default()), 3);
-    c.fill(1, 0, usize::MAX, usize::MAX, RED);
-    assert_eq!(c.lines(), [" a"]);
+    assert_eq!(c.lines(), [" \x1b[48;2;255;0;0ma\x1b[0m"]);
     assert_eq!(Cells::new(0, 2).lines(), ["", ""]);
 }

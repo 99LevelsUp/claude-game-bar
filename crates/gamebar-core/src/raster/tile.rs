@@ -4,6 +4,7 @@
 //! what else is drawn in the cell, and is decided when that is known ([`super::pick`]).
 
 use std::collections::BTreeMap;
+use std::ops::Index;
 
 use super::decode::{header, lines};
 use super::pick::{PARTS, Picture};
@@ -43,13 +44,23 @@ impl Tile {
         (self.columns, self.cells.len() / self.columns)
     }
 
+    #[cfg(test)]
+    pub(crate) fn of(columns: usize, cells: Vec<Picture>) -> Tile {
+        Tile { columns, cells }
+    }
+
     pub fn bytes(&self) -> usize {
         size_of_val(&self.cells[..])
     }
+}
 
-    /// The picture of the cell in the column `x` and the row `y`.
-    pub fn cell(&self, x: usize, y: usize) -> Option<&Picture> {
-        (x < self.columns).then(|| self.cells.get(y * self.columns + x))?
+/// The picture of the cell in a column and a row.
+impl Index<[usize; 2]> for Tile {
+    type Output = Picture;
+
+    fn index(&self, [x, y]: [usize; 2]) -> &Picture {
+        assert!(x < self.columns, "no column {x}");
+        &self.cells[y * self.columns + x]
     }
 }
 
@@ -220,7 +231,7 @@ mod tests {
 
     /// The colour of a part of a tile, counted over all cells.
     fn part(tile: &Tile, x: usize, y: usize) -> [u8; 4] {
-        tile.cell(x / 8, y / 8).unwrap()[y % 8 * 8 + x % 8].0
+        tile[[x / 8, y / 8]][y % 8 * 8 + x % 8].0
     }
 
     #[test]
@@ -317,7 +328,6 @@ mod tests {
         for (x, y) in [(5, 15), (10, 15), (8, 11), (0, 0)] {
             assert_eq!(part(&tile, x, y)[3], 0, "{x}, {y}");
         }
-        assert_eq!((tile.cell(2, 0), tile.cell(0, 2)), (None, None));
         // A file that has grown since is drawn whole.
         let tile = convert(&file, &job((2, 2), (1, 1))).unwrap();
         assert!(tile.cells[0].iter().all(|c| c.0 == RED));

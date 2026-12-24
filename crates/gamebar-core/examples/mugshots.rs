@@ -41,7 +41,7 @@ fn draw(tile: &Tile, picker: &mut Picker, scale: usize, out: &mut String) {
         rows * 16
     );
     for (x, y) in (0..rows).flat_map(|y| (0..columns).map(move |x| (x, y))) {
-        let is = picker.pick(tile.cell(x, y).unwrap(), None);
+        let is = picker.pick(&tile[[x, y]], None);
         let mut rect = |[r, g, b]: Rgb, (at, down): (usize, usize), (width, height)| {
             let (x, y) = (x * 8 + at, y * 16 + down * 2);
             let _ = write!(
@@ -87,7 +87,7 @@ fn main() {
                 let start = Instant::now();
                 for cell in 0..tile.size().0 * tile.size().1 {
                     let (x, y) = (cell % tile.size().0, cell / tile.size().0);
-                    black_box(picker.pick(tile.cell(x, y).unwrap(), None));
+                    black_box(picker.pick(&tile[[x, y]], None));
                 }
                 start.elapsed()
             };

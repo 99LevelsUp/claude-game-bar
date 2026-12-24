@@ -6,8 +6,9 @@
 
 use std::fmt::Write;
 
-use super::{Cells, Glyph, Link, Rgb};
+use super::{Cells, Link, Rgb, Shown};
 use crate::ansi::RESET;
+use crate::raster::pick::Picker;
 
 /// What the terminal was last told.
 #[derive(Default)]
@@ -49,32 +50,41 @@ fn sgr(out: &mut String, code: u8, color: Option<Rgb>) {
 }
 
 impl Cells {
-    /// The lines of the frame, each as wide as the surface.
-    pub fn lines(&self) -> Vec<String> {
-        (0..self.height).map(|y| self.line(y)).collect()
+    /// The lines of the frame, each as wide as the surface. `picker` finds the glyphs of images.
+    pub fn lines_with(&self, picker: &mut Picker) -> Vec<String> {
+        (0..self.height).map(|y| self.line(y, picker)).collect()
     }
 
-    fn line(&self, y: usize) -> String {
+    /// The lines with the glyphs that every terminal has.
+    pub fn lines(&self) -> Vec<String> {
+        self.lines_with(&mut Picker::default())
+    }
+
+    fn line(&self, y: usize, picker: &mut Picker) -> String {
         let mut out = String::with_capacity(self.width * 2);
         let mut pen = Pen::default();
         for cell in &self.cells[y * self.width..(y + 1) * self.width] {
-            match &cell.glyph {
-                Glyph::Rest => {}
-                Glyph::None => {
-                    pen.set_link(&mut out, cell.link.as_ref());
-                    pen.set_background(&mut out, cell.ground);
-                    out.push(' ');
+            if cell.shown == Shown::Rest {
+                continue;
+            }
+            pen.set_link(&mut out, cell.link.as_ref());
+            match &cell.shown {
+                Shown::Picture(parts) => {
+                    let picked = picker.pick(parts.get(), cell.ground);
+                    pen.set_background(&mut out, picked.background);
+                    if picked.glyph != ' ' {
+                        pen.set_color(&mut out, picked.color);
+                    }
+                    out.push(picked.glyph);
                 }
-                Glyph::Drawn {
-                    text,
-                    color,
-                    background,
-                    ..
-                } => {
-                    pen.set_link(&mut out, cell.link.as_ref());
-                    pen.set_background(&mut out, *background);
+                Shown::Glyph { text, color, .. } => {
+                    pen.set_background(&mut out, cell.ground);
                     pen.set_color(&mut out, *color);
                     out.push_str(text);
+                }
+                Shown::Nothing | Shown::Rest => {
+                    pen.set_background(&mut out, cell.ground);
+                    out.push(' ');
                 }
             }
         }

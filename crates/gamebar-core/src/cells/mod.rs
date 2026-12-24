@@ -2,8 +2,8 @@
 //! terminal output.
 //!
 //! Elements draw bottom to top, a parent before its children: [`Cells::fill`] lays a colour,
-//! [`Cells::draw`] writes text over it ([`compose`] says how the layers of one cell mix), and
-//! [`Cells::lines`] turns the result into lines ([`emit`]).
+//! [`Cells::draw`] writes text and [`Cells::draw_tile`] an image over it ([`compose`] says how the
+//! layers of one cell mix), and [`Cells::lines_with`] turns the result into lines ([`emit`]).
 //!
 //! Nothing drawn can carry a terminal command: a control character in a text is replaced as it is
 //! written, and a [`Link`] exists only for an address without one.
@@ -17,6 +17,8 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::rc::Rc;
 
+use crate::raster::pick::Picture;
+use crate::raster::tile::Tile;
 use crate::text::{JOINER, JoinedEmoji, chain_len, joined_len};
 
 pub use color::{Gradient, Rgb, Rgba};
@@ -64,27 +66,35 @@ impl Default for Ink {
     }
 }
 
+/// The colours of the parts of a cell, each with its opacity.
+#[derive(Clone, Debug, PartialEq)]
+enum Parts {
+    /// A cell of an image, by its column and row, that nothing is mixed with.
+    Tile(Rc<Tile>, [u16; 2]),
+    Own(Box<Picture>),
+}
+
 /// What a cell shows over its ground.
 #[derive(Clone, Debug, Default, PartialEq)]
-enum Glyph {
+enum Shown {
     #[default]
-    None,
-    Drawn {
+    Nothing,
+    Glyph {
         text: Box<str>,
         is_wide: bool,
+        /// None for the terminal's own text colour.
         color: Option<Rgb>,
-        /// The ground when the glyph was drawn; None when it is not known.
-        background: Option<Rgb>,
     },
     /// The second cell of the wide glyph to its left.
     Rest,
+    Picture(Parts),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Cell {
-    /// The colour the layers so far give the cell; None while it is not known.
+    /// The colour beneath what is shown; None while it is not known.
     ground: Option<Rgb>,
-    glyph: Glyph,
+    shown: Shown,
     link: Option<Link>,
 }
 

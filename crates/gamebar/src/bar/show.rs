@@ -21,6 +21,7 @@ use gamebar_core::glyph_sets::GlyphSets;
 use gamebar_core::host::{FsError, Host, env_get};
 use gamebar_core::lua::{Change, ENTRY, Frame, Package, Skin, Stage, Surface, Vars};
 use gamebar_core::metrics::value::Values;
+use gamebar_core::raster::pick::Picker;
 use gamebar_core::render_timing::Took;
 use gamebar_core::skin_manifest::is_name;
 use gamebar_core::text::JoinedEmoji;
@@ -118,6 +119,7 @@ struct Playing {
     vars: Option<VarsSync>,
     room: Room,
     glyphs: GlyphSets,
+    picker: Picker,
     drawn_for: Option<Room>,
     lines: Vec<String>,
     /// How long the scripts with their layouts took, putting the cells together, and writing them.
@@ -267,6 +269,7 @@ impl Show {
                 vars: None,
                 room: Room::default(),
                 glyphs: GlyphSets::default(),
+                picker: Picker::default(),
                 drawn_for: None,
                 lines: Vec::new(),
                 took: Default::default(),
@@ -488,7 +491,8 @@ impl Playing {
         }
         self.note(1, start);
         let start = Instant::now();
-        self.lines = cells.lines();
+        self.picker.use_sets(self.glyphs);
+        self.lines = cells.lines_with(&mut self.picker);
         self.note(2, start);
         self.drawn_for = Some(self.room);
     }

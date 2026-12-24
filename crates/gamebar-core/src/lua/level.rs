@@ -474,26 +474,17 @@ impl Level {
                 } else {
                     (rect.x + i, rect.y + j)
                 };
-                let swapped = || {
+                let glyph = match (from, to) {
+                    _ if mark == Some(i) => needle(0),
+                    _ if from == to => continue,
+                    (0, to) => partial[to],
                     // Only a left or lower part of a cell can be drawn: here it is the empty one.
-                    let (under, color) = (cells.ground(x, y)?, ink.color?);
-                    Some(Ink {
-                        color: Some(Rgba::opaque(under)),
-                        background: color,
-                        ..ink.clone()
-                    })
+                    (from, 8) if cells.draw_around(x, y, partial[from], &ink) => continue,
+                    (from, 8) if from <= 4 => partial[8],
+                    (_, 8) => continue,
+                    _ => needle(usize::from(to - from > 2)),
                 };
-                match (from, to) {
-                    _ if mark == Some(i) => cells.draw(x, y, needle(0), &ink),
-                    _ if from == to => 0,
-                    (0, to) => cells.draw(x, y, partial[to], &ink),
-                    (from, 8) => match swapped() {
-                        Some(ink) => cells.draw(x, y, partial[from], &ink),
-                        None if from <= 4 => cells.draw(x, y, partial[8], &ink),
-                        None => 0,
-                    },
-                    _ => cells.draw(x, y, needle(usize::from(to - from > 2)), &ink),
-                };
+                cells.draw(x, y, glyph, &ink);
             }
         }
     }

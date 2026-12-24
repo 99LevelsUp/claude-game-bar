@@ -1,7 +1,7 @@
 //! What the host writes over a skin's surface: an error in one row, and a mark in the last cell,
 //! which is the host's own.
 
-use super::{Cell, Cells, Glyph, Ink, Rgba, printable};
+use super::{Cell, Cells, Ink, Rgba, Shown, printable};
 use crate::text::{Ellipsis, cut};
 
 const RED: Rgba = Rgba::opaque([255, 85, 85]);
@@ -25,7 +25,7 @@ impl Cells {
 
     /// The first row below everything that is drawn; None when there is none.
     fn free_row(&self) -> Option<usize> {
-        let is_used = |cell: &Cell| cell.glyph != Glyph::None || cell.ground.is_some();
+        let is_used = |cell: &Cell| cell.shown != Shown::Nothing || cell.ground.is_some();
         let used = self.cells.iter().rposition(is_used);
         let row = used.map_or(0, |i| i / self.width + 1);
         (row < self.height).then_some(row)
