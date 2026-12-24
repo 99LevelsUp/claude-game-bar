@@ -339,12 +339,18 @@ impl State {
     fn drawn(&self) -> usize {
         let drawn = self.all().filter(|tile| !is_free(tile));
         let mut bytes: usize = drawn.map(|tile| tile.bytes()).sum();
+        let mut frees = 0;
+        let mut counted = HashSet::new();
         for asked in &self.asked {
             if let Some(kept) = self.tiles.get(&asked.job).filter(|k| is_free(&k.tile)) {
-                bytes = (bytes + kept.tile.bytes()).saturating_sub(asked.frees);
+                // Another surface may wait for it too.
+                if counted.insert(&asked.job) {
+                    bytes += kept.tile.bytes();
+                }
+                frees += asked.frees;
             }
         }
-        bytes
+        bytes.saturating_sub(frees)
     }
 
     fn take(&mut self, job: Job, result: Result<Tile, String>) {
@@ -671,6 +677,30 @@ mod tests {
         jobs[0] = job("5", large);
         wall.paint(&jobs);
         assert_eq!(wall.running().unwrap().0, "5");
+    }
+
+    #[test]
+    fn a_tile_that_two_surfaces_wait_for_counts_once() {
+        let wall = Wall::new(1);
+        let asked = job("0", (8, 8));
+        for surface in Surface::ALL {
+            wall.images.ask(surface, [(&asked, None)].into_iter());
+        }
+        assert_eq!(wall.finish().len(), Surface::ALL.len());
+        let drawn = wall.images.state.borrow().drawn();
+        assert_eq!(drawn, Tile::bytes_of((8, 8)));
+    }
+
+    #[test]
+    fn a_tile_that_came_counts_instead_of_the_one_it_replaces() {
+        let mut wall = Wall::new(1);
+        for path in ["0", "1"] {
+            wall.paint(&[job(path, (8, 8))]);
+            wall.finish();
+            let drawn = wall.images.state.borrow().drawn();
+            assert_eq!(drawn, Tile::bytes_of((8, 8)), "{path}");
+            wall.paint(&[job(path, (8, 8))]);
+        }
     }
 
     #[test]
