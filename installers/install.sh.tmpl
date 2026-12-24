@@ -1,0 +1,40 @@
+#!/bin/sh
+# Installs claude-game-bar {{VERSION}} for this user: downloads its binary, compares it with the
+# SHA-256 written here and has it install itself. The release job makes this file.
+set -eu
+
+fail() {
+  echo "claude-game-bar: $1" >&2
+  exit 1
+}
+
+# Called at the end, so that a script that arrived only in part does nothing.
+main() {
+  base='{{BASE}}'
+  system="$(uname -s) $(uname -m)"
+  case "$system" in
+    'Linux x86_64')
+      target='x86_64-unknown-linux-musl'
+      sha256='{{SHA256:x86_64-unknown-linux-musl}}' ;;
+    'Linux aarch64')
+      target='aarch64-unknown-linux-musl'
+      sha256='{{SHA256:aarch64-unknown-linux-musl}}' ;;
+    *) fail "there is no version for $system" ;;
+  esac
+  command -v curl >/dev/null || fail 'curl is needed to download it'
+
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  trap 'exit 1' HUP INT TERM
+  exe="$dir/claude-game-bar"
+  curl -fsSL --proto '=https' --retry 3 -o "$exe" "$base/claude-game-bar-$target" ||
+    fail 'the download failed'
+  curl -fsSL --proto '=https' --retry 3 -o "$dir/release.json" "$base/claude-game-bar-$target.json" ||
+    fail 'the download failed'
+  echo "$sha256  $exe" | sha256sum -c - >/dev/null 2>&1 ||
+    fail 'what was downloaded is not the released binary; nothing was installed'
+  chmod 700 "$exe"
+  "$exe" install
+}
+
+main

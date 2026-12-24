@@ -37,6 +37,33 @@ pub const TARGET: &str = if cfg!(all(windows, target_arch = "x86_64")) {
     "unsupported"
 };
 
+/// The targets that a release has a binary for.
+pub const TARGETS: [&str; 3] = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+];
+
+/// The name of the binary for `target` among a release's files.
+pub fn asset(target: &str) -> String {
+    let end = if target.contains("-windows-") {
+        ".exe"
+    } else {
+        ""
+    };
+    format!("claude-game-bar-{target}{end}")
+}
+
+/// The name of its manifest among them.
+pub fn manifest_asset(target: &str) -> String {
+    format!("claude-game-bar-{target}.json")
+}
+
+/// Where the files of `version` are downloaded from.
+pub fn download_url(version: &str) -> String {
+    format!("https://github.com/99LevelsUp/claude-game-bar/releases/download/v{version}")
+}
+
 const MOST_MANIFEST: usize = 4 << 10;
 const MOST_BINARY: usize = 256 << 20;
 
@@ -108,7 +135,7 @@ impl Release {
     pub fn check_signature(&self, key: Option<&Key>) -> Result<(), String> {
         let key = key.ok_or("this build knows no key that releases are signed with")?;
         let text = signed_text(&self.version, &self.target, &self.sha256);
-        let signature = unhex(&self.signature);
+        let signature = unhex(&self.signature).unwrap_or_default();
         UnparsedPublicKey::new(&ED25519, key)
             .verify(text.as_bytes(), &signature)
             .map_err(|_| "its signature is not the owner's".to_owned())
@@ -125,12 +152,15 @@ fn is_hex(text: &str, len: usize) -> bool {
     text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// The bytes of a text that [`is_hex`].
-fn unhex(text: &str) -> Vec<u8> {
+/// The bytes that hexadecimal digits stand for.
+pub fn unhex(text: &str) -> Option<Vec<u8>> {
+    if !is_hex(text, text.len()) {
+        return None;
+    }
     let digit = |b: u8| (b as char).to_digit(16).unwrap_or(0) as u8;
-    let (pairs, _) = text.as_bytes().as_chunks();
+    let (pairs, rest) = text.as_bytes().as_chunks();
     let byte = |[high, low]: &[u8; 2]| digit(*high) << 4 | digit(*low);
-    pairs.iter().map(byte).collect()
+    rest.is_empty().then(|| pairs.iter().map(byte).collect())
 }
 
 /// Whether the binary at `exe` in a version folder is the one that was placed there.

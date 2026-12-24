@@ -12,6 +12,9 @@ publish = false
 gamebar = { path = "../gamebar" }
 gamebar-core = { path = "../gamebar-core" }
 serde_json.workspace = true
+# A release's signatures, as the bar checks them.
+ring = "0.17.14"
+sha2 = "0.10.9"
 # The packages of the skins, as the bar unpacks them.
 tar = { version = "0.4", default-features = false }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

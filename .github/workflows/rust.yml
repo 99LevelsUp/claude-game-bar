@@ -3,12 +3,13 @@ name: Rust
 # The Rust workspace: the render core, the claude-game-bar binary and the developer tooling.
 # Format and lint once; build, test and run the binary on every 4.0 target. The release
 # binaries are uploaded as workflow artifacts so they can be measured on real machines.
-# Publishing never happens here.
+# Publishing never happens here: the Release workflow runs this one first and publishes what it built.
 
 on:
   push:
     branches: [master]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read

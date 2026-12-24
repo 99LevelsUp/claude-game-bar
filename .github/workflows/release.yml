@@ -1,0 +1,71 @@
+name: Release
+
+# Publishes a version: a tag v<version> that a rule protects is tested and built as every change is,
+# then waits for the owner's approval, and only the job after it has the key that signs the binaries.
+# RELEASING.md describes the steps and what has to be set up once.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      # Whoever may push could make a tag that no rule protects.
+      - name: Check the tag
+        env:
+          IS_PROTECTED: ${{ github.ref_protected }}
+        run: |
+          [ "$IS_PROTECTED" = true ] || { echo "no rule protects $GITHUB_REF_NAME"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/master || { echo "$GITHUB_REF_NAME is not on master"; exit 1; }
+          grep -Fxq "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml || { echo "$GITHUB_REF_NAME is not the version in Cargo.toml"; exit 1; }
+
+  # Tests everything and uploads each target's binary.
+  build:
+    needs: tag
+    uses: ./.github/workflows/rust.yml
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    # Its rules ask for the owner's approval, and it alone holds the key.
+    environment: release
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download the binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: claude-game-bar-*
+          path: binaries
+
+      # Apart from the next step, so that no build script sees the key.
+      - name: Build the release tool
+        run: cargo build --locked -p xtask
+
+      - name: Sign
+        env:
+          GAMEBAR_SIGNING_KEY: ${{ secrets.GAMEBAR_SIGNING_KEY }}
+        run: target/debug/xtask release sign "$GITHUB_REF_NAME" binaries out
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$GITHUB_REF_NAME" in *-*) kind=--prerelease ;; *) kind=--latest ;; esac
+          gh release create "$GITHUB_REF_NAME" out/* --verify-tag "$kind" \
+            --title "claude-game-bar ${GITHUB_REF_NAME#v}" --generate-notes

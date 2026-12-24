@@ -5,6 +5,7 @@
 //! - the mod names its version twice, in its manifest and in the hello its hooks module sends, and
 //!   both must be the binary's own version: a process whose version is not the one the mod wants
 //!   looks for that version's binary and draws as behind until it finds one;
+//! - the marketplace names the tag of that version, never a branch: what it names is what users run;
 //! - the mod reads each forwarded setting by a literal name, so its list must be the binary's
 //!   [`FORWARDED_ENV`], and both must be the per-session settings the product documents;
 //! - both sides name the line protocol they speak, and a bump on one side alone would leave every
@@ -49,6 +50,23 @@ fn the_mod_the_manifest_and_the_binary_share_one_version() {
         env!("CARGO_PKG_VERSION"),
         declared,
         "the binary's version is the manifest's"
+    );
+}
+
+#[test]
+fn the_marketplace_names_the_tag_of_this_version() {
+    let text = include_str!("../../../.claude-plugin/marketplace.json");
+    let marketplace: serde_json::Value = serde_json::from_str(text).unwrap();
+    let plugins = marketplace["plugins"].as_array().unwrap();
+    assert_eq!(plugins.len(), 1);
+    assert_eq!(plugins[0]["name"], manifest()["name"]);
+    let source = &plugins[0]["source"];
+    let tag = concat!("v", env!("CARGO_PKG_VERSION"));
+    assert_eq!(source["ref"], tag);
+    assert_eq!(source["path"], "mod");
+    assert_eq!(
+        source["url"],
+        "https://github.com/99LevelsUp/claude-game-bar.git"
     );
 }
 
