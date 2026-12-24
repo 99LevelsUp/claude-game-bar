@@ -6,35 +6,70 @@
 //! never touched, and a session that runs keeps the settings it has until it can be. A file that is
 //! gone counts only when two looks in a row do not find it: an editor may be in the middle of saving.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use toml_edit::{DocumentMut, Item, Value};
+use gamebar_core::skin_manifest::toml;
+use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
-use crate::assets::write_atomic;
+use crate::files::write_atomic;
 use crate::fsx::read_file;
 use crate::lock::FileLock;
+use crate::skins::source::Source;
 
 const FILE: &str = "settings.toml";
-const LOCK: &str = "settings.lock";
+/// The lock of whoever changes them.
+pub const LOCK: &str = "settings.lock";
 /// The largest file that is read or written.
 const MOST: usize = 1024 * 1024;
 /// How long a change waits for another process.
 const WAIT: Duration = Duration::from_secs(1);
 
-/// What the user chose; an entry that is missing or of the wrong type is None.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// What the user chose; an entry that is missing or of the wrong type counts as not there.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     /// The skin of every session that names none itself.
     pub skin: Option<String>,
+    /// Where skins are looked for; what names no repository is left out.
+    pub sources: Vec<Source>,
+    /// The skins that stay as they are, each with its version.
+    pub pins: BTreeMap<String, String>,
+    /// Whether newer versions of the others are installed.
+    pub auto_update: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            skin: None,
+            sources: Vec::new(),
+            pins: BTreeMap::new(),
+            auto_update: true,
+        }
+    }
 }
 
 impl Settings {
     fn of(doc: &DocumentMut) -> Settings {
         let text = |key: &str| doc.get(key).and_then(Item::as_str).map(str::to_owned);
-        Settings { skin: text("skin") }
+        let sources = doc.get("sources").and_then(Item::as_array);
+        let sources = sources.into_iter().flatten().filter_map(Value::as_str);
+        let pins = doc.get("pins").and_then(Item::as_table_like);
+        let pins = pins.into_iter().flat_map(|pins| pins.iter());
+        // A version that is no text pins the skin all the same.
+        let pin = |(name, version): (&str, &Item)| {
+            let version = version.as_str().unwrap_or_default();
+            (name.to_owned(), version.to_owned())
+        };
+        Settings {
+            skin: text("skin"),
+            sources: sources.filter_map(Source::parse).collect(),
+            pins: pins.map(pin).collect(),
+            auto_update: doc.get("auto_update").and_then(Item::as_bool) != Some(false),
+        }
     }
 }
 
@@ -52,11 +87,9 @@ fn text(dir: &Path) -> Result<Option<String>, String> {
     Ok(Some(text))
 }
 
-fn parse(text: &str) -> Result<DocumentMut, String> {
-    // The first line says what and where; the rest is a drawing of it.
-    let first = |e: toml_edit::TomlError| e.to_string().lines().next().map(str::to_owned);
-    text.parse()
-        .map_err(|e| first(e).unwrap_or_else(|| "it is no TOML".into()))
+/// Whether the entry `value` names `source`, however it is written.
+fn names(value: &Value, source: &Source) -> bool {
+    value.as_str().and_then(Source::parse).as_ref() == Some(source)
 }
 
 /// The settings as one session sees them.
@@ -114,11 +147,53 @@ impl SettingsFile {
             return Ok(());
         };
         if self.last.as_ref() != Some(&text) {
-            self.settings = Settings::of(&parse(&text)?);
+            self.settings = Settings::of(&toml(&text)?);
             self.last = Some(text);
         }
         Ok(())
     }
+}
+
+/// The settings in the user directory `dir` as they are now.
+pub fn read(dir: &Path) -> Result<Settings, String> {
+    let text = text(dir).and_then(|text| toml(&text.unwrap_or_default()));
+    let failed = |why| format!("{} is not used: {why}", dir.join(FILE).display());
+    text.map(|doc| Settings::of(&doc)).map_err(failed)
+}
+
+/// Adds `source`, unless it is there.
+pub fn add_source(dir: &Path, source: &Source) -> Result<(), String> {
+    change(dir, |doc| {
+        if doc.get("sources").and_then(Item::as_array).is_none() {
+            doc["sources"] = Item::Value(Array::new().into());
+        }
+        let sources = doc["sources"].as_array_mut().expect("it was put there");
+        if !sources.iter().any(|v| names(v, source)) {
+            sources.push(source.as_str());
+        }
+    })
+}
+
+pub fn remove_source(dir: &Path, source: &Source) -> Result<(), String> {
+    change(dir, |doc| {
+        if let Some(sources) = doc.get_mut("sources").and_then(Item::as_array_mut) {
+            sources.retain(|v| !names(v, source));
+        }
+    })
+}
+
+/// Pins the skin `name` to `version`, or to none.
+pub fn pin(dir: &Path, name: &str, version: Option<&str>) -> Result<(), String> {
+    change(dir, |doc| {
+        if doc.get("pins").and_then(Item::as_table_like).is_none() {
+            doc["pins"] = Item::Table(Table::new());
+        }
+        let pins = doc["pins"].as_table_like_mut().expect("it was put there");
+        match version {
+            Some(version) => pins.insert(name, Item::Value(version.into())),
+            None => pins.remove(name),
+        };
+    })
 }
 
 /// Sets the entry `key`; a comment beside its old value stays.
@@ -138,7 +213,7 @@ pub fn change(dir: &Path, edit: impl FnOnce(&mut DocumentMut)) -> Result<(), Str
     fs::create_dir_all(dir).map_err(io_failed)?;
     let _lock = FileLock::acquire(&dir.join(LOCK), WAIT).map_err(io_failed)?;
     let old = text(dir).map_err(failed)?.unwrap_or_default();
-    let mut doc = parse(&old).map_err(failed)?;
+    let mut doc = toml(&old).map_err(failed)?;
     edit(&mut doc);
     let new = doc.to_string();
     if new.len() > MOST {

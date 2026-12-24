@@ -26,13 +26,18 @@
 //! runtime directory is made and checked before the first render that uses it; one that is not
 //! private is hidden from every render, with a warning.
 //!
+//! Skins are downloaded and updated by a thread of its own as well ([`keeper`]), and another one
+//! answers what the user asks for with `/game-bar` ([`command`]).
+//!
 //! When stdin closes or stdout breaks, the render thread finishes the render it is in, so no write
 //! is left half done, and the process exits; a render that does not finish within [`EXIT_GRACE`]
 //! is left to the process's end.
 
+mod command;
 pub mod events;
 mod gh;
 mod git;
+mod keeper;
 pub mod lines;
 pub mod overlay;
 pub mod payload;
@@ -49,19 +54,27 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use gamebar_core::dirs::{runtime_dir, state_paths};
-use gamebar_core::host::Host;
+use gamebar_core::dirs::{runtime_dir, state_paths, user_dir};
+use gamebar_core::host::{Host, env_get};
 use gamebar_core::json::text;
 use gamebar_core::metrics::catalogue::Source;
 use gamebar_core::metrics::registry::Registry;
 use serde_json::Value;
 
 use crate::host::{FORWARDED_ENV, LiveHost};
+use crate::install::fetch_bin;
+use crate::install::folders::collect;
+use crate::install::pins::Pin;
+use crate::install::verify::{self, Key};
 use crate::rates_writer::RatesWriter;
+use crate::skins::download::Server;
 use crate::tool::ToolCommand;
 
+use command::{Again, Asked, Commands, REPORT, clean_to, is_debug};
+use keeper::{Keeper, Task};
 use lines::{BarLine, MAX_LINE, PROTOCOL, ShimLine};
 use overlay::{Overlay, SessionFiles};
 use payload::ModSession;
@@ -86,6 +99,9 @@ pub const EXIT_GRACE: Duration = Duration::from_millis(800);
 /// The default of `GAMEBAR_GIT_TTL` and `GAMEBAR_MSYS_TTL`: the least time between two
 /// measurements of git and of the Git Bash count.
 pub const SHARED_TTL: Duration = Duration::from_secs(4);
+
+/// How often an installed binary looks whether it still is.
+const INSTALLED: Duration = Duration::from_secs(1);
 
 /// The longest the render thread sleeps between looks at its timers.
 const WAKE: Duration = Duration::from_millis(250);
@@ -122,6 +138,9 @@ pub struct Config {
     pub git: ToolCommand,
     /// How gh is started; None when `GAMEBAR_INERT=1`, as it uses the network.
     pub gh: Option<ToolCommand>,
+    /// Where skins and the version that the mod wants are downloaded from; None when
+    /// `GAMEBAR_INERT=1`.
+    pub server: Option<Server>,
     /// Counts the live Git Bash shells; None off Windows and when `GAMEBAR_INERT=1`.
     pub count_bash: Option<fn() -> Option<usize>>,
     /// `GAMEBAR_GIT_TTL` and `GAMEBAR_MSYS_TTL`.
@@ -131,6 +150,11 @@ pub struct Config {
     /// behind the mod's version looks for that version again.
     pub version: String,
     pub placed: Option<crate::identity::Placed>,
+    /// The binary to compare with its manifest before anything is drawn; None for one that was not
+    /// installed.
+    pub exe: Option<PathBuf>,
+    /// The key that the versions to hand over to are signed with.
+    pub key: Option<Key>,
     pub recheck: Duration,
     /// Whether the process lowers its own priority once its hello is out (off for a bar served
     /// inside another program, such as a test).
@@ -145,21 +169,29 @@ impl Config {
 
     fn from_vars(vars: HashMap<String, String>) -> Config {
         let get = |k: &str| vars.get(k).filter(|v| !v.is_empty()).cloned();
-        let inert = vars.get("GAMEBAR_INERT").map(String::as_str) == Some("1");
+        // `measure` is `1` but for the Git Bash count, whose cost `cargo xtask measure` is to see.
+        let mode = vars.get("GAMEBAR_INERT").map(String::as_str);
+        let inert = matches!(mode, Some("1" | "measure"));
+        let counts = cfg!(windows) && mode != Some("1");
         let ttl = |k: &str| crate::env::env_millis(get(k).as_deref(), SHARED_TTL);
         let (git_ttl, msys_ttl) = (ttl("GAMEBAR_GIT_TTL"), ttl("GAMEBAR_MSYS_TTL"));
         let count: fn() -> Option<usize> = crate::procs::msys_count;
+        let placed = crate::identity::current().placed;
         Config {
             base_env: Arc::new(vars),
             render: render::render,
             clock: wall_clock,
             git: ToolCommand::git(),
             gh: (!inert).then(ToolCommand::gh),
-            count_bash: (!inert && cfg!(windows)).then_some(count),
+            server: (!inert).then(Server::github),
+            count_bash: counts.then_some(count),
             git_ttl,
             msys_ttl,
             version: crate::VERSION.to_owned(),
-            placed: crate::identity::current().placed,
+            exe: placed.is_some().then(crate::identity::current_exe),
+            // Without it no other version is looked for, downloaded or removed.
+            placed: placed.filter(|_| !inert),
+            key: verify::OWNER,
             recheck: version::RECHECK,
             lower_priority: true,
         }
@@ -168,7 +200,7 @@ impl Config {
 
 /// The real clock: seconds since the epoch, to the millisecond.
 pub fn wall_clock() -> f64 {
-    crate::assets::now_ms() as f64 / 1000.0
+    crate::now_ms() as f64 / 1000.0
 }
 
 /// Writes whole lines to the shim, from any thread; the first failed write ends every later one.
@@ -269,10 +301,15 @@ pub fn serve(input: Box<dyn BufRead + Send>, out: Out, config: Config) {
                 // Sent however the thread ends, a panic outside a render's own guard included:
                 // serve then returns, the process ends and the mod starts the next one.
                 let _done = DoneOnDrop(signal);
+                let to = events.clone();
                 let wake = move || {
-                    let _ = events.send(Inbox::Wake);
+                    let _ = to.send(Inbox::Wake);
                 };
-                let mut bar = Bar::new(config, out, rendering, Show::new(Arc::new(wake)));
+                let again = move || {
+                    let _ = events.send(Inbox::ChooseAgain);
+                };
+                let show = Show::new(Arc::new(wake));
+                let mut bar = Bar::new(config, out, rendering, show, Arc::new(again));
                 bar.run(&inbox);
                 bar.show.end();
             })
@@ -365,6 +402,8 @@ enum Inbox {
     BadLine(String),
     /// The skin has something to go on with.
     Wake,
+    /// The user chose a skin.
+    ChooseAgain,
     /// stdin closed.
     Closed,
 }
@@ -443,16 +482,27 @@ struct Bar {
     files: SessionFiles,
     metrics: Registry,
     show: Show,
+    keeper: Keeper,
+    commands: Commands,
+    /// Whether the keeper knows the user's directory.
+    is_kept: bool,
     hangs: u32,
     /// Each runtime directory checked, and whether it is private.
     runtime_dirs: HashMap<String, bool>,
     /// When the process, behind the version the mod wants, looks for it again.
     behind: Option<(String, Instant)>,
+    /// The download of that version, and when the next one may begin.
+    fetching: Option<JoinHandle<Result<bool, String>>>,
+    fetch_at: Instant,
+    /// When an installed binary last looked whether it still is.
+    seen_installed: Instant,
     /// The binary to restart into has been named: the process ends.
     restarting: bool,
     /// Journal lines not yet in the journal: the events since the last render.
     pending: VecDeque<Vec<u8>>,
     shared: SharedSources,
+    /// Keeps the version folder that the binary runs from in use.
+    pin: Option<Pin>,
     /// The last frame and the last error sent since it.
     last: Option<DrawnFrame>,
     last_error: Option<String>,
@@ -460,9 +510,14 @@ struct Bar {
 }
 
 impl Bar {
-    fn new(config: Config, out: Out, rendering: Rendering, show: Show) -> Bar {
+    fn new(config: Config, out: Out, rendering: Rendering, show: Show, again: Again) -> Bar {
+        let server = config.server.clone();
+        let keeper = Keeper::start(server, config.clock, Arc::clone(&again), out.clone());
         Bar {
             behind: None,
+            fetching: None,
+            fetch_at: Instant::now(),
+            seen_installed: Instant::now(),
             restarting: false,
             pending: VecDeque::new(),
             shared: SharedSources::start(Tools {
@@ -479,6 +534,9 @@ impl Bar {
                 .filter(|(k, _)| FORWARDED_ENV.contains(&k.as_str()))
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
+            commands: Commands::start(keeper.clone(), again, out.clone()),
+            keeper,
+            is_kept: false,
             config,
             out,
             rendering,
@@ -491,22 +549,63 @@ impl Bar {
             show,
             hangs: 0,
             runtime_dirs: HashMap::new(),
+            pin: None,
             last: None,
             last_error: None,
             warned: Vec::new(),
         }
     }
 
+    /// Checks the binary that was installed, says that it is in use, and has old versions removed.
+    fn settle_in(&mut self) {
+        let Some(exe) = &self.config.exe else {
+            return;
+        };
+        if let Err(why) = verify::undamaged(exe) {
+            self.refuse(&format!(
+                "the bar's binary is damaged: {why}; run: {}",
+                verify::install_command(&self.config.version)
+            ));
+            return;
+        }
+        self.pin = exe.parent().and_then(|folder| Pin::take(folder).ok());
+        // Without a pin nobody could tell that this one is in use.
+        if let Some(placed) = self.config.placed.clone().filter(|_| self.pin.is_some()) {
+            let remove_old = move || {
+                let _ = collect(&placed.install_dir, crate::now_ms());
+            };
+            let _ = std::thread::Builder::new()
+                .name("gamebar-collect".into())
+                .spawn(remove_old);
+        }
+    }
+
+    /// Whether the binary was installed and is no more: whoever removes it takes its manifest first
+    /// and waits for the bars to end.
+    fn is_uninstalled(&mut self) -> bool {
+        let Some(exe) = &self.config.exe else {
+            return false;
+        };
+        if self.seen_installed.elapsed() < INSTALLED {
+            return false;
+        }
+        self.seen_installed = Instant::now();
+        let manifest = exe.with_file_name(verify::MANIFEST).symlink_metadata();
+        manifest.is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    }
+
     fn run(&mut self, inbox: &Receiver<Inbox>) {
+        self.settle_in();
         // Something to draw that the shim has not seen: the first frame, or a change.
         let mut dirty = true;
         let mut is_woken = false;
         let mut next_tick = Instant::now();
         let mut last_cycle: Option<Instant> = None;
         loop {
-            if self.out.is_broken() || self.restarting {
+            if self.out.is_broken() || self.restarting || self.is_uninstalled() {
                 return;
             }
+            self.take_fetched();
             if let Some((wanted, at)) = self.behind.clone()
                 && Instant::now() >= at
             {
@@ -535,6 +634,7 @@ impl Bar {
                     self.go_on();
                 }
                 self.rendering.set(None);
+                self.show.note_ready(due);
                 self.tell_of_skin();
                 last_cycle = Some(Instant::now());
                 continue;
@@ -556,6 +656,10 @@ impl Bar {
                     Inbox::Closed => return,
                     Inbox::Line(line) => dirty |= self.take_line(line),
                     Inbox::Wake => is_woken = true,
+                    Inbox::ChooseAgain => {
+                        self.show.choose_again();
+                        dirty = true;
+                    }
                     Inbox::BadLine(why) => {
                         if self.greeting != Greeting::Refused {
                             self.out.say(&BarLine::Error(&why));
@@ -590,9 +694,11 @@ impl Bar {
                     protocol,
                     version,
                     hangs,
+                    development,
                 },
             ) if protocol == PROTOCOL => {
                 self.greeting = Greeting::Spoken;
+                self.show.is_development = development;
                 self.hangs = hangs;
                 if let Some(wanted) = version {
                     self.want_version(&wanted);
@@ -616,7 +722,7 @@ impl Bar {
                 false
             }
             (Greeting::Waiting, _) => {
-                self.refuse("the bar's mod did not start with hello");
+                self.refuse("the bar's mod did not start with hello; update both");
                 false
             }
             (Greeting::Spoken, ShimLine::Hello { .. }) => false,
@@ -632,15 +738,37 @@ impl Bar {
                 }
                 true
             }
+            (Greeting::Spoken, ShimLine::Command { id, args }) => {
+                self.answer(id, args);
+                false
+            }
             (Greeting::Spoken, line) => self.session.apply(&line),
         }
+    }
+
+    /// Answers a command, or has it answered.
+    fn answer(&self, id: u32, args: String) {
+        if is_debug(&args) {
+            let text = &clean_to(&self.show.report(), REPORT);
+            self.out.say(&BarLine::Reply { id, text });
+            return;
+        }
+        let base = Arc::clone(&self.config.base_env);
+        let mut host = LiveHost::new(base, self.session_env());
+        self.commands.send(Asked {
+            id,
+            args,
+            user_dir: user_dir(&mut host).into(),
+            own: env_get(&host, "SKIN").filter(|name| !name.is_empty()),
+            at: Instant::now(),
+        });
     }
 
     /// Settles which binary draws: this one, the installed one of version `wanted` (answered with
     /// `restart`, after which the process ends), or this one behind, looking again later.
     fn want_version(&mut self, wanted: &str) {
         let (own, placed) = (&self.config.version, self.config.placed.as_ref());
-        match version::look_up(wanted, own, placed) {
+        match version::look_up(wanted, own, placed, self.config.key.as_ref()) {
             version::Wanted::Own => self.behind = None,
             version::Wanted::Installed(exe) => {
                 self.out.say(&BarLine::Restart(&exe.to_string_lossy()));
@@ -657,6 +785,57 @@ impl Bar {
                     )));
                 }
                 self.behind = Some((wanted.to_owned(), Instant::now() + self.config.recheck));
+                self.fetch(wanted);
+            }
+        }
+    }
+
+    /// Has version `wanted` downloaded for the install that this binary is in.
+    fn fetch(&mut self, wanted: &str) {
+        let config = &self.config;
+        let (Some(server), Some(key), Some(placed)) = (&config.server, config.key, &config.placed)
+        else {
+            return;
+        };
+        if self.fetching.is_some() || Instant::now() < self.fetch_at {
+            return;
+        }
+        let (server, dir, wanted) = (
+            server.clone(),
+            placed.install_dir.clone(),
+            wanted.to_owned(),
+        );
+        self.fetching = std::thread::Builder::new()
+            .name("gamebar-fetch".into())
+            .spawn(move || fetch_bin::fetch(&dir, &wanted, &server, &key))
+            .ok();
+    }
+
+    /// Takes over what came of a download that ended.
+    fn take_fetched(&mut self) {
+        let Some(ended) = self.fetching.take_if(|f| f.is_finished()) else {
+            return;
+        };
+        let came = ended.join().unwrap_or_else(|_| Err("it failed".into()));
+        let Some((wanted, at)) = &mut self.behind else {
+            return;
+        };
+        match came {
+            Ok(true) => {
+                *at = Instant::now();
+                // Should it be gone again by then, it is not downloaded over and over.
+                self.fetch_at = Instant::now() + fetch_bin::RETRY;
+            }
+            // Another process downloads it.
+            Ok(false) => {}
+            Err(why) => {
+                let install = verify::install_command(wanted);
+                let text = format!(
+                    "gamebar: version {wanted} is not installed: {why}; it is tried again, or \
+                     run: {install}"
+                );
+                self.fetch_at = Instant::now() + fetch_bin::RETRY;
+                self.warn_once(text);
             }
         }
     }
@@ -741,6 +920,13 @@ impl Bar {
     fn tell_of_skin(&mut self) {
         for text in self.show.take_warnings() {
             self.warn_once(format!("gamebar: {text}"));
+        }
+        if let Some(dir) = self.show.user_dir().filter(|_| !self.is_kept) {
+            self.keeper.send(Task::Start(dir.to_owned()));
+            self.is_kept = true;
+        }
+        if let Some(name) = self.show.take_missing() {
+            self.keeper.send(Task::Fetch(name));
         }
         if self.show.take_chosen_anew() {
             self.hangs = 0;
@@ -874,11 +1060,14 @@ mod tests {
             clock: wall_clock,
             git: ToolCommand::git(),
             gh: None,
+            server: None,
             count_bash: None,
             git_ttl: SHARED_TTL,
             msys_ttl: SHARED_TTL,
             version: "4.0.0".into(),
             placed: None,
+            exe: None,
+            key: None,
             recheck: version::RECHECK,
             lower_priority: false,
         }
@@ -887,7 +1076,7 @@ mod tests {
     fn bar(config: Config) -> Bar {
         let out = Out::new(Box::new(io::sink()));
         let show = Show::new(Arc::new(|| ()));
-        Bar::new(config, out, Rendering::default(), show)
+        Bar::new(config, out, Rendering::default(), show, Arc::new(|| ()))
     }
 
     #[test]
@@ -897,10 +1086,13 @@ mod tests {
             Config::from_vars(vars.collect())
         };
         let inert = of(&[("GAMEBAR_INERT", "1"), ("GAMEBAR_GIT_TTL", "7000")]);
-        assert!(inert.gh.is_none() && inert.count_bash.is_none());
+        assert!(inert.gh.is_none() && inert.server.is_none() && inert.count_bash.is_none());
         assert_eq!(inert.git_ttl, Duration::from_secs(7));
+        let measured = of(&[("GAMEBAR_INERT", "measure")]);
+        assert!(measured.gh.is_none() && measured.server.is_none());
+        assert_eq!(measured.count_bash.is_some(), cfg!(windows));
         let live = of(&[]);
-        assert!(live.gh.is_some());
+        assert!(live.gh.is_some() && live.server.is_some());
         assert_eq!(live.count_bash.is_some(), cfg!(windows));
     }
 

@@ -18,6 +18,7 @@ path = "src/main.rs"
 
 [dependencies]
 gamebar-core = { path = "../gamebar-core" }
+semver.workspace = true
 serde_json.workspace = true
 # Package downloads: HTTPS through rustls with the bundled webpki roots (no
 # OpenSSL, no system TLS). ureq's own `rustls` feature brings aws-lc-rs (a
@@ -26,10 +27,12 @@ serde_json.workspace = true
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 sha2 = "0.10.9"
+# The signature of a release; rustls brings the same crate.
+ring = "0.17.14"
 sha1 = "0.10.7"
 tar = { version = "0.4", default-features = false }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-toml_edit = { version = "0.25.22", default-features = false, features = ["parse", "display"] }
+toml_edit = { workspace = true, features = ["display"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [

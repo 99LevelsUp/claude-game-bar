@@ -6,6 +6,9 @@
 //! reaches the live rate-limit file. A few tests run the bar in-process through
 //! [`gamebar::bar::serve`] with a render of their own.
 
+mod release;
+mod source_server;
+
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -23,6 +26,7 @@ use gamebar::bar::{
 };
 use gamebar::identity::{BIN_DIR, Placed};
 use gamebar::install;
+use gamebar::install::verify::{Release, TARGET, asset, download_path, manifest_asset};
 use gamebar::lock::FileLock;
 use gamebar::tool::{TIMEOUT, ToolCommand};
 use gamebar_core::dirs::{runtime_dir, session_paths, state_paths};
@@ -30,6 +34,7 @@ use gamebar_core::host::Host;
 use gamebar_core::json::{stringify, text};
 use gamebar_core::metrics::{ratelimits, tasks};
 use gamebar_core::text::{strip_ansi, vlen};
+use source_server::{Reply, SourceServer};
 
 const BIN: &str = env!("CARGO_BIN_EXE_claude-game-bar");
 
@@ -89,7 +94,12 @@ impl Sandbox {
     }
 
     fn bar_with(&self, env: &[(&str, &str)]) -> Bar {
-        let mut cmd = Command::new(BIN);
+        self.bar_of(Path::new(BIN), env)
+    }
+
+    /// The bar of the binary at `exe`.
+    fn bar_of(&self, exe: &Path, env: &[(&str, &str)]) -> Bar {
+        let mut cmd = Command::new(exe);
         cmd.arg("bar").current_dir(self.path());
         for (k, _) in std::env::vars_os() {
             let k = k.to_string_lossy();
@@ -515,6 +525,8 @@ fn own_skin(sb: &Sandbox, name: &str, source: &str) {
     let dir = sb.user().join("skins").join(name);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("skin.luau"), source).unwrap();
+    let manifest = format!("name = '{name}'\nversion = '1.0.0'\ndescription = ''\ncontract = 1\n");
+    std::fs::write(dir.join("manifest.toml"), manifest).unwrap();
 }
 
 #[test]
@@ -647,12 +659,15 @@ impl InProcess {
             clock: wall_clock,
             git: ToolCommand::git(),
             gh: None,
+            server: None,
             count_bash: None,
             git_ttl: SHARED_TTL,
             msys_ttl: SHARED_TTL,
             // The version every test's hello names, so a bar draws as its own version.
             version: "test".into(),
             placed: None,
+            exe: None,
+            key: None,
             recheck: Duration::from_secs(60),
             lower_priority: false,
         };
@@ -827,11 +842,14 @@ fn a_render_still_running_when_stdout_breaks_ends_within_the_grace() {
         clock: wall_clock,
         git: ToolCommand::git(),
         gh: None,
+        server: None,
         count_bash: None,
         git_ttl: SHARED_TTL,
         msys_ttl: SHARED_TTL,
         version: "test".into(),
         placed: None,
+        exe: None,
+        key: None,
         recheck: Duration::from_secs(60),
         lower_priority: false,
     };
@@ -1483,6 +1501,7 @@ fn an_installed_bar_reads_no_claude_code_settings_file() {
         );
         c.base_env = Arc::new(env);
         c.placed = Some(placed);
+        c.key = Some(release::key());
     });
     line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "frame").expect("no frame");
     // A read off the render thread would come within this time.
@@ -1490,6 +1509,274 @@ fn an_installed_bar_reads_no_claude_code_settings_file() {
     #[cfg(unix)]
     assert!(!is_being_read(&settings), "the settings file was opened");
     assert_eq!(std::fs::read_to_string(&record).unwrap(), written);
+}
+
+/// The bar's own binary as an installed version `4.0.0` of this user.
+fn installed(sb: &Sandbox) -> PathBuf {
+    let mut dir = sb.user();
+    for part in [gamebar::identity::INSTALLS_DIR, "0123456789", BIN_DIR] {
+        dir.push(part);
+        install::ensure_owner_only(&dir).unwrap();
+    }
+    let binary = std::fs::read(BIN).unwrap();
+    let exe = release::add(dir.parent().unwrap(), "4.0.0", &binary);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    exe
+}
+
+/// What the bar of `exe` says first that is a frame or a notice.
+fn first_word(sb: &Sandbox, exe: &Path) -> Value {
+    let mut bar = sb.bar_of(exe, &[]);
+    bar.greet("s", 80, 5);
+    let word = line_where(&bar.lines, Duration::from_secs(10), |v| {
+        v["type"] == "frame" || v["type"] == "notice"
+    });
+    let word = word.expect("neither a frame nor a notice").1;
+    if word["type"] == "notice" {
+        let more = line_where(&bar.lines, Duration::from_millis(1500), |v| {
+            v["type"] == "frame" || v["type"] == "notice"
+        });
+        assert!(more.is_none(), "{more:?}");
+    }
+    bar.close_stdin();
+    assert!(bar.exits_within(Duration::from_secs(2)));
+    word
+}
+
+#[test]
+fn an_installed_binary_draws_only_beside_its_own_manifest() {
+    use gamebar::install::verify::MANIFEST;
+    let sb = Sandbox::new();
+    let exe = installed(&sb);
+    let folder = exe.parent().unwrap();
+    assert_eq!(first_word(&sb, &exe)["type"], "frame");
+    assert_eq!(std::fs::read_dir(folder.join("pins")).unwrap().count(), 1);
+
+    let manifest = folder.join(MANIFEST);
+    let right = std::fs::read(&manifest).unwrap();
+    std::fs::write(&manifest, release::release("4.0.0", b"x").to_json()).unwrap();
+    let damaged = first_word(&sb, &exe);
+    std::fs::remove_file(&manifest).unwrap();
+    let missing = first_word(&sb, &exe);
+    for said in [damaged, missing] {
+        let text = said["text"].as_str().unwrap_or_default();
+        assert!(
+            text.contains("the bar's binary is damaged: its manifest"),
+            "{said}"
+        );
+    }
+    std::fs::write(&manifest, right).unwrap();
+    assert_eq!(first_word(&sb, &exe)["type"], "frame");
+}
+
+/// The files of `release` with `binary` on `server`, as version `version`.
+fn offer_version(server: &SourceServer, version: &str, release: &Release, binary: Reply) {
+    let at = |file: &str| format!("{}/{file}", download_path(version));
+    let manifest = at(&manifest_asset(TARGET));
+    server.serve(&manifest, release.to_json().as_bytes());
+    server.reply(&at(&asset(TARGET)), binary);
+}
+
+/// An installed bar of version 4.0.0 that downloads from `server`, with a mod of version `wanted`.
+/// Returns its install directory as well.
+fn behind(server: &SourceServer, wanted: &str, recheck: Duration) -> (InProcess, PathBuf) {
+    let mut dir = PathBuf::new();
+    let hello = json!({ "type": "hello", "protocol": PROTOCOL, "version": wanted });
+    let p = InProcess::start_greeted(
+        still,
+        |root, c| {
+            c.version = "4.0.0".into();
+            c.recheck = recheck;
+            let placed = install_at(root, &["4.0.0-0123456789"]);
+            dir = placed.install_dir.clone();
+            c.placed = Some(placed);
+            c.key = Some(release::key());
+            c.server = Some(server.server());
+        },
+        hello,
+    );
+    (p, dir)
+}
+
+const LONG: Duration = Duration::from_secs(60);
+
+#[test]
+fn a_version_that_the_mod_wants_is_downloaded_while_the_session_draws() {
+    let server = SourceServer::start();
+    let binary = Arc::new(b"the next bar".to_vec());
+    let release = release::release("4.1.0", &binary);
+    let slow = Reply::Slow(Duration::from_millis(800), binary.clone());
+    offer_version(&server, "4.1.0", &release, slow);
+    // Nothing looks again within the test, so the download itself leads to the handover.
+    let (mut p, dir) = behind(&server, "4.1.0", LONG);
+    // The binary is on its way, and what the session draws comes meanwhile.
+    let asked = || server.requests().len() == 2;
+    assert!(eventually(Duration::from_secs(5), asked));
+    while p.lines.try_recv().is_ok() {}
+    let site = json!({ "type": "site", "columns": 41, "maxRows": 2 });
+    writeln!(p.input.as_mut().unwrap(), "{site}").unwrap();
+    let is_word = |v: &Value| v["type"] == "restart" || v["type"] == "frame";
+    let first = line_where(&p.lines, Duration::from_secs(5), is_word).expect("no frame");
+    assert_eq!(first.1["type"], "frame");
+    let restart = line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "restart")
+        .expect("no restart")
+        .1;
+    let folder = dir.join(BIN_DIR).join(release.folder());
+    let exe = folder.join(version::binary_name());
+    assert_eq!(restart["path"], exe.to_string_lossy().as_ref());
+    assert_eq!(std::fs::read(&exe).unwrap(), *binary);
+    let record = install::Record::read(&dir);
+    assert_eq!(record.current, Some(release.folder()));
+}
+
+#[test]
+fn a_download_that_is_not_the_wanted_version_of_the_owner_is_placed_nowhere() {
+    let binary = b"the next bar";
+    let right = release::release("4.1.0", binary);
+    let foreign = release::signed("4.1.0", TARGET, binary, 9);
+    let other = release::release("4.2.0", binary);
+    let same = |bytes: &[u8]| Reply::Body(Arc::new(bytes.to_vec()), bytes.len());
+    for (release, sent, why, requests) in [
+        (
+            &foreign,
+            same(binary),
+            "its signature is not the owner's",
+            1,
+        ),
+        (&other, same(binary), "its manifest is that of 4.2.0", 1),
+        (&right, same(b"changed"), "it is not the binary", 2),
+        (&right, Reply::HangUp, "the download failed", 2),
+    ] {
+        let server = SourceServer::start();
+        offer_version(&server, "4.1.0", release, sent);
+        let (p, dir) = behind(&server, "4.1.0", Duration::from_millis(100));
+        let warning = line_where(&p.lines, Duration::from_secs(5), |v| {
+            v["type"] == "warning" && v["text"].as_str().unwrap().contains("is not installed")
+        });
+        let warning = warning.expect("no warning").1;
+        assert!(warning["text"].as_str().unwrap().contains(why), "{warning}");
+        // It looks again and again and does not download again.
+        let more = line_where(&p.lines, Duration::from_millis(600), |v| {
+            v["type"] == "warning" || v["type"] == "restart"
+        });
+        assert!(more.is_none(), "{more:?}");
+        assert_eq!(server.requests().len(), requests, "{why}");
+        let folders = std::fs::read_dir(dir.join(BIN_DIR)).unwrap().count();
+        assert_eq!(folders, 1, "{why}");
+    }
+}
+
+#[test]
+fn a_version_is_downloaded_only_when_it_is_wanted_and_by_one_process() {
+    let server = SourceServer::start();
+    let (p, _) = behind(&server, "4.0.0", Duration::from_millis(100));
+    line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "frame").expect("no frame");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(server.requests(), Vec::<String>::new());
+
+    let binary = Arc::new(b"the next bar".to_vec());
+    let release = release::release("4.1.0", &binary);
+    offer_version(&server, "4.1.0", &release, Reply::Body(binary.clone(), 12));
+    let mut lock = None;
+    let hello = json!({ "type": "hello", "protocol": PROTOCOL, "version": "4.1.0" });
+    let p = InProcess::start_greeted(
+        still,
+        |root, c| {
+            c.version = "4.0.0".into();
+            c.recheck = Duration::from_millis(100);
+            let placed = install_at(root, &["4.0.0-0123456789"]);
+            let turn = placed.install_dir.join("fetch.lock");
+            lock = Some(FileLock::acquire(&turn, Duration::ZERO).unwrap());
+            c.placed = Some(placed);
+            c.key = Some(release::key());
+            c.server = Some(server.server());
+        },
+        hello,
+    );
+    let restart = |within| line_where(&p.lines, within, |v| v["type"] == "restart");
+    assert!(restart(Duration::from_millis(600)).is_none());
+    assert_eq!(server.requests(), Vec::<String>::new());
+    // The other one ended without it.
+    drop(lock);
+    assert!(restart(Duration::from_secs(5)).is_some());
+    assert_eq!(server.requests().len(), 2);
+}
+
+/// Whoever uninstalls takes the manifest away first, so that no bar starts again, and waits for those
+/// that run.
+#[test]
+fn an_installed_binary_ends_soon_after_its_manifest_is_gone() {
+    let sb = Sandbox::new();
+    let exe = installed(&sb);
+    let mut b = sb.bar_of(&exe, &[]);
+    b.greet("s", 100, 3);
+    b.frame(Duration::from_secs(10));
+    assert!(!b.exits_within(Duration::from_millis(1500)));
+    std::fs::remove_file(exe.with_file_name(install::verify::MANIFEST)).unwrap();
+    assert!(b.exits_within(Duration::from_secs(3)));
+}
+
+/// What an ended placement left goes at a bar's start, but not at that of an inert one.
+#[test]
+fn an_inert_bar_removes_nothing_from_its_install() {
+    for (inert, stays) in [("1", true), ("0", false)] {
+        let sb = Sandbox::new();
+        let exe = installed(&sb);
+        let aside = exe.ancestors().nth(2).unwrap().join(".aside-0");
+        install::ensure_owner_only(&aside).unwrap();
+        let mut b = sb.bar_of(&exe, &[("GAMEBAR_INERT", inert)]);
+        b.greet("s", 100, 3);
+        b.frame(Duration::from_secs(10));
+        let is_gone = eventually(Duration::from_secs(1), || !aside.exists());
+        assert_eq!(is_gone, !stays, "inert {inert}");
+    }
+}
+
+#[test]
+fn a_development_build_marks_its_frames() {
+    let sb = Sandbox::new();
+    for is_development in [true, false] {
+        let mut b = sb.bar();
+        b.send(&json!({
+            "type": "hello", "protocol": PROTOCOL, "development": is_development,
+        }));
+        b.greet("s", 100, 3);
+        let frame = b.frame(Duration::from_secs(10));
+        let text = strip_ansi(frame["text"].as_str().unwrap());
+        assert_eq!(text.trim_end().ends_with('d'), is_development, "{text}");
+    }
+}
+
+/// A build that a link in the place of a version leads to was not installed: it needs no manifest
+/// and is not said to be in use.
+#[test]
+fn a_build_behind_a_linked_version_folder_is_no_installed_one() {
+    let sb = Sandbox::new();
+    let build = sb.path().join("target");
+    std::fs::create_dir(&build).unwrap();
+    std::fs::copy(BIN, build.join(version::binary_name())).unwrap();
+    let bin = installed(&sb)
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_owned();
+    let link = bin.join("4.0.0-aaaaaaaaaa");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&build, &link).unwrap();
+    #[cfg(windows)]
+    {
+        let mut make = Command::new("cmd");
+        make.args(["/C", "mklink", "/J"]).arg(&link).arg(&build);
+        assert!(make.stdout(Stdio::null()).status().unwrap().success());
+    }
+    let word = first_word(&sb, &link.join(version::binary_name()));
+    assert_eq!(word["type"], "frame", "{word}");
+    assert!(!build.join("pins").exists());
 }
 
 #[test]
@@ -1509,8 +1796,9 @@ fn an_installed_wanted_version_takes_over() {
     let mut p = InProcess::start_with(still, |root, c| {
         c.version = "4.0.0".into();
         let placed = install_at(root, &["4.0.0-0123456789"]);
-        want = add_version(&placed.install_dir, "test-aaaaaaaaaa");
+        want = release::add(&placed.install_dir, "test", b"binary");
         c.placed = Some(placed);
+        c.key = Some(release::key());
     });
     let restart = line_where(&p.lines, Duration::from_secs(5), |v| {
         v["type"] == "restart" || v["type"] == "frame"
@@ -1533,6 +1821,7 @@ fn a_missing_wanted_version_draws_behind_and_takes_over_once_it_appears() {
         let placed = install_at(root, &["4.0.0-0123456789"]);
         placed_dir = placed.install_dir.clone();
         c.placed = Some(placed);
+        c.key = Some(release::key());
     });
     // A warning, kept as a toast: a notice would go with the first frame.
     let warning = line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "warning")
@@ -1546,7 +1835,7 @@ fn a_missing_wanted_version_draws_behind_and_takes_over_once_it_appears() {
         .expect("no frame while behind");
     let bin = std::fs::read_dir(placed_dir.join(BIN_DIR)).unwrap().count();
     assert_eq!(bin, 1, "a folder was made for the missing version");
-    let exe = add_version(&placed_dir, "test-bbbbbbbbbb");
+    let exe = release::add(&placed_dir, "test", b"binary");
     let restart = line_where(&p.lines, Duration::from_secs(3), |v| v["type"] == "restart")
         .expect("no restart once the version appeared")
         .1;
@@ -1565,6 +1854,7 @@ fn a_mod_of_another_protocol_hands_over_once_its_version_appears() {
             let placed = install_at(root, &["4.0.0-0123456789"]);
             placed_dir = placed.install_dir.clone();
             c.placed = Some(placed);
+            c.key = Some(release::key());
         },
         hello,
     );
@@ -1575,7 +1865,7 @@ fn a_mod_of_another_protocol_hands_over_once_its_version_appears() {
         notice["text"].as_str().unwrap().contains("protocol"),
         "{notice}"
     );
-    let exe = add_version(&placed_dir, "test-cccccccccc");
+    let exe = release::add(&placed_dir, "test", b"binary");
     let restart = line_where(&p.lines, Duration::from_secs(3), |v| {
         v["type"] == "restart" || v["type"] == "frame"
     })

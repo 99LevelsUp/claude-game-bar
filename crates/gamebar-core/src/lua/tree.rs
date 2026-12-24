@@ -11,7 +11,7 @@ use std::rc::Rc;
 use mlua::{Function, Table, Value};
 
 use super::element::{Change, Context, Kind, Measured, Prop, Spec, Tables, number, type_name};
-use super::layout::{self, Placed, Rect, What};
+use super::layout::{self, Laid, Placed, Rect, What};
 use super::level::{Curve, Samples, Scales};
 use super::list::{Scrolled, State};
 use super::metrics::Place;
@@ -24,6 +24,8 @@ pub const DEPTH: usize = 32;
 pub const ELEMENTS: usize = 2000;
 /// The most bytes of text in their properties. A layout reads all of it, more than once.
 pub const TEXT: usize = 256 * 1024;
+/// The most characters of an element's name in a message.
+const NAME: usize = 40;
 
 /// An element's identity: the address of its table, which cannot be used again while the node
 /// holds the table.
@@ -422,10 +424,10 @@ impl Tree {
         Ok(measured)
     }
 
-    /// The places of the tree under `root` in the cell `rect`.
-    pub fn lay(&mut self, root: Id, rect: Rect, context: &Context) -> Result<Vec<Placed>, String> {
-        let (placed, work) = layout::lay(self, root, rect, context)?;
-        self.work += work;
+    /// Lays the tree under `root` out in the cell `rect`.
+    pub fn lay(&mut self, root: Id, rect: Rect, context: &Context) -> Result<Laid, String> {
+        let laid = layout::lay(self, root, rect, context)?;
+        self.work += laid.work;
         // What a later value is compared with.
         for id in self.under(root) {
             if self.nodes[&id].spec.metrics().next().is_some() {
@@ -433,7 +435,7 @@ impl Tree {
                 self.nodes.get_mut(&id).expect("under the root").laid = None;
             }
         }
-        for p in &placed {
+        for p in &laid.placed {
             if let (What::Element(id), Some(window)) = (p.what, &p.window)
                 && let Some(list) = self.nodes.get_mut(&id).and_then(|n| n.list.as_mut())
             {
@@ -447,15 +449,21 @@ impl Tree {
                 node.laid = Some((width, node.spec.text.rows(context, width)));
             }
         }
-        Ok(placed)
+        Ok(laid)
     }
 
-    /// Where the element is, from the root of its tree on: `grid[2] text`.
+    /// Where the element is, from the root of its tree on: `grid[2] text`. Of a name it has the
+    /// start: one is in the paths of all that is in it.
     pub fn path(&self, id: Id) -> String {
         let mut path = String::new();
         let mut below = None;
         for (id, node) in self.up(Some(id)) {
             let name = node.spec.name.as_deref().unwrap_or(node.kind.name());
+            let end = name
+                .char_indices()
+                .nth(NAME)
+                .map_or(name.len(), |(at, _)| at);
+            let name = &name[..end];
             path = match below {
                 None => name.into(),
                 Some(_) => {
@@ -481,6 +489,25 @@ impl Tree {
     /// The same of a cell of a grid: `grid[2]`.
     pub fn cell_path(&self, grid: Id, number: usize) -> String {
         format!("{}[{}]", self.path(grid), number + 1)
+    }
+
+    /// What `what` is.
+    pub fn name_of(&self, what: What) -> String {
+        match what {
+            What::Element(id) => self.path(id),
+            What::Function { grid, number } => self.cell_path(grid, number),
+        }
+    }
+
+    /// What `placed` is, where, and how large.
+    pub fn place(&self, placed: &Placed) -> String {
+        let Rect {
+            x,
+            y,
+            width,
+            height,
+        } = placed.rect;
+        format!("{} {x},{y} {width}x{height}", self.name_of(placed.what))
     }
 
     pub fn slot(&self, grid: Id, number: usize) -> Option<&Slot> {

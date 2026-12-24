@@ -1,1 +1,4 @@
 corpus/** -text
+golden/** -text
+# A shell does not take a carriage return.
+installers/** text eol=lf

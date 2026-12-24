@@ -3,12 +3,14 @@
 // per session, forwards the session's data to it as JSON lines, and answers the status line with
 // the newest frame the child sends. It renders nothing: every frame is the binary's bytes, passed
 // on as the status line's text. It starts another child when the session's id changes, when the
-// child dies or goes silent, and when the child names the binary of the version the mod wants.
-import type { Child, EngineInterface, Register, RenderElement, Settings, Timer } from 'claude-code'
+// child dies or goes silent, and when the version the mod wants was installed meanwhile. Which binary
+// that is, and whether it is the installed one, is found in `install.ts`.
+// What the user writes after `/game-bar` goes to the child as well, and its answer is shown.
+import type { Child, EngineInterface, Register, RenderElement, Timer } from 'claude-code'
 
 import type { GameBarFrame, GameBarLink, GameBarView } from '../types'
+import { findBinary, installCommand } from './install'
 
-const PLUGIN = 'game-bar'
 /** The plugin's version, as `.claude-plugin/plugin.json` names it. */
 const VERSION = '4.0.0-alpha.0'
 /** The line protocol this shim speaks. */
@@ -41,19 +43,23 @@ const MAX_RESTART_MS = 30_000
 const USAGE_MS = 15_000
 /** How long a warning's toast stays on the bar: the longest a toast may. */
 const WARNING_MS = 60_000
+/** How long the bar may take to answer a command. */
+const REPLY_MS = 3_000
+/** How long the toast stays that says what came of a command. */
+const RESULT_MS = 15_000
 /** How soon a frame the host refused to store is stored again. */
 const FRAME_RETRY_MS = 50
 /** A line longer than this from the child is dropped. */
 const MAX_LINE = 1 << 22
 
-const NO_PATH = 'claude-game-bar: no bar binary is set up; run `claude-game-bar install`'
-const LOST = 'claude-game-bar: the bar has not answered for 30 s'
+const LOST = 'claude-game-bar: the bar has not answered for 30 s; if this stays, start a new session'
+const NO_ANSWER = 'claude-game-bar: the bar did not answer'
+const NO_BAR = 'claude-game-bar: no bar is running in this session'
 const NO_HELLO =
   "claude-game-bar: the bar's binary does not speak the protocol of the bar's mod; update both"
-const HANDED_OVER_TWICE =
-  'claude-game-bar: the bar binary the mod was handed over to names another one; run `claude-game-bar install`'
+const NO_HANDOVER = 'claude-game-bar: the bar hands over to a version that is not there'
 const HANDOVER_FAILED =
-  'claude-game-bar: the installed bar binary of the version the mod wants does not start; run `claude-game-bar install`'
+  'claude-game-bar: the installed bar binary of the version the mod wants does not start'
 
 /** This load of the module: frames and views of another load are never drawn. */
 const LOAD = crypto.randomUUID()
@@ -74,7 +80,9 @@ type Bar = {
   heardAt: number
   /** The session id its session lines named: a child draws one session. */
   sessionId: string | undefined
-  /** Started from a binary another child named: a `restart` from it is not followed. */
+  /** The version folder it runs from; none for a development build. */
+  folder: string | undefined
+  /** Takes over from another child: when it ends before its hello, its version is left out. */
   isHandedOver: boolean
 }
 
@@ -84,14 +92,16 @@ let lastStartAt = Number.NEGATIVE_INFINITY
 let restartMs = MIN_RESTART_MS
 let retry: Timer | undefined
 let timers: Timer[] = []
-/** A protocol mismatch or a handover loop: drawn until the module reloads, and no child starts. */
+/** A protocol mismatch or a handover that leads nowhere: drawn until the module reloads, and no child starts. */
 let latched: string | undefined
 /** The session ended for good: no child starts again. */
 let isOver = false
-/** The binary a child named for the version the mod wants: started in place of the settings' path. */
-let handoverPath: string | undefined
-/** A handed-over binary that ended before its hello: not handed over to again in this load. */
-let failedHandover: string | undefined
+/** The folder of a child that ended because the version the mod wants is there now. */
+let handoverFrom: string | undefined
+/** How often the version that is to take over failed: the first time may have been a chance. */
+let handoverFailures = 0
+/** The folder of a version that could not take over: left out until the module reloads. */
+let failedFolder: string | undefined
 /** How often a render of this session hung: the process then leaves the skin out. */
 let hangs = 0
 let lastLineAt = 0
@@ -110,6 +120,9 @@ let permissionMode: string | undefined
 let settingsMode: string | undefined
 let outputStyle: string | null | undefined
 let viewChain: Promise<void> = Promise.resolve()
+/** The commands that wait for an answer, by the number they were sent with. */
+const asked = new Map<number, { bar: Bar; answer: (text: string) => void }>()
+let lastAsked = 0
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
@@ -130,22 +143,6 @@ function patchView($: EngineInterface, patch: (v: GameBarView) => Partial<GameBa
     if (JSON.stringify(after) !== JSON.stringify(before)) await $.state.set(VIEW, after)
   }).catch(() => undefined)
   return viewChain
-}
-
-// ---- settings --------------------------------------------------------------------------------
-
-type PluginConfigs = Record<string, { options?: Record<string, unknown> } | undefined>
-
-/** The bar binary's path the plugin's `pluginConfigs` entry holds, read from the current settings. */
-function bridgePathOf(settings: Settings): string | undefined {
-  const configs = settings.pluginConfigs as PluginConfigs | undefined
-  if (!configs || typeof configs !== 'object') return undefined
-  const names = Object.keys(configs).filter(k => k.startsWith(`${PLUGIN}@`) && k !== `${PLUGIN}@inline`).sort()
-  for (const name of [PLUGIN, `${PLUGIN}@inline`, ...names]) {
-    const path = configs[name]?.options?.bridgePath
-    if (typeof path === 'string' && path.trim() !== '') return path.trim()
-  }
-  return undefined
 }
 
 // ---- lines to the child ----------------------------------------------------------------------
@@ -252,7 +249,11 @@ async function sendUsage($: EngineInterface) {
 
 /** Everything a child needs to draw, sent again to each new child. */
 async function greet($: EngineInterface, b: Bar) {
-  send($, b, { type: 'hello', protocol: PROTOCOL, version: VERSION, hangs })
+  const hello: Record<string, unknown> = { type: 'hello', protocol: PROTOCOL, hangs }
+  // Told of a version that cannot take over, an older binary would end for it again and again.
+  if (failedFolder === undefined) hello.version = VERSION
+  if (b.folder === undefined) hello.development = true
+  send($, b, hello)
   if (site) send($, b, { type: 'site', columns: site.columns, maxRows: site.maxRows })
   await sendSession($, true)
   await sendEnv($, true)
@@ -408,29 +409,33 @@ async function start($: EngineInterface) {
   // every start never makes the last frame look live again.
   if (lastLineAt === 0) lastLineAt = now
   try {
-    const handover = handoverPath
-    // The path comes from the current settings at every start, never from the load's options,
-    // so a version switch reaches a running session when its child ends.
-    let path = handover
-    if (path === undefined) {
-      const settings = await attempt(() => $.settings.read())
-      path = settings && bridgePathOf(settings)
+    // Looked for at every start, so a version switch reaches a running session when its child ends.
+    const found = await findBinary($, VERSION, failedFolder)
+    if (isOver) return
+    if (handoverFrom !== undefined && found.folder === handoverFrom) {
+      await noHandover($)
+      return
     }
-    if (path === undefined) {
-      await patchView($, () => ({ notice: NO_PATH }))
+    const isHandedOver = handoverFrom !== undefined
+    if ('why' in found) {
+      if (isHandedOver) handoverFailed($, found.folder, found.why)
+      else await patchView($, () => ({ notice: found.why }))
       scheduleRestart($, now)
       return
     }
     let token: Child
     try {
-      ;({ token } = await $.process.open({ argv: [path, 'bar'] }))
+      ;({ token } = await $.process.open({ argv: [found.path, 'bar'] }))
     } catch (err) {
-      // A handed-over binary that cannot start gives way to the settings' own.
-      if (handover !== undefined) handoverPath = undefined
-      await patchView($, () => ({ notice: `claude-game-bar: the bar did not start (${message(err)})` }))
+      const remedy = found.folder === undefined ? 'build it again' : `run: ${await installCommand($, VERSION)}`
+      const why = `claude-game-bar: the bar did not start (${message(err)}); ${remedy}`
+      if (isHandedOver) handoverFailed($, found.folder, why)
+      await patchView($, () => ({ notice: why }))
       scheduleRestart($, now)
       return
     }
+    // Reading the binary took its time.
+    const openedAt = await $.clock.now()
     // The session may have ended, or a mismatch latched, while the child was opening: it ends at
     // once instead of running on with no one to end it.
     if (isOver || latched !== undefined || bar) {
@@ -445,9 +450,10 @@ async function start($: EngineInterface) {
       chain: Promise.resolve(),
       toasts: new Set(),
       seq: 0,
-      heardAt: now,
+      heardAt: openedAt,
       sessionId: undefined,
-      isHandedOver: handover !== undefined,
+      folder: found.folder,
+      isHandedOver,
     }
     bar = b
     void patchView($, () => ({ notice: null }))
@@ -465,6 +471,7 @@ function retire($: EngineInterface, b: Bar) {
   if (bar === b) bar = undefined
   for (const key of b.toasts) $.ui.toast(undefined, { place: 'bar', key })
   b.toasts.clear()
+  for (const one of [...asked.values()]) if (one.bar === b) one.answer(NO_ANSWER)
 }
 
 /**
@@ -543,15 +550,39 @@ function decodeLines(b: Bar, piece: Uint8Array): string {
 
 async function onExit($: EngineInterface, b: Bar) {
   await attempt(() => $.process.close({ token: b.token }))
-  if (bar !== b) return
-  // A handed-over binary that ends before it says hello cannot run here: the settings' own binary
-  // starts next, and when it names that binary again a notice holds until the module reloads.
-  if (b.isHandedOver && b.greeting === 'waiting' && handoverPath !== undefined) {
-    failedHandover = handoverPath
-    handoverPath = undefined
-  }
+  if (await giveUp($, b)) scheduleRestart($, await $.clock.now())
+}
+
+/**
+ * Lets go of a child that ended or hangs, unless that is done already. One that never said hello did
+ * not take over.
+ */
+async function giveUp($: EngineInterface, b: Bar): Promise<boolean> {
+  const isSilent = () => b.isHandedOver && b.greeting === 'waiting'
+  const remedy = isSilent() ? await installCommand($, VERSION) : ''
+  if (bar !== b) return false
+  if (isSilent()) handoverFailed($, b.folder, `${HANDOVER_FAILED}; run: ${remedy}`)
   retire($, b)
-  scheduleRestart($, await $.clock.now())
+  return true
+}
+
+/** A handover that leads nowhere is held until the module reloads. */
+async function noHandover($: EngineInterface) {
+  const notice = `${NO_HANDOVER}; run: ${await installCommand($, VERSION)}`
+  latched = notice
+  await patchView($, () => ({ notice, link: 'live' }))
+}
+
+/**
+ * The version in `folder` did not take over. It gets one more try; after that the one before it draws
+ * again, and the user is told why.
+ */
+function handoverFailed($: EngineInterface, folder: string | undefined, why: string) {
+  handoverFailures += 1
+  if (handoverFailures < 2) return
+  failedFolder = folder
+  handoverFrom = undefined
+  $.ui.toast(why, { place: 'bar', key: 'handover', timeoutMs: WARNING_MS })
 }
 
 type Line = { type?: unknown; [k: string]: unknown }
@@ -604,6 +635,8 @@ async function onLine($: EngineInterface, b: Bar, text: string) {
         return
       }
       b.greeting = 'spoken'
+      // It took over: what a later one of its version does is no matter of the handover.
+      if (b.isHandedOver) handoverFrom = undefined
       break
     case 'frame':
       if (b.greeting === 'spoken') await onFrame($, b, line)
@@ -621,36 +654,37 @@ async function onLine($: EngineInterface, b: Bar, text: string) {
       if (typeof line.text === 'string') raiseWarning($, b, line.text)
       break
     case 'restart':
-      if (typeof line.path === 'string' && line.path !== '') await onRestart($, b, line.path)
+      await onRestart($, b)
       return
     case 'chosen':
-      // The skin that hung is no longer the one that is drawn.
+      // Another skin is drawn now, or the same one starts anew and gets another try.
       hangs = 0
+      break
+    case 'reply':
+      if (typeof line.id === 'number' && typeof line.text === 'string') asked.get(line.id)?.answer(line.text)
+      break
+    case 'result':
+      // Not on the bar's one line, which would cut off what to write next.
+      if (typeof line.text === 'string') $.ui.toast(line.text, { timeoutMs: RESULT_MS })
       break
   }
   await patchView($, () => ({ link: 'live' }))
 }
 
 /**
- * The child names the binary of the version the mod wants and ends; that binary starts next, in
- * place of the settings' path, even after a protocol mismatch, since it speaks the mod's protocol.
- * A child that was itself handed over and names another binary would start a loop: it is not
- * followed, and a notice holds until the module reloads.
+ * The child found the version the mod wants and ends; that one starts next, even after a protocol
+ * mismatch, since it speaks the mod's protocol. The mod finds it for itself, among its own
+ * installed versions, whatever path the child names. A handover that leads back to the same folder
+ * would start a loop: it is not followed, and a notice holds until the module reloads. A development
+ * build hands over to nothing.
  */
-async function onRestart($: EngineInterface, b: Bar, path: string) {
-  // The child ends after a restart line whatever the mod does, so a binary that cannot start
-  // would be handed over to at every start: the mod stops on a notice instead.
-  if (path === failedHandover) {
-    latched = HANDOVER_FAILED
-    await patchView($, () => ({ notice: HANDOVER_FAILED, link: 'live' }))
+async function onRestart($: EngineInterface, b: Bar) {
+  if (b.folder === undefined) {
+    await noHandover($)
     return
   }
-  if (b.isHandedOver) {
-    latched = HANDED_OVER_TWICE
-    await patchView($, () => ({ notice: HANDED_OVER_TWICE, link: 'live' }))
-    return
-  }
-  handoverPath = path
+  handoverFrom = b.folder
+  handoverFailures = 0
   latched = undefined
 }
 
@@ -698,7 +732,7 @@ function raiseWarning($: EngineInterface, b: Bar, text: string) {
 
 /** Closes a child that hangs, its whole tree, and starts another after the backoff. */
 async function closeSilent($: EngineInterface, b: Bar, now: number) {
-  retire($, b)
+  if (!(await giveUp($, b))) return
   await attempt(() => $.process.close({ token: b.token }))
   scheduleRestart($, now)
 }
@@ -725,6 +759,25 @@ async function slowTick($: EngineInterface) {
   await sendSession($)
   await sendEnv($)
   await readSettings($)
+}
+
+// ---- the command -----------------------------------------------------------------------------
+
+/** What the bar answers to `/game-bar <args>`, or why it does not. */
+async function ask($: EngineInterface, args: string): Promise<string> {
+  const b = bar
+  if (!b || b.greeting === 'refused') return latched ?? (await readView($)).notice ?? NO_BAR
+  const id = (lastAsked += 1)
+  return new Promise(resolve => {
+    const late = $.clock.after(REPLY_MS, () => answer(NO_ANSWER))
+    const answer = (text: string) => {
+      late.cancel()
+      asked.delete(id)
+      resolve(text)
+    }
+    asked.set(id, { bar: b, answer })
+    send($, b, { type: 'command', id, args })
+  })
 }
 
 // ---- drawing ---------------------------------------------------------------------------------
@@ -772,6 +825,22 @@ export const register: Register = on => {
     if (!frame || frame.load !== LOAD || frame.columns > columns || frame.rows > maxRows) return empty
     return next({ ...e, props: { ...e.props, text: view.link === 'faint' ? faint(frame.text) : frame.text } })
   })
+
+  on('session.start', async ($, e, next) => {
+    // Without the command the bar still draws.
+    await attempt(() =>
+      $.command.register({
+        name: 'game-bar',
+        description: 'Choose, download and set up the skins of the bar',
+        argumentHint: 'skin list|use|next|add|remove|update|pin|unpin|params|set|forget|dev|debug',
+        immediate: true,
+      }),
+    )
+    return next(e)
+  })
+
+  // The answer holds texts of downloaded skins, so it is for the person alone, not for the model.
+  on('command.run', { command: 'game-bar' }, async ($, e) => ({ text: await ask($, e.args), isTextDisplayOnly: true as const }))
 
   on('session.measure', ($, e, next) => {
     background(sendUsage($))

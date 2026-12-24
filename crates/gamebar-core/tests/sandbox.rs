@@ -129,6 +129,7 @@ fn a_script_sees_exactly_these_globals() {
         "unpack",
         "utf8",
         "wait",
+        "write",
         "xpcall",
     ];
     assert_eq!(names, expected.map(String::from).into());
@@ -333,8 +334,9 @@ fn only_plain_paths_inside_the_package_are_read() {
         r"a\0b",
         r"a\nb",
     ] {
-        for reader in ["read", "require"] {
-            let files = package(&[("skin.luau", format!("{reader}('{path}')").as_bytes())]);
+        for reader in ["read", "require", "write"] {
+            let source = format!("{reader}('{path}', 'x')");
+            let files = package(&[("skin.luau", source.as_bytes())]);
             let error = Script::load(files.clone(), Vars::default()).err().unwrap();
             assert!(
                 error.message.contains("a path inside the skin"),

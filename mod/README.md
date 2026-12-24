@@ -17,8 +17,9 @@ The mod keeps one child per session:
   1 to 30 s;
 - a child whose first line is not `hello`, or that speaks another protocol, draws no frames: one
   notice shows until the mod reloads;
-- a child that names the binary of the version the mod wants (`restart`) hands over to it; a
-  handed-over binary that names yet another is not followed, and a notice says so.
+- a child that finds the version the mod wants installed (`restart`) ends, and the mod starts that
+  version; when that leads to the same binary again, it is not followed, and a notice says so. When the wanted
+  version is damaged or does not start, the one before it goes on and a toast says why.
 
 It forwards the session's events to the child as `event` lines named like Claude Code's hook
 events: `SessionStart` when a child starts; `PreToolUse`, then `PostToolUse` or
@@ -29,17 +30,29 @@ hooks, which an organization's required plugin can keep from a user's mod. Each 
 without waiting, and a hook calls `next` once and returns its answer untouched, so a call never
 waits on the bar.
 
-The mod starts the binary its `bridgePath` option names: an absolute path, read from the current
-settings every time it starts a child, in `pluginConfigs` under the key `game-bar`,
-`game-bar@inline` or `game-bar@<marketplace>`, as `options.bridgePath`. There is no install command
-yet, so set it by hand to a binary built from this repository (see the README, *Running from a
-checkout*). The mod's notices still name `claude-game-bar install` as the remedy for a missing or
-failing binary.
+The mod registers one command, `/game-bar`. It sends what was typed after it to the child as a
+`command` line and shows the child's `reply`; when none comes within 3 s, or no child runs, it says
+so. A `result` line, which tells later what came of a download, is shown as a toast. The answers hold
+texts of downloaded skins, so they are shown to the person and never sent to the model.
+
+Every time it starts a child, the mod looks for the binary anew. Its `installDir` option names the
+install directory; there it takes the folder of its own version, else the current one that
+`install.json` names, else the previous one. Before it starts the binary, it compares the binary's
+SHA-256 and system with the `release.json` beside it, whose signature was checked when the version
+was placed. A binary that differs is not started, and a notice names the reason.
+
+The `developmentBinary` option names a binary that you built yourself (see the README, *Running from
+a checkout*). It is started unchecked in place of the installed one, and the bar shows a `d` in its
+last cell. Both options are absolute paths in `pluginConfigs`, under the key `game-bar`,
+`game-bar@inline` or `game-bar@<marketplace>`, as `options.installDir` and
+`options.developmentBinary`. They are read only from your own settings, the command line's and the
+managed ones: a project's settings cannot name a program to start.
 
 ## Files
 
-- `.claude-plugin/plugin.json`: the manifest, with the `bridgePath` option.
+- `.claude-plugin/plugin.json`: the manifest, with the two options.
 - `hooks/index.ts`: the shim.
+- `hooks/install.ts`: which binary is started, and the check before it.
 - `types/index.d.ts`: the values the shim keeps in `$.state`.
 - `tests/*.test.ts`: run by `claude plugin test mod`, with a fake child (`tests/fake.ts`).
 
@@ -55,5 +68,5 @@ Type-check with `tsc -p mod` once Claude Code has laid its declarations in `mod/
 
 ## Version floor
 
-`engines["claude-code"]` is `>=2.1.348`, the version the mod was validated and tested on. The
-lowest version it really runs on is still to be confirmed in a live session.
+`engines["claude-code"]` is `>=2.1.348`. CI runs the mod's tests on that version and on a recent one.
+That it draws in a live session of that version is still to be confirmed.

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gamebar::lock::FileLock;
-use gamebar::vars_store::{Answer, VarsStore};
+use gamebar::vars_store::{Answer, VarsStore, delete};
 use gamebar_core::lua::{
     Changes, Key, Literal, Stored, VARS_ENTRIES, VARS_LEVELS, VARS_SIZE, parse,
 };
@@ -328,16 +328,45 @@ fn a_held_lock_puts_the_save_off() {
     assert_eq!(found(dir), "{x = 2, y = 1}");
 }
 
+/// Lets nobody replace the file of the variables in the folder `dir`, until the end of what it
+/// returns.
+#[cfg(windows)]
+fn hold(dir: &Path) -> fs::File {
+    // Others may read and write it, and not delete it.
+    let mut file = fs::File::options();
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut file, 3);
+    file.read(true).open(dir.join("vars.luau")).unwrap()
+}
+
+#[cfg(unix)]
+struct Held(std::path::PathBuf);
+
+#[cfg(unix)]
+fn let_write(dir: &Path, mode: u32) {
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+    fs::set_permissions(dir, mode).unwrap();
+}
+
+#[cfg(unix)]
+impl Drop for Held {
+    fn drop(&mut self) {
+        let_write(&self.0, 0o700);
+    }
+}
+
+#[cfg(unix)]
+fn hold(dir: &Path) -> Held {
+    let_write(dir, 0o500);
+    Held(dir.into())
+}
+
 #[test]
 fn a_save_that_fails_leaves_the_file_whole() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let (mut a, mut b) = (Session::start(dir), Session::start(dir));
     a.save(&[("x", "1")]);
-    // Where the new file is written before it takes the place of the old one.
-    let half = format!("vars.luau.{}.tmp", std::process::id());
-    let half = dir.join("skin").join(half);
-    fs::create_dir(&half).unwrap();
+    let held = hold(&dir.join("skin"));
     b.change(&[("y", "1")]);
     let answer = b.exchange(true);
     assert!(
@@ -349,7 +378,24 @@ fn a_save_that_fails_leaves_the_file_whole() {
     assert_eq!(written(&answer.file), "{x = 1}");
     assert_eq!(b.exchange(true).warning, None);
     assert_eq!(found(dir), "{x = 1}");
-    fs::remove_dir(&half).unwrap();
+    drop(held);
+    let files = fs::read_dir(dir.join("skin")).unwrap().count();
+    assert_eq!(files, 2, "the half written file is left");
     assert_eq!(b.save(&[]), "{x = 1, y = 1}");
     assert_eq!(found(dir), "{x = 1, y = 1}");
+}
+
+#[test]
+fn what_cannot_be_deleted_is_told() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("skin");
+    let inner = dir.join("inner");
+    fs::create_dir_all(&inner).unwrap();
+    fs::write(inner.join("vars.luau"), "").unwrap();
+    let held = hold(&inner);
+    delete(&dir).unwrap_err();
+    assert!(inner.join("vars.luau").exists());
+    drop(held);
+    delete(&dir).unwrap();
+    assert!(!dir.exists());
 }

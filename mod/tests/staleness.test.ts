@@ -6,7 +6,7 @@ import { answer, fakeHost, liveChild, settle, statusLine } from './fake'
 
 const BAR = '\x1b[31mHP\x1b[0m 87%\nsecond'
 const FAINT = '\x1b[2m\x1b[31mHP\x1b[0m\x1b[2m 87%\x1b[22m\n\x1b[2msecond\x1b[22m'
-const LOST = 'claude-game-bar: the bar has not answered for 30 s'
+const LOST = 'claude-game-bar: the bar has not answered for 30 s; if this stays, start a new session'
 
 test('no line for 5 s draws the frame faint, and the next line restores it', async ($, on) => {
   const host = fakeHost(on)

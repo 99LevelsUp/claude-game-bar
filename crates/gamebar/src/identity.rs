@@ -126,8 +126,7 @@ fn placed_in(dir: &Path) -> Option<(String, Placed)> {
 /// The identity of the running binary. `GAMEBAR_INSTALL_ID` replaces the id when it is a
 /// well-formed install id, so tests can give each case an install of its own.
 pub fn current() -> Identity {
-    let exe = std::env::current_exe().unwrap_or_default();
-    let mut me = of_exe(&exe);
+    let mut me = of_exe(&current_exe());
     if let Some(id) = crate::env::env_nonempty("GAMEBAR_INSTALL_ID") {
         let id = id.to_ascii_lowercase();
         if is_install_id(&id) {
@@ -135,6 +134,13 @@ pub fn current() -> Identity {
         }
     }
     me
+}
+
+/// Where the running binary really is: one that is reached through a link in a version folder was not
+/// placed there.
+pub fn current_exe() -> PathBuf {
+    let exe = std::env::current_exe().unwrap_or_default();
+    exe.canonicalize().unwrap_or(exe)
 }
 
 /// The install directory for `id` under `user_dir`.

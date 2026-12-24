@@ -3,12 +3,13 @@ name: Rust
 # The Rust workspace: the render core, the claude-game-bar binary and the developer tooling.
 # Format and lint once; build, test and run the binary on every 4.0 target. The release
 # binaries are uploaded as workflow artifacts so they can be measured on real machines.
-# Publishing never happens here.
+# Publishing never happens here: the Release workflow runs this one first and publishes what it built.
 
 on:
   push:
     branches: [master]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -31,8 +32,8 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      # The analyzer that editors use, pinned by its hash: the library and the sample skin must have
-      # no type errors.
+      # The analyzer that editors use, pinned by its hash: the library and the skins must have no
+      # type errors.
       - name: Types of the skin library
         env:
           LUAU_LSP_VERSION: 1.71.0
@@ -44,7 +45,39 @@ jobs:
           unzip -q "$tool.zip" -d "$tool"
           chmod +x "$tool/luau-lsp"
           "$tool/luau-lsp" analyze --platform=standard --definitions=skin-lib/types.d.luau \
-            skin-lib/stdlib.luau crates/gamebar-core/tests/fixtures/skins/sample/skin.luau
+            skin-lib/stdlib.luau crates/gamebar-core/tests/fixtures/skins/sample/skin.luau \
+            skins/minimal/skin.luau skins/test/skin.luau
+
+  # The mod's own tests, with a fake bar. Claude Code runs them without an account.
+  mod:
+    name: mod (Claude Code ${{ matrix.claude }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest version that the mod's manifest allows, and a recent one.
+        claude: ["2.1.348", "2.1.357"]
+    runs-on: ubuntu-latest
+    env:
+      DISABLE_AUTOUPDATER: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # The package's own install step puts the binary of this system in place.
+      - name: Install Claude Code
+        run: |
+          npm install --global --ignore-scripts "@anthropic-ai/claude-code@${{ matrix.claude }}"
+          node "$(npm root --global)/@anthropic-ai/claude-code/install.cjs"
+          claude --version
+
+      - name: Validate the marketplace and the mod
+        run: |
+          claude plugin validate .
+          claude plugin validate mod
+
+      - name: Test the mod
+        run: claude plugin test mod
 
   test:
     # Named by what a branch rule asks for, not by every value of the matrix.
@@ -106,7 +139,7 @@ jobs:
 
       # The tests run the built binary on the runner itself.
       - name: Test
-        run: ${{ matrix.test }} --workspace --target ${{ matrix.target }}
+        run: ${{ matrix.test }} --workspace --no-fail-fast --target ${{ matrix.target }}
 
       - name: Build release binary
         run: ${{ matrix.build }} --release --target ${{ matrix.target }} --bin claude-game-bar

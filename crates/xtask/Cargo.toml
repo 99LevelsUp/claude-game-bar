@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-description = "Developer and release helpers for claude-game-bar: the measurement soak driver."
+description = "Developer and release helpers for claude-game-bar."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,13 @@ publish = false
 
 [dependencies]
 gamebar = { path = "../gamebar" }
+gamebar-core = { path = "../gamebar-core" }
 serde_json.workspace = true
+# A release's signatures, as the bar checks them.
+ring = "0.17.14"
+# The packages of the skins, as the bar unpacks them.
+tar = { version = "0.4", default-features = false }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 # The bar arm samples each process's CPU time and resident memory.
 [target.'cfg(windows)'.dependencies]
@@ -22,3 +28,6 @@ windows-sys = { version = "0.61.2", features = [
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.186"
+
+[dev-dependencies]
+tempfile = "3"

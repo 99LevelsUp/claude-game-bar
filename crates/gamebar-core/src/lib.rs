@@ -7,6 +7,7 @@
 
 pub mod ansi;
 pub mod cells;
+pub mod contract;
 pub mod dirs;
 pub mod glyph_sets;
 pub mod host;
@@ -16,5 +17,7 @@ pub mod lua;
 pub mod metrics;
 pub mod paths;
 pub mod raster;
+pub mod render_timing;
 pub mod replay;
+pub mod skin_manifest;
 pub mod text;

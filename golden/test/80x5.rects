@@ -1,0 +1,43 @@
+under 80x5
+  row 0,0 80x5, shrunk from 8 rows
+  row[1] usage 0,0 36x5
+  row[1] usage[1] text 2,1 3x1
+  row[1] usage[2] bar 6,1 17x1
+  row[1] usage[3] text 24,1 4x1
+  row[1] usage[4] text 29,1 5x1
+  row[1] usage[5] text 2,2 3x1
+  row[1] usage[6] bar 6,2 17x1
+  row[1] usage[7] text 24,2 4x1
+  row[1] usage[8] text 29,2 5x1
+  row[1] usage[9] text 2,3 3x1
+  row[1] usage[10] bar 6,3 17x1
+  row[1] usage[11] text 24,3 4x1
+  row[1] usage[12] text 29,3 5x1
+  row[2] who 37,0 22x5, shrunk from 8 rows
+  row[2] who[1] text 37,0 22x1
+  row[2] who[2] row 37,1 22x1
+  row[2] who[2] row[1] text 37,1 7x1
+  row[2] who[2] row[2] text 45,1 1x1
+  row[2] who[2] row[3] text 47,1 9x1
+  row[2] who[3] list 37,2 22x1
+  row[2] who[3] list[2] text 37,2 22x1
+  row[2] who[4] row 37,3 22x1, shrunk from 4 rows
+  row[2] who[4] row[1] text 37,3 3x1
+  row[2] who[4] row[2] text 40,3 9x1, shrunk from 4 rows
+  row[2] who[4] row[3] text 54,3 5x1
+  row[2] who[5] text 37,4 22x1
+  row[3] change 60,0 14x5
+  row[3] change[1] text 60,0 14x1, shrunk from 24 columns
+  row[3] change[2] columns 60,1 14x1
+  row[3] change[3] row 60,2 14x1, shrunk from 20 columns
+  row[3] change[3] row[1] text 60,2 5x1, shrunk from 6 columns
+  row[3] change[3] row[2] text 66,2 5x1, shrunk from 6 columns
+  row[3] change[3] row[3] text 72,2 2x1, shrunk from 6 columns
+  row[3] change[4] row 60,3 14x1
+  row[3] change[4] row[1] text 60,3 6x1
+  row[3] change[4] row[2] text 67,3 6x1
+  row[3] change[5] text 60,4 14x1
+  row[4] work, dropped
+  row[5] machine, dropped
+  row[6] series, dropped
+  row[7] shapes, dropped

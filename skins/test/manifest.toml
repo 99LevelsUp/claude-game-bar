@@ -1,0 +1,23 @@
+name = "test"
+version = "1.0.0"
+description = "Every element, property and metric at once. For checking the bar, not for looking at it."
+contract = 1
+
+[vars.title]
+type = "string"
+description = "The title of the usage box."
+default = "Usage"
+
+[vars.dots]
+type = "number"
+description = "How many dots the memory meter has."
+default = 5
+
+[vars.is_framed]
+type = "boolean"
+description = "Whether the usage box has a border."
+default = true
+
+[vars.colors]
+type = "table"
+description = "Colours by the least percentage each is for."

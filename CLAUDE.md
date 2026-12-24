@@ -1,6 +1,6 @@
 # claude-game-bar
 
-A bar for the Claude Code CLI that draws the session as a game HUD (DOOM, Minecraft) under the prompt.
+A bar for the Claude Code CLI that draws the session under the prompt through skins written in Luau. The DOOM and Minecraft HUDs come back as skins after 4.0.0.
 
 ## Language
 
@@ -10,25 +10,21 @@ Spoken communication with the user is in Czech.
 
 ## Project Overview
 
-A platform plus game data, written in Rust, with a thin TypeScript Claude Code mod in front of it. The platform reads the Claude Code session (usage, rate limits, model, project, agents, tasks, system), turns it into raw metric values and a game-neutral reaction, and draws a skin. A skin is an entry point into a TOML tree of shared nodes (containers and metric visuals); a game is only a folder of data: a manifest, one skin file of named skins, and assets. Nothing in the platform knows about a particular game; games are reached only through the registry. The skin engine's design is `docs/ideation/2026-11-20-skin-component-system.md`.
+A platform written in Rust, with a thin TypeScript Claude Code mod in front of it. The platform reads the Claude Code session (usage, rate limits, model, project, git, agents, tasks, system), turns it into typed metric values and a reaction, and draws a skin: a sandboxed Luau script that builds a tree of elements. Nothing in the platform knows about a particular skin. Languages are Rust and Luau only, with two exceptions: the mod and the install scripts.
 
 Each session's bar is one process, `claude-game-bar bar`, the child of the Claude Code mod in `mod/`. The mod and the process speak JSON lines over the process's stdin and stdout; there is no shared daemon and no statusLine command. The version is 4.0, in development; claude-game-bar 3.x (Node.js and bash) is discontinued and is not in this repository.
 
 Layout:
-- `crates/gamebar-core/`: the render core. Metrics and the reaction (`metrics/`), the game registry (`games.rs`), skin selection (`select.rs`), the skin loader, variables and expression language (`skin/`), containers and visuals (`nodes/`), fit and draw (`layout/`), the image raster (`raster/`), the platform's chat library (`chat.rs`) and the data engine for skin scripts (`script/`). It does no I/O of its own: every read and write goes through a `Host`, so recorded inputs replay exactly.
-- `crates/gamebar/`: the `claude-game-bar` binary. Modes: `--version` and `bar` (one session's whole bar, `bar/`). Also the live host (`host/`), the package store (`assets/`: a verified download, the store's lock and retry marker; nothing uses it yet), the shared rate file's writer (`rates_writer.rs`), the file lock, the runtime directory and the install records (`install/`, `identity.rs`).
-- `crates/xtask/`: developer tooling (`cargo xtask measure`).
+- `crates/gamebar-core/`: the render core. Metrics and the reaction (`metrics/`), scripts, their elements and their schedule (`lua/`), the division of a grid (`layout/`), cells and colours (`cells/`), skin manifests, images as glyphs (`raster/`). It does no I/O of its own: every read and write goes through a `Host`.
+- `crates/gamebar/`: the `claude-game-bar` binary. Modes: `--version`, `install`, `uninstall` (`cli/`) and `bar` (one session's whole bar, `bar/`). Also the live host (`host/`), the skins and their sources (`skins/`), the settings, the files of the skins' variables, the shared rate file's writer (`rates_writer.rs`), the file lock, the runtime directory, and versions with their signatures (`install/`, `identity.rs`).
+- `crates/xtask/`: developer tooling (`cargo xtask measure`, `golden`, `sweep`, `skins`, `release`).
 - `mod/`: the Claude Code mod, plugin `game-bar`. It starts the binary for each session, forwards the session's data and events to it and draws the frames it returns.
-- `games/<game>/`: the bundled games, `game.toml` (the manifest) and `<game>.toml` (its skins as named entries):
-  - `default/`: the built-in one-row game, drawn when nothing is chosen;
-  - `doom/`: skins `doom` (tall, balanced, compact and line in one tree), `doom-minimal`, `doom-compact` and `doom-line`;
-  - `minecraft/`: skin `minecraft`.
-- `packages/<game>/`: the game's assets (images, scripts and their TOML data forms, conversation libraries), found only when the bar runs from a checkout.
-- `corpus/`: recorded render cases that the Rust tests replay byte for byte. It is frozen data: no recorded file is edited to make a case pass (`corpus/divergences.md`).
+- `skins/`: `minimal` (compiled into the binary) and `test` (uses every element, property and metric; whoever adds one adds it there). `golden/` is what the two show.
+- `skin-lib/`: the skins' standard library and the types for editors.
+- `installers/`: the templates of the install scripts.
+- `corpus/`: recorded sessions that the tests of the metrics replay. It is frozen data: no recorded file is edited to make a case pass.
 
-`docs/architecture.md` describes how the bar is built; `CONTRIBUTING.md` describes the pull-request workflow, adding a game and the skin format. Open proposals and bugs are GitHub Issues (`docs/BACKLOG.md` only maps the old backlog IDs).
-
-The DOOM game's mapping: usage headroom is the mugshot's health, the 5h and 7d rate limits and the context window are bars, and the reaction is the face. The Minecraft game's mapping: the 5h rate limit is the hearts, context is hunger, the 7d rate limit is the XP bar, and the rest is a 9-slot hotbar.
+`docs/architecture.md` describes how the bar is built; `docs/skins.md` how to write a skin; `CONTRIBUTING.md` describes the pull-request workflow. Open proposals and bugs are GitHub Issues (`docs/BACKLOG.md` only maps the old backlog IDs).
 
 The bar started as a DOOM HUD; `docs/ideation/2026-06-06-doom-statusbar-ideation.md` is that original ideation.
 

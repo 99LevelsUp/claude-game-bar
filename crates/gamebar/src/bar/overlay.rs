@@ -45,7 +45,7 @@ impl SessionFiles {
             mtime_ms: 0.0,
         });
         f.bytes.extend_from_slice(bytes);
-        f.mtime_ms = crate::assets::now_ms() as f64;
+        f.mtime_ms = crate::now_ms() as f64;
     }
 }
 
@@ -180,7 +180,7 @@ impl Host for Overlay<'_, '_> {
         if let Some(key) = self.own_key(path) {
             let file = MemFile {
                 bytes: bytes.to_vec(),
-                mtime_ms: crate::assets::now_ms() as f64,
+                mtime_ms: crate::now_ms() as f64,
             };
             self.files.files.insert(key, file);
             return Ok(());

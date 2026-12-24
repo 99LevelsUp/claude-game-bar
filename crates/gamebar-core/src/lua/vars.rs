@@ -47,7 +47,8 @@ pub enum ParamKind {
 }
 
 impl ParamKind {
-    fn name(self) -> &'static str {
+    /// Its name with an article.
+    pub fn name(self) -> &'static str {
         match self {
             ParamKind::Number => "a number",
             ParamKind::Text => "a string",
@@ -758,11 +759,24 @@ impl Script {
     /// another session's.
     pub fn vars_in_trouble(&self) -> (Vec<String>, Vec<String>) {
         let state = self.vars.borrow();
-        let not_saved = state.refused.union(&state.crowded).map(Key::to_string);
-        (
-            not_saved.collect(),
-            state.lost.iter().map(Key::to_string).collect(),
-        )
+        let not_saved = state.refused.union(&state.crowded).map(named);
+        (not_saved.collect(), state.lost.iter().map(named).collect())
+    }
+
+    /// The variables that the manifest does not declare, as they were last read: the name of each,
+    /// and the bytes that its value takes in the file.
+    pub fn undeclared_vars(&self) -> Vec<(String, usize)> {
+        let state = self.vars.borrow();
+        let is_own = |key: &&Key| param(&state.params, key).is_none();
+        let keys: BTreeSet<&Key> = state.base.keys().chain(state.changes.keys()).collect();
+        let own = keys.into_iter().filter(is_own).filter_map(|key| {
+            let value = match state.changes.get(key) {
+                Some(change) => change.as_ref()?,
+                None => state.base.get(key)?,
+            };
+            Some((named(key), value.write().len()))
+        });
+        own.collect()
     }
 
     /// What the user should know of the skin's variables, each once.

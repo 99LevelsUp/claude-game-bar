@@ -1,0 +1,20 @@
+under 120x5
+  column 0,0 120x5
+  column[1] row 0,0 120x1
+  column[1] row[1] text 0,0 13x1
+  column[1] row[2] text 112,0 8x1
+  column[2] row 0,1 120x1
+  column[2] row[1] row 0,1 38x1
+  column[2] row[1] row[1] text 0,1 7x1
+  column[2] row[1] row[2] bar 8,1 25x1
+  column[2] row[1] row[3] text 34,1 4x1
+  column[2] row[2] row 41,1 38x1
+  column[2] row[2] row[1] text 41,1 2x1
+  column[2] row[2] row[2] bar 44,1 24x1
+  column[2] row[2] row[3] text 69,1 4x1
+  column[2] row[2] row[4] text 74,1 5x1
+  column[2] row[3] row 82,1 38x1
+  column[2] row[3] row[1] text 82,1 2x1
+  column[2] row[3] row[2] bar 85,1 24x1
+  column[2] row[3] row[3] text 110,1 4x1
+  column[2] row[3] row[4] text 115,1 5x1

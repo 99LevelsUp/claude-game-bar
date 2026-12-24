@@ -2,8 +2,8 @@
 //! memory has a cap.
 //!
 //! The state holds a chosen part of Luau's library and nothing that reaches out of it; a script
-//! reads files of its own package only, through [`Package`]. A script that breaks a rule fails
-//! its call, never the bar.
+//! reads and writes files of its own package only, through [`Package`]. A script that breaks a rule
+//! fails its call, never the bar.
 
 mod animate;
 mod budget;
@@ -18,6 +18,7 @@ mod literal;
 mod metrics;
 mod package;
 mod paint;
+mod report;
 mod scheduler;
 mod stage;
 mod text;
@@ -28,6 +29,7 @@ mod vars_merge;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
+use std::time::Instant;
 
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value, chunk::Compiler};
 
@@ -52,6 +54,7 @@ use budget::{Budget, fail};
 use element::{Context, Kind};
 use level::Scales;
 use metrics::{Field, Place};
+use report::Timing;
 use scheduler::{Built, Dependency, Reads};
 use tree::Tree;
 
@@ -198,6 +201,7 @@ pub struct Script {
     times: Cell<Option<(f64, f64)>>,
     /// Whether the memory was full once: nothing runs in the state any more.
     is_full: Cell<bool>,
+    timing: RefCell<Timing>,
 }
 
 /// How often something was done since the skin was loaded.
@@ -254,6 +258,7 @@ impl Script {
         }
         globals.raw_set("require", package::require(&lua, package.clone())?)?;
         globals.raw_set("read", package::read(&lua, package.clone())?)?;
+        globals.raw_set("write", package::write(&lua, package.clone())?)?;
         let math: Table = globals.raw_get("math")?;
         math.raw_get::<Function>("randomseed")?.call::<()>(SEED)?;
         lua.sandbox(true)?;
@@ -278,6 +283,7 @@ impl Script {
             walks: Cell::default(),
             times: Cell::default(),
             is_full: Cell::default(),
+            timing: RefCell::default(),
         })
     }
 
@@ -331,7 +337,15 @@ impl Script {
     ) -> Result<T, ScriptError> {
         self.shared.is_touched.set(true);
         self.shared.are_vars_touched.set(true);
+        let (start, calls) = (Instant::now(), self.budget.calls());
         let result = self.budget.run(entry, || call(&self.lua));
+        // One that there was no time for did not run.
+        if self.budget.calls() != calls {
+            let surface = self.shared.running.get();
+            self.timing
+                .borrow_mut()
+                .note_call(surface, entry, start.elapsed());
+        }
         if matches!(&result, Err(e) if e.kind == ErrorKind::Memory) {
             self.is_full.set(true);
             // It stays until its successor starts, and need not hold what nothing reaches.
@@ -349,7 +363,8 @@ impl Script {
         call: impl FnOnce(&Lua) -> mlua::Result<T>,
     ) -> Result<T, ScriptError> {
         let running = self.shared.running.replace(surface);
-        let is_building = self.shared.is_building.replace(entry == Entry::Surface);
+        let is_building = matches!(entry, Entry::Surface | Entry::Part);
+        let is_building = self.shared.is_building.replace(is_building);
         let result = self.enter(entry, call);
         self.shared.is_building.set(is_building);
         self.shared.running.set(running);

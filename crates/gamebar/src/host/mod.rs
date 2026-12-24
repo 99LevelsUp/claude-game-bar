@@ -135,7 +135,7 @@ impl Host for LiveHost<'_> {
         if let Some(offset) = self.utc_offset.get() {
             return offset;
         }
-        let now = crate::assets::now_ms().div_euclid(1000);
+        let now = crate::now_ms().div_euclid(1000);
         let offset = machine::utc_offset(now).unwrap_or(0);
         self.utc_offset.set(Some(offset));
         offset
@@ -166,7 +166,7 @@ impl Host for LiveHost<'_> {
     fn live(&mut self, name: &str, args: &Value) -> Result<Value, String> {
         let err = |e: std::io::Error| format!("{name}: {e}");
         match name {
-            "clock.wall" => Ok(json!(crate::assets::now_ms())),
+            "clock.wall" => Ok(json!(crate::now_ms())),
             "sys.clock" => {
                 let now = args.as_f64().ok_or("sys.clock: no time given")?;
                 let secs = now.floor() as i64;
@@ -212,7 +212,7 @@ impl Host for LiveHost<'_> {
     }
 
     fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), FsError> {
-        crate::assets::write_atomic_bytes(Path::new(path), bytes).map_err(fs_error)
+        crate::files::write_atomic_bytes(Path::new(path), bytes).map_err(fs_error)
     }
 
     fn remove(&mut self, path: &str) -> Result<(), FsError> {

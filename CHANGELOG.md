@@ -7,53 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Version 4.0 is a new program: a binary written in Rust, a mod for Claude Code and skins written in
+Luau. Nothing of 3.x is taken over, neither its settings nor its skins.
+
 ### Added
 
-- **Capture mode for the 4.0 rewrite:** with `GAMEBAR_CAPTURE` naming a directory, the bar records
-  every render as a replayable case (what it read, its state files before and after, including the
-  face cache and the images a skin draws from the user directory, the bytes it drew). The setting is
-  the session's own: the client forwards it, so the render daemon records only the sessions that
-  set it. Off by default; unset, nothing changes. `corpus/` holds the cases harvested from the
-  bundled skins, sanitised of paths, names, ids, task titles and subagent descriptions
-  (CONTRIBUTING.md, *The conformance corpus*).
-- A Rust workspace (`Cargo.toml`, `crates/`) grows next to the Node code; nothing in it ships yet.
-- A package store (`crates/gamebar/src/assets/`): downloads a package's archive, checks it against
-  its SHA-256 before unpacking it, and holds a failed download back for 10 minutes. Nothing calls it
-  yet; skins from added sources will.
-- The Rust core (`crates/gamebar-core`) collects a session's metrics and its reaction, and draws
-  into cells that carry colours with transparency. `cargo test` replays the corpus's recorded values
-  against it. Nothing in it ships yet.
-- **Metrics measured on demand, for 4.0:** a metric is read only while something drawn uses it, at
-  its own frequency. Git per worktree, a branch's pull request (through `gh`) and the Git Bash count
-  are measured by one session for all of them, beside the render. New are the lines added and
-  removed and the pull request's state.
-- **One bar process per session, for 4.0:** `claude-game-bar bar` draws one session's whole bar as
-  the child of the Claude Code mod, over lines on its stdin and stdout. It keeps the session's own
-  files in memory, so a session leaves none on disk, updates the account's shared rate file under
-  its lock without holding a frame up, sends a keepalive every second that says when a render is
-  stuck, and exits when its stdin closes. It folds the hook events the mod forwards and probes git itself, so it needs no hooks.
-  The mod starts it (docs/architecture.md, *The session process*).
-- **The Claude Code mod (`mod/`, plugin `game-bar`), for 4.0:** a thin TypeScript shim that holds
-  one `claude-game-bar bar` child per session and draws its frames under the prompt in Claude
-  Code's status line. It starts a new child when the session's id changes, closes and restarts a
-  child that is silent or stuck in one render for 5 s, hands over to the binary of the version it wants when the child
-  names one, and draws the last frame faint after 5 s without a line and a notice after 30 s. It
-  renders nothing itself. It forwards the session's events from its own events (tool calls,
-  subagents, turn ends), not from hooks. Not wired by `install` yet.
-
-### Changed
-
-- **The Rust bar draws one line of plain text** (the model, the context's use and the two rate limits)
-  until the skins of 4.0 are there.
+- **One bar process per session**, held by the mod `game-bar`. There is no daemon, no hook and no
+  statusLine command. The bar runs below normal priority and ends with its session.
+- **Skins in Luau.** A skin is a folder with a manifest and a script that builds a tree of elements
+  (`grid`, `text`, `bar`, `meter`, `graph`, `list`). The bar keeps the values fresh, lays the tree
+  out and draws it, mostly without running the script. Scripts run in a sandbox with limits on
+  time and memory, and one that fails says why while the rest draws on. `docs/skins.md` is the guide.
+- **`/game-bar skin`** in the chat lists, chooses, updates and pins skins, sets their variables and
+  says what a skin drew and how long it took.
+- **Skin sources.** Any GitHub repository can offer skins. Packages are checked against their
+  SHA-256, and a version never changes once it was seen.
+- **Install scripts and signed releases.** `install.ps1` and `install.sh` need nothing but the
+  system's own tools. The binary's manifest carries the owner's signature, and a plugin that was
+  updated gets the binary of its version by itself.
+- **Metrics measured on demand:** what no skin shows is not measured. New are the lines added and
+  removed, the state of the branch's pull request and histories over time.
 
 ### Removed
 
-- **The TOML skins, their engine and the bundled games**, with the script data forms: 4.0's skins are
-  written in Luau.
-- **claude-game-bar 3.x is gone from the repository:** the Node.js and bash bar (`src/`), the
-  `claude-game-bar` CLI (`bin/cli.js`), the JavaScript tests and their snapshots, the development
-  scripts, the MSYS repair tool and the workflows that tested and published the npm package
-  `claude-game-bar`. 3.x is discontinued; its last release, 3.1.1, remains on npm.
+- **claude-game-bar 3.x**, the Node.js and bash status line, with its command, its npm packages and its
+  TOML skins. It is discontinued; its last release, 3.1.1, remains on npm. The DOOM and Minecraft
+  skins come back as skins of 4.0 after 4.0.0.
 
 ## [3.1.1] - 2026-11-25
 

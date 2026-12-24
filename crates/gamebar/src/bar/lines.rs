@@ -7,7 +7,7 @@
 //! The shim sends:
 //!
 //! ```json
-//! {"type": "hello", "protocol": 1, "version": "0.1.0", "hangs": 0}
+//! {"type": "hello", "protocol": 1, "version": "0.1.0", "hangs": 0, "development": true}
 //! {"type": "site", "columns": 116, "maxRows": 5}
 //! {"type": "session", "id": "<id>", "cwd": "/w/p", "transcriptPath": "/t.jsonl",
 //!  "model": "Opus 5.5", "repo": {"root": "/w/p", "remote": "git@host:o/p.git", "internal": false, "name": null}}
@@ -18,6 +18,7 @@
 //! {"type": "effort", "level": "high"}
 //! {"type": "outputStyle", "name": "default"}
 //! {"type": "event", "name": "PreToolUse", "ev": {"tool_name": "Edit", "agent_id": "a1"}}
+//! {"type": "command", "id": 1, "args": "skin use doom"}
 //! ```
 //!
 //! Each field of `session` is optional, and one that is present replaces the one held (`repo`
@@ -25,6 +26,7 @@
 //! unsets the variable; names outside the forwarded list are dropped. `effort` and `outputStyle`
 //! take null to clear. `event` is a Claude Code hook event, its input as the mod projects it
 //! (`tool_name`, `tool_input` and the ids); the process keeps only what the fold reads.
+//! `command` is what the user wrote after `/game-bar`, with a number that the answer has too.
 //!
 //! The bar process sends:
 //!
@@ -37,14 +39,17 @@
 //! {"type": "error", "text": "<what went wrong>"}
 //! {"type": "restart", "path": "<the binary of the version the mod wants>"}
 //! {"type": "chosen"}
+//! {"type": "reply", "id": 1, "text": "<the answer to that command>"}
+//! {"type": "result", "text": "<what came of a command that took longer>"}
 //! ```
 //!
 //! A keepalive says for how long the render in progress has been running, 0 when none is: a mod
 //! takes a process whose render does not end for a silent one. A frame carries the size it was
-//! drawn for. `restart` names the binary to start in this process's place; the process ends right
-//! after it. `chosen` says that the user chose another skin, so the hangs that were counted are of one
-//! that is gone. The shim's `hello` names the plugin's version, the version it wants, and says how
-//! often this session's process was ended because a render did not end.
+//! drawn for. `restart` says that the wanted version is installed, and where; the mod does not take
+//! the path from here. The process ends right after it. `chosen` says that another skin is drawn from now on, or the same one anew, so the hangs
+//! that were counted no longer count. The shim's `hello` names the plugin's version, the version it
+//! wants, and says how often this session's process was ended because a render did not end. It names
+//! no version when the one it wants cannot run, and says so when the binary is a development build.
 
 use std::collections::HashMap;
 
@@ -68,6 +73,8 @@ pub enum ShimLine {
         version: Option<String>,
         /// How often a render of this session hung.
         hangs: u32,
+        /// Whether the user named this binary as a build of their own.
+        development: bool,
     },
     /// The status line's site: its width and the rows an answer may take.
     Site {
@@ -85,6 +92,11 @@ pub enum ShimLine {
     Event {
         name: String,
         ev: Value,
+    },
+    /// What the user wrote after `/game-bar`.
+    Command {
+        id: u32,
+        args: String,
     },
     /// A line of a type this process does not know.
     Unknown(String),
@@ -125,6 +137,7 @@ impl ShimLine {
                     None => 0,
                     Some(_) => size(&obj, "hangs")?,
                 },
+                development: obj.get("development") == Some(&Value::Bool(true)),
             }),
             "site" => Ok(ShimLine::Site {
                 columns: size(&obj, "columns")?,
@@ -139,6 +152,10 @@ impl ShimLine {
             "effort" => optional_text(&obj, "level").map(ShimLine::Effort),
             "outputStyle" => optional_text(&obj, "name").map(ShimLine::OutputStyle),
             "event" => decode_event(&obj),
+            "command" => Ok(ShimLine::Command {
+                id: size(&obj, "id")?,
+                args: text_field(&obj, "args")?.unwrap_or_default(),
+            }),
             other => Ok(ShimLine::Unknown(other.to_owned())),
         }
     }
@@ -230,8 +247,15 @@ pub enum BarLine<'a> {
     Warning(&'a str),
     Error(&'a str),
     Restart(&'a str),
-    /// The user chose another skin.
+    /// Another skin is drawn from now on, or the same one anew.
     Chosen,
+    /// The answer to the command `id`.
+    Reply {
+        id: u32,
+        text: &'a str,
+    },
+    /// What came of a command that was answered before it was done.
+    Result(&'a str),
 }
 
 impl BarLine<'_> {
@@ -257,6 +281,8 @@ impl BarLine<'_> {
             BarLine::Error(t) => json!({ "type": "error", "text": t }),
             BarLine::Restart(path) => json!({ "type": "restart", "path": path }),
             BarLine::Chosen => json!({ "type": "chosen" }),
+            BarLine::Reply { id, text } => json!({ "type": "reply", "id": id, "text": text }),
+            BarLine::Result(t) => json!({ "type": "result", "text": t }),
         };
         v.to_string()
     }
@@ -273,11 +299,15 @@ mod tests {
             ShimLine::Hello {
                 protocol: 1,
                 version: Some("x".into()),
-                hangs: 0
+                hangs: 0,
+                development: false
             }
         );
         let again = ShimLine::decode(r#"{"type":"hello","protocol":1,"hangs":2}"#).unwrap();
         assert!(matches!(again, ShimLine::Hello { hangs: 2, .. }));
+        let build = ShimLine::decode(r#"{"type":"hello","protocol":1,"development":true}"#);
+        let is_build = |l| matches!(l, ShimLine::Hello { development, .. } if development);
+        assert!(is_build(build.unwrap()));
         assert_eq!(
             ShimLine::decode(r#"{"type":"site","columns":80,"maxRows":3}"#).unwrap(),
             ShimLine::Site {
@@ -330,6 +360,13 @@ mod tests {
             ShimLine::Unknown("surfaces".into())
         );
         assert_eq!(
+            ShimLine::decode(r#"{"type":"command","id":7,"args":"skin list"}"#).unwrap(),
+            ShimLine::Command {
+                id: 7,
+                args: "skin list".into()
+            }
+        );
+        assert_eq!(
             ShimLine::decode(r#"{"type":"event","name":"Stop"}"#).unwrap(),
             ShimLine::Event {
                 name: "Stop".into(),
@@ -351,6 +388,7 @@ mod tests {
             (r#"{"type":"usage","usage":[]}"#, "usage"),
             (r#"{"type":"env","env":{"GAMEBAR_SKIN":1}}"#, "GAMEBAR_SKIN"),
             (r#"{"type":"event","ev":{}}"#, "names no event"),
+            (r#"{"type":"command","args":"skin list"}"#, "id"),
             (r#"{"type":"event","name":"Stop","ev":[]}"#, "input"),
         ] {
             let err = ShimLine::decode(bad).unwrap_err();

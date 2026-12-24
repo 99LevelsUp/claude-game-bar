@@ -2,6 +2,7 @@
 //!
 //! For folders others can plant files in: a link there must not lead out of the folder.
 
+use std::ffi::OsStr;
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
@@ -57,28 +58,34 @@ pub fn read_file(path: &Path, most: usize) -> io::Result<Vec<u8>> {
 /// any link between `root` and the file, wherever it leads. `root` itself may be reached
 /// through a link.
 pub fn resolve_inside(root: &Path, relative: &Path) -> io::Result<PathBuf> {
-    let root = root.canonicalize()?;
-    let mut path = root.clone();
+    below(&root.canonicalize()?, relative)
+}
+
+/// [`resolve_inside`] for a `root` that is a real path already.
+pub(crate) fn below(root: &Path, relative: &Path) -> io::Result<PathBuf> {
+    let mut path = root.to_owned();
     for part in relative.components() {
-        let Component::Normal(name) = part else {
-            return Err(refusal());
-        };
-        if name.to_string_lossy().contains(':') {
-            return Err(refusal());
-        }
-        path.push(name);
+        path.push(plain_name(part)?);
         if is_link(&fs::symlink_metadata(&path)?) {
             return Err(refusal());
         }
     }
     let path = path.canonicalize()?;
-    if path == root || !path.starts_with(&root) {
+    if path == root || !path.starts_with(root) {
         return Err(refusal());
     }
     Ok(path)
 }
 
-fn refusal() -> io::Error {
+/// The name that `part` of a path is; what is no plain name, or has a `:`, is refused.
+pub(crate) fn plain_name(part: Component<'_>) -> io::Result<&OsStr> {
+    match part {
+        Component::Normal(name) if !name.to_string_lossy().contains(':') => Ok(name),
+        _ => Err(refusal()),
+    }
+}
+
+pub(crate) fn refusal() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
         "the path is not one of plain names inside its folder",

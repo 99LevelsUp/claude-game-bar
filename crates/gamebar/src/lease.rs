@@ -11,6 +11,9 @@
 //! A file is written anew at least once in the longest frequency there is, an hour, while any
 //! session wants it. So one not written for a day is read by nobody, and [`sweep`] removes it.
 //!
+//! That is so in the runtime directory. The daily look for updates of skins
+//! ([`crate::skins::update`]) has its file in the skins folder, which [`sweep`] does not touch.
+//!
 //! The name holds the version of the layout, so bars of two versions measure apart and neither
 //! overwrites what it cannot read.
 
@@ -25,7 +28,7 @@ use gamebar_core::json::{num, parse, stringify};
 
 use crate::lock::FileLock;
 
-/// Every shared measurement's file starts with this.
+/// The file of every measurement in the runtime directory starts with this.
 pub const PREFIX: &str = "gamebar_shared_";
 
 /// The layout of the file; one of another version counts as missing.
@@ -94,7 +97,7 @@ pub fn read(file: &Path) -> Option<Reading> {
     })
 }
 
-fn lock_of(file: &Path) -> PathBuf {
+pub(crate) fn lock_of(file: &Path) -> PathBuf {
     let mut lock = file.as_os_str().to_owned();
     lock.push(".lock");
     lock.into()
@@ -109,7 +112,7 @@ fn write(file: &Path, r: &Reading) -> io::Result<()> {
         "failures": r.failures,
         "every": num(r.every),
     });
-    crate::assets::write_atomic(file, &stringify(&v))
+    crate::files::write_atomic(file, &stringify(&v))
 }
 
 /// A reading that is not `due`: the one in `file`, or a new one by `measure`, asked for every

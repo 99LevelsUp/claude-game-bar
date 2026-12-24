@@ -1,0 +1,41 @@
+# Installs claude-game-bar {{VERSION}} for this user: downloads its binary, compares it with the
+# SHA-256 written here and has it install itself. The release job makes this file.
+
+function Install-ClaudeGameBar {
+    $ErrorActionPreference = 'Stop'
+    # Its progress bar slows a download down.
+    $ProgressPreference = 'SilentlyContinue'
+    $base = '{{BASE}}'
+    $target = 'x86_64-pc-windows-msvc'
+    $sha256 = '{{SHA256:x86_64-pc-windows-msvc}}'
+    $dir = $null
+    try {
+        # A 32-bit PowerShell names the system's own architecture in the second one.
+        $system = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+        if ($env:OS -ne 'Windows_NT') { throw 'there is no version for this system in this script; use install.sh' }
+        if ($system -ne 'AMD64') { throw "there is no version for Windows $system" }
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $dir = Join-Path ([IO.Path]::GetTempPath()) ('claude-game-bar-' + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        $exe = Join-Path $dir 'claude-game-bar.exe'
+        Invoke-WebRequest -UseBasicParsing -Uri "$base/claude-game-bar-$target.exe" -OutFile $exe
+        Invoke-WebRequest -UseBasicParsing -Uri "$base/claude-game-bar-$target.json" -OutFile (Join-Path $dir 'release.json')
+        # Not Get-FileHash: a Windows PowerShell that was started from a newer one does not find it.
+        $digest = [Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($exe))
+        if (([BitConverter]::ToString($digest) -replace '-') -ne $sha256) {
+            throw 'what was downloaded is not the released binary; nothing was installed'
+        }
+        # What it prints is for the user, not this function's answer.
+        & $exe install | Out-Host
+        return $LASTEXITCODE
+    } catch {
+        [Console]::Error.WriteLine("claude-game-bar: $($_.Exception.Message)")
+        return 1
+    } finally {
+        if ($dir) { Remove-Item -Recurse -Force -LiteralPath $dir -ErrorAction SilentlyContinue }
+    }
+}
+
+$code = Install-ClaudeGameBar
+# Run by its text alone, an exit would close the user's window.
+if ($PSCommandPath) { exit $code }

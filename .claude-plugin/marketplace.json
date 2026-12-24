@@ -1,0 +1,17 @@
+{
+  "name": "game-bar",
+  "description": "claude-game-bar: the Claude Code session as a game HUD under the prompt.",
+  "owner": { "name": "99LevelsUp" },
+  "plugins": [
+    {
+      "name": "game-bar",
+      "description": "Draws claude-game-bar under the prompt. Its binary comes from the install script of the same version.",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/99LevelsUp/claude-game-bar.git",
+        "path": "mod",
+        "ref": "v4.0.0-alpha.0"
+      }
+    }
+  ]
+}

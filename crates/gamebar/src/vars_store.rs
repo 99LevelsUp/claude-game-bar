@@ -11,7 +11,7 @@
 
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ use gamebar_core::lua::{
     parse, vars_over, vars_text,
 };
 
-use crate::assets::write_atomic_bytes;
+use crate::files::write_atomic_bytes;
 use crate::fsx::read_file;
 use crate::lock::FileLock;
 
@@ -28,6 +28,8 @@ const FILE: &str = "vars.luau";
 const LOCK: &str = "vars.lock";
 /// How long a save waits for another process; after that the next save does it.
 const WAIT: Duration = Duration::from_millis(50);
+/// How long a deletion waits for one that saves.
+const FORGET: Duration = Duration::from_secs(1);
 /// The time between the two looks of a session that starts.
 const AGAIN: Duration = Duration::from_millis(20);
 
@@ -74,6 +76,25 @@ fn stored(text: &[u8]) -> Result<Stored, String> {
         None => Ok(vars),
         Some(Over::Bytes) => Err(format!("it would be over {}", Over::Bytes)),
         Some(Over::Entries) => Err(format!("it has over {}", Over::Entries)),
+    }
+}
+
+/// Deletes the data folder `dir` of a skin. A session that saves something meanwhile makes it anew.
+pub fn delete(dir: &Path) -> io::Result<()> {
+    {
+        let _lock = FileLock::acquire(&dir.join(LOCK), FORGET)?;
+        match fs::remove_file(dir.join(FILE)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    // Another process can still have the lock's file open; that one holds nothing.
+    let gone = fs::remove_dir_all(dir);
+    let is_left = |entry: io::Result<fs::DirEntry>| entry.map_or(true, |e| e.file_name() != LOCK);
+    match fs::read_dir(dir).map(|mut left| left.any(is_left)) {
+        Ok(true) => gone,
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
 }
 
