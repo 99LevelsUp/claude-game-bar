@@ -568,10 +568,9 @@ impl Desk {
         if downloaded_as(&dir, name).is_none() {
             skin(&dir, settings, name)?;
         }
-        if is_own(&dir, name) {
-            return Err(format!("a skin {name} of your own is there already"));
-        }
         let held = turn(&dir)?;
+        let there = find(&dir, name)?.marker;
+        let there = there.ok_or_else(|| format!("a skin {name} of your own is there already"))?;
         let choice = self.choices.choose(&held, Matter::Skin);
         let basis = Basis::of(&dir, &settings::read(&dir)?, name, true);
         // Whoever has the turn has it for a moment only.
@@ -593,7 +592,7 @@ impl Desk {
                 again();
                 Ok(said)
             };
-            let said = dev::start(&dir, &name).and_then(choose);
+            let said = dev::start(&dir, &name, &there).and_then(choose);
             out.say(&BarLine::Result(&clean(&[said.unwrap_or_else(|why| why)])));
         };
         let copying = std::thread::Builder::new().name("gamebar-copy".into());

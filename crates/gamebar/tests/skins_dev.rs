@@ -119,6 +119,26 @@ fn a_copy_that_is_late_does_not_take_the_place_of_a_later_choice() {
     }
 }
 
+/// Whoever asked for a copy looked at one package; another one is not theirs to go on from.
+#[test]
+fn a_copy_is_made_only_of_what_was_there_when_it_was_asked_for() {
+    let u = User::new();
+    u.offer("a/skins", &[("doom", "1.0.0")]);
+    u.add_source("a/skins");
+    let mut s = u.session();
+    s.ask("use doom");
+    s.result();
+    let installing = FileLock::acquire(&u.dir().join("skins/.lock"), LONG).unwrap();
+    s.ask("dev doom");
+    let marker = u.dir().join("skins/doom@1.0.0/skin-marker.json");
+    let text = fs::read_to_string(&marker).unwrap();
+    fs::write(&marker, text.replace("a/skins", "b/skins")).unwrap();
+    drop(installing);
+    let why = s.result();
+    assert!(why.contains("took its place meanwhile"), "{why}");
+    assert!(!u.dir().join("skins/doom").exists());
+}
+
 #[test]
 fn a_skin_with_a_link_in_it_is_not_copied() {
     let u = User::new();

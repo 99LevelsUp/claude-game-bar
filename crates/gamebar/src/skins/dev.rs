@@ -8,7 +8,7 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use super::folder::{MARKER, downloaded, find, skins_dir};
+use super::folder::{MARKER, Marker, find, skins_dir};
 use super::store;
 use crate::fsx::{is_link, real_dir};
 
@@ -39,8 +39,8 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Makes the downloaded skin `name`, which is the name of a skin, an own one as well.
-pub fn start(user_dir: &Path, name: &str) -> Result<(), String> {
+/// Makes the skin `name`, which was downloaded as `asked` says, an own one as well.
+pub fn start(user_dir: &Path, name: &str, asked: &Marker) -> Result<(), String> {
     let skins = skins_dir(user_dir);
     let failed = |why: String| format!("{name} is not copied: {why}");
     // While it is held, nobody replaces what is copied.
@@ -50,8 +50,8 @@ pub fn start(user_dir: &Path, name: &str) -> Result<(), String> {
         return Err(failed(format!("{} is there already", own.display())));
     }
     let skin = find(user_dir, name)?;
-    if !downloaded(user_dir).iter().any(|d| d.path == skin.path) {
-        return Err(failed("it is not a downloaded skin".into()));
+    if skin.marker.as_ref() != Some(asked) {
+        return Err(failed("another version took its place meanwhile".into()));
     }
     let tmp = store::tmp(&skins);
     let copied = copy(&skin.path, &tmp)
