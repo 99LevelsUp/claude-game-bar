@@ -39,6 +39,8 @@ pub fn read_disk_tasks<H: Host + ?Sized>(host: &mut H, dir: Option<&str>) -> Res
 
 /// The most ids a high-water mark is believed for.
 const MAX_MARK: u64 = 10_000;
+/// The most bytes of a file that holds such a mark.
+const MARK_FILE: u64 = 64;
 /// The size of the largest task file that is read.
 const MAX_TASK_FILE: u64 = 256 * 1024;
 
@@ -80,8 +82,9 @@ fn read_task_files<H: Host + ?Sized>(host: &mut H, dir: &str) -> Option<Map<Stri
     // were cleaned up as finished, so they count as completed; `cleaned` keeps them out of the
     // list, since their titles are gone.
     let f = host.paths().join(&[dir, ".highwatermark"]);
-    if let Ok(mark) = host.read_text(&f)
-        && let Ok(stat) = host.stat(&f)
+    if let Ok(stat) = host.stat(&f)
+        && stat.size <= MARK_FILE
+        && let Ok(mark) = host.read_text(&f)
     {
         let mark = mark.trim().parse::<u64>().unwrap_or(0).min(MAX_MARK);
         let ids = (1..=mark).map(|id| id.to_string());
@@ -579,6 +582,9 @@ mod tests {
         let read = read_disk_tasks(&mut h, Some("/hw")).unwrap();
         assert!(read["1"]["cleaned"] == true);
         assert!(read["2"].is_null(), "{read}");
+        h.put("/hw/.highwatermark", &format!("2{}", " ".repeat(64)));
+        let read = read_disk_tasks(&mut h, Some("/hw")).unwrap();
+        assert!(read["1"].is_null(), "a file that large holds no mark");
     }
 
     #[test]
