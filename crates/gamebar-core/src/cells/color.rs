@@ -37,6 +37,34 @@ impl Rgba {
     }
 }
 
+/// Colours that pass into one another at equal distances; one alone is a plain colour.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gradient(Vec<Rgba>);
+
+impl Gradient {
+    /// None without a colour.
+    pub fn new(colors: Vec<Rgba>) -> Option<Gradient> {
+        (!colors.is_empty()).then_some(Gradient(colors))
+    }
+
+    /// The colour of cell `i` of `count`: the first cell has the first colour, the last the last.
+    pub fn at(&self, i: usize, count: usize) -> Rgba {
+        let steps = self.0.len() - 1;
+        let cells = count.saturating_sub(1).max(1);
+        let along = i.min(cells) * steps;
+        let (from, part) = (along / cells, along % cells);
+        let Some(Rgba(to)) = self.0.get(from + 1) else {
+            return self.0[steps];
+        };
+        let Rgba(from) = self.0[from];
+        let mix = |a: u8, b: u8| {
+            let (a, b) = (usize::from(a), usize::from(b));
+            ((a * (cells - part) + b * part + cells / 2) / cells) as u8
+        };
+        Rgba([0, 1, 2, 3].map(|c| mix(from[c], to[c])))
+    }
+}
+
 /// The named colours of CSS, by name.
 #[rustfmt::skip]
 const NAMES: [(&str, u32); 148] = [
@@ -107,6 +135,22 @@ mod tests {
         ] {
             assert_eq!(Rgba::parse(text).map(|c| c.0), want, "{text}");
         }
+    }
+
+    #[test]
+    fn a_gradient_reaches_both_ends() {
+        let [red, green, blue] = ["red", "lime", "blue"].map(|c| Rgba::parse(c).unwrap());
+        let of = |colors: &[Rgba], count| -> Vec<_> {
+            let gradient = Gradient::new(colors.to_vec()).unwrap();
+            (0..count).map(|i| gradient.at(i, count).0).collect()
+        };
+        let mixed = [128, 0, 128, 255];
+        assert_eq!(of(&[red, blue], 3), [red.0, mixed, blue.0]);
+        assert_eq!(of(&[red, green, blue], 3), [red.0, green.0, blue.0]);
+        assert_eq!(of(&[red, green, blue], 2), [red.0, blue.0]);
+        assert_eq!(of(&[red, blue], 1), [red.0]);
+        assert_eq!(of(&[red], 2), [red.0; 2]);
+        assert_eq!(Gradient::new(vec![]), None);
     }
 
     #[test]

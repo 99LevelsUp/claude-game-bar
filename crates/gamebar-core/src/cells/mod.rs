@@ -11,13 +11,15 @@
 mod color;
 mod compose;
 mod emit;
+mod host_cell;
 
 use std::borrow::Cow;
+use std::ops::Range;
 use std::rc::Rc;
 
 use crate::text::{JOINER, JoinedEmoji, chain_len, joined_len};
 
-pub use color::{Rgb, Rgba};
+pub use color::{Gradient, Rgb, Rgba};
 
 /// The address of a hyperlink.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,6 +88,40 @@ struct Cell {
     link: Option<Link>,
 }
 
+/// A window that shows some rows of what is drawn into it, moved up by others.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct View {
+    pub up: usize,
+    /// The rows of the surface it is on.
+    pub rows: Range<usize>,
+}
+
+impl View {
+    /// The row of the surface where what is drawn in the row `y` shows.
+    pub fn seen(&self, y: usize) -> Option<usize> {
+        y.checked_sub(self.up).filter(|y| self.rows.contains(y))
+    }
+
+    /// This window in what is drawn into `outer`.
+    pub fn inside(self, outer: &View) -> View {
+        let start = self.rows.start.saturating_sub(outer.up);
+        let end = self.rows.end.saturating_sub(outer.up);
+        let start = start.max(outer.rows.start);
+        View {
+            up: self.up + outer.up,
+            rows: start..end.min(outer.rows.end).max(start),
+        }
+    }
+
+    /// What shows of something with the window `own`, in what is drawn into `outer`.
+    pub fn nest(own: Option<View>, outer: Option<&View>) -> Option<View> {
+        match (own, outer) {
+            (Some(own), Some(outer)) => Some(own.inside(outer)),
+            (own, outer) => own.or_else(|| outer.cloned()),
+        }
+    }
+}
+
 /// The cells of a surface, `width` by `height`. What is drawn outside them is left out.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cells {
@@ -93,6 +129,7 @@ pub struct Cells {
     height: usize,
     cells: Vec<Cell>,
     joined: JoinedEmoji,
+    view: Option<View>,
 }
 
 impl Cells {
@@ -103,6 +140,7 @@ impl Cells {
             height,
             cells: vec![Cell::default(); width * height],
             joined: JoinedEmoji::default(),
+            view: None,
         }
     }
 
@@ -119,7 +157,27 @@ impl Cells {
         self.height
     }
 
+    /// Draws through `view` from now on; without one straight onto the surface.
+    pub fn look_through(&mut self, view: Option<&View>) {
+        self.view = view.cloned();
+    }
+
+    /// Those of the rows `rows` that what is drawn there can show in.
+    pub fn visible(&self, rows: Range<usize>) -> Range<usize> {
+        let (up, seen) = match &self.view {
+            Some(view) => (view.up, view.rows.start..view.rows.end.min(self.height)),
+            None => (0, 0..self.height),
+        };
+        let at = |y: usize| (y + up).clamp(rows.start, rows.end);
+        at(seen.start)..at(seen.end.max(seen.start))
+    }
+
+    /// The cell where what is drawn at `x`, `y` shows.
     fn index(&self, x: usize, y: usize) -> Option<usize> {
+        let y = match &self.view {
+            Some(view) => view.seen(y)?,
+            None => y,
+        };
         (x < self.width && y < self.height).then(|| y * self.width + x)
     }
 }

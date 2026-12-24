@@ -7,7 +7,7 @@
 //! The shim sends:
 //!
 //! ```json
-//! {"type": "hello", "protocol": 1, "version": "0.1.0"}
+//! {"type": "hello", "protocol": 1, "version": "0.1.0", "hangs": 0}
 //! {"type": "site", "columns": 116, "maxRows": 5}
 //! {"type": "session", "id": "<id>", "cwd": "/w/p", "transcriptPath": "/t.jsonl",
 //!  "model": "Opus 5.5", "repo": {"root": "/w/p", "remote": "git@host:o/p.git", "internal": false, "name": null}}
@@ -41,7 +41,8 @@
 //! A keepalive says for how long the render in progress has been running, 0 when none is: a mod
 //! takes a process whose render does not end for a silent one. A frame carries the size it was
 //! drawn for. `restart` names the binary to start in this process's place; the process ends right
-//! after it. The shim's `hello` names the plugin's version, the version it wants.
+//! after it. The shim's `hello` names the plugin's version, the version it wants, and says how
+//! often this session's process was ended because a render did not end.
 
 use std::collections::HashMap;
 
@@ -63,6 +64,8 @@ pub enum ShimLine {
         protocol: u64,
         /// The plugin's version, the version of the binary it wants.
         version: Option<String>,
+        /// How often a render of this session hung.
+        hangs: u32,
     },
     /// The status line's site: its width and the rows an answer may take.
     Site {
@@ -116,6 +119,10 @@ impl ShimLine {
                     .and_then(Value::as_u64)
                     .ok_or("hello names no protocol version")?,
                 version: optional_text(&obj, "version")?,
+                hangs: match obj.get("hangs") {
+                    None => 0,
+                    Some(_) => size(&obj, "hangs")?,
+                },
             }),
             "site" => Ok(ShimLine::Site {
                 columns: size(&obj, "columns")?,
@@ -260,9 +267,12 @@ mod tests {
             ShimLine::decode(r#"{"type":"hello","protocol":1,"version":"x"}"#).unwrap(),
             ShimLine::Hello {
                 protocol: 1,
-                version: Some("x".into())
+                version: Some("x".into()),
+                hangs: 0
             }
         );
+        let again = ShimLine::decode(r#"{"type":"hello","protocol":1,"hangs":2}"#).unwrap();
+        assert!(matches!(again, ShimLine::Hello { hangs: 2, .. }));
         assert_eq!(
             ShimLine::decode(r#"{"type":"site","columns":80,"maxRows":3}"#).unwrap(),
             ShimLine::Site {

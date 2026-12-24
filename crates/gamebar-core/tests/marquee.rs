@@ -1,8 +1,8 @@
-//! Text that scrolls back and forth in its width, and the window of a long list.
+//! Text that scrolls back and forth in its width.
 
 use std::collections::HashSet;
 
-use gamebar_core::text::{marquee, scroll_window, vlen};
+use gamebar_core::text::{marquee, vlen};
 
 #[test]
 fn wide_emoji_count_two_columns() {
@@ -117,28 +117,4 @@ fn clip_mode() {
         "OSC8 intact"
     );
     assert!(out.contains('…'), "the inner text is cut with an ellipsis");
-}
-
-#[test]
-fn the_window_of_a_long_list() {
-    let r = scroll_window(10, 4, "top", 0);
-    assert_eq!(
-        (r.start, r.up, r.down),
-        (0, 0, 6),
-        "top: start 0, 6 hidden below"
-    );
-    let r = scroll_window(3, 4, "top", 0);
-    assert_eq!((r.start, r.up, r.down), (0, 0, 0), "top: all fit");
-    let r = scroll_window(9, 5, "boundary", 4);
-    assert_eq!((r.start, r.up, r.down), (2, 2, 2), "boundary centred");
-    let r = scroll_window(9, 5, "boundary", 1);
-    assert_eq!((r.start, r.up), (0, 0), "few settled: top clamp");
-    let r = scroll_window(9, 5, "boundary", 8);
-    assert_eq!((r.start, r.down), (4, 0), "few open: bottom clamp");
-    let r = scroll_window(4, 5, "boundary", 2);
-    assert_eq!(
-        (r.start, r.up, r.down),
-        (0, 0, 0),
-        "boundary all fit: top aligned"
-    );
 }

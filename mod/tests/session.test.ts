@@ -1,7 +1,7 @@
 // Session data the shim forwards, and a child per session id.
 import { expect, test } from 'claude-code/testing'
 
-import { answer, fakeHost, liveChild, settle, statusLine } from './fake'
+import { answer, fakeHost, liveChild, passAlive, settle, statusLine } from './fake'
 
 test('session.measure sends the usage again', async ($, on) => {
   const host = fakeHost(on)
@@ -19,14 +19,9 @@ test('the output style comes from the settings, once per change, and again to a 
   const ui = await $.ui.mount(statusLine())
   await settle(host)
   host.child().hello()
-  const keepAlive = () => host.child().say({ type: 'keepalive' })
   host.settings.outputStyle = 'Explanatory'
   // The settings are read again with the usage, every 15 s.
-  for (let i = 0; i < 31; i++) {
-    await host.clock.advance(1_000)
-    keepAlive()
-    await settle(host)
-  }
+  await passAlive(host, 32)
   const first = host.child().sent.filter(l => l.type === 'outputStyle')
   expect(first).toEqual([
     { type: 'outputStyle', name: null },

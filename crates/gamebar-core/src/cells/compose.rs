@@ -37,7 +37,7 @@ impl Cells {
 
     /// Lays `color` over the cells of the rectangle at `x`, `y`.
     pub fn fill(&mut self, x: usize, y: usize, width: usize, height: usize, color: Rgba) {
-        for y in y..self.height.min(y.saturating_add(height)) {
+        for y in self.visible(y..y.saturating_add(height)) {
             for x in x..self.width.min(x.saturating_add(width)) {
                 if let Some(i) = self.index(x, y) {
                     self.cells[i].lay(color);
@@ -97,7 +97,7 @@ impl Cells {
     }
 
     /// Takes the glyph of cell `i` away whole, with the other cell of a wide one.
-    fn erase(&mut self, i: usize) {
+    pub(super) fn erase(&mut self, i: usize) {
         let other = match self.cells[i].glyph {
             Glyph::Drawn { is_wide: true, .. } => Some(i + 1),
             Glyph::Rest => Some(i - 1),

@@ -63,12 +63,12 @@ fn refusal() -> io::Error {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Makes `link` a directory link to `target`: a symbolic link on Unix, a junction on Windows
     /// (which needs no privilege).
-    fn link_dir(target: &Path, link: &Path) {
+    pub(crate) fn link_dir(target: &Path, link: &Path) {
         #[cfg(unix)]
         std::os::unix::fs::symlink(target, link).unwrap();
         #[cfg(windows)]

@@ -19,6 +19,14 @@ pub enum Kind {
     Series,
 }
 
+impl Kind {
+    /// Whether its values are numbers to measure.
+    pub fn is_amount(self) -> bool {
+        use Kind::*;
+        matches!(self, Percent | Count | Money | Duration | Time | Ratio)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum MetricValue {
     /// From 0 to 100.
@@ -100,6 +108,26 @@ impl MetricValue {
             | MetricValue::Time(n) => Some(*n),
             _ => None,
         }
+    }
+
+    /// The number to measure it by; a ratio counts as its percentage.
+    pub fn amount(&self) -> Option<f64> {
+        match self {
+            MetricValue::Ratio { done, total } if *total > 0.0 => Some(done / total * 100.0),
+            value => value.as_num(),
+        }
+    }
+
+    /// The number `n` as a value of the type `kind`; None for a type that is not one number.
+    pub fn of(kind: Kind, n: f64) -> Option<MetricValue> {
+        Some(match kind {
+            Kind::Percent => MetricValue::Percent(n),
+            Kind::Count => MetricValue::Count(n),
+            Kind::Money => MetricValue::Money(n),
+            Kind::Duration => MetricValue::Duration(n),
+            Kind::Time => MetricValue::Time(n),
+            _ => return None,
+        })
     }
 
     pub fn as_text(&self) -> Option<&str> {

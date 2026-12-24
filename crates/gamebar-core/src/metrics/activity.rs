@@ -141,6 +141,7 @@ pub fn activity_values(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::metrics::catalogue::fields;
     use serde_json::{Map, json};
 
     fn values(st: &Value, now: f64) -> Values {
@@ -289,5 +290,22 @@ mod tests {
             [997.0, 998.0, 999.0, 1000.0, 1001.0].map(at),
             [0.0, 2.0, 2.0, 1.0, 0.0]
         );
+    }
+
+    #[test]
+    fn the_items_have_the_fields_of_the_catalogue() {
+        let st = json!({
+            "squad": { "a": { "start": 1, "desc": "d" } },
+            "tasks": { "1": { "title": "t", "status": "pending", "ts": 1 } },
+        });
+        let v = values(&st, 9.0);
+        for key in ["agents.list", "tasks.list"] {
+            let item = &v[key].as_items().unwrap()[0];
+            let mut has: Vec<_> = item.fields.iter().map(|(n, v)| (*n, v.kind())).collect();
+            let mut known = fields(key).to_vec();
+            has.sort_by_key(|(name, _)| *name);
+            known.sort_by_key(|(name, _)| *name);
+            assert_eq!(has, known, "{key}");
+        }
     }
 }

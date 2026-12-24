@@ -49,6 +49,7 @@ pub struct Every {
 }
 
 /// One catalogued metric: its id, human name, value type, sources and frequency.
+#[derive(Debug)]
 pub struct Metric {
     pub key: &'static str,
     pub name: &'static str,
@@ -265,6 +266,17 @@ pub const CATALOGUE: &[Metric] = &[
         Kind::Count,
     ),
 ];
+
+/// The fields that the items of the list metric `key` can have, with the type of their values. An
+/// item has a key besides, and not always every field.
+pub fn fields(key: &str) -> &'static [(&'static str, Kind)] {
+    match key {
+        "agents.list" => &[("label", Kind::Text), ("elapsed", Kind::Duration)],
+        "model.family" => &[("name", Kind::Text)],
+        "tasks.list" => &[("status", Kind::Enum), ("title", Kind::Text)],
+        _ => &[],
+    }
+}
 
 /// The catalogued metric `key`, or None.
 pub fn metric(key: &str) -> Option<&'static Metric> {

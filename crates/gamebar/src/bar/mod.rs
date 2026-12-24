@@ -555,14 +555,24 @@ impl Bar {
     fn take_line(&mut self, line: ShimLine) -> bool {
         match (self.greeting, line) {
             (Greeting::Refused, _) => false,
-            (Greeting::Waiting, ShimLine::Hello { protocol, version }) if protocol == PROTOCOL => {
+            (
+                Greeting::Waiting,
+                ShimLine::Hello {
+                    protocol, version, ..
+                },
+            ) if protocol == PROTOCOL => {
                 self.greeting = Greeting::Spoken;
                 if let Some(wanted) = version {
                     self.want_version(&wanted);
                 }
                 true
             }
-            (Greeting::Waiting, ShimLine::Hello { protocol, version }) => {
+            (
+                Greeting::Waiting,
+                ShimLine::Hello {
+                    protocol, version, ..
+                },
+            ) => {
                 self.refuse(&format!(
                     "the bar's mod speaks protocol {protocol} and its binary {PROTOCOL}; \
                      update the two to matching versions"

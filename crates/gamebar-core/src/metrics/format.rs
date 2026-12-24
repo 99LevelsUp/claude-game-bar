@@ -151,6 +151,39 @@ pub fn format_value(value: &MetricValue, compact: bool) -> String {
     }
 }
 
+/// What a value consists of, for a text that puts it together in its own way.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Parts {
+    /// The value without its unit; of a ratio, what is done.
+    pub value: String,
+    pub unit: &'static str,
+    /// What the value can reach; empty for one without such an end.
+    pub max: String,
+}
+
+pub fn parts(value: &MetricValue, compact: bool) -> Parts {
+    let whole = |n: f64| format!("{}", n.clamp(0.0, 999.0).round());
+    let (value, unit, max) = match value {
+        MetricValue::Percent(n) => (percent(*n, true), "%", "100".into()),
+        MetricValue::Money(n) => (money(*n, compact).split_off(1), "$", String::new()),
+        MetricValue::Ratio { done, total } => (whole(*done), "", whole(*total)),
+        other => (format_value(other, compact), "", String::new()),
+    };
+    Parts { value, unit, max }
+}
+
+/// The widest that the value, the unit and the end of a formatted type get.
+pub fn part_widths(kind: Kind, compact: bool) -> Option<[usize; 3]> {
+    let width = type_width(kind)?;
+    let whole = if compact { width.min } else { width.natural };
+    Some(match kind {
+        Kind::Percent => [3, 1, 3],
+        Kind::Money => [whole - 1, 1, 0],
+        Kind::Ratio => [3, 0, 3],
+        _ => [whole, 0, 0],
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,6 +228,13 @@ mod tests {
         ] {
             assert_eq!(format_value(&value, false), natural, "{value:?}");
             assert_eq!(format_value(&value, true), compact, "{value:?} compact");
+            for compact in [false, true] {
+                if let Some(w) = part_widths(value.kind(), compact) {
+                    let p = parts(&value, compact);
+                    let got = [p.value.len(), p.unit.len(), p.max.len()];
+                    assert!(got.iter().zip(w).all(|(got, w)| *got <= w), "{p:?}");
+                }
+            }
             if let Some(w) = type_width(value.kind()) {
                 assert!(
                     natural.len() <= w.natural && compact.len() <= w.min,

@@ -5,6 +5,7 @@ pub mod account;
 pub mod activity;
 pub mod catalogue;
 pub mod format;
+pub mod history;
 pub mod journal;
 pub mod models;
 pub mod ratelimits;

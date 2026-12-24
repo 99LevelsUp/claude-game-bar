@@ -222,6 +222,34 @@ test('a frame right after a stuck keepalive does not save the child from the res
   await ui.unmount()
 })
 
+test('a new child hears how often a render of its session hung', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  const said = () => host.child().sent[0]?.hangs
+  expect(said()).toBe(0)
+  for (const hangs of [1, 2]) {
+    host.child().hello()
+    host.child().frame('bar', 116, 1)
+    await settle(host)
+    host.child().say({ type: 'keepalive', stuck_ms: 6_000 })
+    await settle(host)
+    await host.clock.advance(5_000)
+    await settle(host)
+    expect(said()).toBe(hangs)
+  }
+
+  // Another session starts at none.
+  host.child().hello()
+  await settle(host)
+  host.sessionId = 'session-2'
+  await host.clock.advance(1_000)
+  await settle(host)
+  await liveChild(host)
+  expect(said()).toBe(0)
+  await ui.unmount()
+})
+
 test('a restart line starts the binary it names, and one from that binary is not followed', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())

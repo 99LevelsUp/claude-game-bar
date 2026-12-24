@@ -8,8 +8,11 @@
 pub mod ansi;
 pub mod cells;
 pub mod dirs;
+pub mod glyph_sets;
 pub mod host;
 pub mod json;
+pub mod layout;
+pub mod lua;
 pub mod metrics;
 pub mod paths;
 pub mod raster;
