@@ -228,6 +228,9 @@ fn try_show(
             glyphs: GlyphSets::default(),
             joined: JoinedEmoji::default(),
         });
+        let lines = script.layout(Surface::Under).into_iter();
+        rects = lines.map(|l| line(clean(&l))).collect();
+        all_rects += &rects;
         if let Some(e) = script.error(Surface::Under) {
             if e.kind == ErrorKind::Budget {
                 return Err(Shown {
@@ -241,9 +244,6 @@ fn try_show(
                 all_errors.push(error);
             }
         }
-        let lines = script.layout(Surface::Under).into_iter();
-        rects = lines.map(|l| line(clean(&l))).collect();
-        all_rects += &rects;
     }
     if let Some(error) = all_errors.first() {
         return Ok(Shown {

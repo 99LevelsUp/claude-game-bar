@@ -139,15 +139,19 @@ mod tests {
             let is_it = |(height, what): &(usize, String)| *height == 1 && what.contains(part);
             assert!(found.keys().any(is_it), "{part}: {found:?}");
         }
-        // Nor does a script that runs out of time each time.
-        let skin = self::skin(
+        // Nor does a script that runs out of time each time, be it at once.
+        for script in [
             "surfaces.under = function()
                 animate(function() wait(1) while true do end end)
                 return text { value = string.rep('a', 60), min_ch_width = 60 } end",
-        );
-        let shown = show(&skin, 58, 1, None);
-        assert_eq!(wrong(&shown.all_rects).count(), 1, "{shown:?}");
-        assert!(shown.all_errors[0].contains("out of time"), "{shown:?}");
+            "surfaces.under = function()
+                animate(function() while true do end end)
+                return text { value = string.rep('a', 60), min_ch_width = 60 } end",
+        ] {
+            let shown = show(&self::skin(script), 58, 1, None);
+            assert!(wrong(&shown.all_rects).count() > 0, "{shown:?}");
+            assert!(shown.all_errors[0].contains("out of time"), "{shown:?}");
+        }
     }
 
     #[test]

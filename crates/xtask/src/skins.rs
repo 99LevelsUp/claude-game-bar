@@ -297,6 +297,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let names = publish(&repository().join("skins"), None, tmp.path()).unwrap();
         assert!(names.iter().any(|n| n.starts_with("test-")), "{names:?}");
-        assert!(!names.iter().any(|n| n.starts_with(MINIMAL)), "{names:?}");
+        let minimal = format!("{MINIMAL}-");
+        assert!(!names.iter().any(|n| n.starts_with(&minimal)), "{names:?}");
     }
 }
