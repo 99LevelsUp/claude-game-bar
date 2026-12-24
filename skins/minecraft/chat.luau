@@ -11,12 +11,11 @@ local LATE = 30
 
 local git, limits = metrics.git, metrics.limits
 
--- Nothing is measured for the chat while it is not shown.
-local chat: { is_shown: boolean, messages: Element? } = { is_shown = false }
-
 local messages = list { name = "chat", valign = "end", focus = "last", focus_align = "end" }
 
--- Whether anything was said since this was last set to false.
+-- Nothing is measured for the chat while it is not shown.
+local chat = { is_shown = false, messages = messages }
+
 local said = false
 
 local function add(spans: { Span })
@@ -69,7 +68,8 @@ end
 -- What happens -----------------------------------------------------------------------------------
 
 local function short(title: string): string
-	return if utf8.len(title) and utf8.len(title) :: number > 40
+	local length = utf8.len(title)
+	return if length and length > 40
 		then string.sub(title, 1, utf8.offset(title, 40) :: number - 1) .. "…"
 		else title
 end
@@ -340,5 +340,4 @@ animate(function()
 	end
 end)
 
-chat.messages = messages
 return chat

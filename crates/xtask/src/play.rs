@@ -10,8 +10,9 @@ use gamebar_core::text::JoinedEmoji;
 
 use crate::frames::{Skin, TRIES};
 
-/// Draws `skin` in `width` times `height` cells four times a second, with each of `steps` for some seconds, and
-/// calls `each` with the quarter of a second and the lines. None when a script ran out of time.
+/// Draws `skin` in `width` times `height` cells four times a second, with each of `steps` for some
+/// seconds, and calls `each` with the quarter of a second and the lines. None when a script ran out
+/// of time.
 pub fn play(
     skin: &Skin,
     (width, height): (usize, usize),
@@ -24,8 +25,7 @@ pub fn play(
         script => script.unwrap(),
     };
     let quarters = steps.iter().flat_map(|(values, seconds)| {
-        let values = Rc::new(values.clone());
-        (0..4 * seconds).map(move |_| values.clone())
+        std::iter::repeat_n(Rc::new(values.clone()), 4 * *seconds as usize)
     });
     for (quarter, values) in (0..).zip(quarters) {
         script.frame(&Frame {

@@ -6,6 +6,7 @@
 local chat = require("chat")
 
 local WHITE, GRAY, SLOT = "#ffffff", "#8b8b8b", "#262626"
+local HEART, FOOD, XP, XP_TRACK = "#ff3b3b", "#c68642", "#80ff20", "#1f3a12"
 
 local limits, git = metrics.limits, metrics.git
 
@@ -36,9 +37,8 @@ local SLOTS: { Slot } = {
 local HAPPENED: { [string]: string } = { ouch = "errors", kill = "added", evl = "tasks", dead = "reset" }
 local HOLD, WANDER = 6, 7
 
--- The slots that are drawn, by their ids, and in their order.
 local cells: { [string]: any } = {}
-local order: { string } = {}
+local drawn = 0
 local held = "reset"
 
 local function take(id: string)
@@ -63,13 +63,11 @@ local function slot(one: Slot, width: number): Element
 		text { value = one.value, fallback = "-", color = WHITE, align = "center", grow = 1, max_ch_height = 1 },
 	}
 	cells[one.id] = cell
-	table.insert(order, one.id)
 	return cell
 end
 
--- The first `count` slots with `width` cells in each.
 local function hotbar(count: number, width: number, is_framed: boolean): Element
-	cells, order = {}, {}
+	cells, drawn = {}, count
 	local all: any = {
 		name = "hotbar",
 		column_defs = table.create(count, width),
@@ -82,7 +80,7 @@ local function hotbar(count: number, width: number, is_framed: boolean): Element
 		all[i] = slot(SLOTS[i], width)
 	end
 	local bar_of_slots = grid(all)
-	take(if cells[held] then held else order[1])
+	take(if cells[held] then held else SLOTS[1].id)
 	return bar_of_slots
 end
 
@@ -98,10 +96,9 @@ animate(function()
 			quiet = HOLD
 		elseif quiet > 0 then
 			quiet -= 0.5
-		elseif #order > 0 then
-			-- Four on is another one each time, whether there are nine slots or fewer.
-			at = (at + 3) % #order + 1
-			take(order[at])
+		elseif drawn > 0 then
+			at = at % drawn + 1
+			take(SLOTS[at].id)
 			quiet = WANDER
 		end
 		wait(0.5)
@@ -122,7 +119,7 @@ local function status(): Element
 			fallback = 0,
 			count = 10,
 			glyphs = { full = "♥", empty = "♡" },
-			color = "#ff3b3b",
+			color = HEART,
 			spacing = 1,
 		},
 		-- From the right end, as in the game.
@@ -133,7 +130,7 @@ local function status(): Element
 			fallback = 0,
 			count = 10,
 			glyphs = if has_emoji then { full = "🍖", empty = "🦴" } else { full = "●", empty = "○" },
-			color = "#c68642",
+			color = FOOD,
 		},
 	}
 end
@@ -141,13 +138,13 @@ end
 local function level(): Element
 	return stack {
 		name = "level",
-		bar { value = limits.per7d, fallback = 0, color = "#80ff20", track = "#1f3a12" },
+		bar { value = limits.per7d, fallback = 0, color = XP, track = XP_TRACK },
 		text {
 			value = limits.per7d,
 			format = " {value} ",
 			fallback = " 0 ",
 			color = WHITE,
-			background = "#1f3a12",
+			background = XP_TRACK,
 			align = "center",
 		},
 	}
@@ -157,9 +154,9 @@ local function numbers(): Element
 	return row {
 		spacing = 2,
 		text { value = metrics.model.name, max_ch_height = 1 },
-		text { value = limits.per5h, format = "♥ {value}%", color = "#ff3b3b" },
-		text { value = metrics.context.used, format = "● {value}%", color = "#c68642" },
-		text { value = limits.per7d, format = "lv {value}", color = "#80ff20" },
+		text { value = limits.per5h, format = "♥ {value}%", color = HEART },
+		text { value = metrics.context.used, format = "● {value}%", color = FOOD },
+		text { value = limits.per7d, format = "lv {value}", color = XP },
 		text { value = metrics.tasks.progress, color = GRAY, priority = 1 },
 	}
 end

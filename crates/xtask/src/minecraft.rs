@@ -161,6 +161,18 @@ fn the_slot_stays_for_some_seconds_and_then_wanders() {
 }
 
 #[test]
+fn each_slot_has_its_turn_however_many_there_are() {
+    for (width, count) in [(58, 7), (68, 8), (80, 9)] {
+        let steps: Vec<_> = (0..count).map(|_| (session([]), 7)).collect();
+        let after = lines_after((width, 5), &steps);
+        let mut held: Vec<String> = after.iter().map(|lines| held(lines)).collect();
+        held.sort();
+        held.dedup();
+        assert_eq!(held.len(), count, "{width}: {held:?}");
+    }
+}
+
+#[test]
 fn the_chat_tells_what_happens() {
     let agents = |all: &[(&str, &str)]| ("agents.list", items("label", all));
     let percent = MetricValue::Percent;
