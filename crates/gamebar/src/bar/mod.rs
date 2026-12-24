@@ -54,6 +54,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use gamebar_core::dirs::{runtime_dir, state_paths, user_dir};
@@ -64,6 +65,7 @@ use gamebar_core::metrics::registry::Registry;
 use serde_json::Value;
 
 use crate::host::{FORWARDED_ENV, LiveHost};
+use crate::install::fetch_bin;
 use crate::install::folders::collect;
 use crate::install::pins::Pin;
 use crate::install::verify::{self, Key};
@@ -136,8 +138,9 @@ pub struct Config {
     pub git: ToolCommand,
     /// How gh is started; None when `GAMEBAR_INERT=1`, as it uses the network.
     pub gh: Option<ToolCommand>,
-    /// Where skins are downloaded from; None when `GAMEBAR_INERT=1`.
-    pub skins: Option<Server>,
+    /// Where skins and the version that the mod wants are downloaded from; None when
+    /// `GAMEBAR_INERT=1`.
+    pub server: Option<Server>,
     /// Counts the live Git Bash shells; None off Windows and when `GAMEBAR_INERT=1`.
     pub count_bash: Option<fn() -> Option<usize>>,
     /// `GAMEBAR_GIT_TTL` and `GAMEBAR_MSYS_TTL`.
@@ -177,7 +180,7 @@ impl Config {
             clock: wall_clock,
             git: ToolCommand::git(),
             gh: (!inert).then(ToolCommand::gh),
-            skins: (!inert).then(Server::github),
+            server: (!inert).then(Server::github),
             count_bash: (!inert && cfg!(windows)).then_some(count),
             git_ttl,
             msys_ttl,
@@ -484,6 +487,9 @@ struct Bar {
     runtime_dirs: HashMap<String, bool>,
     /// When the process, behind the version the mod wants, looks for it again.
     behind: Option<(String, Instant)>,
+    /// The download of that version, and when the next one may begin.
+    fetching: Option<JoinHandle<Result<bool, String>>>,
+    fetch_at: Instant,
     /// When an installed binary last looked whether it still is.
     seen_installed: Instant,
     /// The binary to restart into has been named: the process ends.
@@ -501,10 +507,12 @@ struct Bar {
 
 impl Bar {
     fn new(config: Config, out: Out, rendering: Rendering, show: Show, again: Again) -> Bar {
-        let server = config.skins.clone();
+        let server = config.server.clone();
         let keeper = Keeper::start(server, config.clock, Arc::clone(&again), out.clone());
         Bar {
             behind: None,
+            fetching: None,
+            fetch_at: Instant::now(),
             seen_installed: Instant::now(),
             restarting: false,
             pending: VecDeque::new(),
@@ -593,6 +601,7 @@ impl Bar {
             if self.out.is_broken() || self.restarting || self.is_uninstalled() {
                 return;
             }
+            self.take_fetched();
             if let Some((wanted, at)) = self.behind.clone()
                 && Instant::now() >= at
             {
@@ -771,6 +780,53 @@ impl Bar {
                     )));
                 }
                 self.behind = Some((wanted.to_owned(), Instant::now() + self.config.recheck));
+                self.fetch(wanted);
+            }
+        }
+    }
+
+    /// Has version `wanted` downloaded for the install that this binary is in.
+    fn fetch(&mut self, wanted: &str) {
+        let config = &self.config;
+        let (Some(server), Some(key), Some(placed)) = (&config.server, config.key, &config.placed)
+        else {
+            return;
+        };
+        if self.fetching.is_some() || Instant::now() < self.fetch_at {
+            return;
+        }
+        let (server, dir, wanted) = (
+            server.clone(),
+            placed.install_dir.clone(),
+            wanted.to_owned(),
+        );
+        self.fetching = std::thread::Builder::new()
+            .name("gamebar-fetch".into())
+            .spawn(move || fetch_bin::fetch(&dir, &wanted, &server, &key))
+            .ok();
+    }
+
+    /// Takes over what came of a download that ended.
+    fn take_fetched(&mut self) {
+        let Some(ended) = self.fetching.take_if(|f| f.is_finished()) else {
+            return;
+        };
+        let came = ended.join().unwrap_or_else(|_| Err("it failed".into()));
+        let Some((wanted, at)) = &mut self.behind else {
+            return;
+        };
+        match came {
+            Ok(true) => *at = Instant::now(),
+            // Another process downloads it.
+            Ok(false) => {}
+            Err(why) => {
+                let install = verify::install_command(wanted);
+                let text = format!(
+                    "gamebar: version {wanted} is not installed: {why}; it is tried again, or \
+                     run: {install}"
+                );
+                self.fetch_at = Instant::now() + fetch_bin::RETRY;
+                self.warn_once(text);
             }
         }
     }
@@ -995,7 +1051,7 @@ mod tests {
             clock: wall_clock,
             git: ToolCommand::git(),
             gh: None,
-            skins: None,
+            server: None,
             count_bash: None,
             git_ttl: SHARED_TTL,
             msys_ttl: SHARED_TTL,
@@ -1021,10 +1077,10 @@ mod tests {
             Config::from_vars(vars.collect())
         };
         let inert = of(&[("GAMEBAR_INERT", "1"), ("GAMEBAR_GIT_TTL", "7000")]);
-        assert!(inert.gh.is_none() && inert.skins.is_none() && inert.count_bash.is_none());
+        assert!(inert.gh.is_none() && inert.server.is_none() && inert.count_bash.is_none());
         assert_eq!(inert.git_ttl, Duration::from_secs(7));
         let live = of(&[]);
-        assert!(live.gh.is_some() && live.skins.is_some());
+        assert!(live.gh.is_some() && live.server.is_some());
         assert_eq!(live.count_bash.is_some(), cfg!(windows));
     }
 

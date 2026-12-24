@@ -62,9 +62,14 @@ pub fn manifest_asset(target: &str) -> String {
 /// The repository that releases the bar, on GitHub.
 pub const REPOSITORY: &str = "99LevelsUp/claude-game-bar";
 
+/// Where the files of `version` are on GitHub.
+pub fn download_path(version: &str) -> String {
+    format!("/{REPOSITORY}/releases/download/v{version}")
+}
+
 /// Where the files of `version` are downloaded from.
 pub fn download_url(version: &str) -> String {
-    format!("https://github.com/{REPOSITORY}/releases/download/v{version}")
+    format!("https://github.com{}", download_path(version))
 }
 
 /// What installs `version` here, for the user to run.
@@ -77,8 +82,10 @@ pub fn install_command(version: &str) -> String {
     }
 }
 
-const MOST_MANIFEST: usize = 4 << 10;
-const MOST_BINARY: usize = 256 << 20;
+/// The largest manifest.
+pub const MOST_MANIFEST: usize = 4 << 10;
+/// The largest binary.
+pub const MOST_BINARY: usize = 256 << 20;
 
 /// What a manifest holds.
 #[derive(Clone, Debug, PartialEq, Eq)]

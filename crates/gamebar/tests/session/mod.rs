@@ -104,7 +104,7 @@ impl User {
             clock: wall_clock,
             git: ToolCommand::git(),
             gh: None,
-            skins: has_network.then(|| self.server.server()),
+            server: has_network.then(|| self.server.server()),
             count_bash: None,
             git_ttl: SHARED_TTL,
             msys_ttl: SHARED_TTL,

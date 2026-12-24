@@ -141,7 +141,9 @@ from for 30 days is removed, at most once a day; the current version stays.
 - The mod's `hello` names the plugin's version (`crates/gamebar/src/bar/version.rs`). A process of
   another version looks for that version among its install's owner-only version folders and, when
   it is there, answers `restart` with its binary and ends. When it is not, the process draws anyway
-  with a warning that it is behind and looks again about once a minute.
+  with a warning that it is behind, downloads exactly that version (`install/fetch_bin.rs`) and hands
+  over once it is verified and placed; it looks again about once a minute as well. Nothing ever looks
+  for a newer version than the mod's.
 - The process lowers its own priority once its `hello` is out, so the bar yields to the work the
   machine is for. It never reads Claude Code's `settings.json`.
 - The runtime directory is made before the first render that uses it, owner-only. One that is not

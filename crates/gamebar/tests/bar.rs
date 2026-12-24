@@ -7,6 +7,7 @@
 //! [`gamebar::bar::serve`] with a render of their own.
 
 mod release;
+mod source_server;
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -25,6 +26,7 @@ use gamebar::bar::{
 };
 use gamebar::identity::{BIN_DIR, Placed};
 use gamebar::install;
+use gamebar::install::verify::{Release, TARGET, asset, download_path, manifest_asset};
 use gamebar::lock::FileLock;
 use gamebar::tool::{TIMEOUT, ToolCommand};
 use gamebar_core::dirs::{runtime_dir, session_paths, state_paths};
@@ -32,6 +34,7 @@ use gamebar_core::host::Host;
 use gamebar_core::json::{stringify, text};
 use gamebar_core::metrics::{ratelimits, tasks};
 use gamebar_core::text::{strip_ansi, vlen};
+use source_server::{Reply, SourceServer};
 
 const BIN: &str = env!("CARGO_BIN_EXE_claude-game-bar");
 
@@ -656,7 +659,7 @@ impl InProcess {
             clock: wall_clock,
             git: ToolCommand::git(),
             gh: None,
-            skins: None,
+            server: None,
             count_bash: None,
             git_ttl: SHARED_TTL,
             msys_ttl: SHARED_TTL,
@@ -839,7 +842,7 @@ fn a_render_still_running_when_stdout_breaks_ends_within_the_grace() {
         clock: wall_clock,
         git: ToolCommand::git(),
         gh: None,
-        skins: None,
+        server: None,
         count_bash: None,
         git_ttl: SHARED_TTL,
         msys_ttl: SHARED_TTL,
@@ -1568,6 +1571,133 @@ fn an_installed_binary_draws_only_beside_its_own_manifest() {
     }
     std::fs::write(&manifest, right).unwrap();
     assert_eq!(first_word(&sb, &exe)["type"], "frame");
+}
+
+/// The files of `release` with `binary` on `server`, as version `version`.
+fn offer_version(server: &SourceServer, version: &str, release: &Release, binary: Reply) {
+    let at = |file: &str| format!("{}/{file}", download_path(version));
+    let manifest = at(&manifest_asset(TARGET));
+    server.serve(&manifest, release.to_json().as_bytes());
+    server.reply(&at(&asset(TARGET)), binary);
+}
+
+/// An installed bar of version 4.0.0 that downloads from `server`, with a mod of version `wanted`.
+/// Returns its install directory as well.
+fn behind(server: &SourceServer, wanted: &str, recheck: Duration) -> (InProcess, PathBuf) {
+    let mut dir = PathBuf::new();
+    let hello = json!({ "type": "hello", "protocol": PROTOCOL, "version": wanted });
+    let p = InProcess::start_greeted(
+        still,
+        |root, c| {
+            c.version = "4.0.0".into();
+            c.recheck = recheck;
+            let placed = install_at(root, &["4.0.0-0123456789"]);
+            dir = placed.install_dir.clone();
+            c.placed = Some(placed);
+            c.key = Some(release::key());
+            c.server = Some(server.server());
+        },
+        hello,
+    );
+    (p, dir)
+}
+
+const LONG: Duration = Duration::from_secs(60);
+
+#[test]
+fn a_version_that_the_mod_wants_is_downloaded_while_the_session_draws() {
+    let server = SourceServer::start();
+    let binary = Arc::new(b"the next bar".to_vec());
+    let release = release::release("4.1.0", &binary);
+    let slow = Reply::Slow(Duration::from_millis(800), binary.clone());
+    offer_version(&server, "4.1.0", &release, slow);
+    // Nothing looks again within the test, so the download itself leads to the handover.
+    let (p, dir) = behind(&server, "4.1.0", LONG);
+    let is_word = |v: &Value| v["type"] == "restart" || v["type"] == "frame";
+    let first = line_where(&p.lines, Duration::from_secs(5), is_word).expect("no frame");
+    assert_eq!(first.1["type"], "frame");
+    let restart = line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "restart")
+        .expect("no restart")
+        .1;
+    let folder = dir.join(BIN_DIR).join(release.folder());
+    let exe = folder.join(version::binary_name());
+    assert_eq!(restart["path"], exe.to_string_lossy().as_ref());
+    assert_eq!(std::fs::read(&exe).unwrap(), *binary);
+    let record = install::Record::read(&dir);
+    assert_eq!(record.current, Some(release.folder()));
+}
+
+#[test]
+fn a_download_that_is_not_the_wanted_version_of_the_owner_is_placed_nowhere() {
+    let binary = b"the next bar";
+    let right = release::release("4.1.0", binary);
+    let foreign = release::signed("4.1.0", TARGET, binary, 9);
+    let other = release::release("4.2.0", binary);
+    let same = |bytes: &[u8]| Reply::Body(Arc::new(bytes.to_vec()), bytes.len());
+    for (release, sent, why, requests) in [
+        (
+            &foreign,
+            same(binary),
+            "its signature is not the owner's",
+            1,
+        ),
+        (&other, same(binary), "its manifest is that of 4.2.0", 1),
+        (&right, same(b"changed"), "it is not the binary", 2),
+        (&right, Reply::HangUp, "the download failed", 2),
+    ] {
+        let server = SourceServer::start();
+        offer_version(&server, "4.1.0", release, sent);
+        let (p, dir) = behind(&server, "4.1.0", Duration::from_millis(100));
+        let warning = line_where(&p.lines, Duration::from_secs(5), |v| {
+            v["type"] == "warning" && v["text"].as_str().unwrap().contains("is not installed")
+        });
+        let warning = warning.expect("no warning").1;
+        assert!(warning["text"].as_str().unwrap().contains(why), "{warning}");
+        // It looks again and again and does not download again.
+        let more = line_where(&p.lines, Duration::from_millis(600), |v| {
+            v["type"] == "warning" || v["type"] == "restart"
+        });
+        assert!(more.is_none(), "{more:?}");
+        assert_eq!(server.requests().len(), requests, "{why}");
+        let folders = std::fs::read_dir(dir.join(BIN_DIR)).unwrap().count();
+        assert_eq!(folders, 1, "{why}");
+    }
+}
+
+#[test]
+fn a_version_is_downloaded_only_when_it_is_wanted_and_by_one_process() {
+    let server = SourceServer::start();
+    let (p, _) = behind(&server, "4.0.0", Duration::from_millis(100));
+    line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "frame").expect("no frame");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(server.requests(), Vec::<String>::new());
+
+    let binary = Arc::new(b"the next bar".to_vec());
+    let release = release::release("4.1.0", &binary);
+    offer_version(&server, "4.1.0", &release, Reply::Body(binary.clone(), 12));
+    let mut lock = None;
+    let hello = json!({ "type": "hello", "protocol": PROTOCOL, "version": "4.1.0" });
+    let p = InProcess::start_greeted(
+        still,
+        |root, c| {
+            c.version = "4.0.0".into();
+            c.recheck = Duration::from_millis(100);
+            let placed = install_at(root, &["4.0.0-0123456789"]);
+            let turn = placed.install_dir.join("fetch.lock");
+            lock = Some(FileLock::acquire(&turn, Duration::ZERO).unwrap());
+            c.placed = Some(placed);
+            c.key = Some(release::key());
+            c.server = Some(server.server());
+        },
+        hello,
+    );
+    let restart = |within| line_where(&p.lines, within, |v| v["type"] == "restart");
+    assert!(restart(Duration::from_millis(600)).is_none());
+    assert_eq!(server.requests(), Vec::<String>::new());
+    // The other one ended without it.
+    drop(lock);
+    assert!(restart(Duration::from_secs(5)).is_some());
+    assert_eq!(server.requests().len(), 2);
 }
 
 /// Whoever uninstalls takes the manifest away first, so that no bar starts again, and waits for those

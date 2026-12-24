@@ -4,8 +4,9 @@
 //! version looks for the wanted one among its install's version folders: the record's current
 //! folder first, then the previous one, then any other of that version. When it is there, the
 //! process answers `restart` with that folder's binary and ends, and the mod starts that binary.
-//! When it is not, the process draws anyway with a notice that it is behind, and looks again
-//! about once a minute until it appears (R32).
+//! When it is not, the process draws anyway with a notice that it is behind, has the version
+//! downloaded ([`fetch_bin`](crate::install::fetch_bin)) and looks again about once a minute until it
+//! appears.
 //!
 //! Only a binary that is verified in a folder of an owner-only install counts as installed.
 
@@ -45,7 +46,7 @@ pub fn look_up(wanted: &str, own: &str, placed: Option<&Placed>, key: Option<&Ke
 
 /// The binary of version `wanted` in the install at `install_dir`, when an owner-only folder of
 /// that version holds one that is verified.
-fn installed(install_dir: &Path, wanted: &str, key: Option<&Key>) -> Option<PathBuf> {
+pub fn installed(install_dir: &Path, wanted: &str, key: Option<&Key>) -> Option<PathBuf> {
     let bin = install_dir.join(BIN_DIR);
     if check_owner_only(install_dir).is_err() || check_owner_only(&bin).is_err() {
         return None;
