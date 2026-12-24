@@ -63,15 +63,16 @@ by their content. U1 measures it before anything is built on this split.
 
 - With the ground known, or every part opaque, all 64 colours are known. The darkest and the lightest
   part of the channel that varies most split the cell, each part going to the nearer of the two; the
-  five shapes nearest to that split, in either orientation, are scored by the summed squared colour
-  error, each side in its mean colour. This is the search of today's converter but for the
-  orientation. It finds the best of five, not of all, which keeps outlines clean.
+  six shapes nearest to that split, in either orientation, are scored by the summed squared colour
+  error, each side in its mean colour. This is the search of today's converter, which scores five, but
+  for the orientation. It finds the best of six, not of all, which keeps outlines clean.
 - Over an unknown ground a part with alpha of at least 128 is opaque and any other is clear. When
-  some are clear, the glyph itself is the opaque side and its background the terminal's: the five
-  shapes nearest to the opaque parts, in their own orientation only, are scored by the colour error of
-  the opaque parts they paint plus 3 x 64 x 64 for each part that is painted and should be clear, or
-  the other way round. Painting the whole cell, as a space on a background, and leaving it blank are
-  scored by the same rule.
+  some are clear, the glyph itself is the opaque side and its background the terminal's. The outline
+  comes first: of the shapes, in their own orientation only, those with the fewest parts that are
+  painted and should be clear, or the other way round, stay, and of them the one whose opaque parts
+  have the smallest colour error is drawn. Painting the whole cell, as a space on a background, and
+  leaving it blank are counted by the same rule; blank wins a tie. (A price per misplaced part was
+  tried first: with a low one, strong colours cut holes in an outline.)
 - A space on a background is always there, whatever sets are confirmed. So a terminal with none of
   the shapes draws one colour per cell.
 - Each set brings its own shapes. A pattern that Unicode gives to a character of another set belongs
@@ -145,7 +146,7 @@ the others waiting. The list has at most 256 tiles; the rest ask again.
 | Unit | What | Proof |
 |---|---|---|
 | U0 | what the test and the minimal skin draw now, for a sweep of widths, as text from the commit before | compared byte for byte after each unit that touches cells; a difference is explained or a bug |
-| U1 | shapes by set as 64-bit masks; the pick (D-2); a benchmark on both machines; a sheet of the mugshots at 3, 5 and 16 rows with the baseline and with all sets | against the same targets and the same shapes the summed error of all mugshots is not above that of today's converter; partly clear cells keep their outline; every single set and none; ties; opposite shapes; nothing is drawn from a set that is not confirmed |
+| U1 | shapes by set as 64-bit masks; the pick (D-2); a benchmark on both machines; a sheet of the mugshots at 3, 5 and 16 rows with the baseline and with all sets | against the same targets and the same shapes the error of all mugshots, summed over the three heights, is not above that of today's converter for any set of shapes, and at no height more than a thousandth above; partly clear cells keep their outline; every single set and none; ties; opposite shapes; nothing is drawn from a set that is not confirmed |
 | U2 | layers (D-1) and the cache | a table of layers in both orders: image, shape, letter, wide letter by halves, opaque and faint fill, links; faint layers against source-over worked out by hand; windows; the size of a cell without a picture |
 | U3 | header, decoder and scaling (D-3) | every kind of colour and every filter, with transparency, against known pixels; conflicting and cut headers, sizes past each limit, a file that unpacks to more than it says; an edge pixel keeps its colour; fits worked out by hand for odd and extreme proportions, never larger than the pixels; the most memory held |
 | U4 | asking, keeping and the thread (D-4) | a package whose answers the test gives, late and in another order; a size that changes with every frame; an image that never settles beside one that does; two elements with one tile; a script that starts anew while a job runs; a written file with another size; getting out of the limit again; a file behind a link, also one that became a link after `head` |
@@ -154,6 +155,8 @@ the others waiting. The list has at most 256 tiles; the rest ask again.
 
 After U1: when picking takes more than 2 ms for 16 rows of a new mugshot on the Raspberry Pi, or
 reading 42 headers more than 20 ms on Windows, that part moves into the thread before U2 starts.
+Measured with all sets: 1.1 ms on the Raspberry Pi and 0.9 to 1.2 ms on Windows for a new mugshot of
+24 x 16 cells, 0.13 ms and 0.07 ms when it is known; 42 headers take 0.1 ms and 4 ms. Both stay.
 
 ## Limits (closes the limits of RAS-4)
 
