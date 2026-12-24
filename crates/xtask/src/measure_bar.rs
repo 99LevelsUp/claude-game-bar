@@ -503,7 +503,7 @@ fn peak_of_sums(sessions: &[Session], value: impl Fn(&Sample) -> u64) -> Option<
     max(sums.into_values().map(mib))
 }
 
-/// The lines of a debug report that tell of whole frames.
+/// The lines of a debug report that say how long frames and their parts took.
 fn of_frames(report: &str) -> Vec<&str> {
     let lines = report.lines().skip_while(|line| *line != "a frame").skip(1);
     let lines = lines.take_while(|line| line.starts_with(' '));

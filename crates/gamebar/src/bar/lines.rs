@@ -45,8 +45,8 @@
 //!
 //! A keepalive says for how long the render in progress has been running, 0 when none is: a mod
 //! takes a process whose render does not end for a silent one. A frame carries the size it was
-//! drawn for. `restart` names the binary to start in this process's place; the process ends right
-//! after it. `chosen` says that another skin is drawn from now on, or the same one anew, so the hangs
+//! drawn for. `restart` says that the wanted version is installed, and where; the mod does not take
+//! the path from here. The process ends right after it. `chosen` says that another skin is drawn from now on, or the same one anew, so the hangs
 //! that were counted no longer count. The shim's `hello` names the plugin's version, the version it
 //! wants, and says how often this session's process was ended because a render did not end. It names
 //! no version when the one it wants cannot run, and says so when the binary is a development build.

@@ -1,4 +1,4 @@
-//! Which version folders are in use, and when each was last.
+//! Which version folders are in use, and when a bar last started from each.
 //!
 //! Every bar that runs from a version folder holds a lock on a file of its own in the folder's
 //! `pins`, for as long as it runs. The file's time is when that bar started. The lock ends with the
@@ -35,8 +35,9 @@ impl Pin {
     }
 }
 
-/// When `folder` was last used; None while it is in use. What cannot be told counts as in use.
-/// Files of bars that ended more than a day ago are deleted, but for the newest.
+/// When a bar last started from `folder`, or `placed` when that is later; None while one runs. What
+/// cannot be told counts as in use. Files of ended bars that started more than a day ago are deleted,
+/// but for the newest.
 pub fn last_use(folder: &Path, placed: SystemTime) -> Option<SystemTime> {
     let entries = match fs::read_dir(folder.join(PINS)) {
         Ok(entries) => entries,

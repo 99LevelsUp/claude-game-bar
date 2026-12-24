@@ -8,13 +8,13 @@
 
 use std::path::Path;
 
-use gamebar_core::text::hex;
 use ring::signature::{ED25519, UnparsedPublicKey};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use super::folders::fold;
 use crate::fsx::read_file;
+use crate::skins::download::sha256_of;
+use crate::skins::source::is_sha256;
 
 /// The manifest's file name in a version folder.
 pub const MANIFEST: &str = "release.json";
@@ -118,7 +118,7 @@ impl Release {
             Some(Release {
                 version: text("version", is_word)?,
                 target: text("target", is_word)?,
-                sha256: text("sha256", |t| is_hex(t, 64))?,
+                sha256: text("sha256", is_sha256)?,
                 signature: text("signature", |t| is_hex(t, 128))?,
             })
         };
@@ -145,7 +145,7 @@ impl Release {
         if self.target != TARGET {
             return Err(format!("it is for {} and this is {TARGET}", self.target));
         }
-        if hex(&Sha256::digest(binary)) != self.sha256 {
+        if sha256_of(binary) != self.sha256 {
             return Err("it is not the binary that its manifest names".into());
         }
         Ok(())

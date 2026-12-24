@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use serde_json::Value;
+/// 16 hexadecimal digits for a name that nobody can know before.
+pub(crate) fn unguessable() -> String {
+    format!("{:016x}", RandomState::new().hash_one(std::process::id()))
+}
 
 /// Writes `text` to `file` through a temporary file beside it.
 pub(crate) fn write_atomic(file: &Path, text: &str) -> io::Result<()> {
@@ -23,8 +26,7 @@ pub(crate) fn write_atomic_bytes(file: &Path, bytes: &[u8]) -> io::Result<()> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut tmp = file.as_os_str().to_owned();
-    let random = RandomState::new().hash_one(std::process::id());
-    tmp.push(format!(".{random:016x}.tmp"));
+    tmp.push(format!(".{}.tmp", unguessable()));
     let tmp = PathBuf::from(tmp);
     let mut new = File::create_new(&tmp)?;
     let written = new.write_all(bytes);
@@ -47,9 +49,4 @@ pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
         std::thread::sleep(Duration::from_millis(50));
     }
     fs::rename(from, to)
-}
-
-/// The JSON value in the file at `path`, when it reads and parses.
-pub(crate) fn read_json(path: &Path) -> Option<Value> {
-    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
 }

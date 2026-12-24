@@ -13,7 +13,7 @@ use crate::install::{InstallLock, ensure_owner_only};
 use crate::settings;
 use crate::skins::source::Source;
 
-/// Answers whether all of it was done; an error says why nothing was changed.
+/// Answers whether all of it was done; an error says why it stopped before a version was placed.
 pub fn install(setup: &Setup, out: &mut dyn Write) -> Result<bool, String> {
     let not_released = |why| format!("this binary cannot be installed: {why}");
     let (release, binary) = released(&setup.exe).map_err(not_released)?;

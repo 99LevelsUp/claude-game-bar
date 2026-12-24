@@ -27,12 +27,12 @@ test('of two builds of the wanted version the current one starts', async ($, on)
 })
 
 test('a large binary is read in pieces', async ($, on) => {
-  const large = await release(undefined, `${'x'.repeat(3 << 20)}tail!`)
+  const large = await release(undefined, `${'x'.repeat(5 << 20)}tail!`)
   const host = fakeHost(on, { installed: [large] })
   const ui = await $.ui.mount(statusLine())
   await settle(host)
   expect((await liveChild(host)).argv).toEqual([large.path, 'bar'])
-  expect(host.bytesRead).toBe((3 << 20) + 5)
+  expect(host.bytesRead).toBe((5 << 20) + 5)
   await ui.unmount()
 })
 
@@ -69,6 +69,20 @@ for (const [what, why, damage] of DAMAGE) {
     host.place(await release(undefined, 'another bar'))
     host.setCurrent(await release(undefined, 'another bar'))
     expect((await liveChild(host)).argv).toEqual([(await release(undefined, 'another bar')).path, 'bar'])
+    await ui.unmount()
+  })
+}
+
+for (const path of [BRIDGE, manifestOf(WANTED.folder)]) {
+  test(`a binary starts once ${path.split('/').at(-1)} can be read again`, async ($, on) => {
+    const host = fakeHost(on)
+    host.locked.add(path)
+    const ui = await $.ui.mount(statusLine())
+    await settle(host)
+    expect(await answer(host, ui)).toMatchObject({ text: expect.stringContaining('cannot be read') })
+    expect(host.children).toHaveLength(0)
+    host.locked.clear()
+    expect((await liveChild(host)).argv).toEqual([BRIDGE, 'bar'])
     await ui.unmount()
   })
 }

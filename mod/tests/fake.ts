@@ -148,6 +148,8 @@ export function fakeHost(on: On, init: { installed?: Placed[]; statusLine?: unkn
     files,
     /** The paths that are links. */
     links: new Set<string>(),
+    /** The paths that cannot be read now. */
+    locked: new Set<string>(),
     /** How many bytes of binaries were read. */
     bytesRead: 0,
     place,
@@ -209,8 +211,10 @@ export function fakeHost(on: On, init: { installed?: Placed[]; statusLine?: unkn
   on('fs.read', ($, e) => {
     const bytes = files.get(plain(e.path))
     if (!bytes) return { deny: 'ENOENT' } as never
+    if (host.locked.has(plain(e.path))) return { deny: 'EBUSY' } as never
     const start = e.offset ?? 0
     const piece = bytes.slice(start, start + (e.length ?? bytes.length))
+    if (e.as === 'bytes' && piece.length > 4 << 20) return { deny: 'EFBIG' } as never
     if (e.as !== 'bytes') return { value: new TextDecoder().decode(piece) } as never
     host.bytesRead += piece.length
     return { value: { base64: (piece as Uint8Array & { toBase64(): string }).toBase64() } } as never

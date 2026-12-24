@@ -13,10 +13,10 @@ use gamebar::VERSION;
 use gamebar::install::verify::{
     Key, OWNER, Release, TARGETS, asset, download_url, manifest_asset, signed_text, unhex,
 };
+use gamebar::skins::download::sha256_of;
 use gamebar_core::text::hex;
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair};
-use sha2::{Digest, Sha256};
 
 /// The variable that holds the key.
 const KEY: &str = "GAMEBAR_SIGNING_KEY";
@@ -94,15 +94,10 @@ fn sign(
     };
     let mut releases = Vec::new();
     for target in TARGETS {
-        let is_windows = target.contains("-windows-");
-        let name = if is_windows {
-            "claude-game-bar.exe"
-        } else {
-            "claude-game-bar"
-        };
-        let path = from.join(format!("claude-game-bar-{target}")).join(name);
+        let folder = from.join(format!("claude-game-bar-{target}"));
+        let path = folder.join(built_name(target));
         let binary = fs::read(&path).map_err(|e| failed(&path, e))?;
-        let sha256 = hex(&Sha256::digest(&binary));
+        let sha256 = sha256_of(&binary);
         let text = signed_text(VERSION, target, &sha256);
         let release = Release {
             version: VERSION.into(),
@@ -119,6 +114,15 @@ fn sign(
         write(name, script(template, &releases)?.as_bytes())?;
     }
     Ok(())
+}
+
+/// The file name of a binary that was built for `target`.
+fn built_name(target: &str) -> &'static str {
+    if target.contains("-windows-") {
+        "claude-game-bar.exe"
+    } else {
+        "claude-game-bar"
+    }
 }
 
 pub fn run(argv: &[String]) -> Result<ExitCode, String> {
@@ -160,13 +164,7 @@ mod tests {
         for target in TARGETS {
             let folder = root.join(format!("from/claude-game-bar-{target}"));
             fs::create_dir_all(&folder).unwrap();
-            let is_windows = target.contains("windows");
-            let name = if is_windows {
-                "claude-game-bar.exe"
-            } else {
-                "claude-game-bar"
-            };
-            fs::write(folder.join(name), target).unwrap();
+            fs::write(folder.join(built_name(target)), target).unwrap();
         }
         root.join("from")
     }
@@ -189,7 +187,7 @@ mod tests {
                 (VERSION, target)
             );
             release.check_signature(Some(&owner)).unwrap();
-            assert_eq!(release.sha256, hex(&Sha256::digest(target)));
+            assert_eq!(release.sha256, sha256_of(target.as_bytes()));
             assert_eq!(scripts.matches(&release.sha256).count(), 1);
         }
         assert_eq!(scripts.matches(&download_url(VERSION)).count(), 2);

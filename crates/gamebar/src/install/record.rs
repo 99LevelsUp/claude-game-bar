@@ -30,9 +30,7 @@ impl Record {
     /// Reads the record of `install_dir`. Missing, unreadable or malformed reads as the empty
     /// record: nothing current.
     pub fn read(install_dir: &Path) -> Record {
-        crate::files::read_json(&install_dir.join(RECORD_FILE))
-            .map(|v| Record::from_json(&v))
-            .unwrap_or_default()
+        Record::load(install_dir).unwrap_or_default()
     }
 
     /// [`Record::read`] for one who writes it back: what is there but cannot be read now is an

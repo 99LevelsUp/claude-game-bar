@@ -10,7 +10,6 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use semver::Version;
-use sha2::{Digest, Sha256};
 
 use super::lock::InstallLock;
 use super::pins::last_use;
@@ -18,24 +17,17 @@ use super::private_dir::{check_owner_only, ensure_owner_only};
 use super::record::Record;
 use super::verify::{Key, MANIFEST, Release, verified};
 use crate::bar::version::binary_name;
-use crate::files::rename;
+use crate::files::{rename, unguessable};
 use crate::identity::BIN_DIR;
 
 /// What a folder that is no version, or none any more, begins with.
 const ASIDE: &str = ".aside-";
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-/// A version that no bar ran from for this long is removed.
+/// A version that no bar runs from, and none started from for this long, is removed.
 const UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-/// The folder name for `binary` of `version`.
-pub fn folder_name(version: &str, binary: &[u8]) -> String {
-    let mut hash = gamebar_core::text::hex(&Sha256::digest(binary));
-    hash.truncate(10);
-    format!("{version}-{hash}")
-}
-
-/// The version of a folder named by [`folder_name`]; None for any other name.
+/// The version of a folder named as [`Release::folder`] says; None for any other name.
 pub fn version_of(folder: &str) -> Option<&str> {
     let (version, hash) = folder.rsplit_once('-')?;
     let hex = hash.len() == 10
@@ -109,9 +101,7 @@ pub fn place(
 
 /// A path in `bin` that nobody can know before.
 fn aside(bin: &Path) -> std::path::PathBuf {
-    use std::hash::{BuildHasher, RandomState};
-    let random = RandomState::new().hash_one(std::process::id());
-    bin.join(format!("{ASIDE}{random:016x}"))
+    bin.join(format!("{ASIDE}{}", unguessable()))
 }
 
 /// Puts a version together in the new folder `dir`.
@@ -141,9 +131,9 @@ fn stage(dir: &Path, binary: &[u8], release: &Release) -> io::Result<()> {
     Ok(())
 }
 
-/// Removes the versions that no bar ran from for a month, and what an ended placement left. Does
-/// nothing within a day of the last time, or while anybody else holds the install's lock. The
-/// current version stays: it is what a mod starts whose own version is not there.
+/// Removes the versions that no bar runs from and none started from for a month, and what an ended
+/// placement left. Does nothing within a day of the last time, or while anybody else holds the
+/// install's lock. The current version stays: it is what a mod starts whose own version is not there.
 pub fn collect(install_dir: &Path, now_ms: i64) -> io::Result<Vec<String>> {
     let bin = install_dir.join(BIN_DIR);
     let is_recent = |record: &Record| {

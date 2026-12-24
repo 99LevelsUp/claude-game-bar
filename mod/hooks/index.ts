@@ -82,7 +82,7 @@ type Bar = {
   sessionId: string | undefined
   /** The version folder it runs from; none for a development build. */
   folder: string | undefined
-  /** Took over from another child: a `restart` from it is not followed. */
+  /** Takes over from another child: when it ends before its hello, its version is left out. */
   isHandedOver: boolean
 }
 
@@ -618,6 +618,8 @@ async function onLine($: EngineInterface, b: Bar, text: string) {
         return
       }
       b.greeting = 'spoken'
+      // It took over: what a later one of its version does is no matter of the handover.
+      if (b.isHandedOver) handoverFrom = undefined
       break
     case 'frame':
       if (b.greeting === 'spoken') await onFrame($, b, line)
@@ -655,11 +657,11 @@ async function onLine($: EngineInterface, b: Bar, text: string) {
 /**
  * The child found the version the mod wants and ends; that one starts next, even after a protocol
  * mismatch, since it speaks the mod's protocol. The mod finds it for itself, among its own
- * installed versions, whatever path the child names. One that took over and wants to hand over
- * again would start a loop: it is not followed, and a notice holds until the module reloads.
+ * installed versions, whatever path the child names. A handover that leads back to the same folder
+ * would start a loop: it is not followed, and a notice holds until the module reloads. A development
+ * build hands over to nothing.
  */
 async function onRestart($: EngineInterface, b: Bar) {
-  // The next start finds out whether there is another one than this.
   if (b.folder === undefined) {
     await noHandover($)
     return

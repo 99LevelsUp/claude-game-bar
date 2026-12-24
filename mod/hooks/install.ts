@@ -40,7 +40,10 @@ const fromBase64 = (text: string) =>
 
 type Entry = Awaited<ReturnType<EngineInterface['fs']['list']>>[number]
 
-/** The binary that was refused last: it is not read again before it changes. */
+/** What is said of a binary with another hash, or of another size. */
+const DIFFERENT = 'it is not the binary that its manifest names'
+
+/** The binary with another hash that was refused last: it is not read again before it changes. */
 let refused: { stamp: string; refusal: Refusal } | undefined
 
 const isAbsolute = (path: string) => /^([A-Za-z]:[\\/]|\/(?!\/))/.test(path)
@@ -77,7 +80,7 @@ async function readJson($: EngineInterface, path: string): Promise<Record<string
   }
 }
 
-/** The SHA-256 of a file of `size` bytes, in hexadecimal digits; undefined when it has another size. */
+/** The SHA-256 of a file's first `size` bytes, in hexadecimal digits; undefined when it has fewer. */
 async function sha256($: EngineInterface, path: string, size: number): Promise<string | undefined> {
   const bytes = new Uint8Array(size)
   for (let at = 0; at < size; ) {
@@ -98,8 +101,8 @@ async function flaw($: EngineInterface, folder: string, at: string, exe: Entry):
   if (typeof version !== 'string' || typeof target !== 'string' || typeof hash !== 'string') return 'its manifest cannot be read'
   if (folder !== `${version}-${hash.slice(0, 10)}`) return 'its manifest is that of another version'
   const { platform } = await $.session.info()
-  if (platform === 'windows' ? !target.includes('-windows-') : target.includes('-windows-')) return `it is for ${target}`
-  if (exe.size > MOST_BINARY || (await sha256($, at + exe.name, exe.size)) !== hash) return 'it is not the binary that its manifest names'
+  if ((platform === 'windows') !== target.includes('-windows-')) return `it is for ${target}`
+  if (exe.size > MOST_BINARY || (await sha256($, at + exe.name, exe.size)) !== hash) return DIFFERENT
   return undefined
 }
 
@@ -123,7 +126,7 @@ export async function findBinary($: EngineInterface, version: string, but?: stri
   const { current, previous } = await readJson($, `${root}${slash}${RECORD}`)
   const rank = (name: string) => (name === current ? 0 : name === previous ? 1 : 2)
   const wanted = folders.filter(name => versionOf(name) === version).sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : 1))
-  const folder = [...wanted, ...folders.filter(name => rank(name) < 2).sort((a, b) => rank(a) - rank(b))][0]
+  const folder = wanted[0] ?? folders.find(name => name === current) ?? folders.find(name => name === previous)
   if (folder === undefined) return { why: notInstalled }
 
   const at = `${bin}${slash}${folder}${slash}`
@@ -134,6 +137,7 @@ export async function findBinary($: EngineInterface, version: string, but?: stri
   const why = exe ? await flaw($, folder, at, exe).catch(() => 'it cannot be read') : 'its binary is missing'
   if (exe && why === undefined) return { path: at + exe.name, folder }
   const refusal = { folder, why: `claude-game-bar: ${folder} is not started: ${why}; run: ${install}` }
-  refused = { stamp, refusal }
+  // Anything else may be over in a moment, such as a file that another program holds.
+  if (why === DIFFERENT) refused = { stamp, refusal }
   return refusal
 }

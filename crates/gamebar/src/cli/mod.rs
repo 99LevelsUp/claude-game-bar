@@ -74,7 +74,7 @@ pub fn install_dir(user_dir: &std::path::Path) -> PathBuf {
     identity::install_dir(user_dir, &identity::install_id(user_dir))
 }
 
-/// Runs `command`; it answers whether all of it was done, or why nothing was.
+/// Runs `command`; it answers whether all of it was done, or why it stopped.
 pub fn run(command: impl FnOnce(&Setup, &mut dyn Write) -> Result<bool, String>) -> ExitCode {
     match command(&Setup::from_process(), &mut std::io::stdout()) {
         Ok(true) => ExitCode::SUCCESS,

@@ -17,7 +17,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -30,7 +29,7 @@ use super::download::{PACKAGE, Server, sha256_of};
 use super::folder::{self, Downloaded, MARKER, Marker, downloaded, skins_dir};
 use super::source::{INDEX, Offer, Source, newest, offers};
 use super::unpack::{Size, measure, unpack};
-use crate::files::{rename, write_atomic};
+use crate::files::{rename, unguessable, write_atomic};
 use crate::fsx::read_file;
 use crate::lock::FileLock;
 use crate::settings::{self, Settings};
@@ -242,8 +241,7 @@ fn is_tmp(name: &str) -> bool {
 
 /// The name of a new folder that is on its way.
 pub(super) fn tmp(skins: &Path) -> PathBuf {
-    let random = RandomState::new().hash_one(std::process::id());
-    skins.join(format!("{TMP}{random:016x}"))
+    skins.join(format!("{TMP}{}", unguessable()))
 }
 
 /// Notes that the downloaded skin in `folder` is used. Returns whether it is still there.

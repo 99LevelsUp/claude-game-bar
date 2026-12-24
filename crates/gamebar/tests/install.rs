@@ -224,6 +224,7 @@ fn a_script_in_the_place_of_claude_code_is_never_started() {
     }
     let (done, said) = m.install("4.0.0");
     assert_eq!(done, Ok(false));
+    assert!(said.contains("not here as a program of its own"), "{said}");
     let option = format!("installDir={}", install_dir(&m.user()).display());
     let quote = if cfg!(windows) { '"' } else { '\'' };
     for line in [
@@ -346,6 +347,32 @@ fn uninstall_leaves_no_folder_when_the_user_made_nothing() {
     assert!(!m.user().exists());
     // Again, with nothing there.
     assert_eq!(m.uninstall().0, Ok(true));
+}
+
+#[test]
+fn a_bar_that_does_not_end_is_told_of() {
+    let m = Machine::new().with_claude();
+    m.install("4.0.0").0.unwrap();
+    let bin = install_dir(&m.user()).join(BIN_DIR);
+    let _pin = Pin::take(&bin.join(m.record().current.unwrap())).unwrap();
+    let (done, said) = m.uninstall();
+    assert_eq!(done, Ok(false));
+    assert!(
+        said.contains("Not removed: a bar that still runs"),
+        "{said}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_install_that_others_may_write_to_is_not_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let m = Machine::new().with_claude();
+    m.install("4.0.0").0.unwrap();
+    let dir = install_dir(&m.user());
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();
+    m.uninstall().0.unwrap_err();
+    assert!(dir.join(BIN_DIR).exists());
 }
 
 #[test]

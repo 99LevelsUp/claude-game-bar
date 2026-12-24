@@ -3,7 +3,8 @@
 //! The mod names its version in `hello`. A process of that version draws. A process of another
 //! version looks for the wanted one among its install's version folders: the record's current
 //! folder first, then the previous one, then any other of that version. When it is there, the
-//! process answers `restart` with that folder's binary and ends, and the mod starts that binary.
+//! process answers `restart` with that folder's binary and ends, and the mod looks for that version by
+//! itself and starts it.
 //! When it is not, the process draws anyway with a notice that it is behind, has the version
 //! downloaded ([`fetch_bin`](crate::install::fetch_bin)) and looks again about once a minute until it
 //! appears.
@@ -72,8 +73,7 @@ pub fn installed(install_dir: &Path, wanted: &str, key: Option<&Key>) -> Option<
     folders.into_iter().find_map(|name| {
         let folder = bin.join(&name);
         let exe = folder.join(binary_name());
-        let is_right = |r: &str| r == wanted;
-        let is_verified = || verified(&exe, key).is_ok_and(|r| is_right(&r.version));
+        let is_verified = || verified(&exe, key).is_ok_and(|r| r.version == wanted);
         (check_owner_only(&folder).is_ok() && is_verified()).then_some(exe)
     })
 }

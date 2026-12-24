@@ -567,12 +567,12 @@ impl Bar {
         self.pin = exe.parent().and_then(|folder| Pin::take(folder).ok());
         // Without a pin nobody could tell that this one is in use.
         if let Some(placed) = self.config.placed.clone().filter(|_| self.pin.is_some()) {
-            let collect = move || {
+            let remove_old = move || {
                 let _ = collect(&placed.install_dir, crate::now_ms());
             };
             let _ = std::thread::Builder::new()
                 .name("gamebar-collect".into())
-                .spawn(collect);
+                .spawn(remove_old);
         }
     }
 
@@ -817,7 +817,11 @@ impl Bar {
             return;
         };
         match came {
-            Ok(true) => *at = Instant::now(),
+            Ok(true) => {
+                *at = Instant::now();
+                // Should it be gone again by then, it is not downloaded over and over.
+                self.fetch_at = Instant::now() + fetch_bin::RETRY;
+            }
             // Another process downloads it.
             Ok(false) => {}
             Err(why) => {

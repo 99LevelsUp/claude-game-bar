@@ -481,6 +481,24 @@ fn debug_tells_of_the_skin_and_of_its_variables_by_name_only() {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert!(!text.contains("secret"), "{text}");
+
+    // One surface was built once; the frames of the seconds after that built none.
+    let count = |text: &str, line: &str, before: &str| -> usize {
+        let line = text.lines().find(|l| l.contains(line)).expect(line);
+        let number = line.split(before).next().unwrap().rsplit(' ').next();
+        number.unwrap().parse().unwrap()
+    };
+    while count(&text, "when none was", "x)") < 2 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(200));
+        text = s.ask("debug");
+    }
+    assert_eq!(count(&text, "when a surface was built", "x)"), 1, "{text}");
+    let others = count(&text, "when none was", "x)");
+    assert!(others >= 2, "{text}");
+    assert!(
+        count(&text, "ready more than", " frames") < others,
+        "{text}"
+    );
 }
 
 #[test]

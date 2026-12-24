@@ -5,8 +5,8 @@
 //! versions go first. Without one a bar that runs ends by itself, and neither the mod nor the binary
 //! starts.
 //!
-//! Only files that are the bar's by their names are removed: on Windows the runtime directory is the
-//! user's temporary one.
+//! Beside the install directory and the skins that are marked as downloaded, only files that are the
+//! bar's by their names are removed: on Windows the runtime directory is the user's temporary one.
 
 use std::fs;
 use std::io::{self, Write};

@@ -160,8 +160,9 @@ fn a_binary_knows_when_it_is_not_what_was_placed() {
     // A right one of another version, whose folder this is not.
     fs::write(&manifest, release("4.0.1", b"binary").to_json()).unwrap();
     refused("its manifest is that of 4.0.1-");
-    for bad in [&b"{}"[..], b"no json", &[b' '; 5000]] {
-        fs::write(&manifest, [bad, &right[..0]].concat()).unwrap();
+    let long = [&right[..], &[b' '; 5000]].concat();
+    for bad in [&b"{}"[..], b"no json", &long] {
+        fs::write(&manifest, bad).unwrap();
         refused("its manifest cannot be read");
     }
     fs::remove_file(&manifest).unwrap();

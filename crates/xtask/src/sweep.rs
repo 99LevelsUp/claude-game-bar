@@ -202,12 +202,12 @@ mod tests {
             std::fs::write(dir.join("manifest.toml"), manifest[0]).unwrap();
             std::fs::write(dir.join("skin.luau"), script).unwrap();
             let skin = Skin::open(&dir).unwrap();
-            for (width, height) in [(58, 1), (120, 5)] {
+            let [_, large] = [(58, 1), (120, 5)].map(|(width, height)| {
                 let drawn = show(&skin, width, height, None);
                 assert_eq!(drawn.all_errors, [""; 0], "{script}");
-            }
-            let cells = show(&skin, 120, 5, None).cells;
-            assert!(cells.contains(shown), "{shown}: {cells}");
+                drawn.cells
+            });
+            assert!(large.contains(shown), "{shown}: {large}");
         }
     }
 
