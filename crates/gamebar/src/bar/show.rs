@@ -38,6 +38,8 @@ use crate::vars_sync::VarsSync;
 pub const MINIMAL: &str = "minimal";
 /// The time between two looks at the settings and at the skin's files.
 const LOOK: Duration = Duration::from_secs(1);
+/// A frame that is ready this long after its time is late: the next one could be due by then.
+const LATE: Duration = super::MIN_GAP;
 
 struct Embedded;
 
@@ -120,6 +122,14 @@ struct Playing {
     lines: Vec<String>,
     /// How long the scripts with their layouts took, putting the cells together, and writing them.
     took: [Took; 3],
+    /// How much of the frame that is drawn now is done.
+    spent: Duration,
+    /// How often the skin that is shown had built a surface by the last frame.
+    builds: usize,
+    /// How long whole frames took: those for which a surface was built, and the others.
+    frames: [Took; 2],
+    /// How many frames were late.
+    late: usize,
 }
 
 /// The skin that a session shows, once it has drawn.
@@ -225,6 +235,7 @@ impl Show {
         let notices = playing.stage.take_notices();
         self.warnings.extend(notices);
         playing.draw(self.is_development);
+        playing.note_frame();
         playing.lines.clone()
     }
 
@@ -259,6 +270,10 @@ impl Show {
                 drawn_for: None,
                 lines: Vec::new(),
                 took: Default::default(),
+                spent: Duration::ZERO,
+                builds: 0,
+                frames: Default::default(),
+                late: 0,
             }
         });
         let is_again = std::mem::take(&mut self.is_again);
@@ -371,8 +386,25 @@ impl Show {
         let parts = ["the scripts and layouts", "the cells", "their text"];
         let parts = parts.iter().zip(&playing.took);
         out.extend(parts.map(|(part, took)| format!("  {part} took {took}")));
+        let [built, other] = playing.frames;
+        out.push(format!("  all of it took {built} when a surface was built"));
+        out.push(format!("  all of it took {other} when none was"));
+        out.push(format!(
+            "  {} frames were ready more than {} ms after their time",
+            playing.late,
+            LATE.as_millis()
+        ));
         out.extend(playing.wrong.iter().cloned());
         out
+    }
+
+    /// A frame that was due at `due` is ready now.
+    pub fn note_ready(&mut self, due: Instant) {
+        if let Some(playing) = &mut self.playing
+            && due.elapsed() > LATE
+        {
+            playing.late += 1;
+        }
     }
 
     /// The user's directory, once the session has drawn.
@@ -424,7 +456,22 @@ impl Playing {
             glyphs: self.glyphs,
             joined,
         });
-        self.took[0].note(start.elapsed());
+        self.note(0, start);
+    }
+
+    /// The `part`th part of a frame, begun at `start`, is done.
+    fn note(&mut self, part: usize, start: Instant) {
+        let time = start.elapsed();
+        self.took[part].note(time);
+        self.spent += time;
+    }
+
+    /// The frame is done.
+    fn note_frame(&mut self) {
+        let builds = self.stage.showing().map_or(0, |script| script.builds());
+        let kind = usize::from(builds == self.builds);
+        self.builds = builds;
+        self.frames[kind].note(std::mem::take(&mut self.spent));
     }
 
     fn draw(&mut self, is_development: bool) {
@@ -439,10 +486,10 @@ impl Playing {
         if is_development && !self.stage.has_error() {
             cells.mark_development();
         }
-        self.took[1].note(start.elapsed());
+        self.note(1, start);
         let start = Instant::now();
         self.lines = cells.lines();
-        self.took[2].note(start.elapsed());
+        self.note(2, start);
         self.drawn_for = Some(self.room);
     }
 

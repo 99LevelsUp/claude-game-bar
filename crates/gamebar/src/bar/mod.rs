@@ -630,6 +630,7 @@ impl Bar {
                     self.go_on();
                 }
                 self.rendering.set(None);
+                self.show.note_ready(due);
                 self.tell_of_skin();
                 last_cycle = Some(Instant::now());
                 continue;

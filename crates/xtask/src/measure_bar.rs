@@ -13,14 +13,15 @@
 //! directory, so the live bar's files are never touched; the bars make the sandbox's runtime
 //! directory themselves, as they make the real one. The bars are inert (no bash count) unless
 //! `--bash-count on`, which lets each take its Git Bash count as a real session does (Windows
-//! only; on by default there); the sandbox names no skin, so nothing is fetched either way. The
-//! owner runs it on the Pi and on Windows.
+//! only; on by default there). They draw the minimal skin, or the one that `--skin` names, which
+//! the sandbox gets as the user's own, so nothing is downloaded either way. At the end each says,
+//! as `/game-bar skin debug` does, how long its frames took and how many were late.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -36,6 +37,8 @@ const HELP: &str = "usage: cargo xtask measure [options]
   --bash-count on|off   each bar takes its Git Bash count, as on a real session (default on
                         on Windows, off elsewhere, where there is none)
   --columns N --rows N  the site each process draws (default 120 and 5)
+  --skin NAME|DIR       the skin they draw: one of <repo>/skins, or the folder of any
+                        (default the minimal skin)
   --exe PATH            the binary (default <repo>/target/release/claude-game-bar)
   --out DIR             where results go (default <repo>/target/measure/bar-<start time>)";
 
@@ -47,6 +50,7 @@ struct Config {
     columns: u32,
     rows: u32,
     bash_count: bool,
+    skin: Option<PathBuf>,
     exe: PathBuf,
     repo: PathBuf,
     out: PathBuf,
@@ -65,6 +69,7 @@ impl Config {
                 "columns",
                 "rows",
                 "bash-count",
+                "skin",
                 "exe",
                 "out",
             ],
@@ -101,6 +106,12 @@ impl Config {
             Some("off") => false,
             Some(other) => return Err(format!("--bash-count takes on or off, not {other}")),
         };
+        let skin = args.str("skin").map(|skin| {
+            let own = repo.join("skins").join(skin);
+            let folder = if own.is_dir() { own } else { skin.into() };
+            let folder = std::fs::canonicalize(&folder);
+            folder.map_err(|e| format!("--skin {skin}: {e}"))
+        });
         Ok(Some(Config {
             sessions: args.num("sessions", 3usize)?.max(1),
             run: Duration::from_secs(args.num("secs", 60u64)?.max(1)),
@@ -109,6 +120,7 @@ impl Config {
             columns: args.num("columns", 120u32)?,
             rows: args.num("rows", 5u32)?,
             bash_count,
+            skin: skin.transpose()?,
             exe,
             repo,
             out,
@@ -124,6 +136,8 @@ struct Session {
     keepalives: Arc<AtomicU64>,
     /// Warning, notice and error lines.
     complaints: Arc<AtomicU64>,
+    /// What it answered to the command at the end.
+    reply: Arc<Mutex<Option<String>>>,
     samples: Vec<Sample>,
 }
 
@@ -150,6 +164,10 @@ pub fn run(argv: &[String]) -> Result<ExitCode, String> {
     for d in ["user", "home"] {
         std::fs::create_dir_all(sandbox.join(d)).map_err(|e| format!("sandbox: {e}"))?;
     }
+    if let Some(skin) = &cfg.skin {
+        copy(skin, &sandbox.join("user/skins").join(name_of(skin)))
+            .map_err(|e| format!("{}: {e}", skin.display()))?;
+    }
     let result = measure(&cfg, &sandbox).map(|mut report| {
         report["shared_file_holds_readings"] = json!(shared_file_holds_readings(&sandbox));
         report
@@ -165,6 +183,26 @@ pub fn run(argv: &[String]) -> Result<ExitCode, String> {
     println!("{md}");
     println!("results: {}", json_file.display());
     Ok(ExitCode::SUCCESS)
+}
+
+fn name_of(folder: &Path) -> String {
+    let name = folder.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+/// Copies the folder `from` to `to`.
+fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let to = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), to)?;
+        }
+    }
+    Ok(())
 }
 
 fn measure(cfg: &Config, sandbox: &Path) -> Result<Value, String> {
@@ -221,6 +259,16 @@ fn measure(cfg: &Config, sandbox: &Path) -> Result<Value, String> {
         std::thread::sleep(Duration::from_millis(5));
     }
     let wall = started.elapsed().as_secs_f64();
+    for s in &mut sessions {
+        send(
+            s,
+            &json!({ "type": "command", "id": 1, "args": "skin debug" }),
+        );
+    }
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end && sessions.iter().any(|s| s.reply.lock().unwrap().is_none()) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let mut rows = Vec::new();
     for (i, s) in sessions.iter_mut().enumerate() {
         s.stdin = None;
@@ -239,6 +287,7 @@ fn measure(cfg: &Config, sandbox: &Path) -> Result<Value, String> {
         "secs": round1(wall),
         "events_per_sec": cfg.events_per_sec,
         "bash_count": cfg.bash_count,
+        "skin": cfg.skin.as_deref().map_or("minimal".into(), name_of),
         "site": { "columns": cfg.columns, "rows": cfg.rows },
         "processes": rows,
         "total": {
@@ -277,6 +326,9 @@ fn start(cfg: &Config, sandbox: &Path, i: usize) -> Result<Session, String> {
     if !cfg.bash_count {
         cmd.env("GAMEBAR_INERT", "1");
     }
+    if let Some(skin) = &cfg.skin {
+        cmd.env("GAMEBAR_SKIN", name_of(skin));
+    }
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("{}: {e}", cfg.exe.display()))?;
@@ -285,7 +337,9 @@ fn start(cfg: &Config, sandbox: &Path, i: usize) -> Result<Session, String> {
     let frames = Arc::new(AtomicU64::new(0));
     let keepalives = Arc::new(AtomicU64::new(0));
     let complaints = Arc::new(AtomicU64::new(0));
+    let reply = Arc::new(Mutex::new(None));
     {
+        let reply = Arc::clone(&reply);
         let (frames, keepalives, complaints) = (
             Arc::clone(&frames),
             Arc::clone(&keepalives),
@@ -294,10 +348,12 @@ fn start(cfg: &Config, sandbox: &Path, i: usize) -> Result<Session, String> {
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { return };
-                let kind = serde_json::from_str::<Value>(&line)
-                    .ok()
-                    .and_then(|v| v["type"].as_str().map(str::to_owned));
-                match kind.as_deref() {
+                let line = serde_json::from_str::<Value>(&line).unwrap_or_default();
+                match line["type"].as_str() {
+                    Some("reply") => {
+                        *reply.lock().unwrap() = line["text"].as_str().map(str::to_owned);
+                        0
+                    }
                     Some("frame") => frames.fetch_add(1, Ordering::Relaxed),
                     Some("keepalive") => keepalives.fetch_add(1, Ordering::Relaxed),
                     Some("warning" | "notice" | "error") => {
@@ -314,6 +370,7 @@ fn start(cfg: &Config, sandbox: &Path, i: usize) -> Result<Session, String> {
         frames,
         keepalives,
         complaints,
+        reply,
         samples: Vec::new(),
     };
     let version = gamebar::VERSION;
@@ -446,7 +503,15 @@ fn peak_of_sums(sessions: &[Session], value: impl Fn(&Sample) -> u64) -> Option<
     max(sums.into_values().map(mib))
 }
 
+/// The lines of a debug report that tell of whole frames.
+fn of_frames(report: &str) -> Vec<&str> {
+    let lines = report.lines().skip_while(|line| *line != "a frame").skip(1);
+    let lines = lines.take_while(|line| line.starts_with(' '));
+    lines.map(str::trim).collect()
+}
+
 fn summary(i: usize, s: &Session, ended: bool) -> Value {
+    let report = s.reply.lock().unwrap();
     let rss: Vec<f64> = s.samples.iter().map(|x| mib(x.rss)).collect();
     let private: Vec<f64> = s.samples.iter().map(|x| mib(x.private)).collect();
     json!({
@@ -464,6 +529,7 @@ fn summary(i: usize, s: &Session, ended: bool) -> Value {
         "warnings_notices_errors": s.complaints.load(Ordering::Relaxed),
         "exited_on_stdin_close": ended,
         "samples": s.samples.len(),
+        "frame": of_frames(report.as_deref().unwrap_or_default()),
     })
 }
 
@@ -473,9 +539,10 @@ fn round1(x: f64) -> f64 {
 
 fn markdown(r: &Value) -> String {
     let mut s = format!(
-        "## Bar arm: {} sessions, {} s, {} on {}, Git Bash count {}\n\n| session | CPU % of one core | RSS first MiB | RSS last MiB | RSS mean MiB | RSS peak MiB | private mean MiB | private peak MiB | frames | keepalives | warnings | exited |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+        "## Bar arm: {} sessions, {} s, skin {}, {} on {}, Git Bash count {}\n\n| session | CPU % of one core | RSS first MiB | RSS last MiB | RSS mean MiB | RSS peak MiB | private mean MiB | private peak MiB | frames | keepalives | warnings | exited |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n",
         r["sessions"],
         r["secs"],
+        r["skin"].as_str().unwrap_or_default(),
         r["os"].as_str().unwrap_or_default(),
         r["arch"].as_str().unwrap_or_default(),
         if r["bash_count"] == true { "on" } else { "off" }
@@ -506,6 +573,12 @@ fn markdown(r: &Value) -> String {
         t["private_peak_mib"],
         r["shared_file_holds_readings"]
     );
+    for p in r["processes"].as_array().into_iter().flatten() {
+        s += &format!("\nA frame of session {}:\n\n", p["session"]);
+        for line in p["frame"].as_array().into_iter().flatten() {
+            s += &format!("- {}\n", line.as_str().unwrap_or_default());
+        }
+    }
     s
 }
 

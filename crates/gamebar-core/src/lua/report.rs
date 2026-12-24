@@ -22,6 +22,13 @@ impl Timing {
         self.calls.entry((surface, entry)).or_default().note(time);
     }
 
+    /// How often a surface was built.
+    fn builds(&self) -> usize {
+        let calls = self.calls.iter();
+        let builds = calls.filter(|((_, entry), _)| *entry == Entry::Surface);
+        builds.map(|(_, took)| took.count).sum()
+    }
+
     /// The calls for `surface`, each with its part of the time it may take.
     fn lines(&self, surface: Option<Surface>) -> impl Iterator<Item = String> {
         let own = self.calls.iter().filter(move |((s, _), _)| *s == surface);
@@ -54,6 +61,11 @@ fn listed(what: &str, all: Vec<String>) -> Option<String> {
 }
 
 impl Script {
+    /// How often the skin's functions built a surface.
+    pub fn builds(&self) -> usize {
+        self.timing.borrow().builds()
+    }
+
     /// Where each element of `surface` is, and what there was no room for, in lines. Nothing in them
     /// depends on the machine.
     pub fn layout(&self, surface: Surface) -> Vec<String> {
