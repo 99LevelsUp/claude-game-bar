@@ -79,7 +79,7 @@ by their content. U1 measures it before anything is built on this split.
   to that set. The eighths join the shapes.
 - Ties go to the first in the order of the table. Masks are 64-bit numbers.
 - Results are kept by a 128-bit hash of the parts, the ground and the sets, in two generations of
-  2048, about 130 KB.
+  4096, the cells of the largest tile, about 260 KB.
 
 **D-3. Converting.** A tile is the image fitted to its cells: 8 x 8 colours with alpha per cell, 256
 bytes. Colours are scaled weighted by alpha, by area when the image shrinks and between neighbours
@@ -94,18 +94,20 @@ pixels, the width rounded up to a whole cell.
 
 **D-4. Who asks, and when.** No element subscribes to anything. Each time a surface is painted, the
 images it shows say which tile they need: path, canvas, cells. That list replaces the one before. One
-tile is converted at a time in the whole process. The next one is the first missing one after the
-place of the last, round the list, so an image that changes its size with every frame does not keep
-the others waiting. The list has at most 256 tiles; the rest ask again.
+tile is converted at a time for a skin. The next one is drawn by lot among those that are missing, so
+an image that changes its size with every frame does not keep the others waiting. The list needs no
+limit of its own: a surface has at most 2000 elements.
 
 - So what nobody shows any more is not converted, two elements with the same tile share it, and what
   waits is never more than what is on the screen. A tile that was finished too late goes into the
   cache and is drawn only by an element that asks for exactly that tile.
 - An element holds the tile it drew last and draws it until the one it needs is there, cut to its
   cell and centred when the size is another one. Before its first it draws nothing.
-- Tiles nobody holds go, longest unused first, when all tiles together have more than 1 MiB. When
-  those that are held would have more than 4 MiB with a new one in place of what its element holds,
-  it is not started; that is told once.
+- Tiles nobody holds go, longest unused first, when all tiles together have more than 1 MiB, as soon
+  as a surface is painted without them or is gone.
+- What a surface wants takes at most 4 MiB, in the order of its elements. What is beyond that is not
+  converted; that is told once. The tiles that elements draw in place of the ones they want take at
+  most another 4 MiB, so what was drawn before never holds up what is wanted.
 - `Package` gets three calls: `head(path, most)`, the first bytes of a file; `start(job)`, which
   answers at once or not yet; and `finished()`. By default a job is done at once: tests, golden
   frames and the program's own skin. The skin on disk has a thread, started with its first job. It
@@ -118,8 +120,8 @@ the others waiting. The list has at most 256 tiles; the rest ask again.
   that file, an answer that is on its way too, and has the images measured again. What another
   session writes there is seen when the skin starts anew; the documentation says so.
 - A tile that cannot be made is an error of the skin: told once, listed in `debug`, not tried again
-  until the skin starts anew or writes that file. The last 256 failures are known. The element stays
-  empty.
+  until the skin starts anew or writes that file. As many failures are known as all surfaces can show
+  at one time. The element stays empty.
 
 **D-5. The elements.**
 
@@ -160,9 +162,13 @@ Measured with all sets: 1.1 ms on the Raspberry Pi and 0.9 to 1.2 ms on Windows 
 
 ## Limits (closes the limits of RAS-4)
 
-One job at a time, waiting only what is on the screen, 1 MiB of tiles of which those in use may take
-4 MiB, 4096 cells per tile, 256 frames, 4 MiB and 2 million pixels per file, 2 x 2048 picked cells.
-U6 may change them and says why.
+One job at a time, waiting only what is on the screen, 1 MiB of tiles that nobody draws, for each
+surface 4 MiB of those it wants and 4 MiB of those drawn in place of them, 4096 cells per tile, 256
+frames, 4 MiB and 2 million pixels per file, 2 x 4096 picked cells, the sizes of 4096 files.
+
+The first design had one limit for all surfaces and places in a list. Reviews of the code found four
+ways in which one image could keep another waiting for ever; the limits above are the design after
+that.
 
 ## Risks
 
