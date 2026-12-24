@@ -295,7 +295,7 @@ fn the_players_talk_while_nothing_happens() {
         ("limits.per7d", MetricValue::Percent(20.0)),
         ("system.clock", MetricValue::Time(80_000.0)),
     ]);
-    let said = chat(&[(known, 600)]);
+    let said = chat(&[(known, 400)]);
     for message in [
         "<Opus 5> house. it's going well",
         "<Opus 5> 12 blocks placed, 3 mined",
@@ -319,7 +319,7 @@ fn the_players_talk_while_nothing_happens() {
 #[test]
 fn old_messages_go_away() {
     // Higher than the surface ever is, so that all of them are seen.
-    let lines = &lines_after((300, 40), &[(session([]), 600)])[0];
+    let lines = &lines_after((300, 40), &[(session([]), 200)])[0];
     let messages = lines.iter().filter(|line| {
         let left: String = strip_ansi(line).chars().take(100).collect();
         !left.trim().is_empty()
