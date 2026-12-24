@@ -11,7 +11,7 @@
 //! summed memory, and whether the account's shared rate file held the readings at the end, so a
 //! run in which the bars drew without it shows. Everything runs in a sandbox under the temp
 //! directory, so the live bar's files are never touched; the bars make the sandbox's runtime
-//! directory themselves, as they make the real one. The bars are inert (no bash count) unless
+//! directory themselves, as they make the real one. The bars are inert, but for
 //! `--bash-count on`, which lets each take its Git Bash count as a real session does (Windows
 //! only; on by default there). They draw the minimal skin, or the one that `--skin` names, which
 //! the sandbox gets as the user's own, so nothing is downloaded either way. At the end each says,
@@ -323,9 +323,10 @@ fn start(cfg: &Config, sandbox: &Path, i: usize) -> Result<Session, String> {
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .stderr(Stdio::null());
-    if !cfg.bash_count {
-        cmd.env("GAMEBAR_INERT", "1");
-    }
+    cmd.env(
+        "GAMEBAR_INERT",
+        if cfg.bash_count { "measure" } else { "1" },
+    );
     if let Some(skin) = &cfg.skin {
         cmd.env("GAMEBAR_SKIN", name_of(skin));
     }

@@ -169,7 +169,10 @@ impl Config {
 
     fn from_vars(vars: HashMap<String, String>) -> Config {
         let get = |k: &str| vars.get(k).filter(|v| !v.is_empty()).cloned();
-        let inert = vars.get("GAMEBAR_INERT").map(String::as_str) == Some("1");
+        // `measure` is `1` but for the Git Bash count, whose cost `cargo xtask measure` is to see.
+        let mode = vars.get("GAMEBAR_INERT").map(String::as_str);
+        let inert = matches!(mode, Some("1" | "measure"));
+        let counts = cfg!(windows) && mode != Some("1");
         let ttl = |k: &str| crate::env::env_millis(get(k).as_deref(), SHARED_TTL);
         let (git_ttl, msys_ttl) = (ttl("GAMEBAR_GIT_TTL"), ttl("GAMEBAR_MSYS_TTL"));
         let count: fn() -> Option<usize> = crate::procs::msys_count;
@@ -181,12 +184,13 @@ impl Config {
             git: ToolCommand::git(),
             gh: (!inert).then(ToolCommand::gh),
             server: (!inert).then(Server::github),
-            count_bash: (!inert && cfg!(windows)).then_some(count),
+            count_bash: counts.then_some(count),
             git_ttl,
             msys_ttl,
             version: crate::VERSION.to_owned(),
             exe: placed.is_some().then(crate::identity::current_exe),
-            placed,
+            // Without it no other version is looked for, downloaded or removed.
+            placed: placed.filter(|_| !inert),
             key: verify::OWNER,
             recheck: version::RECHECK,
             lower_priority: true,
@@ -718,7 +722,7 @@ impl Bar {
                 false
             }
             (Greeting::Waiting, _) => {
-                self.refuse("the bar's mod did not start with hello");
+                self.refuse("the bar's mod did not start with hello; update both");
                 false
             }
             (Greeting::Spoken, ShimLine::Hello { .. }) => false,
@@ -1084,6 +1088,9 @@ mod tests {
         let inert = of(&[("GAMEBAR_INERT", "1"), ("GAMEBAR_GIT_TTL", "7000")]);
         assert!(inert.gh.is_none() && inert.server.is_none() && inert.count_bash.is_none());
         assert_eq!(inert.git_ttl, Duration::from_secs(7));
+        let measured = of(&[("GAMEBAR_INERT", "measure")]);
+        assert!(measured.gh.is_none() && measured.server.is_none());
+        assert_eq!(measured.count_bash.is_some(), cfg!(windows));
         let live = of(&[]);
         assert!(live.gh.is_some() && live.server.is_some());
         assert_eq!(live.count_bash.is_some(), cfg!(windows));

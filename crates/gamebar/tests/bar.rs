@@ -1612,7 +1612,13 @@ fn a_version_that_the_mod_wants_is_downloaded_while_the_session_draws() {
     let slow = Reply::Slow(Duration::from_millis(800), binary.clone());
     offer_version(&server, "4.1.0", &release, slow);
     // Nothing looks again within the test, so the download itself leads to the handover.
-    let (p, dir) = behind(&server, "4.1.0", LONG);
+    let (mut p, dir) = behind(&server, "4.1.0", LONG);
+    // The binary is on its way, and what the session draws comes meanwhile.
+    let asked = || server.requests().len() == 2;
+    assert!(eventually(Duration::from_secs(5), asked));
+    while p.lines.try_recv().is_ok() {}
+    let site = json!({ "type": "site", "columns": 41, "maxRows": 2 });
+    writeln!(p.input.as_mut().unwrap(), "{site}").unwrap();
     let is_word = |v: &Value| v["type"] == "restart" || v["type"] == "frame";
     let first = line_where(&p.lines, Duration::from_secs(5), is_word).expect("no frame");
     assert_eq!(first.1["type"], "frame");
@@ -1712,6 +1718,22 @@ fn an_installed_binary_ends_soon_after_its_manifest_is_gone() {
     assert!(!b.exits_within(Duration::from_millis(1500)));
     std::fs::remove_file(exe.with_file_name(install::verify::MANIFEST)).unwrap();
     assert!(b.exits_within(Duration::from_secs(3)));
+}
+
+/// What an ended placement left goes at a bar's start, but not at that of an inert one.
+#[test]
+fn an_inert_bar_removes_nothing_from_its_install() {
+    for (inert, stays) in [("1", true), ("0", false)] {
+        let sb = Sandbox::new();
+        let exe = installed(&sb);
+        let aside = exe.ancestors().nth(2).unwrap().join(".aside-0");
+        install::ensure_owner_only(&aside).unwrap();
+        let mut b = sb.bar_of(&exe, &[("GAMEBAR_INERT", inert)]);
+        b.greet("s", 100, 3);
+        b.frame(Duration::from_secs(10));
+        let is_gone = eventually(Duration::from_secs(1), || !aside.exists());
+        assert_eq!(is_gone, !stays, "inert {inert}");
+    }
 }
 
 #[test]
