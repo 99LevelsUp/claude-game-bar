@@ -296,7 +296,12 @@ fn a_text_that_scrolls_goes_on_between_two_refreshes() {
     s.skin(
         "moving",
         "surfaces.under = function()
-            return text { value = 'a text that is too long for its place', max_ch_width = 10, scroll = true }
+            return text {
+                value = 'a text that is too long for its place',
+                max_ch_width = 10,
+                scroll = true,
+                scroll_speed = 10,
+            }
         end",
     );
     s.set("GAMEBAR_SKIN", "moving");
@@ -310,7 +315,9 @@ fn a_text_that_scrolls_goes_on_between_two_refreshes() {
             break;
         }
     }
-    // Without room only the variables go on. There is no time for them while their thread works.
+    // Without room only the variables go on, also when the text is long due. There is no time for
+    // them while their thread works.
+    std::thread::sleep(Duration::from_secs(1));
     let next = loop {
         s.show.hide();
         if let Some(next) = s.show.next_wake() {
