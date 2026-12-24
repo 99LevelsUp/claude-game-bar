@@ -1,8 +1,6 @@
-//! The game registry, the skin selection, themes and the warning line. Ported from
-//! test/games/{registry,registry-v2,skin-select,theme,skin-warnings}.test.mjs, without what 4.0
-//! no longer reads (settings from before 1.0.0, [legacy] aliases, old skin names and presets) and
-//! without the parts that run the command line or the whole render (render-core): those check
-//! here what this layer hands the render instead (the selection, the entry, the warnings).
+//! The game registry, the skin selection, themes and the warning line, as this layer hands them
+//! to the render (the selection, the entry, the warnings). The command line and the whole render
+//! are not run here.
 
 mod common;
 
@@ -41,7 +39,10 @@ fn repo(host: &TestHost, parts: &[&str]) -> String {
 }
 
 fn fixture_game(host: &mut TestHost, name: &str) -> Rc<Game> {
-    let dir = repo(host, &["test", "games", name]);
+    let dir = repo(
+        host,
+        &["crates", "gamebar-core", "tests", "fixtures", "games", name],
+    );
     Rc::new(read_game(host, &dir).expect("the fixture game reads"))
 }
 
@@ -173,14 +174,14 @@ fn the_production_list() {
     );
     let mut cache = SkinCache::new();
     for g in &reg.games {
-        let dir = repo(&host, &["src", "games", &g.name]);
+        let dir = repo(&host, &["games", &g.name]);
         let manifest = host.get(&host.paths.join(&[&dir, "game.toml"])).unwrap();
         let m = gamebar_core::skin::toml_doc::parse_toml(&manifest).unwrap();
         assert_eq!(m.get("name").as_str(), Some(g.name.as_str()));
         assert_eq!(g.dir, dir);
         assert!(
             !g.description.is_empty(),
-            "{}: read from src/games/{}/game.toml",
+            "{}: read from games/{}/game.toml",
             g.name,
             g.name
         );
@@ -226,7 +227,17 @@ fn the_fixture_game_is_data_only_and_draws() {
     let mut host = TestHost::new();
     let mut reg = Registry::load(&mut host).unwrap();
     let fixture = fixture_game(&mut host, "fixture-game");
-    let dir = repo(&host, &["test", "games", "fixture-game"]);
+    let dir = repo(
+        &host,
+        &[
+            "crates",
+            "gamebar-core",
+            "tests",
+            "fixtures",
+            "games",
+            "fixture-game",
+        ],
+    );
     assert_eq!(fixture.skins.len(), 1);
     let file = fixture.skins[0].file.clone().unwrap();
     assert!(
@@ -303,7 +314,7 @@ lines = [\"x\", \"y\"]
 ",
     );
     let game = read_game(&mut host, &dir).unwrap();
-    // 3.x spread them only when they were objects: a string gives nothing, not its characters,
+    // They are spread only when they are objects: a string gives nothing, not its characters,
     // and a list gives its indexes.
     assert_eq!(game.vars.len(), 0, "{:?}", game.vars);
     assert_eq!(game.lines.keys(), ["0", "1"]);
@@ -689,7 +700,7 @@ fn the_selection_observes_only_the_theme() {
         select(host, &reg, env);
         host.observed.clone()
     };
-    // 3.x observes "theme" once, and only when neither the session nor a saved choice names a
+    // "theme" is observed once, and only when neither the session nor a saved choice names a
     // skin.
     assert!(
         observed(&mut host, &[("GAMEBAR_SKIN", "doom")]).is_empty(),
@@ -759,7 +770,17 @@ fn the_sessions_skin_and_the_saved_skin() {
 fn user_skins_never_take_a_bundled_name() {
     let mut host = TestHost::new();
     let (reg, fixture) = with_fixtures(&mut host);
-    let basic = repo(&host, &["test", "fixtures", "skins-v2", "basic.toml"]);
+    let basic = repo(
+        &host,
+        &[
+            "crates",
+            "gamebar-core",
+            "tests",
+            "fixtures",
+            "skins-v2",
+            "basic.toml",
+        ],
+    );
     user_skin_from(&mut host, "zz-mine", &basic);
     user_skin_from(&mut host, "fixture", &basic);
     let s = select(&mut host, &reg, &[("GAMEBAR_SKIN", "zz-mine")]);
@@ -977,7 +998,7 @@ fn a_broken_skin_warns_and_has_no_entry() {
     assert_eq!(
         w.key,
         format!("{file}||parse-error|"),
-        "the 3.x key: file, element, cause, subject"
+        "the warning key: file, element, cause, subject"
     );
     assert!(
         w.message
@@ -1008,7 +1029,14 @@ fn a_broken_skin_warns_and_has_no_entry() {
 fn warned(host: &mut TestHost) -> Vec<gamebar_core::warning::Warning> {
     let from = repo(
         host,
-        &["test", "fixtures", "skins-v2", "unknown-root-param.toml"],
+        &[
+            "crates",
+            "gamebar-core",
+            "tests",
+            "fixtures",
+            "skins-v2",
+            "unknown-root-param.toml",
+        ],
     );
     user_skin_from(host, "warned", &from);
     let user = user_dir(host);
@@ -1034,13 +1062,13 @@ fn the_warning_line_in_a_file() {
         shows(&warning_line(&mut host, &w, &mut store, now, 120.0).unwrap()),
         "the first render shows it"
     );
-    // 3.x's bytes: JSON.stringify of { key: { first, last } }, compact, with no newline.
+    // The file's bytes: JSON.stringify of { key: { first, last } }, compact, with no newline.
     let mut key = String::new();
     gamebar_core::js::json_quote(&mut key, &w[0].key);
     assert_eq!(
         host.get(&seen).as_deref(),
         Some(format!("{{{key}:{{\"first\":1793500000,\"last\":1793500000}}}}").as_str()),
-        "and keeps when it first appeared in the file, as 3.x wrote it"
+        "and keeps when it first appeared in the file, as compact JSON"
     );
     assert!(
         shows(&warning_line(&mut host, &w, &mut store, now + 1.0, 120.0).unwrap()),

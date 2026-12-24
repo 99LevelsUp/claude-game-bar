@@ -1,5 +1,4 @@
-//! Text that scrolls back and forth in its width, and the window of a long list. Ported from
-//! test/kit/marquee.test.mjs and the scrollWindow part of test/kit/render-scroll.test.mjs.
+//! Text that scrolls back and forth in its width, and the window of a long list.
 
 use std::collections::HashSet;
 

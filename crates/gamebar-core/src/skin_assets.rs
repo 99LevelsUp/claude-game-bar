@@ -121,8 +121,8 @@ pub fn entry_of(host: &mut dyn Host, cache: &mut SkinCache, skin: &Skin) -> Opti
         .cloned()
 }
 
-/// The asset store's pin of a game (`pinOf` of src/platform/assets.js): the name of the store
-/// folder of the package the game's manifest pins (`<game>@<version>`), or None.
+/// The asset store's pin of a game: the name of the store folder of the package the game's
+/// manifest pins (`<game>@<version>`), or None.
 pub trait AssetPins {
     fn pin_key(&self, game: &Game) -> Option<String>;
 }

@@ -1,5 +1,5 @@
 //! The game registry: every game the bar can dress up as, in one list. A game is a folder under
-//! src/games/ with a manifest, game.toml, and its skin file, <name>.toml, whose [skin.<name>]
+//! games/ with a manifest, game.toml, and its skin file, <name>.toml, whose [skin.<name>]
 //! entries are the game's skins. The registry finds the folders itself, so adding a game changes
 //! nothing outside its folder. The rest of the code reaches a game only through this list. Its
 //! order (the folders' names, sorted) is the order `skin next` cycles through.
@@ -19,7 +19,7 @@
 //! the bar then draws the default game with a warning.
 //!
 //! The package root is the host's current directory: the games are read from
-//! `<root>/src/games/`.
+//! `<root>/games/`.
 
 use std::rc::Rc;
 
@@ -65,10 +65,10 @@ pub struct Game {
     pub skins: Vec<SkinRef>,
 }
 
-/// `typeof v === "object" ? { ...v } : {}` of a manifest table, as 3.x read [vars] and [lines]:
+/// `typeof v === "object" ? { ...v } : {}` of a manifest table, how [vars] and [lines] are read:
 /// its own properties as an object (a list's indexes for a list), {} for anything else. Unlike
-/// [`crate::metrics::ops::spread`], a string gives {}, not its characters, because 3.x spread only
-/// objects here.
+/// [`crate::metrics::ops::spread`], a string gives {}, not its characters, because only objects
+/// are spread here.
 fn spread(v: &Value) -> Obj {
     match v {
         Value::Obj(o) => o.clone(),
@@ -98,7 +98,7 @@ pub fn skin_entries(host: &mut dyn Host, file: &str) -> Option<Vec<String>> {
 }
 
 /// Reads the game in `dir`. Err when its manifest cannot be read or parsed (the registry then
-/// cannot be built, as 3.x's failed to load).
+/// cannot be built).
 pub fn read_game(host: &mut dyn Host, dir: &str) -> Result<Game, String> {
     let manifest = host.paths().join(&[dir, "game.toml"]);
     let text = host.read_text(&manifest).map_err(|e| e.to_string())?;
@@ -172,11 +172,11 @@ pub struct Registry {
 }
 
 impl Registry {
-    /// The bundled games: the folders of `<root>/src/games/` that hold a game.toml, sorted by
+    /// The bundled games: the folders of `<root>/games/` that hold a game.toml, sorted by
     /// name.
     pub fn load(host: &mut dyn Host) -> Result<Registry, String> {
         let root = host.paths().cwd.clone();
-        let dir = host.paths().join(&[&root, "src", "games"]);
+        let dir = host.paths().join(&[&root, "games"]);
         let entries = host.read_dir(&dir).map_err(|e| e.to_string())?;
         let mut names: Vec<String> = Vec::new();
         for e in entries {

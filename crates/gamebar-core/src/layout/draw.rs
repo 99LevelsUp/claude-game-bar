@@ -284,7 +284,7 @@ fn trim_end(l: &str) -> &str {
 /// The bar's lines for `fit` in a terminal `width` columns wide. `values` are the session's metric
 /// values, `ctx` the render context the visuals read, `scripts` each node's script output by
 /// placement path, `lines` the game's own line sets. Err when a node cannot be drawn (the caller
-/// falls back to the default skin, as 3.x does when a draw throws).
+/// falls back to the default skin).
 pub fn draw_fit(
     fit: &Fit,
     width: f64,

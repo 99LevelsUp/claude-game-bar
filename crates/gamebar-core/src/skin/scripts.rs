@@ -225,8 +225,8 @@ struct Run<'p> {
 }
 
 /// Runs the scripts of the drawn nodes of `fit` and returns what to draw. `state` is the session's
-/// script state; `assets` finds a game asset's file. Err where 3.x threw (results that do not
-/// match the batch).
+/// script state; `assets` finds a game asset's file. Err when the results do not match the
+/// batch.
 pub fn run_scripts(
     host: &mut dyn Host,
     fit: &Fit,

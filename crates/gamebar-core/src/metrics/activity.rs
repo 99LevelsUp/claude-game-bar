@@ -27,16 +27,17 @@ fn task_order(status: &Value) -> f64 {
     }
 }
 
-/// The order 3.x's `(a, b) => a - b` comparator gives two numbers, made total so that Rust's sort
-/// cannot panic on it: NaN (a missing start or time), which makes that comparator answer "equal"
-/// to everything, counts as 0. Finite numbers and infinities keep their order, and -0 equals 0.
+/// The order a JavaScript `(a, b) => a - b` comparator gives two numbers, made total so that
+/// Rust's sort cannot panic on it: NaN (a missing start or time), which makes that comparator
+/// answer "equal" to everything, counts as 0. Finite numbers and infinities keep their order, and
+/// -0 equals 0.
 fn by_number(a: f64, b: f64) -> Ordering {
     let key = |n: f64| if n.is_nan() { 0.0 } else { n };
     key(a).partial_cmp(&key(b)).unwrap_or(Ordering::Equal)
 }
 
 /// A task's place in the list: [`task_order`], with a status it does not know after the known
-/// ones (3.x's comparator gave NaN for it, and the order it then sorted in was the engine's).
+/// ones (a numeric comparator gives NaN for it, which leaves the order to the sort engine).
 fn task_rank(task: &Value) -> f64 {
     let rank = task_order(task.get("status"));
     if rank.is_nan() { 3.0 } else { rank }
@@ -265,7 +266,7 @@ mod tests {
 
     #[test]
     fn tasks_with_unknown_statuses_or_no_time_sort_without_panicking() {
-        // Known statuses with times sort as 3.x sorted them: status first, then time.
+        // Known statuses with times sort by status first, then time.
         let known = obj! {
             "tasks" => obj! {
                 "a" => task("p2", "pending", 2.0),
@@ -348,7 +349,7 @@ mod tests {
             ]),
         };
         let v = values(&st, 1000.0);
-        // What 3.x computes for the same spans, to the last bit.
+        // The expected values for these spans, to the last bit.
         assert_eq!(
             crate::js::json_stringify(v.at("act.geiger"), "").unwrap(),
             concat!(

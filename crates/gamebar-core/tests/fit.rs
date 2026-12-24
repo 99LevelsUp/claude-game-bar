@@ -1,7 +1,6 @@
 //! The fit: the exact centre of a mirrored anchor, degradation inside each half, the drop order,
 //! rows, switch cases, the empty rule and determinism. The trees are written in the skin format
-//! with labels whose width and min_width make them shrinkable. Ported from
-//! test/layout/fit.test.mjs.
+//! with labels whose width and min_width make them shrinkable.
 
 mod common;
 

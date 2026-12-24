@@ -1,5 +1,5 @@
 //! The ledger: what every bundled game skin draws at every width from 40 to 250 columns and every
-//! row budget from 1 to 8, compared with the signatures 3.x recorded in test/ledger/. A difference
+//! row budget from 1 to 8, compared with the recorded signatures in tests/fixtures/ledger/. A difference
 //! names the skin, the row budget and the first width where the drawing changed.
 //!
 //! A signature reads what a user sees: the rows drawn, the box titles left and right of the
@@ -221,8 +221,7 @@ fn same(a: &Value, b: &Value) -> bool {
 /// Every row budget of the ledger file `entry` drawn and compared.
 fn check(entry: &str) {
     let path = std::path::Path::new(&repo_root())
-        .join("test")
-        .join("ledger")
+        .join("crates/gamebar-core/tests/fixtures/ledger")
         .join(format!("{entry}.json"));
     let recorded =
         json_parse(&std::fs::read_to_string(path).expect("the ledger file")).expect("JSON");

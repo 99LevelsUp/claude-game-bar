@@ -8,8 +8,8 @@
 //! and leaves out a subagent that is finished even when its SubagentStop never arrived. A file that
 //! is not there means "nothing known": the bar falls back to what the hooks told it.
 //!
-//! (3.x kept each file's result in memory until the file changed; the result is the same, so the
-//! port reads it each time.)
+//! Each file is read every time; keeping its result in memory until the file changed would give
+//! the same result.
 
 use crate::host::{Host, observe};
 use crate::js::{Obj, Value, js_trim, json_parse};
@@ -66,7 +66,7 @@ fn read_meta<H: Host + ?Sized>(host: &mut H, transcript: &Value, id: &str) -> Va
         return Value::Null;
     };
     if m.is_nullish() {
-        return Value::Null; // reading a property of null threw in 3.x
+        return Value::Null; // a null file has no properties to read
     }
     let description = match m.get("description").as_str() {
         Some(d) if !js_trim(d).is_empty() => Value::str(js_trim(d)),

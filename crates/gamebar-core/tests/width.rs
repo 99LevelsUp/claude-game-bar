@@ -1,6 +1,6 @@
 //! The width corpus: every character the corpus draws, the bundled games' files hold and the image
-//! raster uses, with the display width 3.x's `vlen` gave it (`corpus/widths.json`, frozen by
-//! `scripts/export-widths.mjs`). The core must measure each one the same, or fit decisions differ.
+//! raster uses, with its recorded display width (`corpus/widths.json`, frozen). The core must
+//! measure each one the same, or fit decisions differ.
 
 use std::fs;
 use std::path::Path;
@@ -28,7 +28,7 @@ fn every_glyph_in_the_width_corpus_measures_as_3x_measured_it() {
             .unwrap_or_else(|| panic!("{name}: {width:?}")) as usize;
         let got = vlen(&cp.to_string());
         if got != want {
-            wrong.push(format!("{name} ({cp}): 3.x {want}, core {got}"));
+            wrong.push(format!("{name} ({cp}): recorded {want}, core {got}"));
         }
     }
     assert!(widths.len() > 500, "{} glyphs", widths.len());

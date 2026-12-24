@@ -1,6 +1,6 @@
 //! Text primitives for the bar: display width, OSC 8 hyperlinks, the text cap that shrinks with
 //! the bar cells, the scroll window for long lists, and the marquee that fits long text into its
-//! column budget. Widths follow 3.x's own table, not Unicode's East Asian Width, because the
+//! column budget. Widths follow the bar's own table, not Unicode's East Asian Width, because the
 //! terminals the bar was measured on draw it that way.
 
 use crate::js::math_round;
@@ -9,7 +9,7 @@ use crate::js::math_round;
 const WIDE_EMOJI: [u32; 6] = [0x231a, 0x231b, 0x23f0, 0x23f3, 0x2705, 0x274c];
 
 /// `s` without SGR escapes (`ESC [ digits/; m`) and OSC 8 hyperlink escapes
-/// (`ESC ] 8 ; ... (ESC \ | BEL)`), as 3.x's ANSI_RE strips them.
+/// (`ESC ] 8 ; ... (ESC \ | BEL)`).
 pub fn strip_ansi(s: &str) -> String {
     let c: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
@@ -93,7 +93,7 @@ pub fn split_link(s: &str) -> Option<(String, String)> {
     None
 }
 
-/// Does `s` match 3.x's OSC8_RE (a whole-string hyperlink)?
+/// Is `s` a whole-string OSC 8 hyperlink?
 pub fn is_link(s: &str) -> bool {
     split_link(s).is_some()
 }

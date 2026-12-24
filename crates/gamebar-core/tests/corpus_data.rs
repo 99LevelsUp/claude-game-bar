@@ -1,8 +1,8 @@
 //! The corpus with no script VM: every case whose render ran scripts is drawn again, but the
 //! script batch is answered by the data engine (`ScriptRunner::run_batch`, reading the data forms
-//! from the checkout) instead of the results 3.x recorded. The lines drawn, every state file after
-//! the render and the script state must still match 3.x byte for byte, and so must each batch's
-//! results. A case that cannot match is a failure, never excused here.
+//! from the checkout) instead of the recorded results. The lines drawn, every state file after
+//! the render and the script state must still match the recording byte for byte, and so must
+//! each batch's results. A case that cannot match is a failure, never excused here.
 
 mod common;
 
@@ -50,7 +50,7 @@ impl PackageFiles for Checkout {
 struct DataHost<'a> {
     case: CaseHost<'a>,
     runner: ScriptRunner,
-    /// The batches' results as 3.x recorded them, in order.
+    /// The batches' results as recorded, in order.
     recorded: Vec<Value>,
     /// The batches' results as the runner gave them, in order.
     answered: Vec<Value>,
@@ -263,7 +263,7 @@ fn every_script_case_matches_3x_with_the_data_engine() {
     assert!(cases >= 60, "only {cases} cases run scripts");
     assert!(
         failed.is_empty(),
-        "cases that differ from 3.x with the data engine:\n{}",
+        "cases that differ from their recorded output with the data engine:\n{}",
         failed.join("\n")
     );
 }

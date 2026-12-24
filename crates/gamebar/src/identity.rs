@@ -7,9 +7,8 @@
 //! else (a checkout's build, the copy inside an npm package before it is installed) takes the id
 //! of its own folder.
 //!
-//! The id is 3.x's root hash: the first 10 hexadecimal digits of SHA-1 over the absolute path,
-//! with forward slashes and in lower case. A 4.0 install of a root 3.x also ran from has the id
-//! 3.x used, so the per-session marker 3.x hooks look for names the same install.
+//! The id is the root hash: the first 10 hexadecimal digits of SHA-1 over the absolute path,
+//! with forward slashes and in lower case, so one root always has the same id.
 
 use std::path::{Path, PathBuf};
 
@@ -43,7 +42,7 @@ pub struct Placed {
     pub folder: String,
 }
 
-/// The install id of `root`, as 3.x's root hash computes it.
+/// The install id of `root`: its root hash.
 pub fn install_id(root: &Path) -> String {
     let digest = Sha1::digest(normalize(root).as_bytes());
     let mut hex = gamebar_core::js::hex_lower(&digest);
@@ -147,7 +146,7 @@ pub fn install_dir(user_dir: &Path, id: &str) -> PathBuf {
 mod tests {
     use super::*;
 
-    /// The value 3.x's `rootHash` gives for the same root.
+    /// The root hash of a fixed root, pinned.
     #[cfg(windows)]
     #[test]
     fn the_id_is_the_root_hash_of_3x() {

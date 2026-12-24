@@ -272,7 +272,7 @@
       [
         "bar/tall/mugshot",
         {
-          "stamp": "{package}\\src\\games\\doom\\doom.toml@0:1793500000000|{package}\\packages\\doom\\scripts\\mugshot.js@0:1793500000000",
+          "stamp": "{package}\\games\\doom\\doom.toml@0:1793500000000|{package}\\packages\\doom\\scripts\\mugshot.js@0:1793500000000",
           "state": {},
           "last": {
             "frame": "STFOUCH2"
@@ -285,7 +285,7 @@
       [
         "bar/tall/mugshot",
         {
-          "stamp": "{package}\\src\\games\\doom\\doom.toml@0:1793500000000|{package}\\packages\\doom\\scripts\\mugshot.js@0:1793500000000",
+          "stamp": "{package}\\games\\doom\\doom.toml@0:1793500000000|{package}\\packages\\doom\\scripts\\mugshot.js@0:1793500000000",
           "state": {},
           "last": {
             "frame": "STFTL20"

@@ -11,9 +11,10 @@ use super::account::account_key;
 use super::ops::{js_add, js_max, js_min, or_empty, sha256_hex, spread};
 use super::wall_clock;
 
-/// 3.x's account-wide files, one per Claude account: `<name>_<key>.json`, or `<name>_global.json`,
-/// the one file every account shared before accounts were told apart, when the account is not
-/// known. 4.0 reads them only as seeds of the shared file (`shared_rates_file_name`).
+/// The older account-wide files, one per Claude account: `<name>_<key>.json`, or
+/// `<name>_global.json`, the one file every account shared before accounts were told apart, when
+/// the account is not known. They are read only as seeds of the shared file
+/// (`shared_rates_file_name`).
 pub fn account_file_name(name: &str, key: &Value) -> String {
     format!("{FILE_PREFIX}{name}_{}.json", account_label(key))
 }
@@ -179,8 +180,8 @@ pub fn rate_health_value<H: Host + ?Sized>(
         keep: false,
     };
     if let Some(key) = &key {
-        // A file without an accumulator starts from 3.x's: the account's, else the one learned
-        // before accounts were told apart.
+        // A file without an accumulator starts from the older one: the account's, else the one
+        // learned before accounts were told apart.
         let rt = runtime_dir(host);
         let seed_file = host
             .paths()
@@ -496,13 +497,13 @@ pub fn merge_rate_limits(mine: &Value, shared: &Value, now: f64) -> Obj {
 // merge and the accumulator's update are one step, run on the file as read and again on the file
 // under the lock.
 //
-// A missing file starts from 3.x's two files, read once as seeds. A file with a higher version is
-// read but never written, and fields this version does not know are kept.
+// A missing file starts from the two older files, read once as seeds. A file with a higher version
+// is read but never written, and fields this version does not know are kept.
 
 /// The shared file's format version this build writes.
 const SHARED_V: f64 = 1.0;
 
-/// The start of the shared rate file's name. 3.x neither writes nor sweeps names of this form.
+/// The start of the shared rate file's name, distinct from the older files' names.
 pub const SHARED_RATES_PREFIX: &str = "claude-game-bar-ratelimits-";
 
 /// The account's shared rate file: `claude-game-bar-ratelimits-<key>.json`, or `-global.json` when
@@ -521,7 +522,7 @@ pub struct SharedRates {
     file: String,
     /// The file's text as read; None when it is missing or cannot be read.
     text: Option<String>,
-    /// 3.x's pool, read when the file holds no pool.
+    /// The older pool file, read when the file holds no pool.
     seed_pool: Value,
     /// This session's readings for the pool; None when the pool is not shared.
     pool: Option<PoolInput>,
@@ -556,14 +557,14 @@ struct PoolInput {
 }
 
 /// What the accumulator's update needs: the times its two readings were taken at, the session's
-/// own rate limits (used when the pool is not shared), and 3.x's accumulator as a seed (its text,
-/// and whether it is the one from before accounts were told apart).
+/// own rate limits (used when the pool is not shared), and the older accumulator as a seed (its
+/// text, and whether it is the one from before accounts were told apart).
 struct HealthInput {
     now5: f64,
     now7: f64,
     own: Value,
     seed: Option<String>,
-    /// 3.x's accumulator file of the account, the seed's own path.
+    /// The older accumulator file of the account, the seed's own path.
     seed_file: String,
     old: bool,
 }
@@ -573,7 +574,7 @@ struct HealthInput {
 enum Unread {
     /// The shared file is there but does not parse.
     Shared,
-    /// 3.x's accumulator seeds the file but does not parse.
+    /// The older accumulator seeds the file but does not parse.
     Seed,
 }
 
@@ -626,7 +627,7 @@ fn parse_shared(text: Option<&str>) -> Parsed {
                 }
             }
         }
-        // A pool 3.x wrote at the path GAMEBAR_RATELIMITS names.
+        // A bare pool in the older format at the path GAMEBAR_RATELIMITS names.
         Ok(pool @ Value::Obj(_)) => p.pool = pool,
         _ => p.unreadable = true,
     }
@@ -783,7 +784,7 @@ impl Step {
         }
         let blocked = !doc.writable || (doc.unreadable && self.keep);
         // A part the file lacks and a seed supplies is written even when nothing else changed,
-        // so 3.x's files are read once.
+        // so the older files are read once.
         let seeded = (!matches!(doc.pool, Value::Obj(_)) && matches!(pool_read, Value::Obj(_)))
             || (!doc.has_health() && matches!(health_kept, Value::Obj(_)));
         if blocked || (new_pool.is_none() && new_health.is_none() && !seeded) {

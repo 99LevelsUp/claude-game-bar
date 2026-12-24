@@ -74,8 +74,8 @@ struct Session {
     reaction: Value,
 }
 
-/// The session's metric values and its reaction, from the payload. Err where 3.x threw (an outside
-/// read that failed).
+/// The session's metric values and its reaction, from the payload. Err when an outside read
+/// failed.
 fn session_values(host: &mut dyn Host, data: &mut Value, now: f64) -> Result<Session, String> {
     let c = try_collect_values(host, data, now)?;
     let values = c.values;

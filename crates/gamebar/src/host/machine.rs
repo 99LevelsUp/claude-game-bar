@@ -1,6 +1,6 @@
 //! The machine's readings the live host answers: per-core CPU times, memory, disk use and the
-//! local time. Each reads what Node's `os` and `fs` read for 3.x (through libuv), so the values
-//! keep 3.x's meaning:
+//! local time. Each reads what Node's `os` and `fs` read (through libuv), so the values
+//! mean what they mean in the recorded corpus:
 //!
 //! - CPU times are Node's `os.cpus()` times in milliseconds: `total` is the sum of user, nice,
 //!   sys, idle and irq, `idle` the idle time. Linux reads the `cpuN` lines of `/proc/stat`

@@ -1,4 +1,4 @@
-// The events the mod forwards, made from its own events as 3.x's hooks journalled them.
+// The events the mod forwards, made from its own events in the shape of hook events.
 import { expect, test } from 'claude-code/testing'
 
 import { fakeHost, liveChild, settle, statusLine } from './fake'

@@ -1,7 +1,6 @@
 //! The containers' drawing: grid lines from the arms that are there, selection as an index or a
 //! list, equal cells, a box's decoration order, inherited backgrounds, align = between, glyphs laid
-//! over glyphs in layers, and the cut at the terminal's edge. Ported from
-//! test/nodes/containers.test.mjs.
+//! over glyphs in layers, and the cut at the terminal's edge.
 
 mod common;
 

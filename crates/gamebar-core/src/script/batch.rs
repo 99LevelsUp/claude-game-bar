@@ -1,12 +1,10 @@
 //! The script host in 4.0: answers the script pass's `scripts.run` read (see
 //! `crate::skin::scripts`) from the scripts' data forms, with no script VM.
 //!
-//! It gives the results 3.x's script host gives for the same batch (`src/platform/scripts/host.js`
-//! and `worker.js`), one per call, in order:
+//! It gives one result per call of a batch, in order:
 //!
 //! - a call that returns: `{ status: "ok", output }`, its input and output each passed through
-//!   JSON as 3.x passes them to and from its worker (an Infinity arrives as null, a key whose
-//!   value is undefined is left out);
+//!   JSON (an Infinity arrives as null, a key whose value is undefined is left out);
 //! - a call that fails (no data form next to the script, a data form that cannot be read or does
 //!   not parse, an entry the program does not define): `{ status: "error", message }`, and the
 //!   script is off until its data form or its skin changes;
@@ -15,29 +13,26 @@
 //!   that returns ends the streak;
 //! - a script that is off: `{ status: "disabled", message }`, with `cooling` and `streak` while it
 //!   cools down after a timeout; a script that failed earlier in the same batch is off too;
-//! - a batch still running when its deadline plus 3.x's 40 ms grace has passed is cut: every call
-//!   sent in it is `{ status: "skipped" }`, the ones that ran included, as 3.x's worker posts its
-//!   results only when the batch ends and the host stops waiting for them. The calls that ran in
-//!   a cut batch still count, as 3.x's host reads their late reply at the next batch: before that
-//!   batch decides which scripts are off, a failure among them turns its script off and a return
-//!   ends its timeout streak. A call started after the cut is not run. When the call running at
-//!   the cut is already past its own budget, the cut moves once, as 3.x's host waits once more,
-//!   to that call's start plus its budget, the grace and 1 ms: the call is the timeout, and the
-//!   calls after it run and give their results if the batch ends by then, else the batch is cut
-//!   there. Should that call itself still be running at the moved cut, 3.x pins a hang on it and
-//!   restarts its worker; that is not modelled, as the data engine's call stops within an
-//!   expression of its budget: such a call is the timeout and the calls after it are skipped.
+//! - a batch still running when its deadline plus a 40 ms grace has passed is cut: every call
+//!   sent in it is `{ status: "skipped" }`, the ones that ran included, as a batch's results are
+//!   given only when the batch ends and the host has stopped waiting for them by then. The calls
+//!   that ran in a cut batch still count at the next batch: before that batch decides which
+//!   scripts are off, a failure among them turns its script off and a return ends its timeout
+//!   streak. A call started after the cut is not run. When the call running at the cut is already
+//!   past its own budget, the cut moves once, to that call's start plus its budget, the grace and
+//!   1 ms: the call is the timeout, and the calls after it run and give their results if the
+//!   batch ends by then, else the batch is cut there. A call still running at the moved cut is
+//!   not possible, as the data engine's call stops within an expression of its budget: such a
+//!   call is the timeout and the calls after it are skipped.
 //!
 //! Every message starts with the script's file and ": ", which the script pass strips. A call is
 //! timed with the host's clock and one that took longer than its budget is reported as stopped,
-//! its output dropped. 3.x's vm timeout stops a script at its budget; the data engine instead
-//! asks the host's clock as it goes: a frame or select call does a fixed amount of work, and a
-//! conversation library call stops after the expression during which it ran past its budget
-//! (`SkinScript::call`), so no call runs far past it. Only the run is timed: a data form is read
-//! and parsed before, and kept until it changes, as 3.x's worker keeps a loaded script and its vm
-//! timeout does not cover reading and compiling one. The clock is given, as 3.x's script host takes its `now`, so a
-//! replay or a test can fix it; a test that wraps each loaded program
-//! ([`ScriptRunner::wrap_programs`]) can move the clock while a call runs, as time passes in 3.x.
+//! its output dropped. The data engine asks the host's clock as it goes: a frame or select call
+//! does a fixed amount of work, and a conversation library call stops after the expression during
+//! which it ran past its budget (`SkinScript::call`), so no call runs far past it. Only the run is
+//! timed: a data form is read and parsed before, and kept until it changes. The clock is given,
+//! so a replay or a test can fix it; a test that wraps each loaded program
+//! ([`ScriptRunner::wrap_programs`]) can move the clock while a call runs.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -51,7 +46,7 @@ use crate::skin::scripts::CALL_BUDGET_MS;
 pub const FIRST_COOLDOWN_MS: f64 = 2_000.0;
 /// The longest cooldown, in milliseconds.
 const COOLDOWN_MAX_MS: f64 = 600_000.0;
-/// How far past a batch's deadline 3.x's host still waits for it, in milliseconds (`graceMs`).
+/// How far past a batch's deadline the host still waits for it, in milliseconds.
 const GRACE_MS: f64 = 40.0;
 
 /// Why a script is off.
@@ -70,20 +65,20 @@ struct OffEntry {
     off: Off,
 }
 
-/// Runs script batches from data forms, keeping which scripts are off between batches as 3.x's
-/// script host keeps them for the life of its process.
+/// Runs script batches from data forms, keeping which scripts are off between batches for the
+/// life of the runner.
 pub struct ScriptRunner {
     /// The clock cooldowns and calls are measured on, in milliseconds; monotonic.
     clock: Box<dyn FnMut() -> f64>,
     /// By skin and script: the scripts that failed or ran late, and since when.
     disabled: HashMap<String, OffEntry>,
     /// By data form path: the programs loaded, with the stamp each was loaded at, so a data form
-    /// is read and parsed again only when it changes, as 3.x's worker keeps its loaded scripts.
+    /// is read and parsed again only when it changes.
     programs: HashMap<String, (String, Rc<dyn SkinScript>)>,
     /// What every program loaded runs through before it is kept ([`ScriptRunner::wrap_programs`]).
     wrap: Option<Wrap>,
     /// The calls that ran in a batch cut at its deadline: script, skin and how each ended, which
-    /// count at the next batch as 3.x's host reads a cut batch's late reply then.
+    /// count at the next batch.
     pending: Vec<(String, String, Ended)>,
 }
 
@@ -113,7 +108,7 @@ fn stamp<H: Host + ?Sized>(host: &mut H, script: &str) -> String {
     }
 }
 
-/// A value passed through JSON as 3.x passes it to and from its worker (`undefined` as null).
+/// A value passed through JSON (`undefined` as null).
 fn through_json(v: &Value) -> Value {
     let text = json_stringify(v, "").unwrap_or_else(|| "null".into());
     json_parse(&text).unwrap_or(Value::Null)
@@ -157,7 +152,7 @@ impl ScriptRunner {
 
     /// The runner with every program it loads passed through `wrap` before it is kept and
     /// called: a test times calls with it, moving its clock while a call runs as time passes
-    /// during a call in 3.x.
+    /// during a real call.
     pub fn wrap_programs(
         mut self,
         wrap: impl Fn(Rc<dyn SkinScript>) -> Rc<dyn SkinScript> + 'static,
@@ -221,11 +216,10 @@ impl ScriptRunner {
         (ms, streak)
     }
 
-    /// The host's bookkeeping for a call that ran, as 3.x's host does when it reads the reply: a
-    /// call that returned ends its script's timeout streak, one that failed turns its script off
-    /// until its data form changes, one that ran late turns it off for a cooldown. The data form's
-    /// stamp and the clock are read now, as 3.x reads them then. Returns a timeout's cooldown and
-    /// streak.
+    /// The host's bookkeeping for a call that ran: a call that returned ends its script's timeout
+    /// streak, one that failed turns its script off until its data form changes, one that ran
+    /// late turns it off for a cooldown. The data form's stamp and the clock are read when the
+    /// bookkeeping is done, not when the call ran. Returns a timeout's cooldown and streak.
     fn settle<H: Host + ?Sized>(
         &mut self,
         host: &mut H,
@@ -280,8 +274,8 @@ impl ScriptRunner {
 
     /// The script's program: the one loaded before when its data form's stamp is still `st`, else
     /// read and parsed now (and kept when it parses), or why it cannot be loaded. A data form that
-    /// is missing, unreadable or does not parse is read again on the next call, as 3.x's worker
-    /// keeps only a script that loaded.
+    /// is missing, unreadable or does not parse is read again on the next call: only a program
+    /// that loaded is kept.
     fn program<H: Host + ?Sized>(
         &mut self,
         host: &mut H,
@@ -316,10 +310,9 @@ impl ScriptRunner {
     }
 
     /// Runs one call from the script's data form, whose stamp is `st`, and times it. Reading and
-    /// parsing the data form is not timed, as 3.x's vm timeout does not cover reading and
-    /// compiling a script; only the run is. The engine is told when the call has run past its
-    /// budget on this runner's clock, the clock that then reports the call as a timeout, so an
-    /// engine that stops itself early is always a timeout here and never a failure.
+    /// parsing the data form is not timed; only the run is. The engine is told when the call has
+    /// run past its budget on this runner's clock, the clock that then reports the call as a
+    /// timeout, so an engine that stops itself early is always a timeout here and never a failure.
     fn run_call<H: Host + ?Sized>(
         &mut self,
         host: &mut H,
@@ -351,8 +344,7 @@ impl ScriptRunner {
 
     /// Answers one `scripts.run` read: `request` is `{ calls, deadlineMs }` as the script pass
     /// sends it, and the answer one result per call, in order. Data forms are read through `host`,
-    /// so a replayed case and the live bar read them alike. Err where 3.x's host throws (`calls`
-    /// is not a list).
+    /// so a replayed case and the live bar read them alike. Err when `calls` is not a list.
     pub fn run_batch<H: Host + ?Sized>(
         &mut self,
         host: &mut H,
@@ -363,7 +355,7 @@ impl ScriptRunner {
             .as_arr()
             .ok_or("calls.forEach is not a function")?;
         // A batch cut before this one ran calls whose outcome counts now, before any script is
-        // checked, as 3.x's host reads the late reply first.
+        // checked.
         for (script, skin, ended) in std::mem::take(&mut self.pending) {
             self.settle(host, &script, &skin, ended);
         }
@@ -383,7 +375,7 @@ impl ScriptRunner {
             _ => CALL_BUDGET_MS * send.len() as f64,
         };
         let start = (self.clock)();
-        // The time the batch is cut at, if it is still running then (3.x's deadline plus grace).
+        // The time the batch is cut at, if it is still running then (the deadline plus grace).
         let mut cut_at = start + deadline + GRACE_MS;
         // The call (its place in `ran`) the cut was moved for, once it has been.
         let mut moved_for: Option<usize> = None;
@@ -393,7 +385,7 @@ impl ScriptRunner {
         let mut ran: Vec<(usize, String, String, Ran)> = Vec::new();
         for &(i, ref script, ref skin) in &send {
             if (self.clock)() > cut_at {
-                // 3.x's worker starts no call once the host has given up on the batch.
+                // No call starts once the host has given up on the batch.
                 break;
             }
             let c = &calls[i];
@@ -412,9 +404,9 @@ impl ScriptRunner {
                 failed.push(script.clone());
             }
             ran.push((i, script.clone(), skin.clone(), r));
-            // Still running at the cut, in a call already past its own budget then: 3.x's host
-            // waits once more, until that call's start plus its budget, the grace and 1 ms. By
-            // then its vm timeout has stopped the call, and the calls after it run meanwhile.
+            // Still running at the cut, in a call already past its own budget then: the host waits
+            // once more, until that call's start plus its budget, the grace and 1 ms. By then the
+            // call has stopped, and the calls after it run meanwhile.
             if moved_for.is_none()
                 && (self.clock)() > cut_at
                 && cut_at - call_start > CALL_BUDGET_MS
@@ -423,12 +415,11 @@ impl ScriptRunner {
                 moved_for = Some(ran.len() - 1);
             }
         }
-        // Still running at the cut: 3.x's host stops waiting and every call sent is skipped; what
-        // the calls gave counts at the next batch, when 3.x reads the late reply. The one
-        // exception is the call the cut was moved for, still running at the moved cut, past its
-        // budget plus the grace: 3.x pins that hang on it, restarts its worker and skips the rest.
-        // The data engine's call cannot run that long (it stops within an expression of its
-        // budget), so here that call is the timeout and the calls after it are skipped.
+        // Still running at the cut: the host stops waiting and every call sent is skipped; what
+        // the calls gave counts at the next batch. The one exception is the call the cut was
+        // moved for, still running at the moved cut: the data engine's call cannot run that long
+        // (it stops within an expression of its budget), so that call is the timeout and the
+        // calls after it are skipped.
         let hung = moved_for.is_some_and(|m| m + 1 == ran.len());
         if (self.clock)() > cut_at && !hung {
             self.pending = std::mem::take(&mut ran)
@@ -469,7 +460,7 @@ impl ScriptRunner {
     }
 }
 
-/// A call's skin key; 3.x keys a call without one by "".
+/// A call's skin key; a call without one is keyed by "".
 fn skin_of(c: &Value) -> String {
     match c.get("skin") {
         v if v.is_nullish() => String::new(),

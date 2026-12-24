@@ -51,8 +51,7 @@ pub struct Converted {
 }
 
 /// The image composited over the background (alpha as weight), with its alpha kept:
-/// `[r, g, b, a]` per pixel as floats, a in 0..255. Fails, as 3.x's Float64Array did, when the
-/// buffer cannot be allocated.
+/// `[r, g, b, a]` per pixel as floats, a in 0..255. Fails when the buffer cannot be allocated.
 fn composited(img: &Image, background: [f64; 3]) -> Result<Vec<f64>, String> {
     let len = img
         .width
@@ -76,8 +75,8 @@ fn composited(img: &Image, background: [f64; 3]) -> Result<Vec<f64>, String> {
 }
 
 /// `img` as `rows` rows of cells at glyph `step`, transparent areas fitted against `background`.
-/// Fails where 3.x threw: an unknown step, or an image with no pixels on one side only. An image
-/// with none at all gives empty rows, as 3.x did.
+/// Fails on an unknown step, or on an image with no pixels on one side only. An image with none
+/// at all gives empty rows.
 pub fn convert_image(
     img: &Image,
     rows: i64,
@@ -89,10 +88,10 @@ pub fn convert_image(
     let mut out: Vec<Vec<Cell>> = Vec::new();
     let mut total = 0.0;
     if w == 0 && h == 0 {
-        // 3.x's column count is NaN here: one drawn row, no cells.
+        // No pixels at all: one drawn row, no cells.
         out.push(Vec::new());
     } else if w == 0 || h == 0 {
-        // 3.x reads outside the pixels, gets NaN everywhere and finds no glyph.
+        // No pixels on one side: there is nothing to fit, so no glyph is found.
         return Err("Cannot read properties of null (reading 'mask')".into());
     } else {
         let size = face_size(w as f64, h as f64, rows);

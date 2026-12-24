@@ -505,8 +505,8 @@ pub fn ids(fit: &Fit) -> HashMap<String, Placed> {
     out
 }
 
-/// A clock for the script runner that moves only while a call runs, as time passes in 3.x's
-/// script worker: each call takes its input's `ms` (as a 3.x test script busy-waits `input.ms`),
+/// A clock for the script runner that moves only while a call runs, as time passes during a real
+/// call: each call takes its input's `ms` (as a test script that busy-waits `input.ms` would),
 /// else `cost`. Reading the clock never moves it, so how often the runner reads it cannot change a
 /// result.
 #[derive(Clone)]

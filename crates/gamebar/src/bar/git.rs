@@ -1,15 +1,14 @@
 //! The session's git state, probed on a thread of its own.
 //!
-//! 3.x's hook probes git with three commands, each with a one-second timeout: the branch, the
-//! commits ahead of and behind the upstream, and the working tree's status
-//! (`src/platform/snapshots.js`). The process asks for a probe at the session's start, at the end
-//! of each turn, after a write tool and whenever the session's directory changes; the end of a turn
-//! and a write are skipped while the last probe of the same directory is younger than
-//! `GAMEBAR_GIT_TTL` (4 s). The render thread never waits: a probe's result reaches it as the
-//! `git` journal line 3.x's hook writes. A probe in which a command ran out of time gives no line,
-//! so the branch drawn last stays instead of turning blank, and the next probe tries again. A
-//! command still running when the process stops is killed, with every process it started. Unlike
-//! 3.x, the probe sets `GIT_OPTIONAL_LOCKS=0`, so its status never takes the index lock.
+//! A probe runs three git commands, each with a one-second timeout: the branch, the commits
+//! ahead of and behind the upstream, and the working tree's status. The process asks for a probe
+//! at the session's start, at the end of each turn, after a write tool and whenever the session's
+//! directory changes; the end of a turn and a write are skipped while the last probe of the same
+//! directory is younger than `GAMEBAR_GIT_TTL` (4 s). The render thread never waits: a probe's
+//! result reaches it as a `git` journal line. A probe in which a command ran out of time gives no
+//! line, so the branch drawn last stays instead of turning blank, and the next probe tries again.
+//! A command still running when the process stops is killed, with every process it started. The
+//! probe sets `GIT_OPTIONAL_LOCKS=0`, so its status never takes the index lock.
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -25,7 +24,7 @@ use serde_json::{Value, json};
 /// How long one git command may run.
 pub const GIT_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// 3.x's default for `GAMEBAR_GIT_TTL`.
+/// The default for `GAMEBAR_GIT_TTL`.
 pub const GIT_TTL: Duration = Duration::from_secs(4);
 
 /// How git is started: the program, the arguments that go before each command's own, and
@@ -149,7 +148,7 @@ fn serve(command: &GitCommand, inbox: &Receiver<String>, done: &Sender<Value>, s
     }
 }
 
-/// `{cwd, br, lr, st}` as 3.x's `gitSnapshot` takes it; the first command that did not finish
+/// `{cwd, br, lr, st}` of the session's directory; the first command that did not finish
 /// ends the probe.
 fn snapshot(command: &GitCommand, cwd: &str, stop: &AtomicBool) -> Ran {
     let mut parts = Vec::with_capacity(3);
@@ -167,7 +166,7 @@ fn snapshot(command: &GitCommand, cwd: &str, stop: &AtomicBool) -> Ran {
     Ran::Done(json!({ "cwd": cwd, "br": br, "lr": lr, "st": st }))
 }
 
-/// The most output one command may give, as 3.x's `spawnSync` buffer; more fails the command.
+/// The most output one command may give (1 MiB); more fails the command.
 const MAX_OUTPUT: u64 = 1024 * 1024;
 
 /// One git command, killed with every process it started when it runs out of time or the probe

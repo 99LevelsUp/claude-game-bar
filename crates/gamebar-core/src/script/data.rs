@@ -109,7 +109,7 @@ impl SkinScript for DataScript {
 
 // --- Shared primitives ---------------------------------------------------------------------------
 
-/// The 32-bit mix both 3.x scripts pick with: `Math.imul` by 0x9e3779b1, `x ^ x >>> 15`,
+/// The 32-bit mix both JavaScript scripts pick with: `Math.imul` by 0x9e3779b1, `x ^ x >>> 15`,
 /// `Math.imul` by 0x85ebca77, `x ^ x >>> 13`, every step `>>> 0`. `bucket` goes through
 /// `ToInt32` as `Math.imul` takes it.
 pub fn hash(bucket: f64) -> u32 {
@@ -420,8 +420,8 @@ pub const MAX_LETS: usize = 64;
 /// join the one before it to itself, so without this limit 64 values could double a text 63 times.
 /// A text the expression only passes on, one of the facts or values it reads as it is, is not held
 /// to it, nor is a condition's value, which is only tested: some facts are Claude Code's own
-/// identifiers, unclipped, and 3.x said them however long. Minecraft's longest line is under 100
-/// bytes.
+/// identifiers, unclipped, and the JavaScript library says them however long. Minecraft's longest
+/// line is under 100 bytes.
 pub const MAX_TEXT: usize = 1024;
 
 #[derive(Clone, Debug)]

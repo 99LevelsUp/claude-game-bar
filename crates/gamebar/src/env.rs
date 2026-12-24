@@ -16,7 +16,7 @@ pub fn inert() -> bool {
 
 /// The runtime directory: `GAMEBAR_RUNTIME_DIR` when set; on Windows the temp directory; else
 /// `$XDG_RUNTIME_DIR/gamebar` when that is an absolute path that is missing or owned by this
-/// user, else `/tmp/gamebar-<euid>` (the rule 3.x uses).
+/// user, else `/tmp/gamebar-<euid>`.
 pub fn runtime_dir() -> PathBuf {
     if let Some(dir) = env_nonempty("GAMEBAR_RUNTIME_DIR") {
         return PathBuf::from(dir);
@@ -55,10 +55,10 @@ pub fn default_runtime_dir(env: impl Fn(&str) -> Option<String>) -> PathBuf {
     }
 }
 
-/// The package root: the folder that holds `src/games/`, which a render reads the games from.
+/// The package root: the folder that holds `games/`, which a render reads the games from.
 ///
 /// Looked for in the binary's own folder and in up to three folders above it, which covers a
-/// version folder that carries the games next to the binary (`<folder>/src/games/`), a package
+/// version folder that carries the games next to the binary (`<folder>/games/`), a package
 /// whose binary sits in a subfolder, and a checkout's `target/<profile>/` and
 /// `target/<profile>/deps/`. Failing that, the binary's own folder, where the render then finds no
 /// games and says so. How an installed version folder gets its games is the installer's to settle.
@@ -75,9 +75,9 @@ pub fn package_root() -> PathBuf {
         .map_or(exe_dir.clone(), PathBuf::from)
 }
 
-/// Whether `dir` holds the games, `src/games/`.
+/// Whether `dir` holds the games, `games/`.
 fn holds_games(dir: &std::path::Path) -> bool {
-    dir.join("src").join("games").is_dir()
+    dir.join("games").is_dir()
 }
 
 /// The variable that names the user's home directory.
@@ -105,8 +105,9 @@ pub fn user_dir_from(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
         .map(|home| PathBuf::from(home).join(".claude").join("claude-game-bar"))
 }
 
-/// A setting in milliseconds, as 3.x's `envNum` reads it: unset, empty or not a finite number
-/// means `default`; a negative value is none, one too large to hold is the longest there is.
+/// A setting in milliseconds, read by [`gamebar_core::dirs::env_num`]: unset, empty or not a
+/// finite number means `default`; a negative value is none, one too large to hold is the longest
+/// there is.
 pub fn env_millis(setting: Option<&str>, default: Duration) -> Duration {
     millis(gamebar_core::dirs::env_num(
         setting,

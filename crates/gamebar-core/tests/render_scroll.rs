@@ -1,7 +1,7 @@
 //! Scrolling lists and text that scrolls back and forth, in the DOOM bar: every row of the bar as
 //! wide as the others whatever scrolls, and a linked value that scrolls without breaking its
-//! hyperlink. Ported from test/kit/render-scroll.test.mjs (its scrollWindow cases are in
-//! marquee.rs). The bar is drawn without assets, so its mugshot keeps its place blank.
+//! hyperlink. The window of a long list on its own is tested in marquee.rs. The bar is drawn
+//! without assets, so its mugshot keeps its place blank.
 
 mod common;
 

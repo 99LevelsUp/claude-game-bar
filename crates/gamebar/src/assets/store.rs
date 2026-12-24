@@ -1,5 +1,5 @@
-//! The store of installed asset packages, `<user dir>/assets/`, in 3.x's layout and with 3.x's
-//! lock, retry marker, usage records and cleanup, so a 3.x bar and this binary share it:
+//! The store of installed asset packages, `<user dir>/assets/`, with its layout, lock, retry
+//! marker, usage records and cleanup:
 //!
 //! - `<store>/<game>@<version>/node_modules/@claude-game-bar/<game>/` is one installed version;
 //! - `<store>/install.lock` (`{pid, time}`) is held by the process installing or cleaning up; it is

@@ -51,7 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   files in memory, so a session leaves none on disk, updates the account's shared rate file under
   its lock, sends a keepalive every second whatever its render is doing, and exits when its stdin
   closes. It folds the hook events the mod forwards and probes git itself, so it needs no hooks.
-  Nothing starts it yet (docs/architecture.md, *The 4.0 session process*).
+  Nothing starts it yet (docs/architecture.md, *The session process*).
 - **The Claude Code mod (`mod/`, plugin `game-bar`), for 4.0:** a thin TypeScript shim that holds
   one `claude-game-bar bar` child per session and draws its frames under the prompt in Claude
   Code's status line. It starts a new child when the session's id changes, closes and restarts a
@@ -59,6 +59,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names one, and draws the last frame faint after 5 s without a line and a notice after 30 s. It
   renders nothing itself. It forwards the session's events from its own events (tool calls,
   subagents, turn ends), not from hooks. Not wired by `install` yet.
+
+### Changed
+
+- **The bundled games moved from `src/games/` to `games/`** (`games/<game>/game.toml` and
+  `games/<game>/<game>.toml`). The binary reads them from the `games/` folder next to it or in a
+  folder above it.
+
+### Removed
+
+- **claude-game-bar 3.x is gone from the repository:** the Node.js and bash bar (`src/`), the
+  `claude-game-bar` CLI (`bin/cli.js`), the JavaScript tests and their snapshots, the development
+  scripts, the MSYS repair tool and the workflows that tested and published the npm package
+  `claude-game-bar`. 3.x is discontinued; its last release, 3.1.1, remains on npm.
 
 ## [3.1.1] - 2026-11-25
 

@@ -1,10 +1,9 @@
 name: Publish game assets
 
 # Publishes each game's assets package (packages/<game>, npm package @claude-game-bar/<game>)
-# whose version is not on npm yet, with trusted publishing (OIDC, no token) and provenance. The bar
-# itself is published by publish.yml from a release tag; a game manifest (src/games/<game>/game.toml)
-# pins the asset version a release installs, so nothing published here reaches users until a release
-# pins it.
+# whose version is not on npm yet, with trusted publishing (OIDC, no token) and provenance. A game
+# manifest (games/<game>/game.toml) pins the asset version the bar fetches, so nothing published
+# here reaches users until a manifest pins it.
 #
 # Runs on pushes to master that touch an asset package, and by hand. The job runs in the GitHub
 # environment `npm-assets`, whose deployment rule allows only master, and each package's trusted

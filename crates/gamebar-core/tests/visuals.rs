@@ -1,6 +1,6 @@
 //! The metric visuals: each reports the shared size contract, takes its width from its value's
-//! semantic type, and draws exactly the width it is given. Ported from
-//! test/nodes/visuals.test.mjs; the sprite case is left out (it draws through the raster).
+//! semantic type, and draws exactly the width it is given. The sprite is left out (it draws
+//! through the raster).
 
 mod common;
 

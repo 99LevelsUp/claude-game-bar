@@ -1,5 +1,4 @@
-//! The rate-limit tests of 3.x (`test/metrics/rate-health.test.mjs`,
-//! `test/metrics/ratelimit-share.test.mjs`), against the port.
+//! The rate-limit tests: the rate-based mugshot health and the rate limits shared across sessions.
 
 use super::account::{account_key, key_of_account};
 use super::ratelimits::*;
@@ -70,7 +69,7 @@ fn health_is_the_distance_to_the_nearer_wall() {
 
 /// The account's shared rate file when the account is not known.
 const SHARED: &str = "/rt/claude-game-bar-ratelimits-global.json";
-/// 3.x's rate-health file from before accounts were told apart.
+/// The older rate-health file from before accounts were told apart.
 const GLOBAL_HEALTH: &str = "/rt/gamebar_ratehealth_global.json";
 
 fn read(h: &MemHost, f: &str) -> Value {
@@ -109,7 +108,7 @@ fn the_accumulator_is_shared_by_every_session() {
     health(&mut h, 50.0, 30.0).unwrap();
     assert!(health_of(&h, SHARED).get("sum5").to_number() > st.get("sum5").to_number());
     let names: Vec<&String> = h.files.keys().collect();
-    assert_eq!(names, [SHARED], "3.x's files are not written");
+    assert_eq!(names, [SHARED], "only the shared health file is written");
 }
 
 #[test]
@@ -147,7 +146,7 @@ fn seeds_move_into_the_file_even_when_nothing_else_changes() {
     let wn = soon(&h);
     let mine = rl(w(30.0, wn - 3600.0), w(10.0, wn));
     frame(&mut h, "A", &mine);
-    // The same state, as 3.x's two files, with no shared file yet.
+    // The same state, as the two older files, with no shared file yet.
     let (pool, acc) = (pool_of(&h, SHARED), health_of(&h, SHARED));
     h.files.clear();
     let pool_3x = "/rt/gamebar_ratelimits_global.json";
@@ -162,7 +161,7 @@ fn seeds_move_into_the_file_even_when_nothing_else_changes() {
         json_stringify(&health_of(&h, SHARED), "").unwrap(),
         json_stringify(&acc, "").unwrap()
     );
-    // Read once: 3.x's files are no longer looked at.
+    // Read once: the older files are no longer looked at.
     h.put(pool_3x, "{}");
     h.put(GLOBAL_HEALTH, "{}");
     let writes = h.writes;
@@ -474,7 +473,7 @@ fn a_missing_file_starts_from_3x_files_once() {
     assert_eq!(pct(&merged, "seven_day"), Some(16.0));
     assert_eq!(pct(&pool_of(&h, SHARED), "seven_day"), Some(16.0));
     assert_eq!(health_of(&h, SHARED).get("sum5").as_num(), Some(20.0));
-    // 3.x's files change after the seed: the shared file no longer reads them.
+    // The older files change after the seed: the shared file no longer reads them.
     let other = obj! { "seven_day" => w(99.0, wn), "sessions" => obj! {} };
     h.put(
         "/rt/gamebar_ratelimits_global.json",
@@ -589,7 +588,7 @@ fn two_accounts_keep_their_own_pools() {
             &json_stringify(&o, "").unwrap(),
         );
     }
-    // The rate-health accumulator 3.x learned before accounts were told apart.
+    // The rate-health accumulator learned before accounts were told apart.
     h.put(
         GLOBAL_HEALTH,
         &json_stringify(&acc(10.0, 2.0, 40.0, 4.0), "").unwrap(),
@@ -629,7 +628,7 @@ fn two_accounts_keep_their_own_pools() {
         assert!(
             !f.starts_with("/rt/gamebar_ratelimits")
                 && (f == GLOBAL_HEALTH || !f.contains("ratehealth")),
-            "{f}: 3.x's files are not written"
+            "{f}: no gamebar_ratelimits file and no other ratehealth file is written"
         );
     }
 }

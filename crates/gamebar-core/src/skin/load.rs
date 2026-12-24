@@ -44,8 +44,8 @@
 //!   MAX_DEPTH  the most nodes on a path from an entry's root down, however they are placed (by
 //!              reference, inline, by a repeat or as a case). Building, resolving, fitting, drawing
 //!              and dropping a tree each recurse once per level, so a deeper tree fails the whole
-//!              file with 3.x's "Maximum call stack size exceeded" (parse-error), as 3.x failed it
-//!              when its own stack ran out, and the default skin is drawn.
+//!              file with "Maximum call stack size exceeded" (parse-error), the message of a stack
+//!              that ran out, and the default skin is drawn.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -84,9 +84,7 @@ pub(crate) const VALUE_BYTES: usize = 32;
 /// stack unoptimised and 0.57 MiB in release, against the 2 MiB of a test thread and the 1 MiB of
 /// a Windows main thread, so a third of the stack stays free. The worst of these run in
 /// `a_tree_nests_up_to_the_depth_limit_and_no_further` (tests/load.rs) on a stack smaller than a
-/// test thread's, so a change that eats into that margin fails a test. 3.x had no limit and ran
-/// out of stack building a chain of about 600 to 870 references (depending on the kinds), which
-/// failed the file with the same message.
+/// test thread's, so a change that eats into that margin fails a test.
 pub const MAX_DEPTH: usize = 48;
 const ENTRY_KEYS: [&str; 4] = ["root", "vars", "before", "placements"];
 /// The parameters that name a line set.
@@ -537,8 +535,8 @@ impl<'a> Builder<'a> {
         self.copied > MAX_BUILT_BYTES
     }
 
-    /// Builds a node from its table. Err past MAX_DEPTH nested nodes, with 3.x's message for a
-    /// skin that ran its stack out.
+    /// Builds a node from its table. Err past MAX_DEPTH nested nodes, with the message of a
+    /// stack that ran out.
     fn build_table(&mut self, el: &Obj, id: &str, node_path: &str, ancestors: &[String]) -> Built {
         if self.depth >= MAX_DEPTH {
             return Err(STACK_MESSAGE.into());

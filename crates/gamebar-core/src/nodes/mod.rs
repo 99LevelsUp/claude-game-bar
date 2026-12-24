@@ -356,9 +356,8 @@ pub trait SizeCtx {
     fn node(&self, k: usize) -> &RNode;
 }
 
-/// The asset store as the fit and the draw use it (`createAssetResolver` of
-/// src/platform/assets.js): a skin's asset reference to a file, and a file that should have drawn
-/// and did not reported by its reference.
+/// The asset store as the fit and the draw use it: a skin's asset reference to a file, and a file
+/// that should have drawn and did not reported by its reference.
 pub trait AssetResolver {
     /// The file or folder `reference` names, or None.
     fn resolve(&mut self, host: &mut dyn Host, reference: &str) -> Option<String>;

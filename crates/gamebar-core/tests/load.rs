@@ -1,7 +1,6 @@
 //! The skin loader: one file, named skin entries, inline nodes, shared ids with their own placement
 //! paths, references with variables, repeat, and reports that never stop the rest of the skin from
-//! loading. Ported from test/layout/load.test.mjs. The JavaScript's frozen-result check has no
-//! counterpart: a loaded file is shared behind `Rc` and cannot be changed.
+//! loading. A loaded file is shared behind `Rc` and cannot be changed.
 
 mod common;
 
@@ -46,8 +45,15 @@ fn place<'a>(n: &'a Node, name: &str) -> &'a Node {
 
 fn fixture(host: &TestHost) -> String {
     let root = host.paths.cwd.clone();
-    host.paths
-        .join(&[&root, "test", "fixtures", "skins-v2", "basic.toml"])
+    host.paths.join(&[
+        &root,
+        "crates",
+        "gamebar-core",
+        "tests",
+        "fixtures",
+        "skins-v2",
+        "basic.toml",
+    ])
 }
 
 fn entry_names(f: &SkinFile) -> String {
@@ -562,9 +568,7 @@ fn what_a_render_can_draw() {
         "{m}"
     );
     let root = host.paths.cwd.clone();
-    let doom_file = host
-        .paths
-        .join(&[&root, "src", "games", "doom", "doom.toml"]);
+    let doom_file = host.paths.join(&[&root, "games", "doom", "doom.toml"]);
     let doom = SkinCache::new().load(&mut host, &doom_file);
     let d = doom.entry("doom").expect("the doom entry");
     assert_eq!(d.built, 145, "DOOM's tall bar builds 145 nodes");
@@ -692,8 +696,8 @@ fn anchors(levels: usize, inner: &str) -> String {
     n
 }
 
-/// Whether a skin file fails as 3.x failed one that ran its stack out: the whole file, with the
-/// RangeError's message, never a crash.
+/// Whether a skin file fails as one that ran its stack out: the whole file, with the stack
+/// overflow's message, never a crash.
 fn too_deep(host: &TestHost, toml: &str) -> bool {
     let data = parse_toml(&format!("version = 2\n{toml}")).expect("valid TOML");
     matches!(

@@ -1,6 +1,6 @@
-//! The metrics against the recorded 3.x corpus: for every case whose render collected the
-//! session's values, `collect_values` replayed from the case must make the same outside reads and
-//! leave the metrics' own state files byte for byte as 3.x left them. The drawing is not checked
+//! The metrics against the recorded corpus: for every case whose render collected the session's
+//! values, `collect_values` replayed from the case must make the same outside reads and leave the
+//! metrics' own state files byte for byte as recorded. The drawing is not checked
 //! here, and neither are the state files other parts of the render write (the face cache, skins).
 
 use std::path::{Path, PathBuf};

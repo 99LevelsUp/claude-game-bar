@@ -1,8 +1,7 @@
 //! What a script returns is drawn: its `params.color` and `params.background` replace the colours
 //! the node resolved before the scripts ran, for a leaf and a container, and an invalid colour
-//! leaves the skin's in place. Also the overflow cut and a container's fill. Ported from
-//! test/layout/draw.test.mjs (the script outputs are given by placement path, as the JavaScript's
-//! test did; no script is run).
+//! leaves the skin's in place. Also the overflow cut and a container's fill. The script outputs
+//! are given by placement path; no script is run.
 
 mod common;
 

@@ -17,7 +17,9 @@ A case may be excused only for an intentional difference:
   may differ.
 
 Any other difference is a defect of the port and is fixed, not excused. No recorded file is ever
-edited to make a case pass.
+edited to make a case pass, with one exception: when the bundled games moved from `src/games/` to
+`games/` (19.12.2026), the games path in the recorded script state keys of 63 cases was rewritten
+to the new folder, and nothing else in them changed.
 
 ## Excused cases
 

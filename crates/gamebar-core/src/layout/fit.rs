@@ -35,9 +35,9 @@
 //! parent can double a size at every level, so a tree within the depth limit could be placed 2^47
 //! columns wide and its lines would never finish drawing; and the draw holds every node's area at
 //! once along a path (a layer keeps a cell for each of its positions while its children draw), so
-//! nodes that each pass could still take gigabytes together. 3.x drew the same sizes and failed the
-//! render with "Invalid string length" when a line outgrew V8's longest string; an oversized fit
-//! places nothing and the draw fails the render with that message.
+//! nodes that each pass could still take gigabytes together. An oversized fit places nothing and
+//! the draw fails the render with "Invalid string length", the message a line longer than V8's
+//! longest string fails with.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;

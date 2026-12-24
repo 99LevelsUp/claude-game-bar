@@ -1,16 +1,16 @@
 //! The mod's events, as lines of the session's journal in memory.
 //!
 //! The mod forwards Claude Code's hook events as `event` lines (`{"type": "event", "name":
-//! "PreToolUse", "ev": {...}}`). Each becomes the line 3.x's hook appends to the journal,
-//! `{"name", "ev", "ts"}`, with `ev` cut down to the fields the fold reads, as the hook cuts it
-//! (`src/hook.js`, `slim`): a write tool's input carries the whole file body, which the journal
-//! never keeps. The render folds the journal into the session's state as it folds 3.x's.
+//! "PreToolUse", "ev": {...}}`). Each becomes a journal line
+//! `{"name", "ev", "ts"}`, with `ev` cut down to the fields the fold reads ([`slim`]): a write
+//! tool's input carries the whole file body, which the journal never keeps. The render folds the
+//! journal into the session's state.
 
 use serde_json::{Map, Value, json};
 
 use gamebar_core::metrics::journal::{WRITE_TOOLS, base};
 
-/// The fields of an event the fold reads, as 3.x's hook keeps them.
+/// The fields of an event the fold reads.
 pub fn slim(ev: &Value) -> Value {
     let ti = &ev["tool_input"];
     let tool = ev["tool_name"].as_str().unwrap_or_default();
@@ -64,8 +64,8 @@ pub fn journal_line(name: &str, ev: &Value, ts: f64) -> Vec<u8> {
     text.into_bytes()
 }
 
-/// Whether event `name` calls for a git probe, as 3.x's hook decides it: the session's start, the
-/// end of a turn, and a write tool done.
+/// Whether event `name` calls for a git probe: the session's start, the end of a turn, and a
+/// write tool done.
 pub fn wants_git(name: &str, ev: &Value) -> bool {
     match name {
         "SessionStart" | "Stop" => true,

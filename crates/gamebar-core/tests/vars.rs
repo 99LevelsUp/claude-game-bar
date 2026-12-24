@@ -1,5 +1,5 @@
 //! The variable dictionary: the layers, metric ids as a tree, node scopes, and the loader's checks
-//! of a [vars] table. Ported from test/layout/vars.test.mjs.
+//! of a [vars] table.
 
 mod common;
 

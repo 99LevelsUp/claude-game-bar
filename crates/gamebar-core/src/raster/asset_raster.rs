@@ -9,10 +9,9 @@
 //! drawn from its new content on the next render. Images that cannot be read draw nothing: the
 //! caller falls back to its default.
 //!
-//! 3.x also kept converted images, decoded images and frame canvases in memory between renders
-//! of one process, except while a render was recorded or replayed. Here every render works as a
-//! recorded one did: the disk cache is read on every call and nothing is kept in memory, so the
-//! reads and writes are those of a new process.
+//! Converted images, decoded images and frame canvases are not kept in memory between renders:
+//! the disk cache is read on every call, so the reads and writes of every render are those of a
+//! new process, as in a recorded render.
 
 use std::borrow::Cow;
 use std::sync::OnceLock;
@@ -56,9 +55,8 @@ fn stamp_of<H: Host + ?Sized>(host: &mut H, file: &str) -> Value {
 }
 
 /// The converter's identity, which names the disk cache: a changed converter never reads images
-/// an older one drew. 3.x hashed the size and time of its converter's source files; this
-/// converter hashes the source of the code that draws the cells, compiled into the binary, so any
-/// change to it names a new cache.
+/// an older one drew. It hashes the source of the code that draws the cells, compiled into the
+/// binary, so any change to it names a new cache.
 fn converter_stamp() -> String {
     static STAMP: OnceLock<String> = OnceLock::new();
     STAMP
@@ -196,8 +194,8 @@ fn cells_value(rows: &[Vec<Cell>]) -> Value {
     )
 }
 
-/// Cells read back from the disk cache. 3.x used whatever the file held; here a row that is not
-/// a list is empty and a colour that is not three numbers is none.
+/// Cells read back from the disk cache: a row that is not a list is empty and a colour that is
+/// not three numbers is none.
 fn cells_of(rows: &[Value]) -> Vec<Vec<Cell>> {
     let colour = |v: &Value| -> Option<[f64; 3]> {
         let a = v.as_arr()?;
@@ -592,8 +590,8 @@ mod tests {
         assert_eq!(strip_ansi(&raster_line(&cells, 1, Background::TermBg)), "▀");
     }
 
-    /// `rasterLine` of 3.x, printed by Node as `[width, background, line]`, for one cell of each
-    /// kind (no colour, background only, foreground only, both).
+    /// The expected raster lines as `[width, background, line]`, for one cell of each kind (no
+    /// colour, background only, foreground only, both).
     const LINES_3X: &str = r#"[7,[9,9,9],"\u001b[48;2;9;9;9m \u001b[27m\u001b[38;2;9;9;9m\u001b[48;2;9;9;9m \u001b[27m\u001b[38;2;9;9;9m\u001b[48;2;1;2;3m▌\u001b[27m\u001b[38;2;255;0;0m\u001b[48;2;9;9;9m▀\u001b[27m\u001b[38;2;0;255;0m\u001b[48;2;0;0;255m█\u001b[0m\u001b[48;2;9;9;9m  \u001b[0m"]
 [8,[9,9,9],"\u001b[48;2;9;9;9m  \u001b[27m\u001b[38;2;9;9;9m\u001b[48;2;9;9;9m \u001b[27m\u001b[38;2;9;9;9m\u001b[48;2;1;2;3m▌\u001b[27m\u001b[38;2;255;0;0m\u001b[48;2;9;9;9m▀\u001b[27m\u001b[38;2;0;255;0m\u001b[48;2;0;0;255m█\u001b[0m\u001b[48;2;9;9;9m  \u001b[0m"]
 [2,[9,9,9],"\u001b[48;2;9;9;9m\u001b[27m\u001b[38;2;9;9;9m\u001b[48;2;9;9;9m \u001b[27m\u001b[38;2;9;9;9m\u001b[48;2;1;2;3m▌\u001b[0m\u001b[48;2;9;9;9m\u001b[0m"]
@@ -830,10 +828,10 @@ mod tests {
         assert!(checked >= 25, "only {checked} entries checked");
     }
 
-    /// Digests of 3.x's own conversions, computed with Node from src/kit/raster: every mugshot
-    /// sprite (by name) at every step, at 3 rows on black, at 6 rows on [24, 32, 72] and a 30x31
-    /// canvas, and at 9 rows on [24, 32, 72]. One `JSON.stringify(cells)` line per conversion,
-    /// and the search errors as `String(error)` lines.
+    /// Digests of the reference conversions: every mugshot sprite (by name) at every step, at 3
+    /// rows on black, at 6 rows on [24, 32, 72] and a 30x31 canvas, and at 9 rows on [24, 32, 72].
+    /// One `JSON.stringify(cells)` line per conversion, and the search errors as `String(error)`
+    /// lines.
     #[test]
     fn conversions_match_3x_at_every_step() {
         use super::super::glyphs::STEPS;

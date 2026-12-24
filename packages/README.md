@@ -1,12 +1,12 @@
 # Game asset packages
 
 Each folder here is the source of one npm package, `@claude-game-bar/<game>`: the assets of one
-game, published apart from the bar. The bar itself (`claude-game-bar`) ships no game assets. An
-installed bar downloads the version its game manifest pins, the first time a skin needs it, and
-removes it after 30 days unused. A checkout of this repository uses these folders directly and
-installs nothing.
+game, published apart from the bar. The bar itself (`claude-game-bar`) ships no game assets.
+Outside a checkout the bar downloads the version its game manifest pins, the first time a skin
+needs it, and removes it after 30 days unused. A checkout of this repository uses these folders
+directly and installs nothing.
 
-The rest of a game is in `src/games/<game>/`: its manifest (`game.toml`, which pins this package's
+The rest of a game is in `games/<game>/`: its manifest (`game.toml`, which pins this package's
 version and integrity) and its bundled skins. That part ships with the bar.
 
 ## Structure
@@ -15,7 +15,8 @@ version and integrity) and its bundled skins. That part ships with the bar.
 packages/<game>/
   package.json      name @claude-game-bar/<game>, version, and the folders it publishes
   images/           pictures the skins draw, such as the DOOM mugshot frames
-  scripts/          skin scripts, such as the mugshot's frame choice or the hotbar highlight
+  scripts/          skin scripts and their TOML data forms, which the bar runs, such as the
+                    mugshot's frame choice or the hotbar highlight
   conversations/    conversation libraries for the chat element
 ```
 

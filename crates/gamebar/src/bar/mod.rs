@@ -15,7 +15,7 @@
 //!   frame only when its bytes or its size differ from the last one sent.
 //!
 //! The mod's hook events ([`events`]) and the git probe's results ([`git`]) become lines of the
-//! session's journal, which the render folds into the session's state as it folds 3.x's.
+//! session's journal, which the render folds into the session's state.
 //!
 //! Renders go through an [`overlay::Overlay`]: the session's own files live in memory, so the
 //! process leaves none on disk, and the account's shared rate file is updated under its lock. The
@@ -73,7 +73,7 @@ pub const MIN_GAP: Duration = Duration::from_millis(100);
 /// under a second, so no process outlives its session by more.
 pub const EXIT_GRACE: Duration = Duration::from_millis(800);
 
-/// 3.x's loop period: one script pass per period.
+/// The loop period: one script pass per period.
 pub const PASS_PERIOD: Duration = Duration::from_millis(500);
 
 /// The default of `GAMEBAR_MSYS_TTL`: how often the bash count is taken.
@@ -91,7 +91,7 @@ pub type InstallFn = Box<dyn Fn(&AssetInstall) + Send>;
 /// Everything the process runs with, read once at its start. Only [`Config::from_process`] reads
 /// the process's environment, so tests can run a bar in-process with settings of their own.
 pub struct Config {
-    /// The folder holding `src/games/`.
+    /// The folder holding `games/`.
     pub package_root: String,
     /// The process's environment, which every render's variables go over.
     pub base_env: Arc<HashMap<String, String>>,
@@ -800,7 +800,7 @@ impl Bar {
     }
 }
 
-/// The journal line 3.x's hook appends for a bash count `n`, which the render folds into
+/// The journal line for a bash count `n`, which the render folds into
 /// `sys.zombies`.
 fn msys_line(n: usize, now_s: f64) -> Vec<u8> {
     events::journal_line("msys", &serde_json::json!({ "msys": { "n": n } }), now_s)

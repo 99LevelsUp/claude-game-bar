@@ -1,6 +1,6 @@
 # claude-game-bar
 
-A status bar for the Claude Code CLI that draws the session as a game HUD (DOOM, Minecraft).
+A bar for the Claude Code CLI that draws the session as a game HUD (DOOM, Minecraft) under the prompt.
 
 ## Language
 
@@ -10,24 +10,23 @@ Spoken communication with the user is in Czech.
 
 ## Project Overview
 
-A platform plus game data. The platform reads the Claude Code session (usage, rate limits, model, project, agents, tasks, system), turns it into raw metric values and a game-neutral reaction, and draws a skin through a render daemon and a bash client. A skin is an entry point into a TOML tree of shared nodes (containers and metric visuals); a game is only a folder of data: a manifest, one skin file of named skins, and assets published as its own npm package. Nothing in the platform knows about a particular game; games are reached only through the registry. The skin engine's design is `docs/ideation/2026-11-20-skin-component-system.md`.
+A platform plus game data, written in Rust, with a thin TypeScript Claude Code mod in front of it. The platform reads the Claude Code session (usage, rate limits, model, project, agents, tasks, system), turns it into raw metric values and a game-neutral reaction, and draws a skin. A skin is an entry point into a TOML tree of shared nodes (containers and metric visuals); a game is only a folder of data: a manifest, one skin file of named skins, and assets published as their own npm package. Nothing in the platform knows about a particular game; games are reached only through the registry. The skin engine's design is `docs/ideation/2026-11-20-skin-component-system.md`.
 
-Layers under `src/`:
-- entry files with stable paths: `hook.js`, `statusline.js`, `daemon.js`, `gamebar-client.sh` (and the shim `doombar-client.sh`), plus `render-core.js` (the shared render), `render.js` (`renderSession`, the render with skin scripts), `skin-select.js` (which skin a session draws), `skin-assets.js`, `theme.js` and `package-root.js`;
-- `platform/`: runtime directory and file names, settings from the environment (`GAMEBAR_*` with `DOOMBAR_*` fallbacks), journal, daemon supervision, sweep, reaper, git and MSYS snapshots, the frame file, the asset store (`assets.js`) and the script worker (`scripts/`);
-- `metrics/`: the metric catalogue (each metric's value type), raw metric values, the bounded formatters (`format.js`) and the game-neutral reaction;
-- `kit/`: drawing primitives, `layout/` (skin loader, variables, expressions, resolve, fit, draw), `nodes/` (containers and visuals), `skin/` (script pass, warning line), the chat's metrics library, the ANSI escapes and the glyph raster;
-- `install/`: settings, the statusLine command, daemons, the old package, the emoji font;
-- `games/`: the registry (`games/index.js`) and one data folder per game (`game.toml` and `<game>.toml`, its skins as entries):
+Each session's bar is one process, `claude-game-bar bar`, the child of the Claude Code mod in `mod/`. The mod and the process speak JSON lines over the process's stdin and stdout; there is no shared daemon and no statusLine command. The version is 4.0, in development; claude-game-bar 3.x (Node.js and bash) is discontinued and is not in this repository.
+
+Layout:
+- `crates/gamebar-core/`: the render core. Metrics and the reaction (`metrics/`), the game registry (`games.rs`), skin selection (`select.rs`), the skin loader, variables and expression language (`skin/`), containers and visuals (`nodes/`), fit and draw (`layout/`), the image raster (`raster/`), the platform's chat library (`chat.rs`) and the data engine for skin scripts (`script/`). It does no I/O of its own: every read and write goes through a `Host`, so recorded inputs replay exactly.
+- `crates/gamebar/`: the `claude-game-bar` binary. Modes: `--version`, `bar` (one session's whole bar, `bar/`) and `retire-3x`. Also the live host (`host/`), the asset store that fetches pinned asset packages from the npm registry (`assets/`), the file lock, the runtime directory and the install records (`install/`, `identity.rs`).
+- `crates/xtask/`: developer tooling (`cargo xtask measure`, `cargo xtask spawn-loop`).
+- `mod/`: the Claude Code mod, plugin `game-bar`. It starts the binary for each session, forwards the session's data and events to it and draws the frames it returns.
+- `games/<game>/`: the bundled games, `game.toml` (the manifest) and `<game>.toml` (its skins as named entries):
   - `default/`: the built-in one-row game, drawn when nothing is chosen;
-  - `doom/`: skins `doom` (tall, balanced, compact and line in one tree), `doom-minimal`, `doom-compact` and `doom-line`; the 2.x names `doom-full` and `doom-standard` map to `doom`;
-  - `minecraft/`: skin `minecraft`; the 2.x name `minecraft-compact` maps to it.
+  - `doom/`: skins `doom` (tall, balanced, compact and line in one tree), `doom-minimal`, `doom-compact` and `doom-line`;
+  - `minecraft/`: skin `minecraft`.
+- `packages/<game>/`: the game's assets (images, scripts and their TOML data forms, conversation libraries), the source of the npm package `@claude-game-bar/<game>`, pinned by version and integrity in the game's manifest.
+- `corpus/`: recorded render cases that the Rust tests replay byte for byte. It is frozen data: no recorded file is edited to make a case pass (`corpus/divergences.md`).
 
-The Rust rewrite, 4.0, lives in `crates/` (`gamebar-core`, the render core; `gamebar`, the binary; `xtask`, developer tooling) and does not ship yet. In 4.0 each session's bar is one process, `claude-game-bar bar`, the child of the Claude Code mod in `mod/`; there is no shared daemon. `claude-game-bar retire-3x` removes 3.x's settings wiring once the plugin can take over.
-
-Game assets (images, scripts, conversation libraries) live in `packages/<game>/`, the source of the npm package `@claude-game-bar/<game>`, pinned by version and integrity in the game's manifest.
-
-`bin/cli.js` is the `claude-game-bar` command. `docs/architecture.md` describes how the bar is built; `CONTRIBUTING.md` describes how to add a game, the skin format, the skin script interface and releases. Open proposals and bugs are GitHub Issues (`docs/BACKLOG.md` only maps the old backlog IDs).
+`docs/architecture.md` describes how the bar is built; `CONTRIBUTING.md` describes the pull-request workflow, adding a game and the skin format. Open proposals and bugs are GitHub Issues (`docs/BACKLOG.md` only maps the old backlog IDs).
 
 The DOOM game's mapping: usage headroom is the mugshot's health, the 5h and 7d rate limits and the context window are bars, and the reaction is the face. The Minecraft game's mapping: the 5h rate limit is the hearts, context is hunger, the 7d rate limit is the XP bar, and the rest is a 9-slot hotbar.
 
@@ -41,20 +40,8 @@ The bar started as a DOOM HUD; `docs/ideation/2026-06-06-doom-statusbar-ideation
 - When investigating an unknown JSON schema for a live tool (statusLine, hooks, etc.), grep the codebase first to find all current field references, then fetch the official docs URL, then read any cached tool-result files — in that order — before writing any diagnostic helper script.
 <!-- /claude-evolve:rule -->
 
-<!-- claude-evolve:rule id=r_mqta7jxz_b7vx score=5.1 created=2026-06-25 source=observation complexity=simple -->
-- After writing any script that touches settings.json (statusLine, hooks), immediately verify with a node -e inline script that reads settings.json and confirms the critical field is still intact and unchanged.
-<!-- /claude-evolve:rule -->
-
 <!-- claude-evolve:rule id=r_mqtcaklb_ii66 score=5.4 created=2026-06-25 source=observation complexity=simple -->
 - When committing a feature that replaces a calculation model, include the new test file in the same atomic commit alongside the changed source files
-<!-- /claude-evolve:rule -->
-
-<!-- claude-evolve:rule id=r_mqtcmu5g_jkjq score=5 created=2026-06-25 source=observation complexity=simple -->
-- When cutting a new minor/patch release, commit CHANGELOG.md first as a separate commit, then run `npm version` — never bundle changelog edits into the version bump commit
-<!-- /claude-evolve:rule -->
-
-<!-- claude-evolve:rule id=r_mqtcmu5m_3cac score=5 created=2026-06-25 source=observation complexity=simple -->
-- After `npm version` push and CI publish, verify the deployed version both via `gh run watch` (CI outcome) and `npm view <pkg> version` (registry truth) in the same command chain
 <!-- /claude-evolve:rule -->
 
 <!-- claude-evolve:rule id=r_mqtcmu5u_puei score=5 created=2026-06-25 source=observation complexity=simple -->

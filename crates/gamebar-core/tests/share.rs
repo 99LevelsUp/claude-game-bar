@@ -1,6 +1,5 @@
 //! Sharing room along one axis, and the container settings that place what was shared: a list's
-//! `align`, an anchor's `balance = "free"`, a grid's `columns` and a box's `title_align`. Ported
-//! from test/nodes/share.test.mjs.
+//! `align`, an anchor's `balance = "free"`, a grid's `columns` and a box's `title_align`.
 
 mod common;
 

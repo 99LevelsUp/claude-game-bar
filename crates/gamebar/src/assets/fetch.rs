@@ -20,7 +20,7 @@ pub const NPM_REGISTRY: &str = "https://registry.npmjs.org";
 pub const MAX_DOWNLOAD: u64 = 50 * 1024 * 1024;
 /// The time to connect, TLS handshake included.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-/// The time for the whole download, as 3.x's npm install timeout.
+/// The time for the whole download.
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// The tarball URL of `pin` in the registry at `registry` (no trailing slash needed):

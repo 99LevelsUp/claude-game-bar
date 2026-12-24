@@ -1,12 +1,14 @@
 //! A PNG decoder for the images skins draw.
 //!
 //! Minimal, enough for the face sprites: 8-bit greyscale, grey+alpha, RGB, RGBA and palette
-//! images, no interlace. It is as lenient as 3.x's: chunk CRCs are not checked, a chunk cut short
-//! by the end of the file is read as far as it goes, pixel data that ends early reads as zero, a
-//! palette index past the palette's end gives zero, and an unknown filter type leaves its line
-//! unfiltered. Everything 3.x threw on is an error here, and so, unlike in 3.x, is an image past
-//! [`MAX_SIDE`] pixels on a side. Data that inflates past the scanlines the header declares is
-//! inflated only that far; the rest is ignored, as 3.x ignored it, so it is never held in memory.
+//! images, no interlace. It is lenient: chunk CRCs are not checked, a chunk cut short by the end
+//! of the file is read as far as it goes, pixel data that ends early reads as zero, a palette
+//! index past the palette's end gives zero, and an unknown filter type leaves its line
+//! unfiltered. A missing signature, a chunk length or header size cut off by the end of the file,
+//! a bit depth other than 8, interlace, an unknown colour type, a broken zlib stream and a failed
+//! allocation are errors, and so is an image past [`MAX_SIDE`] pixels on a side. Data that
+//! inflates past the scanlines the header declares is inflated only that far; the rest is
+//! ignored, so it is never held in memory.
 
 /// A decoded image: 4 bytes (r, g, b, a) per pixel, row by row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,9 +36,8 @@ fn sub(buf: &[u8], from: usize, to: usize) -> &[u8] {
 /// colour composite at 32 bytes a pixel (512 MiB at 4096 x 4096), and the cells it converts are
 /// as many as the image is wide; those sizes come from the width and height a PNG's header
 /// declares, which can be anything up to 2^32 - 1. Bounding each side bounds both, where bounding
-/// the area alone would let a 16777216 x 1 image through. 3.x had no limit and threw when an
-/// allocation failed, which failed the render; here a larger image is unreadable and its element
-/// draws its default.
+/// the area alone would let a 16777216 x 1 image through. A larger image is unreadable and its
+/// element draws its default; it does not fail the render.
 pub const MAX_SIDE: usize = 4096;
 
 const TOO_LARGE: &str = "image too large";
@@ -106,10 +107,10 @@ pub fn decode_png(buf: &[u8]) -> Result<Image, String> {
     }
     let stride = width * ch;
     let scanlines = (stride + 1) * height;
-    // Node's inflateSync: a zlib stream, its header and checksum checked; bytes after its end
-    // are ignored. Data past the scanlines is never read by the filter loop below, so a stream
-    // that would inflate further keeps its first `scanlines` bytes, as 3.x used them (some
-    // encoders pad the stream); only the checksum of the unread rest goes unchecked.
+    // A zlib stream, its header and checksum checked; bytes after its end are ignored. Data past
+    // the scanlines is never read by the filter loop below, so a stream that would inflate
+    // further keeps its first `scanlines` bytes (some encoders pad the stream); only the
+    // checksum of the unread rest goes unchecked.
     let raw = match miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&idat, scanlines) {
         Ok(raw) => raw,
         Err(e) if e.status == miniz_oxide::inflate::TINFLStatus::HasMoreOutput => e.output,
@@ -135,8 +136,7 @@ pub fn decode_png(buf: &[u8]) -> Result<Image, String> {
             } else {
                 0
             };
-            // A byte past the end of the data is undefined in 3.x, which every filter turns
-            // into NaN and the store into 0.
+            // A byte past the end of the data stores 0, whatever the filter.
             let v = match raw.get(start + 1 + x) {
                 None => 0,
                 Some(&v) => {
@@ -166,7 +166,7 @@ pub fn decode_png(buf: &[u8]) -> Result<Image, String> {
     let n = width.checked_mul(height);
     let mut rgba = alloc(n.and_then(|n| n.checked_mul(4)))?;
     let n = n.unwrap_or_default();
-    // A palette entry past the palette's end is undefined in 3.x, stored as 0.
+    // A palette entry past the palette's end is stored as 0.
     let pal = |p: usize| palette.map(|pl| pl.get(p).copied().unwrap_or(0));
     for i in 0..n {
         let (s, t) = (i * ch, i * 4);
@@ -327,8 +327,8 @@ mod tests {
     #[test]
     fn a_header_past_the_pixel_limit_and_a_zlib_bomb_are_refused() {
         // A 2x2 grey image has 6 bytes of scanlines; a stream with padding after them still
-        // decodes, as in 3.x, and one that would inflate to 1 MiB is inflated only those 6 bytes
-        // instead of whole.
+        // decodes, and one that would inflate to 1 MiB is inflated only those 6 bytes instead of
+        // whole.
         let padded = decode_png(&tiny(0, &[0, 1, 2, 0, 3, 4, 9], &[])).unwrap();
         assert_eq!(
             padded,

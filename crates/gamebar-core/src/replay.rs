@@ -1,7 +1,7 @@
-//! Recorded cases: what a 3.x render read from outside and what it drew, and a [`Host`] that
-//! plays such a case back.
+//! Recorded cases: what a render of the former bar read from outside and what it drew (the
+//! corpus was recorded from it), and a [`Host`] that plays such a case back.
 //!
-//! A case is a directory written by the 3.x recorder: `case.json` (the clock, environment,
+//! A case is a directory written by the recorder: `case.json` (the clock, environment,
 //! payload and every outside read in the order made), `state/before/<root>/<path>` and
 //! `state/after/<root>/<path>` (the bar's own state files around the render) and `output.txt`
 //! (the lines drawn). Paths of the bar's own directories are written with a root token
@@ -28,7 +28,7 @@ pub struct Case {
     pub after: BTreeMap<String, Vec<u8>>,
 }
 
-/// `decode` of the 3.x recorder: JSON in which `{"$number": "Infinity"}` and
+/// The recorder's JSON, decoded: JSON in which `{"$number": "Infinity"}` and
 /// `{"$undefined": true}` stand for the values plain JSON cannot hold.
 pub fn decode(text: &str) -> Result<Value, String> {
     Ok(revive(json_parse(text)?))
@@ -65,7 +65,7 @@ fn revive(v: Value) -> Value {
     }
 }
 
-/// `encode` of the 3.x recorder: JSON that keeps Infinity, NaN and undefined.
+/// The recorder's JSON, encoded: JSON that keeps Infinity, NaN and undefined.
 pub fn encode(v: &Value) -> String {
     json_stringify(&bury(v), "").unwrap_or_default()
 }
@@ -190,12 +190,12 @@ fn replace_all_bytes(buf: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     out
 }
 
-/// 4.0 keeps 3.x's two rate files, the pool and the rate-health accumulator, as two parts of one
-/// shared file. A replay is compared with 3.x's recording by reading each 3.x file back from its
-/// part; a file whose part the shared file lacks is read as it is.
+/// The bar keeps the two recorded rate files, the pool and the rate-health accumulator, as two
+/// parts of one shared file. A replay is compared with the recording by reading each recorded file
+/// back from its part; a file whose part the shared file lacks is read as it is.
 struct RatesView {
     file: String,
-    /// The shared file is the one `GAMEBAR_RATELIMITS` names, where 3.x kept its pool.
+    /// The shared file is the one `GAMEBAR_RATELIMITS` names, where the recording kept its pool.
     set: bool,
     runtime: String,
     pool_name: String,
@@ -205,8 +205,8 @@ struct RatesView {
 }
 
 impl RatesView {
-    /// The bytes of the 3.x file `file` as the shared file holds it; None when `file` is not one
-    /// of the two or its part is missing.
+    /// The bytes of the recorded file `file` as the shared file holds it; None when `file` is not
+    /// one of the two or its part is missing.
     fn part_for(&self, host: &CaseHost, file: &str) -> Option<Option<Vec<u8>>> {
         if self.set && host.key(file) == host.key(&self.file) {
             return Some(self.pool.clone());
@@ -443,12 +443,13 @@ impl<'a> CaseHost<'a> {
         out
     }
 
-    /// The shared rate file the replay wrote, as 3.x's two files, or None when it wrote none.
+    /// The shared rate file the replay wrote, as the two recorded files, or None when it wrote
+    /// none.
     fn rates_view(&self) -> Option<RatesView> {
         let runtime = self.root("runtime");
         let (file, set, key) = match self.env.get("GAMEBAR_RATELIMITS") {
             Some(set) if !set.is_empty() => {
-                // The account the render read, which names 3.x's rate-health file.
+                // The account the render read, which names the recorded rate-health file.
                 let key = self
                     .observed
                     .get("account")
@@ -472,7 +473,7 @@ impl<'a> CaseHost<'a> {
         let bytes = self.files.get(self.find_file(&file)?)?;
         let doc = json_parse(&String::from_utf8_lossy(bytes)).ok()?;
         if !doc.as_obj()?.has("v") {
-            return None; // still the pool 3.x wrote there
+            return None; // still the recorded pool
         }
         let part = |k: &str| match doc.get(k) {
             v @ Value::Obj(_) => json_stringify(v, "").map(String::into_bytes),

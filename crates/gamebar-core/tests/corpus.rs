@@ -1,7 +1,9 @@
-//! The conformance corpus: every case the 3.x recorder harvested is drawn again by the core and
-//! must match 3.x byte for byte: the lines drawn, every state file after the render and the
-//! script state. A case that cannot match carries its reason in `corpus/divergences.md`; no
-//! recorded file is ever edited to make a case pass.
+//! The conformance corpus: every recorded case (harvested from the 3.x bar, which no longer exists)
+//! is drawn again by the core and must match its recording byte for byte: the lines drawn, every
+//! state file after the render and the script state. A case that cannot match carries its reason
+//! in `corpus/divergences.md`; no recorded file is ever edited to make a case pass. The one
+//! exception: when the bundled games moved from `src/games/` to `games/` (19.12.2026), the games
+//! path recorded in the script state keys was rewritten to the new folder, and nothing else.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -189,7 +191,7 @@ fn every_corpus_case_matches_3x() {
     );
     assert!(
         failed.is_empty(),
-        "cases that differ from 3.x:\n{}",
+        "cases that differ from their recorded output:\n{}",
         failed.join("\n")
     );
 }
@@ -197,7 +199,7 @@ fn every_corpus_case_matches_3x() {
 /// A case harvested in one time zone draws the same on a runner in another: the core takes the
 /// time of day only from the recorded "sys.clock" read, never from the host's UTC offset. Every
 /// case that read the clock is drawn again with its recorded offset (UTC on every harvest) moved
-/// to CET's, and must still match 3.x byte for byte.
+/// to CET's, and must still match its recording byte for byte.
 #[test]
 fn the_clock_does_not_follow_the_hosts_utc_offset() {
     let root = repo_root();
