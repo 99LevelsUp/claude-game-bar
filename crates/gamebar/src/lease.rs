@@ -97,7 +97,7 @@ pub fn read(file: &Path) -> Option<Reading> {
     })
 }
 
-fn lock_of(file: &Path) -> PathBuf {
+pub(crate) fn lock_of(file: &Path) -> PathBuf {
     let mut lock = file.as_os_str().to_owned();
     lock.push(".lock");
     lock.into()

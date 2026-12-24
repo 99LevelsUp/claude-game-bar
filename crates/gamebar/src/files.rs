@@ -12,6 +12,13 @@ pub(crate) fn unguessable() -> String {
     format!("{:016x}", RandomState::new().hash_one(std::process::id()))
 }
 
+/// Where a file is written before it takes the place of `file`.
+pub(crate) fn temporary(file: &Path) -> PathBuf {
+    let mut tmp = file.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", unguessable()));
+    tmp.into()
+}
+
 /// Writes `text` to `file` through a temporary file beside it.
 pub(crate) fn write_atomic(file: &Path, text: &str) -> io::Result<()> {
     write_atomic_bytes(file, text.as_bytes())
@@ -25,9 +32,7 @@ pub(crate) fn write_atomic_bytes(file: &Path, bytes: &[u8]) -> io::Result<()> {
     let _turn = WRITING
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut tmp = file.as_os_str().to_owned();
-    tmp.push(format!(".{}.tmp", unguessable()));
-    let tmp = PathBuf::from(tmp);
+    let tmp = temporary(file);
     let mut new = File::create_new(&tmp)?;
     let written = new.write_all(bytes);
     // Windows renames no file that is open.

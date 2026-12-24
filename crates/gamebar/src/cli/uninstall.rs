@@ -60,11 +60,7 @@ pub fn uninstall(setup: &Setup, out: &mut dyn Write) -> Result<bool, String> {
     for dir in installs.into_iter().chain([&*skins, user_dir]) {
         let _ = fs::remove_dir(dir);
     }
-    // The temporary directory is not the bar's, however empty.
-    let is_temp = |dir: &Path| dir.canonicalize().ok() == std::env::temp_dir().canonicalize().ok();
-    if !is_temp(&setup.runtime_dir) {
-        let _ = fs::remove_dir(&setup.runtime_dir);
-    }
+    remove_empty_unless(&setup.runtime_dir, &std::env::temp_dir());
 
     for one in &left {
         say(out, &format!("Not removed: {one}"));
@@ -175,6 +171,13 @@ fn is_shared(name: &str) -> bool {
         .is_some_and(|(what, version)| is_plain(what) && version.parse::<u32>().is_ok())
 }
 
+/// Removes `dir` when it is empty, but never the temporary directory `temp`, which is not the bar's.
+fn remove_empty_unless(dir: &Path, temp: &Path) {
+    if dir.canonicalize().ok() != temp.canonicalize().ok() {
+        let _ = fs::remove_dir(dir);
+    }
+}
+
 /// Moves the program `exe` into the first of `folders` that takes it.
 fn move_out(exe: &Path, folders: [&PathBuf; 2]) -> Option<PathBuf> {
     let name = format!("claude-game-bar-removed-{}.exe", std::process::id());
@@ -201,21 +204,24 @@ fn remove(path: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use gamebar_core::metrics::ratelimits::shared_rates_file_name;
+
     use super::*;
+    use crate::files::temporary;
 
     #[test]
     fn only_what_a_bar_writes_is_shared() {
         let dir = Path::new("rt");
-        let of = |path: PathBuf| path.file_name().unwrap().to_string_lossy().into_owned();
-        let rates = gamebar_core::metrics::ratelimits::shared_rates_file_name;
+        let of = |path: &Path| path.file_name().unwrap().to_string_lossy().into_owned();
         let made = [
-            of(lease::file(dir, "git-0f")),
-            rates(None),
-            rates(Some("0f1e")),
+            of(&lease::file(dir, "git-0f")),
+            shared_rates_file_name(None),
+            shared_rates_file_name(Some("0f1e")),
         ];
         for name in &made {
-            for end in ["", ".lock", ".0123456789abcdef.tmp"] {
-                assert!(is_shared(&format!("{name}{end}")), "{name}{end}");
+            let file = dir.join(name);
+            for made in [lease::lock_of(&file), temporary(&file), file] {
+                assert!(is_shared(&of(&made)), "{made:?}");
             }
             for end in [".bak", ".tmp", ".mine.tmp", ".lock.zip"] {
                 assert!(!is_shared(&format!("{name}{end}")), "{name}{end}");
@@ -231,6 +237,17 @@ mod tests {
         ] {
             assert!(!is_shared(name), "{name}");
         }
+    }
+
+    #[test]
+    fn the_temporary_directory_stays_however_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (temp, own) = (tmp.path().join("temp"), tmp.path().join("own"));
+        for dir in [&temp, &own] {
+            fs::create_dir(dir).unwrap();
+            remove_empty_unless(dir, &own.join("../temp"));
+        }
+        assert!(temp.exists() && !own.exists());
     }
 
     #[test]
