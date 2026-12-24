@@ -4,16 +4,18 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use gamebar_core::cells::Cells;
 use gamebar_core::glyph_sets::GlyphSets;
 use gamebar_core::host::FsError;
-use gamebar_core::lua::{ErrorKind, Frame, Package, Surface};
+use gamebar_core::lua::Package;
 use gamebar_core::metrics::value::{MetricValue, Values};
 use gamebar_core::raster::tile::{Job, Tile, convert};
-use gamebar_core::text::{JoinedEmoji, strip_ansi};
+use gamebar_core::text::strip_ansi;
 
-use crate::frames::{Skin, TRIES, show};
+use crate::frames::{Skin, show};
 use crate::golden::repository;
+use crate::play::{play, tried};
+
+const SIZE: (usize, usize) = (80, 5);
 
 fn doom() -> Skin {
     Skin::open(&repository().join("skins/doom")).unwrap()
@@ -39,48 +41,6 @@ impl Package for Noting {
     }
 }
 
-/// Draws `skin` in 80 times 5 cells four times a second, with each of `steps` for some seconds, and
-/// calls `each` with the quarter of a second and the lines. None when a script ran out of time.
-fn play(
-    skin: &Skin,
-    glyphs: GlyphSets,
-    steps: &[(Values, u32)],
-    mut each: impl FnMut(u32, Vec<String>),
-) -> Option<()> {
-    let script = match skin.load() {
-        Err(e) if e.kind == ErrorKind::Budget => return None,
-        script => script.unwrap(),
-    };
-    let quarters = steps.iter().flat_map(|(values, seconds)| {
-        let values = Rc::new(values.clone());
-        (0..4 * seconds).map(move |_| values.clone())
-    });
-    for (quarter, values) in (0..).zip(quarters) {
-        script.frame(&Frame {
-            now: f64::from(quarter) / 4.0,
-            values: Some(values),
-            surfaces: &[(Surface::Under, 80, 5)],
-            glyphs,
-            joined: JoinedEmoji::default(),
-        });
-        if let Some(e) = script.error(Surface::Under) {
-            assert_eq!(e.kind, ErrorKind::Budget, "{}", e.message);
-            return None;
-        }
-        let mut cells = Cells::new(80, 5);
-        script.draw(Surface::Under, &mut cells);
-        assert_eq!(script.take_notices(), Vec::<String>::new());
-        each(quarter, cells.lines());
-    }
-    Some(())
-}
-
-/// What the first try gives in which no script ran out of time.
-fn tried<T>(attempt: impl Fn() -> Option<T>) -> T {
-    let done = (0..TRIES).find_map(|_| attempt());
-    done.expect("the scripts have the time they need")
-}
-
 fn reaction(flash: Option<&str>, health: f64) -> Values {
     let flash = flash.map(|flash| ("reaction.flash", MetricValue::Enum(flash.into())));
     let health = ("reaction.health", MetricValue::Count(health));
@@ -100,7 +60,7 @@ fn faces(steps: &[(Values, u32)]) -> Vec<(u32, String)> {
             ..skin
         };
         let mut faces = Vec::new();
-        play(&skin, GlyphSets::default(), steps, |quarter, _| {
+        play(&skin, SIZE, GlyphSets::default(), steps, |quarter, _| {
             let new = package.faces.take().into_iter();
             faces.extend(new.map(|face| (quarter, face)));
         })?;
@@ -167,13 +127,19 @@ fn a_calm_face_looks_elsewhere_every_two_seconds() {
         let mut last = None;
         let mut changes = Vec::new();
         let steps = [(reaction(None, 2.0), 12)];
-        play(&doom(), GlyphSets::default(), &steps, |quarter, lines| {
-            if last.as_ref().is_some_and(|last| *last != lines) {
-                changes.push(quarter);
-            }
-            looks.insert(lines.clone());
-            last = Some(lines);
-        })?;
+        play(
+            &doom(),
+            SIZE,
+            GlyphSets::default(),
+            &steps,
+            |quarter, lines| {
+                if last.as_ref().is_some_and(|last| *last != lines) {
+                    changes.push(quarter);
+                }
+                looks.insert(lines.clone());
+                last = Some(lines);
+            },
+        )?;
         Some((changes, looks.len()))
     });
     assert_eq!((changes.len(), looks), (5, 3), "{changes:?}");
@@ -212,7 +178,7 @@ fn a_count_that_comes_later_is_whole() {
     ] {
         let lines = tried(|| {
             let mut all = Vec::new();
-            play(&doom(), glyphs, &steps, |_, lines| {
+            play(&doom(), SIZE, glyphs, &steps, |_, lines| {
                 all.push(strip_ansi(&lines.join("\n")));
             })?;
             Some(all)

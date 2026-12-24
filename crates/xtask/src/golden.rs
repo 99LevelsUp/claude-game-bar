@@ -17,7 +17,7 @@ const USAGE: &str = "usage: cargo xtask golden check|show|accept|rects
   accept  makes the cells golden, once somebody looked at them
   rects   makes the places of the elements golden, after a change of the skins themselves";
 
-const SKINS: [&str; 3] = ["minimal", "test", "doom"];
+const SKINS: [&str; 4] = ["minimal", "test", "doom", "minecraft"];
 const SIZES: [(usize, usize); 5] = [(58, 3), (80, 5), (120, 5), (160, 5), (200, 5)];
 
 /// The top of the repository.

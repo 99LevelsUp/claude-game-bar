@@ -1,0 +1,44 @@
+under 200x5
+  anchor 0,0 200x5
+  anchor[1] grid 0,0 57x5
+  anchor[1] grid[1] chat 0,3 57x2
+  anchor[1] grid[1] chat[1] text 0,3 57x1
+  anchor[1] grid[1] chat[2] text 0,4 57x1
+  anchor[2] grid 59,0 82x5
+  anchor[2] grid[1] hud 59,0 82x5
+  anchor[2] grid[1] hud[1] status 59,0 82x1
+  anchor[2] grid[1] hud[1] status[1] meter 59,0 19x1
+  anchor[2] grid[1] hud[1] status[2] meter 121,0 20x1
+  anchor[2] grid[1] hud[2] level 59,1 82x1
+  anchor[2] grid[1] hud[2] level[1] grid 59,1 82x1
+  anchor[2] grid[1] hud[2] level[1] grid[1] bar 59,1 82x1
+  anchor[2] grid[1] hud[2] level[2] grid 59,1 82x1
+  anchor[2] grid[1] hud[2] level[2] grid[1] text 97,1 5x1
+  anchor[2] grid[1] hud[3] hotbar 59,2 82x3
+  anchor[2] grid[1] hud[3] hotbar[1] row 60,3 8x1
+  anchor[2] grid[1] hud[3] hotbar[1] row[1] text 60,3 2x1
+  anchor[2] grid[1] hud[3] hotbar[1] row[2] text 63,3 5x1
+  anchor[2] grid[1] hud[3] hotbar[2] row 69,3 8x1, shrunk from 9 columns
+  anchor[2] grid[1] hud[3] hotbar[2] row[1] text 69,3 2x1
+  anchor[2] grid[1] hud[3] hotbar[2] row[2] text 72,3 5x1, shrunk from 6 columns
+  anchor[2] grid[1] hud[3] hotbar[3] row 78,3 8x1
+  anchor[2] grid[1] hud[3] hotbar[3] row[1] text 78,3 2x1
+  anchor[2] grid[1] hud[3] hotbar[3] row[2] text 81,3 5x1
+  anchor[2] grid[1] hud[3] hotbar[4] row 87,3 8x1
+  anchor[2] grid[1] hud[3] hotbar[4] row[1] text 87,3 2x1
+  anchor[2] grid[1] hud[3] hotbar[4] row[2] text 90,3 5x1
+  anchor[2] grid[1] hud[3] hotbar[5] row 96,3 8x1
+  anchor[2] grid[1] hud[3] hotbar[5] row[1] text 96,3 2x1
+  anchor[2] grid[1] hud[3] hotbar[5] row[2] text 99,3 5x1
+  anchor[2] grid[1] hud[3] hotbar[6] row 105,3 8x1
+  anchor[2] grid[1] hud[3] hotbar[6] row[1] text 105,3 2x1
+  anchor[2] grid[1] hud[3] hotbar[6] row[2] text 108,3 5x1
+  anchor[2] grid[1] hud[3] hotbar[7] row 114,3 8x1
+  anchor[2] grid[1] hud[3] hotbar[7] row[1] text 114,3 2x1
+  anchor[2] grid[1] hud[3] hotbar[7] row[2] text 117,3 5x1
+  anchor[2] grid[1] hud[3] hotbar[8] row 123,3 8x1
+  anchor[2] grid[1] hud[3] hotbar[8] row[1] text 123,3 2x1
+  anchor[2] grid[1] hud[3] hotbar[8] row[2] text 126,3 4x1
+  anchor[2] grid[1] hud[3] hotbar[9] row 132,3 8x1
+  anchor[2] grid[1] hud[3] hotbar[9] row[1] text 132,3 2x1
+  anchor[2] grid[1] hud[3] hotbar[9] row[2] text 135,3 5x1

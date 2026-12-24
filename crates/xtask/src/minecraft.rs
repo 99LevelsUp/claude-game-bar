@@ -1,0 +1,337 @@
+//! Tests of `skins/minecraft`: what the hearts and the hunger count, which slot is in the hand and
+//! what the chat says.
+
+use gamebar_core::glyph_sets::GlyphSets;
+use gamebar_core::metrics::value::{Item, MetricValue, Values};
+use gamebar_core::text::strip_ansi;
+
+use crate::frames::{Skin, show};
+use crate::golden::repository;
+use crate::play::{play, tried};
+
+const WHITE: &str = "38;2;255;255;255";
+
+fn minecraft() -> Skin {
+    Skin::open(&repository().join("skins/minecraft")).unwrap()
+}
+
+/// The lines, with their colours, at the end of each of `steps`.
+fn lines_after(size: (usize, usize), steps: &[(Values, u32)]) -> Vec<Vec<String>> {
+    tried(|| {
+        let mut all = Vec::new();
+        play(
+            &minecraft(),
+            size,
+            GlyphSets::default(),
+            steps,
+            |_, lines| {
+                all.push(lines);
+            },
+        )?;
+        let ends = steps.iter().scan(0, |end, (_, seconds)| {
+            *end += 4 * *seconds as usize;
+            Some(*end - 1)
+        });
+        Some(ends.map(|end| all[end].clone()).collect())
+    })
+}
+
+/// The messages that were seen in the chat while `steps` followed one another, in their order.
+fn chat(steps: &[(Values, u32)]) -> Vec<String> {
+    tried(|| {
+        let mut said: Vec<String> = Vec::new();
+        // So wide that no message takes two rows.
+        play(
+            &minecraft(),
+            (300, 5),
+            GlyphSets::default(),
+            steps,
+            |_, lines| {
+                for line in lines {
+                    let line = strip_ansi(&line);
+                    // The rest of the skin is in the middle.
+                    let line: String = line.chars().take(100).collect();
+                    let line = line.trim();
+                    if !line.is_empty() && !said.iter().any(|old| old == line) {
+                        said.push(line.into());
+                    }
+                }
+            },
+        )?;
+        Some(said)
+    })
+}
+
+fn items(field: &'static str, all: &[(&str, &str)]) -> MetricValue {
+    let item = |(key, text): &(&str, &str)| Item {
+        key: (*key).into(),
+        fields: vec![(field, MetricValue::text(*text))],
+    };
+    MetricValue::Items(all.iter().map(item).collect())
+}
+
+/// A session in which nothing happens, with `more`.
+fn session(more: impl IntoIterator<Item = (&'static str, MetricValue)>) -> Values {
+    let family = [
+        ("opus", "Opus 5"),
+        ("sonnet", "Sonnet 5"),
+        ("haiku", "Haiku 5"),
+    ];
+    let still = [
+        ("model.name", MetricValue::text("Opus 5")),
+        ("model.family", items("name", &family)),
+        ("context.used", MetricValue::Percent(40.0)),
+        ("limits.per5h", MetricValue::Percent(30.0)),
+        ("activity.errors", MetricValue::Count(3.0)),
+        ("git.ahead", MetricValue::Count(2.0)),
+    ];
+    still.into_iter().chain(more).collect()
+}
+
+#[test]
+fn hearts_are_what_is_left_of_the_limit_and_hunger_of_the_context() {
+    for (used, left) in [
+        (None, 10),
+        (Some(0.0), 10),
+        (Some(30.0), 7),
+        (Some(100.0), 0),
+    ] {
+        let used = used.map(MetricValue::Percent);
+        let of = |key| used.clone().map(|used| (key, used));
+        let values: Values = of("limits.per5h")
+            .into_iter()
+            .chain(of("context.used"))
+            .collect();
+        let lines = &lines_after((80, 5), &[(values, 1)])[0];
+        let status = strip_ansi(&lines[0]);
+        let marks: String = status.chars().filter(|c| "♥♡🍖🦴".contains(*c)).collect();
+        let gone = 10 - left;
+        let hearts = "♥".repeat(left) + &"♡".repeat(gone);
+        let hunger = "🦴".repeat(gone) + &"🍖".repeat(left);
+        assert_eq!(marks, hearts + &hunger, "{used:?}");
+    }
+}
+
+/// What is in the slot in the hand, the one between two white lines.
+fn held(lines: &[String]) -> String {
+    let slots = lines.iter().find(|line| line.contains('⏳')).unwrap();
+    let mut slots = slots.split('┃');
+    let mut before = slots.next().unwrap();
+    // The colour stands before the line that is drawn in it, unless it was set already.
+    let mut color = String::new();
+    for slot in slots {
+        if let Some((_, last)) = before.rsplit_once("38;2;") {
+            color = format!("38;2;{}", last.split(['m', ' ']).next().unwrap());
+        }
+        if color.starts_with(WHITE) {
+            return strip_ansi(slot).trim().into();
+        }
+        before = slot;
+    }
+    panic!("no slot is held");
+}
+
+#[test]
+fn the_slot_of_what_just_happened_is_in_the_hand() {
+    let of = |flash: &str| {
+        let flash = ("reaction.flash", MetricValue::Enum(flash.into()));
+        session([flash])
+    };
+    let steps = ["ouch", "kill", "evl", "dead"].map(|flash| (of(flash), 1));
+    let after = lines_after((80, 5), &steps);
+    let held: Vec<String> = after.iter().map(|lines| held(lines)).collect();
+    for (held, emoji) in held.iter().zip(["💥", "🧱", "🏆", "⏳"]) {
+        assert!(held.contains(emoji), "{held:?} {emoji}");
+    }
+}
+
+#[test]
+fn the_slot_stays_for_some_seconds_and_then_wanders() {
+    let ouch = ("reaction.flash", MetricValue::Enum("ouch".into()));
+    let mut steps = vec![(session([ouch]), 1), (session([]), 5)];
+    steps.extend((0..9).map(|_| (session([]), 7)));
+    let after = lines_after((80, 5), &steps);
+    let held: Vec<String> = after.iter().map(|lines| held(lines)).collect();
+    assert!(held[1].contains("💥"), "{held:?}");
+    let mut wandered = held[2..].to_vec();
+    assert!(wandered.windows(2).all(|two| two[0] != two[1]), "{held:?}");
+    wandered.sort();
+    wandered.dedup();
+    assert_eq!(wandered.len(), 9, "each slot has its turn: {held:?}");
+}
+
+#[test]
+fn the_chat_tells_what_happens() {
+    let agents = |all: &[(&str, &str)]| ("agents.list", items("label", all));
+    let percent = MetricValue::Percent;
+    let count = MetricValue::Count;
+    for (more, message) in [
+        (
+            vec![("activity.errors", count(4.0))],
+            "Opus 5 was slain by Zombie",
+        ),
+        (
+            vec![agents(&[("a", "reviewer")])],
+            "reviewer joined the game",
+        ),
+        (
+            vec![("git.ahead", count(0.0))],
+            "<Opus 5> nothing left to push. the chest is synced",
+        ),
+        (
+            vec![("git.pr", MetricValue::Enum("open".into()))],
+            "<Opus 5> a pull request is open. who wants to trade?",
+        ),
+        (
+            vec![("context.used", percent(80.0))],
+            "<Sonnet 5> Opus 5 eat something, your context is at 80%",
+        ),
+        (
+            vec![("limits.per5h", percent(90.0))],
+            "<Haiku 5> Opus 5 drink a potion!! 5h limit at 90%",
+        ),
+        (
+            vec![("limits.per5h", percent(1.0))],
+            "Opus 5 slept in a bed. the hearts are back",
+        ),
+        (
+            vec![("model.name", MetricValue::text("Haiku 5"))],
+            "Haiku 5 joined the game",
+        ),
+    ] {
+        // What was so from the start is no news.
+        let from_start = chat(&[(session(more.clone()), 4)]);
+        assert!(!from_start.iter().any(|m| m == message), "{from_start:?}");
+        // The pull request is news only after half a minute.
+        let said = chat(&[(session([]), 35), (session(more), 3)]);
+        assert!(said.iter().any(|m| m == message), "{message}: {said:?}");
+    }
+    let agent = agents(&[("a", "reviewer")]);
+    let said = chat(&[(session([agent]), 3), (session([]), 3)]);
+    assert!(
+        said.iter().any(|m| m == "reviewer left the game"),
+        "{said:?}"
+    );
+    // A limit that is not known is not one that is back.
+    let unknown = Values::from_iter([("model.name", MetricValue::text("Opus 5"))]);
+    let said = chat(&[(session([]), 3), (unknown, 3)]);
+    assert!(!said.iter().any(|m| m.contains("the hearts")), "{said:?}");
+}
+
+#[test]
+fn a_pull_request_that_is_found_late_is_no_news() {
+    let open = ("git.pr", MetricValue::Enum("open".into()));
+    let said = chat(&[(session([]), 10), (session([open]), 40)]);
+    assert!(!said.iter().any(|m| m.contains("pull request")), "{said:?}");
+}
+
+#[test]
+fn the_running_model_does_not_talk_to_itself() {
+    let long = ("model.name", MetricValue::text("Opus 5 (1M context)"));
+    let said = chat(&[(session([long]), 60)]);
+    assert!(
+        !said.iter().any(|m| m.starts_with("Opus 5 joined")),
+        "{said:?}"
+    );
+    assert!(!said.iter().any(|m| m.starts_with("<Opus 5> ")), "{said:?}");
+}
+
+#[test]
+fn a_task_is_announced_once_when_it_is_done() {
+    let task = |status: &str| {
+        let fields = vec![
+            ("status", MetricValue::Enum(status.into())),
+            ("title", MetricValue::text("Fix the door")),
+        ];
+        let item = Item {
+            key: "1".into(),
+            fields,
+        };
+        session([("tasks.list", MetricValue::Items(vec![item]))])
+    };
+    let message = "Opus 5 has made the advancement [Fix the door]";
+    let steps = [(task("pending"), 3), (task("completed"), 3)];
+    let last = &lines_after((300, 5), &steps)[1];
+    let times = last
+        .iter()
+        .filter(|line| strip_ansi(line).contains(message));
+    assert_eq!(times.count(), 1);
+    // Done before the session was looked at, and gone and back again.
+    let steps = [
+        (task("completed"), 3),
+        (session([]), 3),
+        (task("completed"), 3),
+    ];
+    assert!(!chat(&steps).iter().any(|m| m == message));
+}
+
+#[test]
+fn the_players_talk_while_nothing_happens() {
+    let known = session([
+        ("project.folder", MetricValue::text("house")),
+        ("git.branch", MetricValue::text("main")),
+        ("git.added", MetricValue::Count(12.0)),
+        ("git.removed", MetricValue::Count(3.0)),
+        ("session.cost", MetricValue::Money(1.5)),
+        ("session.duration", MetricValue::Duration(4000.0)),
+        ("limits.reset5h", MetricValue::Duration(7500.0)),
+        ("limits.per7d", MetricValue::Percent(20.0)),
+        ("system.clock", MetricValue::Time(80_000.0)),
+    ]);
+    let said = chat(&[(known, 600)]);
+    for message in [
+        "<Opus 5> house. it's going well",
+        "<Opus 5> 12 blocks placed, 3 mined",
+        "<Opus 5> $1.50. worth it",
+        "<Opus 5> 5h limit at 30%, back in 2h05m",
+        "<Opus 5> we've been at it for 1h06m",
+        "<Haiku 5> it's getting dark",
+    ] {
+        assert!(said.iter().any(|m| m == message), "{message}: {said:?}");
+    }
+    let speaks = |name: &str| said.iter().any(|m| m.starts_with(&format!("<{name}> ")));
+    assert!(
+        ["Opus 5", "Sonnet 5", "Haiku 5"].into_iter().all(speaks),
+        "{said:?}"
+    );
+    // Without anything known they still find something to say.
+    let said = chat(&[(Values::default(), 60)]);
+    assert!(said.len() > 3, "{said:?}");
+}
+
+#[test]
+fn old_messages_go_away() {
+    // Higher than the surface ever is, so that all of them are seen.
+    let lines = &lines_after((300, 40), &[(session([]), 600)])[0];
+    let messages = lines.iter().filter(|line| {
+        let left: String = strip_ansi(line).chars().take(100).collect();
+        !left.trim().is_empty()
+    });
+    assert_eq!(messages.count(), 12);
+}
+
+#[test]
+fn it_is_drawn_at_every_size() {
+    let skin = minecraft();
+    let sizes = (10..=240)
+        .step_by(5)
+        .flat_map(|w| [1, 2, 3, 4, 5, 9].map(|h| (w, h)));
+    for (width, height) in sizes {
+        let shown = show(&skin, width, height, None);
+        assert_eq!(shown.error, None, "{width}x{height}");
+        // Nothing of the hotbar's frame is missing.
+        let of = |name: &str| {
+            shown
+                .rects
+                .lines()
+                .find(|l| l.contains(&format!(" {name} ")))
+        };
+        assert_eq!(of("status").is_some(), height > 1, "{width}x{height}");
+        if let Some(hotbar) = of("hotbar") {
+            assert!(
+                !hotbar.contains("shrunk") && !hotbar.contains("dropped"),
+                "{width}x{height}: {hotbar}"
+            );
+        }
+    }
+}
