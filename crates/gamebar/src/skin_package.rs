@@ -19,6 +19,12 @@ use crate::skins::folder::MANIFEST;
 /// When a file was last written and how large it is; None when there is none.
 type Stamp = Option<(SystemTime, u64)>;
 
+/// A file as a script spelled it, which is how the system finds it, and what it was then.
+struct Seen {
+    path: String,
+    stamp: Stamp,
+}
+
 /// The most files of an own skin that are looked at each second. When it has more, they take turns.
 const WATCHED: usize = 200;
 /// The most files that are watched at all.
@@ -29,9 +35,9 @@ pub struct SkinPackage {
     root: PathBuf,
     /// Whether it is the user's own, whose scripts may write.
     is_own: bool,
-    /// The files that an own skin asked for, as they were then. Here and in `written` a file has one
-    /// name, however the script spells it.
-    seen: RefCell<BTreeMap<String, Stamp>>,
+    /// The files that an own skin asked for. Here and in `written` they are known by their names
+    /// as [`fold`] makes them, so that one file is not two when it is spelled in two ways.
+    seen: RefCell<BTreeMap<String, Seen>>,
     /// The files that its scripts wrote. Nobody looks at them: every session that draws the skin
     /// writes them, and would start the others anew for it.
     written: RefCell<BTreeSet<String>>,
@@ -65,13 +71,14 @@ impl SkinPackage {
         if !self.is_own {
             return;
         }
-        let path = fold(path);
+        let name = fold(path);
         let mut seen = self.seen.borrow_mut();
-        let is_known = seen.contains_key(&path) || self.written.borrow().contains(&path);
+        let is_known = seen.contains_key(&name) || self.written.borrow().contains(&name);
         if seen.len() < SEEN && !is_known {
             let root = self.root.canonicalize();
-            let stamp = root.ok().and_then(|root| stamp(&root, &path));
-            seen.insert(path, stamp);
+            let stamp = root.ok().and_then(|root| stamp(&root, path));
+            let path = path.into();
+            seen.insert(name, Seen { path, stamp });
         }
     }
 
@@ -87,10 +94,11 @@ impl SkinPackage {
             .chain(seen.range::<str, _>((Bound::Unbounded, Bound::Included(last.as_str()))))
             .take(WATCHED)
             .collect();
-        if let Some((path, _)) = next.last() {
-            last.clone_from(path);
+        if let Some((name, _)) = next.last() {
+            last.clone_from(name);
         }
-        next.into_iter().any(|(path, before)| now(path) != *before)
+        next.into_iter()
+            .any(|(_, file)| now(&file.path) != file.stamp)
     }
 
     fn read_file(&self, path: &str, most: usize) -> io::Result<Vec<u8>> {
@@ -132,11 +140,11 @@ impl Package for SkinPackage {
             ));
         }
         self.write_file(path, bytes).map_err(fs_error)?;
-        let path = fold(path);
-        self.seen.borrow_mut().remove(&path);
+        let name = fold(path);
+        self.seen.borrow_mut().remove(&name);
         let mut written = self.written.borrow_mut();
         if written.len() < SEEN {
-            written.insert(path);
+            written.insert(name);
         }
         Ok(())
     }
@@ -230,7 +238,7 @@ mod tests {
         link_dir(&victim, &root.join("out"));
         let package = SkinPackage::new(root, true);
         assert!(package.read("out/x", 1).is_err());
-        assert_eq!(package.seen.borrow()["out/x"], None);
+        assert_eq!(package.seen.borrow()["out/x"].stamp, None);
         fs::write(victim.join("x"), "22").unwrap();
         assert!(!package.has_changed());
     }
@@ -281,10 +289,18 @@ mod tests {
         assert!(!package.has_changed());
         // Windows finds the same file under both names.
         if cfg!(windows) {
-            assert_eq!(package.read("State", 9), Err(FsError::NotFound));
-            package.write("state", b"1").unwrap();
+            assert_eq!(package.read("state", 9), Err(FsError::NotFound));
+            package.write("State", b"1").unwrap();
             assert!(!package.has_changed());
         }
+        // In small letters this one is a name that nothing finds.
+        fs::write(root.join("İ"), "1").unwrap();
+        package.read("İ", 9).unwrap();
+        assert!(!package.has_changed());
+        fs::write(root.join("İ"), "by hand").unwrap();
+        assert!(package.has_changed());
+        package.write("İ", b"1").unwrap();
+        assert!(!package.has_changed());
         assert_eq!(package.read("c", 9), Err(FsError::NotFound));
         fs::write(root.join("c"), "by hand").unwrap();
         assert!(package.has_changed());
