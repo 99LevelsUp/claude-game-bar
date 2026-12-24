@@ -78,8 +78,8 @@ resume), it ends the old child's input and starts a new child that is sent the n
 id is compared on the mod's 1 s tick, so no single event is relied on. A child that sends no line
 for 5 s is closed and started again with a 1 to 30 s backoff; without a line the mod draws the last
 frame faint after 5 s and a notice after 30 s. After a `restart` line the version the mod wants
-starts; one that wants to hand over again is not followed, and a notice says so until the mod
-reloads. When the wanted version cannot take over, the one before it goes on, and the mod no longer
+starts; when that leads to the same binary again, it is not followed, and a notice says so until the
+mod reloads. When the wanted version cannot take over, the one before it goes on, and the mod no longer
 names a version to it.
 
 Which binary it starts, the mod finds out at every start (`mod/hooks/install.ts`). The install

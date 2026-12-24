@@ -18,7 +18,7 @@ The mod keeps one child per session:
 - a child whose first line is not `hello`, or that speaks another protocol, draws no frames: one
   notice shows until the mod reloads;
 - a child that finds the version the mod wants installed (`restart`) ends, and the mod starts that
-  version; one that wants to hand over again is not followed, and a notice says so. When the wanted
+  version; when that leads to the same binary again, it is not followed, and a notice says so. When the wanted
   version is damaged or does not start, the one before it goes on and a toast says why.
 
 It forwards the session's events to the child as `event` lines named like Claude Code's hook

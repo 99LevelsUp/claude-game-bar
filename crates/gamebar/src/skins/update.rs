@@ -31,7 +31,7 @@ pub const EVERY: Duration = Duration::from_secs(24 * 3600);
 /// The time until a source that did not answer is asked again.
 pub const AGAIN: Duration = Duration::from_secs(3600);
 
-const FILE: &str = ".update.json";
+pub(super) const FILE: &str = ".update.json";
 /// The most updates that are remembered as told of; the file is read up to a size.
 const WAITING: usize = 100;
 

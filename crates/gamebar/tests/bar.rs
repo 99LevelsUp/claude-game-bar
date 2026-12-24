@@ -1570,6 +1570,35 @@ fn an_installed_binary_draws_only_beside_its_own_manifest() {
     assert_eq!(first_word(&sb, &exe)["type"], "frame");
 }
 
+/// Whoever uninstalls takes the manifest away first, so that no bar starts again, and waits for those
+/// that run.
+#[test]
+fn an_installed_binary_ends_soon_after_its_manifest_is_gone() {
+    let sb = Sandbox::new();
+    let exe = installed(&sb);
+    let mut b = sb.bar_of(&exe, &[]);
+    b.greet("s", 100, 3);
+    b.frame(Duration::from_secs(10));
+    assert!(!b.exits_within(Duration::from_millis(1500)));
+    std::fs::remove_file(exe.with_file_name(install::verify::MANIFEST)).unwrap();
+    assert!(b.exits_within(Duration::from_secs(3)));
+}
+
+#[test]
+fn a_development_build_marks_its_frames() {
+    let sb = Sandbox::new();
+    for is_development in [true, false] {
+        let mut b = sb.bar();
+        b.send(&json!({
+            "type": "hello", "protocol": PROTOCOL, "development": is_development,
+        }));
+        b.greet("s", 100, 3);
+        let frame = b.frame(Duration::from_secs(10));
+        let text = strip_ansi(frame["text"].as_str().unwrap());
+        assert_eq!(text.trim_end().ends_with('d'), is_development, "{text}");
+    }
+}
+
 /// A build that a link in the place of a version leads to was not installed: it needs no manifest
 /// and is not said to be in use.
 #[test]

@@ -20,7 +20,9 @@ function Install-ClaudeGameBar {
         $exe = Join-Path $dir 'claude-game-bar.exe'
         Invoke-WebRequest -UseBasicParsing -Uri "$base/claude-game-bar-$target.exe" -OutFile $exe
         Invoke-WebRequest -UseBasicParsing -Uri "$base/claude-game-bar-$target.json" -OutFile (Join-Path $dir 'release.json')
-        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -ne $sha256) {
+        # Not Get-FileHash: a Windows PowerShell that was started from a newer one does not find it.
+        $digest = [Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($exe))
+        if (([BitConverter]::ToString($digest) -replace '-') -ne $sha256) {
             throw 'what was downloaded is not the released binary; nothing was installed'
         }
         # What it prints is for the user, not this function's answer.

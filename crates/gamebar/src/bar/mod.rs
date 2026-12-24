@@ -98,6 +98,9 @@ pub const EXIT_GRACE: Duration = Duration::from_millis(800);
 /// measurements of git and of the Git Bash count.
 pub const SHARED_TTL: Duration = Duration::from_secs(4);
 
+/// How often an installed binary looks whether it still is.
+const INSTALLED: Duration = Duration::from_secs(1);
+
 /// The longest the render thread sleeps between looks at its timers.
 const WAKE: Duration = Duration::from_millis(250);
 
@@ -481,6 +484,8 @@ struct Bar {
     runtime_dirs: HashMap<String, bool>,
     /// When the process, behind the version the mod wants, looks for it again.
     behind: Option<(String, Instant)>,
+    /// When an installed binary last looked whether it still is.
+    seen_installed: Instant,
     /// The binary to restart into has been named: the process ends.
     restarting: bool,
     /// Journal lines not yet in the journal: the events since the last render.
@@ -500,6 +505,7 @@ impl Bar {
         let keeper = Keeper::start(server, config.clock, Arc::clone(&again), out.clone());
         Bar {
             behind: None,
+            seen_installed: Instant::now(),
             restarting: false,
             pending: VecDeque::new(),
             shared: SharedSources::start(Tools {
@@ -545,7 +551,8 @@ impl Bar {
         };
         if let Err(why) = verify::undamaged(exe) {
             self.refuse(&format!(
-                "the bar's binary is damaged: {why}; run `claude-game-bar install`"
+                "the bar's binary is damaged: {why}; run: {}",
+                verify::install_command(&self.config.version)
             ));
             return;
         }
@@ -561,6 +568,20 @@ impl Bar {
         }
     }
 
+    /// Whether the binary was installed and is no more: whoever removes it takes its manifest first
+    /// and waits for the bars to end.
+    fn is_uninstalled(&mut self) -> bool {
+        let Some(exe) = &self.config.exe else {
+            return false;
+        };
+        if self.seen_installed.elapsed() < INSTALLED {
+            return false;
+        }
+        self.seen_installed = Instant::now();
+        let manifest = exe.with_file_name(verify::MANIFEST).symlink_metadata();
+        manifest.is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    }
+
     fn run(&mut self, inbox: &Receiver<Inbox>) {
         self.settle_in();
         // Something to draw that the shim has not seen: the first frame, or a change.
@@ -569,7 +590,7 @@ impl Bar {
         let mut next_tick = Instant::now();
         let mut last_cycle: Option<Instant> = None;
         loop {
-            if self.out.is_broken() || self.restarting {
+            if self.out.is_broken() || self.restarting || self.is_uninstalled() {
                 return;
             }
             if let Some((wanted, at)) = self.behind.clone()

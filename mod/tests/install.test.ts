@@ -56,7 +56,7 @@ for (const [what, why, damage] of DAMAGE) {
     await settle(host)
     const drawn = (await answer(host, ui)) as { text: string }
     expect(drawn.text).toContain(why)
-    expect(drawn.text).toContain('claude-game-bar install')
+    expect(drawn.text).toContain('/releases/download/v4.0.0-alpha.0/install.sh | sh')
     const read = host.bytesRead
     await host.clock.advance(60_000)
     await settle(host)

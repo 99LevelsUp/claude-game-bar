@@ -12,7 +12,12 @@ const MOST_BINARY = 256 << 20
 /** A read answers at most 4 MiB. */
 const PIECE = 3 << 20
 
-const NOT_INSTALLED = 'claude-game-bar: no bar binary is set up; run `claude-game-bar install`'
+/** What installs the binary of `version` here, for the user to run. */
+export async function installCommand($: EngineInterface, version: string): Promise<string> {
+  const from = `https://github.com/99LevelsUp/claude-game-bar/releases/download/v${version}`
+  const { platform } = await $.session.info()
+  return platform === 'windows' ? `irm ${from}/install.ps1 | iex` : `curl -fsSL ${from}/install.sh | sh`
+}
 
 /**
  * Where the options are read, the first that names one. Never the settings of a project: a
@@ -106,7 +111,9 @@ async function flaw($: EngineInterface, folder: string, at: string, exe: Entry):
 export async function findBinary($: EngineInterface, version: string, but?: string): Promise<Binary | Refusal> {
   const { installDir, developmentBinary } = await readOptions($)
   if (developmentBinary !== undefined) return { path: developmentBinary }
-  if (installDir === undefined) return { why: NOT_INSTALLED }
+  const install = await installCommand($, version)
+  const notInstalled = `claude-game-bar: no bar binary is set up; run: ${install}`
+  if (installDir === undefined) return { why: notInstalled }
   const slash = installDir.includes('\\') ? '\\' : '/'
   const root = installDir.replace(/[\\/]+$/, '')
   const bin = `${root}${slash}bin`
@@ -117,7 +124,7 @@ export async function findBinary($: EngineInterface, version: string, but?: stri
   const rank = (name: string) => (name === current ? 0 : name === previous ? 1 : 2)
   const wanted = folders.filter(name => versionOf(name) === version).sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : 1))
   const folder = [...wanted, ...folders.filter(name => rank(name) < 2).sort((a, b) => rank(a) - rank(b))][0]
-  if (folder === undefined) return { why: NOT_INSTALLED }
+  if (folder === undefined) return { why: notInstalled }
 
   const at = `${bin}${slash}${folder}${slash}`
   const files = (await $.fs.list(at.slice(0, -1)).catch(() => [])).filter(e => e.kind === 'file')
@@ -126,7 +133,7 @@ export async function findBinary($: EngineInterface, version: string, but?: stri
   if (refused?.stamp === stamp) return refused.refusal
   const why = exe ? await flaw($, folder, at, exe).catch(() => 'it cannot be read') : 'its binary is missing'
   if (exe && why === undefined) return { path: at + exe.name, folder }
-  const refusal = { folder, why: `claude-game-bar: ${folder} is not started: ${why}; run \`claude-game-bar install\`` }
+  const refusal = { folder, why: `claude-game-bar: ${folder} is not started: ${why}; run: ${install}` }
   refused = { stamp, refusal }
   return refusal
 }

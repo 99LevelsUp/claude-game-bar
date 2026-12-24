@@ -91,10 +91,13 @@ pub fn learn_family(family: &[String], seen: &[String]) -> Vec<Model> {
     out
 }
 
+/// The name of the file that holds the learned family.
+pub const FAMILY_FILE: &str = "models.json";
+
 /// Where the learned family is kept.
 pub fn family_file<H: Host + ?Sized>(host: &mut H) -> String {
     let dir = user_dir(host);
-    host.paths().join(&[&dir, "models.json"])
+    host.paths().join(&[&dir, FAMILY_FILE])
 }
 
 fn read_family<H: Host + ?Sized>(host: &mut H, file: &str) -> Vec<String> {

@@ -21,7 +21,8 @@ use crate::lock::FileLock;
 use crate::skins::source::Source;
 
 const FILE: &str = "settings.toml";
-const LOCK: &str = "settings.lock";
+/// The lock of whoever changes them.
+pub const LOCK: &str = "settings.lock";
 /// The largest file that is read or written.
 const MOST: usize = 1024 * 1024;
 /// How long a change waits for another process.

@@ -20,6 +20,8 @@ use gamebar::host::FORWARDED_ENV;
 const MANIFEST: &str = include_str!("../../../mod/.claude-plugin/plugin.json");
 const HOOKS: &str = include_str!("../../../mod/hooks/index.ts");
 
+const INSTALL: &str = include_str!("../../../mod/hooks/install.ts");
+
 fn manifest() -> serde_json::Value {
     serde_json::from_str(MANIFEST).expect("mod/.claude-plugin/plugin.json parses")
 }
@@ -68,6 +70,19 @@ fn the_marketplace_names_the_tag_of_this_version() {
         source["url"],
         "https://github.com/99LevelsUp/claude-game-bar.git"
     );
+}
+
+/// The command that a notice names must be there.
+#[test]
+fn the_mod_and_the_binary_name_the_same_install_scripts() {
+    let from = gamebar::install::verify::download_url("${version}");
+    assert!(INSTALL.contains(&format!("const from = `{from}`")));
+    for command in [
+        "`irm ${from}/install.ps1 | iex`",
+        "`curl -fsSL ${from}/install.sh | sh`",
+    ] {
+        assert!(INSTALL.contains(command), "{command}");
+    }
 }
 
 #[test]

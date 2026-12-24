@@ -86,7 +86,7 @@ test('with no version installed the status line is one notice line', async ($, o
   await settle(host)
   expect(host.children).toHaveLength(0)
   expect(await answer(host, ui)).toEqual({
-    text: 'claude-game-bar: no bar binary is set up; run `claude-game-bar install`',
+    text: 'claude-game-bar: no bar binary is set up; run: curl -fsSL https://github.com/99LevelsUp/claude-game-bar/releases/download/v4.0.0-alpha.0/install.sh | sh',
   })
 
   // Once install has placed one, the next start uses it and the notice goes.
@@ -318,6 +318,31 @@ test('a restart line starts the installed version the mod wants, and one from th
   await host.clock.advance(60_000)
   await settle(host)
   expect(host.children).toHaveLength(2)
+  expect(await answer(host, ui)).toMatchObject({ text: expect.stringContaining('hands over to a version that is not there') })
+  await ui.unmount()
+})
+
+test('two builds of the wanted version that hand over to each other come to an end', async ($, on) => {
+  const { host, ui } = await handover($, on)
+  const other = await release(undefined, 'another build')
+  host.place(other)
+  await host.clock.advance(1_000)
+  await settle(host)
+  expect(host.child().argv).toEqual([BRIDGE, 'bar'])
+  const handOver = async () => {
+    host.child().hello()
+    host.child().say({ type: 'restart', path: '/elsewhere/claude-game-bar' })
+    host.child().exit(0)
+    await settle(host)
+  }
+  // The other one is the current one by now, so it gets its try; it leads to itself again.
+  host.setCurrent(other, WANTED)
+  await handOver()
+  expect((await liveChild(host)).argv).toEqual([other.path, 'bar'])
+  await handOver()
+  await host.clock.advance(60_000)
+  await settle(host)
+  expect(host.children).toHaveLength(3)
   expect(await answer(host, ui)).toMatchObject({ text: expect.stringContaining('hands over to a version that is not there') })
   await ui.unmount()
 })

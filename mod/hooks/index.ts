@@ -9,7 +9,7 @@
 import type { Child, EngineInterface, Register, RenderElement, Timer } from 'claude-code'
 
 import type { GameBarFrame, GameBarLink, GameBarView } from '../types'
-import { findBinary } from './install'
+import { findBinary, installCommand } from './install'
 
 /** The plugin's version, as `.claude-plugin/plugin.json` names it. */
 const VERSION = '4.0.0-alpha.0'
@@ -57,10 +57,9 @@ const NO_ANSWER = 'claude-game-bar: the bar did not answer'
 const NO_BAR = 'claude-game-bar: no bar is running in this session'
 const NO_HELLO =
   "claude-game-bar: the bar's binary does not speak the protocol of the bar's mod; update both"
-const NO_HANDOVER =
-  'claude-game-bar: the bar hands over to a version that is not there; run `claude-game-bar install`'
+const NO_HANDOVER = 'claude-game-bar: the bar hands over to a version that is not there'
 const HANDOVER_FAILED =
-  'claude-game-bar: the installed bar binary of the version the mod wants does not start; run `claude-game-bar install`'
+  'claude-game-bar: the installed bar binary of the version the mod wants does not start'
 
 /** This load of the module: frames and views of another load are never drawn. */
 const LOAD = crypto.randomUUID()
@@ -412,8 +411,7 @@ async function start($: EngineInterface) {
     const found = await findBinary($, VERSION, failedFolder)
     if (isOver) return
     if (handoverFrom !== undefined && found.folder === handoverFrom) {
-      latched = NO_HANDOVER
-      await patchView($, () => ({ notice: NO_HANDOVER, link: 'live' }))
+      await noHandover($)
       return
     }
     const isHandedOver = handoverFrom !== undefined
@@ -551,9 +549,16 @@ async function onExit($: EngineInterface, b: Bar) {
   await attempt(() => $.process.close({ token: b.token }))
   if (bar !== b) return
   // One that ends before it says hello cannot run here.
-  if (b.isHandedOver && b.greeting === 'waiting') giveUp($, b.folder, HANDOVER_FAILED)
+  if (b.isHandedOver && b.greeting === 'waiting') giveUp($, b.folder, `${HANDOVER_FAILED}; run: ${await installCommand($, VERSION)}`)
   retire($, b)
   scheduleRestart($, await $.clock.now())
+}
+
+/** A handover that leads nowhere is held until the module reloads. */
+async function noHandover($: EngineInterface) {
+  const notice = `${NO_HANDOVER}; run: ${await installCommand($, VERSION)}`
+  latched = notice
+  await patchView($, () => ({ notice, link: 'live' }))
 }
 
 /** The version in `folder` cannot take over: the one before it draws again, and the user is told why. */
@@ -656,8 +661,7 @@ async function onLine($: EngineInterface, b: Bar, text: string) {
 async function onRestart($: EngineInterface, b: Bar) {
   // The next start finds out whether there is another one than this.
   if (b.folder === undefined) {
-    latched = NO_HANDOVER
-    await patchView($, () => ({ notice: NO_HANDOVER, link: 'live' }))
+    await noHandover($)
     return
   }
   handoverFrom = b.folder

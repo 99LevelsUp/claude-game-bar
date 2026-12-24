@@ -223,6 +223,17 @@ pub fn turn(user_dir: &Path) -> Result<FileLock, String> {
     })
 }
 
+/// Whether `name` in the skins folder is the bar's own, and no skin.
+pub fn is_its_own(name: &str) -> bool {
+    let files = [LOCK, TURN, HASHES, RETRIES, OFFERS, super::update::FILE];
+    // A dot comes before what is added to the name for a lock, or while the file is written.
+    let is_of = |file: &str| {
+        name.strip_prefix(file)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    };
+    is_tmp(name) || files.into_iter().any(is_of)
+}
+
 fn is_tmp(name: &str) -> bool {
     let is_digit = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
     name.strip_prefix(TMP)

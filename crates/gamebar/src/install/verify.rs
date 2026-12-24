@@ -59,9 +59,22 @@ pub fn manifest_asset(target: &str) -> String {
     format!("claude-game-bar-{target}.json")
 }
 
+/// The repository that releases the bar, on GitHub.
+pub const REPOSITORY: &str = "99LevelsUp/claude-game-bar";
+
 /// Where the files of `version` are downloaded from.
 pub fn download_url(version: &str) -> String {
-    format!("https://github.com/99LevelsUp/claude-game-bar/releases/download/v{version}")
+    format!("https://github.com/{REPOSITORY}/releases/download/v{version}")
+}
+
+/// What installs `version` here, for the user to run.
+pub fn install_command(version: &str) -> String {
+    let from = download_url(version);
+    if cfg!(windows) {
+        format!("irm {from}/install.ps1 | iex")
+    } else {
+        format!("curl -fsSL {from}/install.sh | sh")
+    }
 }
 
 const MOST_MANIFEST: usize = 4 << 10;
@@ -163,18 +176,23 @@ pub fn unhex(text: &str) -> Option<Vec<u8>> {
     rest.is_empty().then(|| pairs.iter().map(byte).collect())
 }
 
+/// The manifest beside the binary at `exe`, and the binary, neither of them checked.
+pub fn released(exe: &Path) -> Result<(Release, Vec<u8>), String> {
+    let bytes = read_file(&exe.with_file_name(MANIFEST), MOST_MANIFEST)
+        .map_err(|e| format!("its manifest cannot be read: {e}"))?;
+    let release = Release::parse(&bytes)?;
+    let binary = read_file(exe, MOST_BINARY).map_err(|e| format!("it cannot be read: {e}"))?;
+    Ok((release, binary))
+}
+
 /// Whether the binary at `exe` in a version folder is the one that was placed there.
 pub fn undamaged(exe: &Path) -> Result<Release, String> {
     let folder = exe.parent().ok_or("it is in no folder")?;
-    let manifest = folder.join(MANIFEST);
-    let bytes = read_file(&manifest, MOST_MANIFEST)
-        .map_err(|e| format!("its manifest cannot be read: {e}"))?;
-    let release = Release::parse(&bytes)?;
+    let (release, binary) = released(exe)?;
     let name = folder.file_name().and_then(|n| n.to_str()).unwrap_or("");
     if fold(name) != fold(&release.folder()) {
         return Err(format!("its manifest is that of {}", release.folder()));
     }
-    let binary = read_file(exe, MOST_BINARY).map_err(|e| format!("it cannot be read: {e}"))?;
     release.check(&binary)?;
     Ok(release)
 }

@@ -2,6 +2,7 @@
 //! binary, the integration tests and the developer tooling (`xtask`).
 
 pub mod bar;
+pub mod cli;
 pub mod env;
 mod files;
 pub mod fsx;

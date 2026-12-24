@@ -378,7 +378,7 @@ pub fn merge_rate_limits(mine: &Value, shared: &Value, now: f64) -> Map<String, 
 const SHARED_V: f64 = 1.0;
 
 /// The start of the shared rate file's name.
-const SHARED_RATES_PREFIX: &str = "claude-game-bar-ratelimits-";
+pub const SHARED_RATES_PREFIX: &str = "claude-game-bar-ratelimits-";
 
 /// The account's shared rate file: `claude-game-bar-ratelimits-<key>.json`, or `-global.json` when
 /// the account is not known.
