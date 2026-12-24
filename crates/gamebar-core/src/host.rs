@@ -6,13 +6,14 @@
 
 use std::sync::Arc;
 
-use crate::js::Value;
-use crate::path::{Paths, Platform};
+use serde_json::Value;
+
+use crate::paths::{Paths, Platform};
 
 /// What a file system call failed with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FsError {
-    /// No such file or directory (Node's ENOENT).
+    /// No such file or directory (ENOENT).
     NotFound,
     /// Any other failure, with its message.
     Other(String),
@@ -63,7 +64,7 @@ pub trait SharedUpdate: Send + Sync {
 
 /// The outside world of one render.
 pub trait Host {
-    /// Node's `path` for the platform the render runs for.
+    /// The path rules of the platform the render runs for.
     fn paths(&self) -> &Paths;
 
     fn platform(&self) -> Platform {
@@ -104,11 +105,17 @@ pub trait Host {
     /// Creates a directory and its missing parents.
     fn mkdir_all(&mut self, path: &str) -> Result<(), FsError>;
 
-    /// The file's text, or the error; invalid UTF-8 is replaced as Node's `readFileSync(f, "utf8")`
-    /// replaces it.
+    /// The file's text, or the error; each invalid part of the UTF-8 becomes U+FFFD.
     fn read_text(&mut self, path: &str) -> Result<String, FsError> {
         self.read(path)
             .map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+
+    /// The last `most` bytes of a file, or all of a shorter one.
+    fn read_tail(&mut self, path: &str, most: usize) -> Result<Vec<u8>, FsError> {
+        let mut bytes = self.read(path)?;
+        bytes.drain(..bytes.len().saturating_sub(most));
+        Ok(bytes)
     }
 
     fn exists(&mut self, path: &str) -> bool {

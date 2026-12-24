@@ -3,9 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
+use serde_json::{Value, json};
+
 use crate::host::{DirEntry, FileStat, FsError, Host};
-use crate::js::Value;
-use crate::path::{Paths, Platform};
+use crate::paths::{Paths, Platform};
 
 pub struct MemHost {
     paths: Paths,
@@ -127,7 +128,7 @@ impl Host for MemHost {
 
     fn live(&mut self, name: &str, _args: &Value) -> Result<Value, String> {
         match (name, self.clock) {
-            ("clock.wall", Some(t)) => Ok(Value::Num(t)),
+            ("clock.wall", Some(t)) => Ok(json!(t)),
             _ => Err(format!("no live read {name}")),
         }
     }

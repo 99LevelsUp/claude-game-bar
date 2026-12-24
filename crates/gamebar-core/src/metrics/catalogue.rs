@@ -1,153 +1,272 @@
 //! The metric catalogue: every key the metric producers emit, with a human name and the type of
-//! value it carries. A skin binds metrics by these ids, and a visual says which value types it can
-//! draw. A key a session does not report is absent from its values, never empty.
-//!
-//! The value types and the shape of a value of each:
-//!   percent       a number from 0 to 100
-//!   count         a whole number of 0 or more
-//!   money         US dollars
-//!   duration      seconds
-//!   time          the local time of day, seconds since midnight
-//!   ratio         [done, total]
-//!   label         a short name (the skin gives its width)
-//!   name          a long name, a string or { text, url } (url null when it does not link)
-//!   enum          one of a known set of names (drawn as an icon)
-//!   flags         [[flag, "on" | "off"]]
-//!   counts        [[part, count]]
-//!   items         a list of entries
-//!   series        numbers from 0 to 1 over time, oldest first
-//!   channels      numbers from 0 to 1 side by side
-//!   conversation  a chat log; no producer emits one, a skin's script writes it
+//! value it carries. A skin binds metrics by these ids. A key a session does not report is absent from its values, never empty.
 
-use crate::js::{Obj, Value};
+use super::value::Kind;
 
-/// One catalogued metric: its id, human name and value type.
+/// Where a metric's value is read from when reading it costs something. A metric with no source here
+/// comes with the session's payload and events at every render.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Source {
+    /// The end of the session's transcript.
+    Transcript,
+    /// Claude Code's records of the session's subagents.
+    Subagents,
+    /// Claude Code's task files.
+    Tasks,
+    /// The learned model family.
+    Family,
+    Memory,
+    Disk,
+    Cpu,
+    Clock,
+    /// git, run beside the render.
+    Git,
+    /// gh, run beside the render.
+    PullRequest,
+    /// The machine's processes, counted beside the render.
+    GitBash,
+}
+
+impl Source {
+    /// Whether one session measures it for all of them.
+    pub fn is_shared(self) -> bool {
+        matches!(self, Source::Git | Source::PullRequest | Source::GitBash)
+    }
+
+    /// Whether it is read of the session's working directory.
+    pub fn is_of_folder(self) -> bool {
+        matches!(self, Source::Disk | Source::Git | Source::PullRequest)
+    }
+}
+
+/// Seconds between two readings of a metric: its own, and the bounds of what a skin may ask for.
+/// They matter only to a metric with a source.
+#[derive(Clone, Copy, Debug)]
+pub struct Every {
+    pub default: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+/// One catalogued metric: its id, human name, value type, sources and frequency.
 pub struct Metric {
     pub key: &'static str,
     pub name: &'static str,
-    pub kind: &'static str,
+    pub kind: Kind,
+    pub sources: &'static [Source],
+    pub every: Every,
 }
 
-const fn m(key: &'static str, name: &'static str, kind: &'static str) -> Metric {
-    Metric { key, name, kind }
+const fn m(key: &'static str, name: &'static str, kind: Kind) -> Metric {
+    read(key, name, kind, &[], 1.0, 1.0)
+}
+
+/// A metric read from `sources` every `default` seconds, and at least `min` apart.
+const fn read(
+    key: &'static str,
+    name: &'static str,
+    kind: Kind,
+    sources: &'static [Source],
+    default: f64,
+    min: f64,
+) -> Metric {
+    let every = Every {
+        default,
+        min,
+        max: 3600.0,
+    };
+    Metric {
+        key,
+        name,
+        kind,
+        sources,
+        every,
+    }
+}
+
+const fn git(key: &'static str, name: &'static str, kind: Kind) -> Metric {
+    read(key, name, kind, &[Source::Git], 30.0, 4.0)
 }
 
 /// Every metric, in the catalogue's order.
 pub const CATALOGUE: &[Metric] = &[
-    m("model.name", "Model", "label"),
+    m("model.name", "Model", Kind::Text),
     m(
         "model.effort",
         "Effort level (low, medium, high, xhigh, max)",
-        "enum",
+        Kind::Enum,
     ),
-    m("model.window", "Context window size", "label"),
-    m("model.mode", "Thinking and fast mode", "flags"),
-    m("model.style", "Output style", "enum"),
-    m("model.permission", "Permission mode", "enum"),
-    m("advisor.model", "Advisor model", "label"),
-    m("model.family", "The Claude model family", "items"),
-    m("context.hp", "Context window used", "percent"),
-    m("ratelimit.5h", "5-hour usage limit used", "percent"),
-    m("ratelimit.7d", "7-day usage limit used", "percent"),
+    m("context.size", "Context window size", Kind::Text),
+    m("model.style", "Output style", Kind::Text),
+    m("model.permission", "Permission mode", Kind::Enum),
+    read(
+        "model.advisor",
+        "Advisor model",
+        Kind::Text,
+        &[Source::Transcript],
+        1.0,
+        1.0,
+    ),
+    read(
+        "model.family",
+        "The newest model of each tier",
+        Kind::Items,
+        &[Source::Family, Source::Transcript],
+        60.0,
+        1.0,
+    ),
+    m("context.used", "Context window used", Kind::Percent),
+    m("limits.per5h", "5-hour usage limit used", Kind::Percent),
+    m("limits.per7d", "7-day usage limit used", Kind::Percent),
     m(
-        "usage.reset5h",
-        "Seconds until the 5-hour limit resets",
-        "duration",
+        "limits.reset5h",
+        "Time until the 5-hour limit resets",
+        Kind::Duration,
     ),
     m(
-        "usage.reset7d",
-        "Seconds until the 7-day limit resets",
-        "duration",
+        "limits.reset7d",
+        "Time until the 7-day limit resets",
+        Kind::Duration,
     ),
-    m("health.headroom", "Usage headroom left", "percent"),
-    m("cost.total", "Session cost in US dollars", "money"),
-    m(
-        "session.name",
-        "Session name, or its id when unnamed",
-        "name",
-    ),
-    m("session.title", "Session name", "name"),
-    m("sys.session", "Session duration in seconds", "duration"),
-    m("loc.cwd", "Project folder", "name"),
-    m("loc.added", "Lines added", "count"),
-    m("loc.removed", "Lines removed", "count"),
-    m("git.branch", "Git branch", "name"),
-    m("git.status", "Changed files", "count"),
-    m("git.behind", "Commits behind upstream", "count"),
-    m("git.ahead", "Commits ahead of upstream", "count"),
-    m(
+    m("limits.headroom", "Usage headroom left", Kind::Percent),
+    m("session.cost", "Session cost in US dollars", Kind::Money),
+    m("session.id", "Session id", Kind::Text),
+    m("session.duration", "Session duration", Kind::Duration),
+    m("project.folder", "Project folder", Kind::Text),
+    git("git.branch", "Git branch", Kind::Text),
+    git("git.changed", "Changed files", Kind::Count),
+    git("git.ahead", "Commits ahead of upstream", Kind::Count),
+    git("git.behind", "Commits behind upstream", Kind::Count),
+    git(
         "git.work",
         "Changed files and commits to pull or push",
-        "counts",
+        Kind::Counts,
     ),
-    m("pr.state", "Pull request", "name"),
-    m(
-        "act.geiger",
-        "Tool activity over the last 30 seconds",
-        "series",
+    git("git.added", "Lines added in the working tree", Kind::Count),
+    git(
+        "git.removed",
+        "Lines removed in the working tree",
+        Kind::Count,
     ),
-    m("act.agents", "Running subagents", "count"),
-    m("act.subagents", "Running subagents and their time", "items"),
-    m(
-        "act.tasks",
-        "Tasks done of all tasks: [done, total]",
-        "ratio",
-    ),
-    m("act.tasklist", "Task list", "items"),
-    m("act.errors", "Failed tool calls", "count"),
-    m("sys.ram", "Memory used", "percent"),
-    m("sys.cpu", "CPU used", "percent"),
-    m("sys.cores", "CPU use per core", "channels"),
-    m("sys.disk", "Disk used", "percent"),
-    m(
-        "sys.clock",
-        "Local time of day in seconds since midnight",
-        "time",
-    ),
-    m("sys.zombies", "Live bash processes (Windows)", "count"),
-    m("save.leanctx", "Tokens saved by lean-ctx", "count"),
-    m("save.lingua", "Tokens saved by LLMLingua", "count"),
-    m(
-        "save.leanctx.share",
-        "Share of tokens saved by lean-ctx",
-        "percent",
+    read(
+        "git.pr",
+        "State of the branch's pull request",
+        Kind::Enum,
+        &[Source::PullRequest],
+        60.0,
+        10.0,
     ),
     m(
-        "save.lingua.share",
-        "Share of tokens saved by LLMLingua",
-        "percent",
+        "activity.tools",
+        "Tool calls started in the last second",
+        Kind::Count,
+    ),
+    read(
+        "agents.running",
+        "Running subagents",
+        Kind::Count,
+        &[Source::Subagents],
+        1.0,
+        1.0,
+    ),
+    read(
+        "agents.list",
+        "Running subagents and their time",
+        Kind::Items,
+        &[Source::Subagents],
+        1.0,
+        1.0,
+    ),
+    read(
+        "tasks.progress",
+        "Tasks done of all tasks",
+        Kind::Ratio,
+        &[Source::Tasks],
+        1.0,
+        1.0,
+    ),
+    read(
+        "tasks.list",
+        "Task list",
+        Kind::Items,
+        &[Source::Tasks],
+        1.0,
+        1.0,
+    ),
+    m(
+        "activity.errors",
+        "Failed tools and failed turns",
+        Kind::Count,
+    ),
+    read(
+        "system.memory",
+        "Memory used",
+        Kind::Percent,
+        &[Source::Memory],
+        1.0,
+        1.0,
+    ),
+    read(
+        "system.disk",
+        "Disk used",
+        Kind::Percent,
+        &[Source::Disk],
+        10.0,
+        1.0,
+    ),
+    read(
+        "system.cpu",
+        "CPU used",
+        Kind::Percent,
+        &[Source::Cpu],
+        1.0,
+        1.0,
+    ),
+    read(
+        "system.cores",
+        "CPU use per core",
+        Kind::Series,
+        &[Source::Cpu],
+        1.0,
+        1.0,
+    ),
+    read(
+        "system.clock",
+        "Local time of day",
+        Kind::Time,
+        &[Source::Clock],
+        1.0,
+        1.0,
+    ),
+    read(
+        "system.gitbash",
+        "Git Bash processes (Windows)",
+        Kind::Count,
+        &[Source::GitBash],
+        4.0,
+        4.0,
+    ),
+    m(
+        "reaction.expression",
+        "The last event's expression",
+        Kind::Enum,
+    ),
+    read(
+        "reaction.flash",
+        "The reaction to show right now",
+        Kind::Enum,
+        &[Source::Transcript],
+        1.0,
+        1.0,
+    ),
+    m(
+        "reaction.health",
+        "Health level, 0 (healthy) to 4",
+        Kind::Count,
     ),
 ];
 
 /// The catalogued metric `key`, or None.
 pub fn metric(key: &str) -> Option<&'static Metric> {
     CATALOGUE.iter().find(|m| m.key == key)
-}
-
-/// The value type of the catalogued metric `key`, or None.
-pub fn type_of(key: &str) -> Option<&'static str> {
-    metric(key).map(|m| m.kind)
-}
-
-/// A type's empty value: what a blank bar shows before a session's first frame. A time of day,
-/// an enum and a conversation have none that would not read as real.
-fn empty(kind: &str) -> Option<Value> {
-    Some(match kind {
-        "percent" | "count" | "money" | "duration" => Value::Num(0.0),
-        "ratio" => Value::Arr(vec![Value::Num(0.0), Value::Num(0.0)]),
-        "label" | "name" => Value::str(""),
-        "flags" | "counts" | "items" | "series" | "channels" => Value::Arr(vec![]),
-        _ => return None,
-    })
-}
-
-/// Every catalogued metric at its type's empty value, where the type has one.
-pub fn blank_values() -> Obj {
-    let mut out = Obj::new();
-    for m in CATALOGUE {
-        if let Some(v) = empty(m.kind) {
-            out.set(m.key, v);
-        }
-    }
-    out
 }

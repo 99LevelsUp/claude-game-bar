@@ -5,11 +5,9 @@
 //! - the session's environment: a base (normally this process's environment, [`process_env`])
 //!   with the session's forwarded variables over it. A name in [`FORWARDED_ENV`] the session
 //!   leaves unset is unset for the render, whatever the base says;
-//! - Node's `path` for the platform it runs on, with the package root (the folder holding
-//!   `games/`) as the directory paths resolve from;
-//! - the script host its scripts run in ([`ScriptHost`]), lent by the caller, which keeps it for
-//!   the life of the process, and the pass the scripts' time comes from;
-//! - the writer of the account's shared rate file ([`RatesWriter`]), lent the same way.
+//! - the path rules of the platform it runs on, resolving from the process's directory;
+//! - the writer of the account's shared rate file ([`RatesWriter`]), lent by the caller, which
+//!   keeps it for the life of the process.
 //!
 //! Files are read and written with `std::fs`; a write goes through a temporary file, so a reader
 //! never sees it half written. The live reads are answered from the operating system
@@ -19,15 +17,15 @@ pub mod machine;
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gamebar_core::host::{DirEntry, FileStat, FsError, Host, SharedUpdate};
-use gamebar_core::js::Value;
-use gamebar_core::path::{Paths, Platform};
-use gamebar_core::script::batch::ScriptRunner;
-use gamebar_core::skin::scripts::PASS_BUDGET_MS;
+use gamebar_core::json::num;
+use gamebar_core::paths::{Paths, Platform};
+use serde_json::{Value, json};
 
 use crate::rates_writer::RatesWriter;
 
@@ -37,6 +35,7 @@ pub const FORWARDED_ENV: &[&str] = &[
     "GAMEBAR_SKIN",
     "GAMEBAR_MAX_ROWS",
     "GAMEBAR_GLYPHS",
+    "GAMEBAR_JOINED_EMOJI",
     "TERM",
     "TERM_PROGRAM",
     "TMUX",
@@ -56,83 +55,31 @@ pub fn process_env() -> HashMap<String, String> {
         .collect()
 }
 
-/// The script host and the pass its time comes from. The runner keeps which scripts are off for
-/// as long as it lives, so the caller keeps one for the life of the process. The pass is shared
-/// by every session rendered in it: [`ScriptHost::start_pass`] starts the next one, and the time
-/// each batch takes on the real clock comes off it, whether the batch succeeds or not.
-pub struct ScriptHost {
-    runner: ScriptRunner,
-    budget_ms: f64,
-    spent_ms: f64,
-}
-
-impl ScriptHost {
-    /// A script host whose passes give `PASS_BUDGET_MS`.
-    pub fn new() -> ScriptHost {
-        ScriptHost::with_budget(PASS_BUDGET_MS)
-    }
-
-    /// A script host whose passes give `budget_ms`.
-    pub fn with_budget(budget_ms: f64) -> ScriptHost {
-        let start = Instant::now();
-        ScriptHost {
-            runner: ScriptRunner::new(move || start.elapsed().as_secs_f64() * 1000.0),
-            budget_ms,
-            spent_ms: 0.0,
-        }
-    }
-
-    /// Starts a new pass, with its whole budget left.
-    pub fn start_pass(&mut self) {
-        self.spent_ms = 0.0;
-    }
-
-    /// The milliseconds left of the pass.
-    pub fn left_ms(&self) -> f64 {
-        self.budget_ms - self.spent_ms
-    }
-}
-
-impl Default for ScriptHost {
-    fn default() -> ScriptHost {
-        ScriptHost::new()
-    }
-}
-
 /// The host over the real machine for one session.
 pub struct LiveHost<'s> {
     paths: Paths,
     base: Arc<HashMap<String, String>>,
     session: HashMap<String, String>,
-    scripts: Option<&'s mut ScriptHost>,
     rates: Option<&'s RatesWriter>,
     /// The UTC offset, read once per host so one render sees one offset.
     utc_offset: Cell<Option<i64>>,
 }
 
 impl<'s> LiveHost<'s> {
-    /// A host for the package at `package_root` with the environment `base` (shared, so a process
-    /// reads its own environment once) and the session's forwarded variables `session` over it. Without a script host ([`LiveHost::with_scripts`])
-    /// the pass has no time left and every script call is skipped.
+    /// A host with the environment `base` (shared, so a process reads its own environment once)
+    /// and the session's forwarded variables `session` over it.
     pub fn new(
-        package_root: &str,
         base: Arc<HashMap<String, String>>,
         session: HashMap<String, String>,
     ) -> LiveHost<'s> {
+        let cwd = std::env::current_dir().unwrap_or_default();
         LiveHost {
-            paths: Paths::new(Platform::host(), package_root),
+            paths: Paths::new(Platform::host(), cwd.to_string_lossy()),
             base,
             session,
-            scripts: None,
             rates: None,
             utc_offset: Cell::new(None),
         }
-    }
-
-    /// The host with its scripts run in `scripts`.
-    pub fn with_scripts(mut self, scripts: &'s mut ScriptHost) -> LiveHost<'s> {
-        self.scripts = Some(scripts);
-        self
     }
 
     /// The host with its shared rate file written by `rates`; without one, every update of the file
@@ -144,15 +91,6 @@ impl<'s> LiveHost<'s> {
 
     fn env_nonempty(&self, key: &str) -> Option<String> {
         self.env(key).filter(|v| !v.is_empty())
-    }
-
-    fn scripts_run(&mut self, args: &Value) -> Result<Value, String> {
-        let scripts = self.scripts.take().ok_or("no script host")?;
-        let started = Instant::now();
-        let results = scripts.runner.run_batch(self, args);
-        scripts.spent_ms += started.elapsed().as_secs_f64() * 1000.0;
-        self.scripts = Some(scripts);
-        results
     }
 }
 
@@ -175,10 +113,10 @@ fn ms_since_epoch(t: SystemTime) -> f64 {
 }
 
 fn core_times(c: machine::CoreTimes) -> Value {
-    gamebar_core::obj! { "total" => c.total, "idle" => c.idle }
+    json!({ "total": c.total, "idle": c.idle })
 }
 
-/// Node's `os.tmpdir()` drops a trailing separator; the temp directory keeps one on Windows.
+/// The path without a trailing separator, which the temp directory keeps on Windows.
 fn without_trailing_sep(p: PathBuf) -> String {
     let s = p.to_string_lossy().into_owned();
     if s.len() > 1 && (s.ends_with('\\') || s.ends_with('/')) && !s.ends_with(":\\") {
@@ -228,25 +166,21 @@ impl Host for LiveHost<'_> {
     fn live(&mut self, name: &str, args: &Value) -> Result<Value, String> {
         let err = |e: std::io::Error| format!("{name}: {e}");
         match name {
-            "clock.wall" => Ok(Value::Num(crate::assets::now_ms() as f64)),
+            "clock.wall" => Ok(json!(crate::assets::now_ms())),
             "sys.clock" => {
-                let now = args.as_num().ok_or("sys.clock: no time given")?;
-                if !now.is_finite() {
-                    return Ok(Value::Num(f64::NAN));
-                }
-                // `new Date(now * 1000)` keeps whole milliseconds; its seconds are whole too.
-                let secs = ((now * 1000.0).trunc() as i64).div_euclid(1000);
+                let now = args.as_f64().ok_or("sys.clock: no time given")?;
+                let secs = now.floor() as i64;
                 machine::time_of_day(secs)
-                    .map(|s| Value::Num(s as f64))
+                    .map(|s| num(s as f64))
                     .map_err(err)
             }
             "sys.cpu" => {
                 let cores = machine::cpu_times().map_err(err)?;
-                Ok(Value::Arr(cores.into_iter().map(core_times).collect()))
+                Ok(cores.into_iter().map(core_times).collect())
             }
             "sys.ram" => {
                 let (free, total) = machine::memory().map_err(err)?;
-                Ok(gamebar_core::obj! { "free" => free, "total" => total })
+                Ok(json!({ "free": free, "total": total }))
             }
             "sys.disk" => {
                 let dir = match args.as_str() {
@@ -254,18 +188,27 @@ impl Host for LiveHost<'_> {
                     None => std::env::current_dir().map_err(err)?,
                 };
                 let (blocks, bfree) = machine::disk(&dir).map_err(err)?;
-                Ok(gamebar_core::obj! { "blocks" => blocks, "bfree" => bfree })
+                Ok(json!({ "blocks": blocks, "bfree": bfree }))
             }
-            "scripts.left" => Ok(Value::Num(
-                self.scripts.as_ref().map_or(0.0, |s| s.left_ms()),
-            )),
-            "scripts.run" => self.scripts_run(args),
             _ => Err(format!("no live read {name}")),
         }
     }
 
     fn read(&mut self, path: &str) -> Result<Vec<u8>, FsError> {
         std::fs::read(path).map_err(fs_error)
+    }
+
+    fn read_tail(&mut self, path: &str, most: usize) -> Result<Vec<u8>, FsError> {
+        let mut bytes = Vec::new();
+        let mut read = || {
+            let mut file = std::fs::File::open(path)?;
+            let start = file.metadata()?.len().saturating_sub(most as u64);
+            file.seek(SeekFrom::Start(start))?;
+            // Not more than asked for of a file that grows meanwhile.
+            file.take(most as u64).read_to_end(&mut bytes)
+        };
+        read().map_err(fs_error)?;
+        Ok(bytes)
     }
 
     fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), FsError> {

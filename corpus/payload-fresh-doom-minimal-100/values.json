@@ -1,0 +1,14 @@
+{
+  "model.family": ["Fable 5.2","Opus 5.5","Sonnet 5.5","Haiku 5.5"],
+  "session.id": "session-1",
+  "activity.tools": 0,
+  "agents.running": 0,
+  "agents.list": [],
+  "tasks.progress": [0,0],
+  "tasks.list": [],
+  "activity.errors": 0,
+  "system.memory": 42,
+  "system.disk": 61,
+  "system.clock": 8800,
+  "reaction.health": 0
+}

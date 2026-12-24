@@ -1,6 +1,6 @@
 [package]
 name = "gamebar-core"
-description = "Pure render core of claude-game-bar: inputs in, frame bytes and state writes out, no I/O."
+description = "Pure core of claude-game-bar: inputs in, metric values, glyphs and state writes out, no I/O."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,13 +10,11 @@ publish = false
 
 [dependencies]
 indexmap = "2"
-# JavaScript's Number.prototype.toString, which every number the bar prints goes through.
-ryu-js = "1"
+serde.workspace = true
+serde_json.workspace = true
 # The zlib stream inside a PNG's IDAT chunks.
 miniz_oxide = "0.8"
 # The face cache's file name carries a SHA-1 of the converter's identity.
 sha1 = "0.10"
 # The short SHA-256 hashes files and records are named by.
 sha2 = "0.10"
-# Skin files and game manifests, read in document order.
-toml = { workspace = true }

@@ -4,9 +4,10 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
+use serde_json::{Value, json};
+
 use crate::host::{DirEntry, FileStat, FsError, Host, SharedUpdate, update_now};
-use crate::js::Value;
-use crate::path::{Paths, Platform};
+use crate::paths::{Paths, Platform};
 
 pub struct MemHost {
     paths: Paths,
@@ -23,6 +24,8 @@ pub struct MemHost {
     /// A file another process writes between a render's read and its update: written (path,
     /// text) as the next `update_shared` starts.
     pub before_update: Option<(String, String)>,
+    /// The outside reads made, by name, in order.
+    pub observed: Vec<String>,
 }
 
 impl MemHost {
@@ -39,14 +42,7 @@ impl MemHost {
             tick: 1_000_000.0,
             writes: 0,
             before_update: None,
-        }
-    }
-
-    /// A host whose paths are Windows ones, with this current directory.
-    pub fn windows(cwd: &str) -> MemHost {
-        MemHost {
-            paths: Paths::new(Platform::Win32, cwd),
-            ..MemHost::new()
+            observed: Vec::new(),
         }
     }
 
@@ -109,7 +105,8 @@ impl Host for MemHost {
     fn home_dir(&self) -> String {
         "/home/u".into()
     }
-    fn replayed(&mut self, _name: &str) -> Option<Result<Value, String>> {
+    fn replayed(&mut self, name: &str) -> Option<Result<Value, String>> {
+        self.observed.push(name.to_string());
         None
     }
     fn live(&mut self, name: &str, _args: &Value) -> Result<Value, String> {
@@ -117,10 +114,10 @@ impl Host for MemHost {
             return Ok(v);
         }
         if name == "clock.wall" {
-            return Ok(Value::Num(self.clock_ms));
+            return Ok(json!(self.clock_ms));
         }
         if name == "sys.clock" {
-            return Ok(Value::Num(0.0));
+            return Ok(json!(0));
         }
         Err(format!("no canned reading for {name}"))
     }

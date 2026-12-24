@@ -1,24 +1,16 @@
 //! Shared low-level ANSI primitives.
 
-use crate::js::num_to_string;
+use crate::json::num_text;
 
 pub const RESET: &str = "\x1b[0m";
-pub const BOLD: &str = "\x1b[1m";
-/// The assumed terminal background, for blends.
-pub const TERM_RGB: [f64; 3] = [0.0, 0.0, 0.0];
-
-/// Shared text and status colours.
-pub const TEXT: [f64; 3] = [182.0, 186.0, 200.0];
-pub const OK: [f64; 3] = [96.0, 200.0, 104.0];
-pub const CRIT: [f64; 3] = [224.0, 84.0, 64.0];
 
 /// Truecolor foreground SGR from an [r, g, b] colour.
 pub fn sgr_fg(c: [f64; 3]) -> String {
     format!(
         "\x1b[38;2;{};{};{}m",
-        num_to_string(c[0]),
-        num_to_string(c[1]),
-        num_to_string(c[2])
+        num_text(c[0]),
+        num_text(c[1]),
+        num_text(c[2])
     )
 }
 
@@ -26,9 +18,9 @@ pub fn sgr_fg(c: [f64; 3]) -> String {
 pub fn sgr_bg(c: [f64; 3]) -> String {
     format!(
         "\x1b[48;2;{};{};{}m",
-        num_to_string(c[0]),
-        num_to_string(c[1]),
-        num_to_string(c[2])
+        num_text(c[0]),
+        num_text(c[1]),
+        num_text(c[2])
     )
 }
 

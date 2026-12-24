@@ -1,0 +1,171 @@
+//! The cells of one surface: what the elements draw into, and the one place their text becomes
+//! terminal output.
+//!
+//! Elements draw bottom to top, a parent before its children: [`Cells::fill`] lays a colour,
+//! [`Cells::draw`] writes text over it ([`compose`] says how the layers of one cell mix), and
+//! [`Cells::lines`] turns the result into lines ([`emit`]).
+//!
+//! Nothing drawn can carry a terminal command: a control character in a text is replaced as it is
+//! written, and a [`Link`] exists only for an address without one.
+
+mod color;
+mod compose;
+mod emit;
+
+use std::borrow::Cow;
+use std::rc::Rc;
+
+use crate::text::{JOINER, JoinedEmoji, chain_len, joined_len};
+
+pub use color::{Rgb, Rgba};
+
+/// The address of a hyperlink.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link(Rc<str>);
+
+impl Link {
+    /// The link to `url`; None unless it is an `https:` or `http:` address with a host and without
+    /// control characters and spaces.
+    pub fn new(url: &str) -> Option<Link> {
+        let (scheme, rest) = url.split_once("://")?;
+        let is_web = ["https", "http"]
+            .iter()
+            .any(|s| scheme.eq_ignore_ascii_case(s));
+        let is_plain = !url.chars().any(|c| is_unsafe(c) || c.is_whitespace());
+        let site = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let host = site.rsplit('@').next().unwrap_or_default();
+        let has_host = !host.is_empty() && !host.starts_with(':');
+        (is_web && is_plain && has_host).then(|| Link(url.into()))
+    }
+
+    pub fn url(&self) -> &str {
+        &self.0
+    }
+}
+
+/// How a text is drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ink {
+    /// None for the terminal's own text colour.
+    pub color: Option<Rgba>,
+    pub background: Rgba,
+    pub link: Option<Link>,
+}
+
+impl Default for Ink {
+    fn default() -> Ink {
+        Ink {
+            color: None,
+            background: Rgba::TRANSPARENT,
+            link: None,
+        }
+    }
+}
+
+/// What a cell shows over its ground.
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Glyph {
+    #[default]
+    None,
+    Drawn {
+        text: Box<str>,
+        is_wide: bool,
+        color: Option<Rgb>,
+        /// The ground when the glyph was drawn; None when it is not known.
+        background: Option<Rgb>,
+    },
+    /// The second cell of the wide glyph to its left.
+    Rest,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Cell {
+    /// The colour the layers so far give the cell; None while it is not known.
+    ground: Option<Rgb>,
+    glyph: Glyph,
+    link: Option<Link>,
+}
+
+/// The cells of a surface, `width` by `height`. What is drawn outside them is left out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cells {
+    width: usize,
+    height: usize,
+    cells: Vec<Cell>,
+    joined: JoinedEmoji,
+}
+
+impl Cells {
+    /// Cells with nothing in them, over a colour that is not known.
+    pub fn new(width: usize, height: usize) -> Cells {
+        Cells {
+            width,
+            height,
+            cells: vec![Cell::default(); width * height],
+            joined: JoinedEmoji::default(),
+        }
+    }
+
+    /// The cells with the joined emoji of their texts drawn as `joined` says.
+    pub fn with_joined_emoji(self, joined: JoinedEmoji) -> Cells {
+        Cells { joined, ..self }
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    fn index(&self, x: usize, y: usize) -> Option<usize> {
+        (x < self.width && y < self.height).then(|| y * self.width + x)
+    }
+}
+
+/// Stands for a character that must not reach the terminal.
+const REPLACED: &str = "\u{fffd}";
+
+/// A character that could steer the terminal: a control character (C0, DEL and C1), or one that
+/// breaks the line or turns the direction of the text around it.
+fn is_unsafe(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{61c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}')
+}
+
+/// `text` as it may be drawn: every character that could steer the terminal replaced, and no joiner
+/// left but in the emoji that `joined` lets be one. Only this result has the columns that
+/// [`crate::text::vlen`] counts for it, so a text is measured after this, not before.
+pub fn printable(text: &str, joined: JoinedEmoji) -> Cow<'_, str> {
+    if !text.contains(|c| is_unsafe(c) || c == JOINER) {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let whole = match joined {
+            JoinedEmoji::Together => joined_len(rest),
+            JoinedEmoji::Apart => None,
+        };
+        let (chain, after) = rest.split_at(whole.unwrap_or_else(|| chain_len(rest)));
+        if whole.is_some() {
+            out.push_str(chain);
+        } else {
+            for c in chain.chars().filter(|c| *c != JOINER) {
+                if is_unsafe(c) {
+                    out.push_str(REPLACED);
+                } else {
+                    out.push(c);
+                }
+            }
+        }
+        rest = after;
+    }
+    out.into()
+}

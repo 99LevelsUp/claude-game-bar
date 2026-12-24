@@ -30,7 +30,7 @@
 //!
 //! ```json
 //! {"type": "hello", "protocol": 1, "version": "4.0.0"}
-//! {"type": "frame", "text": "<lines>", "columns": 116, "rows": 5, "placements": [...]}
+//! {"type": "frame", "text": "<lines>", "columns": 116, "rows": 5}
 //! {"type": "keepalive", "stuck_ms": 0}
 //! {"type": "notice", "text": "<why the bar cannot be drawn>"}
 //! {"type": "warning", "text": "<something the user should know>"}
@@ -39,15 +39,15 @@
 //! ```
 //!
 //! A keepalive says for how long the render in progress has been running, 0 when none is: a mod
-//! takes a process whose render does not end for a silent one. A frame carries the size it was drawn for and the surfaces of the session's skin (null when
-//! none can be drawn). `restart` names the binary to start in this process's place; the process
-//! ends right after it. The shim's `hello` names the plugin's version, the version it wants.
+//! takes a process whose render does not end for a silent one. A frame carries the size it was
+//! drawn for. `restart` names the binary to start in this process's place; the process ends right
+//! after it. The shim's `hello` names the plugin's version, the version it wants.
 
 use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
-use super::render::{DrawnFrame, PlacementInfo};
+use super::render::DrawnFrame;
 use crate::host::FORWARDED_ENV;
 
 /// The protocol version this process speaks.
@@ -237,7 +237,6 @@ impl BarLine<'_> {
                 "text": f.frame,
                 "columns": f.columns,
                 "rows": f.rows,
-                "placements": f.placements.as_deref().map(placements_json),
             }),
             BarLine::Keepalive { stuck_ms } => {
                 json!({ "type": "keepalive", "stuck_ms": stuck_ms })
@@ -249,19 +248,6 @@ impl BarLine<'_> {
         };
         v.to_string()
     }
-}
-
-fn placements_json(list: &[PlacementInfo]) -> Vec<Value> {
-    list.iter()
-        .map(|p| {
-            json!({
-                "surface": p.surface,
-                "node": p.node,
-                "path": p.path,
-                "maxFps": p.max_fps,
-            })
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -363,13 +349,11 @@ mod tests {
             frame: "a\nb\n".into(),
             columns: 80,
             rows: 2,
-            placements: None,
         };
         let line = BarLine::Frame(&f).encode();
         assert!(!line.contains('\n'));
         let v: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(v["text"], "a\nb\n");
-        assert_eq!(v["placements"], Value::Null);
         let hello: Value = serde_json::from_str(&BarLine::Hello.encode()).unwrap();
         assert_eq!(hello["protocol"], PROTOCOL);
     }

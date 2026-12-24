@@ -54,13 +54,7 @@ export class FakeChild {
 
   /** A frame line as the bar sends it. */
   frame(text: string, columns: number, rows: number) {
-    this.say({
-      type: 'frame',
-      text,
-      columns,
-      rows,
-      placements: [{ surface: 'under_prompt_mod', node: 'hud', path: 'hud', maxFps: null }],
-    })
+    this.say({ type: 'frame', text, columns, rows })
   }
 
   exit(code = 1) {

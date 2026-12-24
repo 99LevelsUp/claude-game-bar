@@ -172,7 +172,7 @@ fn number(v: &Value) -> Option<Value> {
 /// `ssh://user@host:port/owner/name`, `user@host:owner/name.git`. A path of more than two parts
 /// keeps all but the last as the owner (a group and its subgroups). None for anything else, such
 /// as a local path.
-pub fn parse_remote(url: &str) -> Option<(String, String, String)> {
+pub(super) fn parse_remote(url: &str) -> Option<(String, String, String)> {
     let url = url.trim();
     let (host, path) = if let Some((scheme, rest)) = url.split_once("://") {
         if !matches!(scheme, "https" | "http" | "ssh" | "git" | "git+ssh") {

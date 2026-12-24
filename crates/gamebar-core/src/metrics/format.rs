@@ -1,7 +1,7 @@
-//! Bounded formatters: one per formatted value type of the metric catalogue, shared by the bar's
-//! visuals and the chat's facts. Each turns a raw value into text that is never wider than its
-//! type's natural width, and in its compact form never wider than its minimum width, so a skin can
-//! size a value by its type alone and the bar never moves when the value changes.
+//! Bounded formatters: one per formatted value type of the metric catalogue. Each turns a raw
+//! value into text that is never wider than its type's natural width, and in its compact form never
+//! wider than its minimum width, so a skin can size a value by its type alone and the bar never
+//! moves when the value changes.
 //!
 //! The types and their widths (natural / compact):
 //!   percent   0-100                      "100%" 4 / "100" 3
@@ -11,7 +11,7 @@
 //!   time      seconds since midnight      "14:23" 5 / 5
 //!   ratio     [done, total]               "12/34" 5 / "12" 2
 
-use crate::js::{Value, math_round, num_to_string, to_fixed};
+use super::value::{Kind, MetricValue};
 
 /// A formatted type's widths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,36 +21,44 @@ pub struct TypeWidth {
 }
 
 /// The widths of a formatted type, or None for a type without a bounded formatter.
-pub fn type_width(kind: &str) -> Option<TypeWidth> {
+pub fn type_width(kind: Kind) -> Option<TypeWidth> {
     let (natural, min) = match kind {
-        "percent" => (4, 3),
-        "count" => (5, 4),
-        "money" => (6, 4),
-        "duration" => (5, 3),
-        "time" => (5, 5),
-        "ratio" => (5, 2),
-        _ => return None,
+        Kind::Percent => (4, 3),
+        Kind::Count => (5, 4),
+        Kind::Money => (6, 4),
+        Kind::Duration => (5, 3),
+        Kind::Time => (5, 5),
+        Kind::Ratio => (5, 2),
+        Kind::Text | Kind::Enum | Kind::Items | Kind::Counts | Kind::Series => return None,
     };
     Some(TypeWidth { natural, min })
 }
 
-fn n(x: f64) -> String {
-    num_to_string(x)
-}
-
-fn pad2(x: f64) -> String {
-    crate::js::pad_start(&n(x), 2, "0")
+/// `x` (0 or more) with `digits` decimals, half rounded up. Rust's own formatting rounds an exact
+/// half to the even digit, which writes 1250 as 1.2k.
+fn fixed(x: f64, digits: usize) -> String {
+    let scale = 10f64.powi(digits as i32);
+    let scaled = x * scale;
+    let exact = x.mul_add(scale, -scaled) == 0.0;
+    if exact && scaled.fract() == 0.5 {
+        return format!("{:.digits$}", scaled.ceil() / scale);
+    }
+    format!("{x:.digits$}")
 }
 
 fn percent(v: f64, compact: bool) -> String {
-    let p = math_round(v.clamp(0.0, 100.0));
-    if compact { n(p) } else { format!("{}%", n(p)) }
+    let p = v.clamp(0.0, 100.0).round();
+    if compact {
+        format!("{p}")
+    } else {
+        format!("{p}%")
+    }
 }
 
 fn count(v: f64, compact: bool) -> String {
-    let x0 = math_round(v).max(0.0);
+    let x0 = v.max(0.0).round();
     if x0 < 1000.0 {
-        return n(x0);
+        return format!("{x0}");
     }
     for (size, unit) in [(1e3, "k"), (1e6, "M"), (1e9, "G")] {
         let x = x0 / size;
@@ -58,168 +66,141 @@ fn count(v: f64, compact: bool) -> String {
             continue;
         }
         if x < 9.95 || (x < 99.5 && !compact) {
-            return format!("{}{unit}", to_fixed(x, 1));
+            return format!("{}{unit}", fixed(x, 1));
         }
-        return format!("{}{unit}", n(math_round(x)));
+        return format!("{}{unit}", x.round());
     }
     "999G".into()
 }
 
 fn money(v: f64, compact: bool) -> String {
     let x = v.max(0.0);
-    if compact {
-        if x < 999.5 {
-            return format!("${}", n(math_round(x)));
-        }
-        return format!("${}k", n(math_round(x / 1000.0).min(99.0)));
+    if x < 99.995 && !compact {
+        return format!("${}", fixed(x, 2));
     }
-    if x < 99.995 {
-        return format!("${}", to_fixed(x, 2));
+    if x < 999.5 {
+        return format!("${}", x.round());
     }
-    if x < 9999.5 {
-        return format!("${}", n(math_round(x)));
-    }
-    format!("${}k", n(math_round(x / 1000.0).min(9999.0)))
+    format!("${}k", (x / 1000.0).round().min(99.0))
+}
+
+/// Whole days, hours, minutes and seconds of `secs`.
+fn split_duration(secs: f64) -> [u64; 4] {
+    let s = secs.max(0.0) as u64;
+    [s / 86400, s % 86400 / 3600, s % 3600 / 60, s % 60]
 }
 
 fn duration(v: f64, compact: bool) -> String {
     if compact {
         return compact_duration(v.trunc().max(0.0));
     }
-    let mut secs = v.trunc().max(0.0);
-    let d = (secs / 86400.0).floor();
-    secs %= 86400.0;
-    let h = (secs / 3600.0).floor();
-    secs %= 3600.0;
-    let m = (secs / 60.0).floor();
-    let s = secs % 60.0;
-    if d != 0.0 {
-        return if d >= 10.0 {
-            format!("{}d", n(d.min(999.0)))
-        } else {
-            format!("{}d{}h", n(d), n(h))
-        };
+    match split_duration(v) {
+        [0, 0, 0, s] => format!("{s}s"),
+        [0, 0, m, _] => format!("{m}m"),
+        [0, h, m, _] if h < 10 => format!("{h}h{m:02}m"),
+        [0, h, _, _] => format!("{h}h"),
+        [d, h, _, _] if d < 10 => format!("{d}d{h}h"),
+        [d, _, _, _] => format!("{}d", d.min(999)),
     }
-    if h != 0.0 {
-        return if h >= 10.0 {
-            format!("{}h", n(h))
-        } else {
-            format!("{}h{}m", n(h), pad2(m))
-        };
-    }
-    if m != 0.0 {
-        return format!("{}m", n(m));
-    }
-    format!("{}s", n(s))
 }
 
 /// The largest unit, rounded to the nearest: a reset 1 h 49 min away reads 2h.
 fn compact_duration(secs: f64) -> String {
     if secs < 60.0 {
-        return format!("{}s", n(secs));
+        return format!("{secs}s");
     }
-    let m = math_round(secs / 60.0);
+    let m = (secs / 60.0).round();
     if m < 60.0 {
-        return format!("{}m", n(m));
+        return format!("{m}m");
     }
-    let h = math_round(secs / 3600.0);
+    let h = (secs / 3600.0).round();
     if h < 24.0 {
-        return format!("{}h", n(h));
+        return format!("{h}h");
     }
-    format!("{}d", n(math_round(secs / 86400.0).min(99.0)))
+    format!("{}d", (secs / 86400.0).round().min(99.0))
 }
 
 fn time(v: f64) -> String {
-    let secs = ((v.trunc() % 86400.0) + 86400.0) % 86400.0;
-    format!(
-        "{}:{}",
-        pad2((secs / 3600.0).floor()),
-        pad2(((secs % 3600.0) / 60.0).floor())
-    )
+    let [_, h, m, _] = split_duration(v.trunc().rem_euclid(86400.0));
+    format!("{h:02}:{m:02}")
 }
 
-fn ratio(v: &Value, compact: bool) -> String {
-    let Some(a) = v.as_arr() else {
-        return String::new();
-    };
-    if a.len() < 2 || !a[0].is_finite_num() || !a[1].is_finite_num() {
-        return String::new();
-    }
-    let done = math_round(a[0].to_number()).max(0.0);
-    let total = math_round(a[1].to_number()).max(0.0);
+fn ratio(done: f64, total: f64, compact: bool) -> String {
+    let done = done.max(0.0).round();
+    let total = total.max(0.0).round();
     if compact {
-        return n(done.min(99.0));
+        return format!("{}", done.min(99.0));
     }
     if done <= 99.0 && total <= 99.0 {
-        return format!("{}/{}", n(done), n(total));
+        return format!("{done}/{total}");
     }
-    n(done.min(999.0))
+    format!("{}", done.min(999.0))
 }
 
-/// Does `kind` have a bounded formatter?
-pub fn is_formatted_type(kind: &str) -> bool {
-    type_width(kind).is_some()
-}
-
-/// `value` of `kind` as text, compact when asked. A value that is already text is returned as it
-/// is; a missing value is "".
-pub fn format_value(kind: &str, value: &Value, compact: bool) -> String {
+/// The value as text, compact when asked. A list or a series has no text of its own: "".
+pub fn format_value(value: &MetricValue, compact: bool) -> String {
     match value {
-        Value::Undefined | Value::Null => return String::new(),
-        Value::Str(s) => return s.clone(),
-        _ => {}
-    }
-    if !is_formatted_type(kind) {
-        return value.to_js_string();
-    }
-    if kind == "ratio" {
-        return ratio(value, compact);
-    }
-    let Some(x) = value.as_num().filter(|x| x.is_finite()) else {
-        return String::new();
-    };
-    match kind {
-        "percent" => percent(x, compact),
-        "count" => count(x, compact),
-        "money" => money(x, compact),
-        "duration" => duration(x, compact),
-        "time" => time(x),
-        _ => unreachable!(),
+        MetricValue::Percent(n) => percent(*n, compact),
+        MetricValue::Count(n) => count(*n, compact),
+        MetricValue::Money(n) => money(*n, compact),
+        MetricValue::Duration(n) => duration(*n, compact),
+        MetricValue::Time(n) => time(*n),
+        MetricValue::Ratio { done, total } => ratio(*done, *total, compact),
+        MetricValue::Text { text, .. } | MetricValue::Enum(text) => text.clone(),
+        MetricValue::Items(_) | MetricValue::Counts(_) | MetricValue::Series(_) => String::new(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn f(kind: &str, v: f64, compact: bool) -> String {
-        format_value(kind, &Value::Num(v), compact)
-    }
+    use MetricValue::{Count, Duration, Money, Percent, Ratio, Time};
 
     #[test]
-    fn formats_stay_within_their_widths() {
-        assert_eq!(f("percent", 99.6, false), "100%");
-        assert_eq!(f("percent", 42.4, true), "42");
-        assert_eq!(f("count", 999.0, false), "999");
-        assert_eq!(f("count", 12345.0, false), "12.3k");
-        assert_eq!(f("count", 12345.0, true), "12k");
-        assert_eq!(f("count", 9950.0, false), "9.9k"); // 9.95 is 9.9499999... in binary
-        assert_eq!(f("count", 123456.0, false), "123k");
-        assert_eq!(f("count", 999_600.0, false), "1.0M");
-        assert_eq!(f("money", 1.83, false), "$1.83");
-        assert_eq!(f("money", 123.4, false), "$123");
-        assert_eq!(f("money", 12345.0, true), "$12k");
-        assert_eq!(f("duration", 17940.0, false), "4h59m");
-        assert_eq!(f("duration", 6540.0, true), "2h");
-        assert_eq!(f("duration", 273600.0, false), "3d4h");
-        assert_eq!(f("duration", 59.0, false), "59s");
-        assert_eq!(f("time", 51780.0, false), "14:23");
-        assert_eq!(
-            format_value("ratio", &Value::Arr(vec![2.0.into(), 5.0.into()]), false),
-            "2/5"
-        );
-        assert_eq!(format_value("label", &Value::str("x"), false), "x");
-        assert_eq!(format_value("percent", &Value::Undefined, false), "");
-        assert_eq!(f("percent", f64::NAN, false), "");
+    fn values_are_written_by_their_type() {
+        let ratio = |done, total| Ratio { done, total };
+        for (value, natural, compact) in [
+            (Percent(99.6), "100%", "100"),
+            (Percent(42.4), "42%", "42"),
+            (Percent(-3.0), "0%", "0"),
+            (Count(999.0), "999", "999"),
+            (Count(1250.0), "1.3k", "1.3k"),
+            (Count(12345.0), "12.3k", "12k"),
+            (Count(9950.0), "9.9k", "10k"), // 9.95 is 9.9499999... in binary
+            (Count(123456.0), "123k", "123k"),
+            (Count(999_600.0), "1.0M", "1.0M"),
+            (Count(4e12), "999G", "999G"),
+            (Money(0.125), "$0.13", "$0"),
+            (Money(1.83), "$1.83", "$2"),
+            (Money(12.34), "$12.34", "$12"),
+            (Money(123.4), "$123", "$123"),
+            (Money(999.6), "$1k", "$1k"),
+            (Money(12345.0), "$12k", "$12k"),
+            (Money(5e6), "$99k", "$99k"),
+            (Duration(5.9), "5s", "5s"),
+            (Duration(-3.0), "0s", "0s"),
+            (Duration(59.0), "59s", "59s"),
+            (Duration(125.0), "2m", "2m"),
+            (Duration(17940.0), "4h59m", "5h"),
+            (Duration(6540.0), "1h49m", "2h"),
+            (Duration(3840.0), "1h04m", "1h"),
+            (Duration(39600.0), "11h", "11h"),
+            (Duration(90000.0), "1d1h", "1d"),
+            (Duration(273600.0), "3d4h", "3d"),
+            (Duration(950400.0), "11d", "11d"),
+            (Time(51780.0), "14:23", "14:23"),
+            (ratio(2.0, 5.0), "2/5", "2"),
+            (ratio(120.0, 130.0), "120", "99"),
+            (MetricValue::text("x"), "x", "x"),
+        ] {
+            assert_eq!(format_value(&value, false), natural, "{value:?}");
+            assert_eq!(format_value(&value, true), compact, "{value:?} compact");
+            if let Some(w) = type_width(value.kind()) {
+                assert!(
+                    natural.len() <= w.natural && compact.len() <= w.min,
+                    "{value:?}"
+                );
+            }
+        }
     }
 }

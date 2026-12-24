@@ -12,8 +12,8 @@
     "values": {
       "model.name": "Opus 4.8",
       "model.effort": "high",
-      "advisor.model": "Opus 4.8",
-      "model.window": "1M",
+      "model.advisor": "Opus 4.8",
+      "context.size": "1M",
       "model.mode": [
         [
           "thinking",
@@ -26,20 +26,20 @@
       ],
       "model.permission": "auto",
       "model.style": "default",
-      "usage.reset5h": 7980,
-      "usage.reset7d": 273600,
-      "sys.session": 21300,
-      "context.hp": 78,
-      "ratelimit.5h": 64,
-      "ratelimit.7d": 31,
-      "cost.total": 1.83,
+      "limits.reset5h": 7980,
+      "limits.reset7d": 273600,
+      "session.duration": 21300,
+      "context.used": 78,
+      "limits.per5h": 64,
+      "limits.per7d": 31,
+      "session.cost": 1.83,
       "git.branch": {
         "text": "main",
         "url": null
       },
       "git.behind": 2,
       "git.ahead": 3,
-      "git.status": 3,
+      "git.changed": 3,
       "git.work": [
         [
           "changed",
@@ -54,22 +54,22 @@
           3
         ]
       ],
-      "session.name": "doom-hud-demo",
+      "session.id": "doom-hud-demo",
       "session.title": "doom-hud-demo",
-      "pr.state": {
+      "git.pr": {
         "text": "#1234",
         "url": null
       },
-      "loc.cwd": {
+      "project.folder": {
         "text": "claude-doom-statusbar",
         "url": null
       },
-      "loc.added": 185,
-      "loc.removed": 62,
-      "act.subagents": [],
-      "act.agents": 2,
-      "act.tasklist": [],
-      "act.geiger": [
+      "git.added": 185,
+      "git.removed": 62,
+      "agents.list": [],
+      "agents.running": 2,
+      "tasks.list": [],
+      "activity.tools": [
         0,
         0.25,
         0.5,
@@ -85,17 +85,17 @@
         0.8,
         0.4
       ],
-      "act.tasks": [
+      "tasks.progress": [
         2,
         5
       ],
-      "act.errors": 0,
-      "sys.ram": 47,
-      "sys.cpu": 12,
-      "sys.disk": 63,
-      "sys.clock": 51780,
-      "sys.zombies": 3,
-      "sys.cores": [
+      "activity.errors": 0,
+      "system.memory": 47,
+      "system.cpu": 12,
+      "system.disk": 63,
+      "system.clock": 51780,
+      "system.gitbash": 3,
+      "system.cores": [
         0.12,
         0.3,
         0.08,

@@ -1,12 +1,16 @@
-//! Text primitives for the bar: display width, OSC 8 hyperlinks, the text cap that shrinks with
-//! the bar cells, the scroll window for long lists, and the marquee that fits long text into its
-//! column budget. Widths follow the bar's own table, not Unicode's East Asian Width, because the
-//! terminals the bar was measured on draw it that way.
+//! Text primitives for the bar: display width, OSC 8 hyperlinks, the scroll window for long lists,
+//! and the marquee that fits long text into its column budget. Symbols that are emoji by default and
+//! East Asian writing are wide, as Unicode has them; of the pictographs, all are.
+//!
+//! What is measured or cut here is what [`crate::cells::printable`] returned: that alone decides
+//! which emoji are joined, and a joiner it would take out is not looked for again.
 
-use crate::js::math_round;
+mod joined;
 
-/// Emoji outside the wide ranges that default to emoji presentation (2 columns).
-const WIDE_EMOJI: [u32; 6] = [0x231a, 0x231b, 0x23f0, 0x23f3, 0x2705, 0x274c];
+pub use joined::JoinedEmoji;
+pub(crate) use joined::{JOINER, chain_len, joined_len};
+
+use joined::{EMOJI_FORM, is_tone};
 
 /// `s` without SGR escapes (`ESC [ digits/; m`) and OSC 8 hyperlink escapes
 /// (`ESC ] 8 ; ... (ESC \ | BEL)`).
@@ -46,24 +50,134 @@ pub fn strip_ansi(s: &str) -> String {
     out
 }
 
-pub(crate) fn char_width(ch: char) -> usize {
+fn char_width(ch: char) -> usize {
     let cp = ch as u32;
-    if (0x1f300..=0x1faff).contains(&cp)
-        || (0x23e9..=0x23ec).contains(&cp)
-        || WIDE_EMOJI.contains(&cp)
-    {
+    if is_wide_emoji(cp) || is_east_asian(cp) {
         2
     } else {
         1
     }
 }
 
+/// The pictographs, and the symbols before them that are emoji without asking for it.
+fn is_wide_emoji(cp: u32) -> bool {
+    matches!(cp,
+        0x1f300..=0x1faff
+        | 0x231a..=0x231b
+        | 0x23e9..=0x23ec
+        | 0x23f0
+        | 0x23f3
+        | 0x25fd..=0x25fe
+        | 0x2614..=0x2615
+        | 0x2648..=0x2653
+        | 0x267f
+        | 0x2693
+        | 0x26a1
+        | 0x26aa..=0x26ab
+        | 0x26bd..=0x26be
+        | 0x26c4..=0x26c5
+        | 0x26ce
+        | 0x26d4
+        | 0x26ea
+        | 0x26f2..=0x26f3
+        | 0x26f5
+        | 0x26fa
+        | 0x26fd
+        | 0x2705
+        | 0x270a..=0x270b
+        | 0x2728
+        | 0x274c
+        | 0x274e
+        | 0x2753..=0x2755
+        | 0x2757
+        | 0x2795..=0x2797
+        | 0x27b0
+        | 0x27bf
+        | 0x2b1b..=0x2b1c
+        | 0x2b50
+        | 0x2b55
+        | 0x1f004
+        | 0x1f0cf
+        | 0x1f18e
+        | 0x1f191..=0x1f19a
+        | 0x1f200..=0x1f265)
+}
+
+/// Hangul, kana, the ideographs with their punctuation, and the full-width forms.
+fn is_east_asian(cp: u32) -> bool {
+    matches!(cp,
+        0x1100..=0x115f
+        | 0x2e80..=0x303e
+        | 0x3041..=0x33ff
+        | 0x3400..=0x4dbf
+        | 0x4e00..=0xa4cf
+        | 0xa960..=0xa97f
+        | 0xac00..=0xd7a3
+        | 0xf900..=0xfaff
+        | 0xfe30..=0xfe6f
+        | 0xff00..=0xff60
+        | 0xffe0..=0xffe6
+        | 0x20000..=0x3fffd)
+}
+
+/// Whether `c` is drawn on the character before it and takes no column of its own.
+pub(crate) fn rides(c: char) -> bool {
+    matches!(u32::from(c),
+        0x300..=0x36f
+        | 0x483..=0x489
+        | 0x591..=0x5bd
+        | 0x64b..=0x65f
+        | 0x1ab0..=0x1aff
+        | 0x1dc0..=0x1dff
+        | 0x200b..=0x200d
+        | 0x2060..=0x2064
+        | 0x20d0..=0x20ff
+        | 0xfe00..=0xfe0f
+        | 0xfe20..=0xfe2f
+        | 0xfeff
+        | 0x1f3fb..=0x1f3ff
+        | 0xe0020..=0xe007f)
+}
+
+fn is_flag_half(c: char) -> bool {
+    matches!(u32::from(c), 0x1f1e6..=0x1f1ff)
+}
+
+/// The glyphs of a plain `text`, each with the columns it takes: a character with those that are
+/// drawn on it, a flag, or a listed joined emoji, is one glyph.
+pub fn glyphs(text: &str) -> impl Iterator<Item = (&str, usize)> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if let Some(end) = joined_len(rest) {
+            let (glyph, after) = rest.split_at(end);
+            rest = after;
+            return Some((glyph, 2));
+        }
+        let mut chars = rest.char_indices().peekable();
+        let (_, first) = chars.next()?;
+        let mut width = char_width(first);
+        if is_flag_half(first) && chars.next_if(|(_, c)| is_flag_half(*c)).is_some() {
+            width = 2;
+        }
+        while let Some((_, c)) = chars.next_if(|(_, c)| rides(*c)) {
+            // A skin tone asks for the emoji form too.
+            if c == EMOJI_FORM || is_tone(c) {
+                width = 2;
+            }
+        }
+        let end = chars.peek().map_or(rest.len(), |(i, _)| *i);
+        let (glyph, after) = rest.split_at(end);
+        rest = after;
+        Some((glyph, width))
+    })
+}
+
 /// The display width of `s` in terminal columns, escapes not counted.
 pub fn vlen(s: &str) -> usize {
     if !has_esc(s) {
-        return s.chars().map(char_width).sum();
+        return glyphs(s).map(|(_, width)| width).sum();
     }
-    strip_ansi(s).chars().map(char_width).sum()
+    glyphs(&strip_ansi(s)).map(|(_, width)| width).sum()
 }
 
 /// A hyperlink in the form `ESC ] 8 ; ; url ST text ESC ] 8 ; ; ST` spanning the whole string:
@@ -93,11 +207,6 @@ pub fn split_link(s: &str) -> Option<(String, String)> {
     None
 }
 
-/// Is `s` a whole-string OSC 8 hyperlink?
-pub fn is_link(s: &str) -> bool {
-    split_link(s).is_some()
-}
-
 pub fn wrap_link(text: &str, url: &str) -> String {
     format!("\x1b]8;;{url}\x1b\\{text}\x1b]8;;\x1b\\")
 }
@@ -106,38 +215,28 @@ pub fn wrap_link(text: &str, url: &str) -> String {
 fn head_cols(text: &str, width: usize) -> String {
     let mut col = 0;
     let mut out = String::new();
-    for ch in text.chars() {
-        let cw = char_width(ch);
+    for (glyph, cw) in glyphs(text) {
         if col + cw > width {
             break;
         }
-        out.push(ch);
+        out.push_str(glyph);
         col += cw;
     }
     out
 }
 
-/// Upper bound for a text box's cap.
-pub const TEXTCAP_MAX: f64 = 24.0;
-/// Lower bound: the readable floor before falling back.
-const TEXTCAP_MIN: f64 = 10.0;
+/// Bytes as lowercase hexadecimal.
+pub fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
 
 /// Does `s` hold an escape character?
 pub fn has_esc(s: &str) -> bool {
     s.contains('\x1b')
-}
-
-/// The display width of a plain text run, capped at `text_cap` columns when it can be sliced by
-/// columns (plain text and hyperlinks); other escapes keep their full width.
-pub fn cap_len(s: &str, text_cap: f64) -> f64 {
-    let w = vlen(s) as f64;
-    let sliceable = !has_esc(s) || is_link(s);
-    if sliceable { w.min(text_cap) } else { w }
-}
-
-/// The coupled text cap for a bar-cell count: 14 cells give 24, 4 give 10, linear between.
-pub fn text_cap_for(cells: f64) -> f64 {
-    math_round(TEXTCAP_MIN + (cells - 4.0) / (14.0 - 4.0) * (TEXTCAP_MAX - TEXTCAP_MIN))
 }
 
 /// The visible window of a list of `n` rows in `h` rows.
@@ -196,22 +295,24 @@ fn marquee_offset(span: i64, tick: f64) -> i64 {
     (span - t * MARQUEE_STEP).max(0)
 }
 
-/// A `width`-wide window starting `off` columns in, never splitting a 2-column glyph, padded to
-/// exactly `width`.
+/// A `width`-wide window starting `off` columns in, padded to exactly `width`. A 2-column glyph is
+/// never split: where the window starts or ends inside one, there is a space.
 fn slice_cols(text: &str, off: i64, width: usize) -> String {
     let mut col: i64 = 0;
     let mut taken = 0usize;
     let mut out = String::new();
-    for ch in text.chars() {
-        let cw = char_width(ch);
+    for (glyph, cw) in glyphs(text) {
         if col < off {
             col += cw as i64;
+            let inside = (col - off).clamp(0, width as i64) as usize;
+            out.push_str(&" ".repeat(inside));
+            taken += inside;
             continue;
         }
         if taken + cw > width {
             break;
         }
-        out.push(ch);
+        out.push_str(glyph);
         taken += cw;
         col += cw as i64;
     }
@@ -257,7 +358,27 @@ mod tests {
         assert_eq!(vlen("😀"), 2);
         assert_eq!(vlen("✅"), 2);
         assert_eq!(vlen("█"), 1);
+        for emoji in "⌚⏩⏳⚡☕⛔⭐⭕✨❓❗⬛⬜⚪⚽♈🆗🃏".chars() {
+            assert_eq!(vlen(&emoji.to_string()), 2, "{emoji}");
+        }
+        // Symbols that are emoji only in their emoji form.
+        for symbol in "✈❤♀♂⚕⚖☀☎✔■▲●→".chars() {
+            assert_eq!(vlen(&symbol.to_string()), 1, "{symbol}");
+        }
         assert_eq!(vlen("\x1b]8;;http://x\x1b\\ab\x1b]8;;\x1b\\"), 2);
+    }
+
+    #[test]
+    fn a_glyph_is_what_the_terminal_draws_as_one() {
+        let of = |s| glyphs(s).collect::<Vec<_>>();
+        assert_eq!(of("ae\u{301}b"), [("a", 1), ("e\u{301}", 1), ("b", 1)]);
+        assert_eq!(of("❤\u{fe0f}x"), [("❤\u{fe0f}", 2), ("x", 1)]);
+        assert_eq!(of("👩\u{200d}🚀a"), [("👩\u{200d}🚀", 2), ("a", 1)]);
+        assert_eq!(of("⛹🏽⛹"), [("⛹🏽", 2), ("⛹", 1)]);
+        assert_eq!(of("🇨🇿🇸🇰"), [("🇨🇿", 2), ("🇸🇰", 2)]);
+        assert_eq!(of("漢字"), [("漢", 2), ("字", 2)]);
+        assert_eq!(of(""), []);
+        assert_eq!(marquee("👍🏽👍🏽", 3, 0.0, "clip"), "👍🏽…");
     }
 
     #[test]
@@ -267,15 +388,11 @@ mod tests {
         assert_eq!(marquee("abcdef", 4, 0.0, "scroll"), "abcd");
         assert_eq!(marquee("abcdef", 4, 4.0, "scroll"), "bcde");
         assert_eq!(marquee("abcdef", 4, 5.0, "scroll"), "cdef");
+        // A window that starts inside a wide glyph moves the text by one column, not by two.
+        let steps = [3.0, 4.0, 5.0].map(|t| marquee("🤖abc", 3, t, "scroll"));
+        assert_eq!(steps, ["🤖a", " ab", "abc"]);
         let link = wrap_link("abcdef", "u");
         assert_eq!(marquee(&link, 4, 0.0, "clip"), wrap_link("abc…", "u"));
-    }
-
-    #[test]
-    fn text_cap_scales_with_cells() {
-        assert_eq!(text_cap_for(14.0), 24.0);
-        assert_eq!(text_cap_for(4.0), 10.0);
-        assert_eq!(text_cap_for(9.0), 17.0);
     }
 
     #[test]

@@ -39,31 +39,6 @@ pub fn default_runtime_dir(env: impl Fn(&str) -> Option<String>) -> PathBuf {
     }
 }
 
-/// The package root: the folder that holds `games/`, which a render reads the games from.
-///
-/// Looked for in the binary's own folder and in up to three folders above it, which covers a
-/// version folder that carries the games next to the binary (`<folder>/games/`), a package
-/// whose binary sits in a subfolder, and a checkout's `target/<profile>/` and
-/// `target/<profile>/deps/`. Failing that, the binary's own folder, where the render then finds no
-/// games and says so. How an installed version folder gets its games is the installer's to settle.
-pub fn package_root() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_default();
-    let exe = exe.to_string_lossy();
-    // Node's `path`, which the render's paths follow, does not know Windows' verbatim prefix.
-    let exe = PathBuf::from(exe.strip_prefix(r"\\?\").unwrap_or(&exe));
-    let exe_dir = exe.parent().map(PathBuf::from).unwrap_or_default();
-    exe_dir
-        .ancestors()
-        .take(4)
-        .find(|dir| holds_games(dir))
-        .map_or(exe_dir.clone(), PathBuf::from)
-}
-
-/// Whether `dir` holds the games, `games/`.
-fn holds_games(dir: &std::path::Path) -> bool {
-    dir.join("games").is_dir()
-}
-
 /// The variable that names the user's home directory.
 pub const HOME_KEY: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 

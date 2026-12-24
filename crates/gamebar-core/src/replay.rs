@@ -1,108 +1,48 @@
-//! Recorded cases: what a render of the former bar read from outside and what it drew (the
-//! corpus was recorded from it), and a [`Host`] that plays such a case back.
+//! Recorded cases: what a render of the former bar read from outside (the corpus was recorded
+//! from it), and a [`Host`] that plays such a case back.
 //!
 //! A case is a directory written by the recorder: `case.json` (the clock, environment,
 //! payload and every outside read in the order made), `state/before/<root>/<path>` and
-//! `state/after/<root>/<path>` (the bar's own state files around the render) and `output.txt`
-//! (the lines drawn). Paths of the bar's own directories are written with a root token
+//! `state/after/<root>/<path>` (the bar's own state files around the render). Paths of the bar's own directories are written with a root token
 //! (`{runtime}`, `{user}`, `{package}`) and expanded again here. The replay host keeps every file
 //! in memory: a replay never touches the live runtime directory, user directory or settings.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use serde_json::Value;
+
 use crate::host::{DirEntry, FileStat, FsError, Host};
-use crate::js::{Obj, Value, json_parse, json_stringify};
-use crate::path::{Paths, Platform};
+use crate::json::{is_set, parse, stringify, text};
+use crate::paths::{Paths, Platform};
 
 /// A case as read from its directory.
 #[derive(Clone, Debug)]
 pub struct Case {
-    /// `case.json`, decoded.
+    /// `case.json`.
     pub record: Value,
-    /// `output.txt`
-    pub output: Option<Vec<u8>>,
     /// State files before the render, by alias (`runtime/<path>`, `user/<path>`).
     pub before: BTreeMap<String, Vec<u8>>,
     /// State files after the render, by alias.
     pub after: BTreeMap<String, Vec<u8>>,
 }
 
-/// The recorder's JSON, decoded: JSON in which `{"$number": "Infinity"}` and
-/// `{"$undefined": true}` stand for the values plain JSON cannot hold.
-pub fn decode(text: &str) -> Result<Value, String> {
-    Ok(revive(json_parse(text)?))
-}
-
-fn revive(v: Value) -> Value {
-    match v {
-        Value::Arr(a) => Value::Arr(a.into_iter().map(revive).collect()),
-        Value::Obj(o) => {
-            let keys = o.keys();
-            if keys.len() == 1 {
-                match keys[0].as_str() {
-                    "$number" => {
-                        let s = o.at("$number").to_js_string();
-                        return Value::Num(match s.as_str() {
-                            "Infinity" => f64::INFINITY,
-                            "-Infinity" => f64::NEG_INFINITY,
-                            "NaN" => f64::NAN,
-                            other => crate::js::string_to_number(other),
-                        });
-                    }
-                    "$undefined" => return Value::Undefined,
-                    _ => {}
-                }
-            }
-            Value::Obj(
-                o.entries()
-                    .into_iter()
-                    .map(|(k, v)| (k.clone(), revive(v.clone())))
-                    .collect(),
-            )
-        }
-        other => other,
-    }
-}
-
-/// The recorder's JSON, encoded: JSON that keeps Infinity, NaN and undefined.
-pub fn encode(v: &Value) -> String {
-    json_stringify(&bury(v), "").unwrap_or_default()
-}
-
-fn bury(v: &Value) -> Value {
-    match v {
-        Value::Undefined => crate::obj! { "$undefined" => true },
-        Value::Num(n) if !n.is_finite() => {
-            crate::obj! { "$number" => crate::js::num_to_string(*n) }
-        }
-        Value::Arr(a) => Value::Arr(a.iter().map(bury).collect()),
-        Value::Obj(o) => Value::Obj(
-            o.entries()
-                .into_iter()
-                .map(|(k, v)| (k.clone(), bury(v)))
-                .collect(),
-        ),
-        other => other.clone(),
-    }
-}
-
 impl Case {
     /// Reads a case through `read`, which returns the bytes of a file of the case directory by
     /// its path relative to the directory (forward slashes), or None when it is missing.
     pub fn load(read: impl Fn(&str) -> Option<Vec<u8>>) -> Result<Case, String> {
-        let text = read("case.json").ok_or("case.json is missing")?;
-        let record = decode(&String::from_utf8_lossy(&text))?;
+        let json = read("case.json").ok_or("case.json is missing")?;
+        let record = parse(&String::from_utf8_lossy(&json)).ok_or("case.json does not parse")?;
         let mut before = BTreeMap::new();
         let mut after = BTreeMap::new();
-        if let Some(files) = record.get("files").as_obj() {
-            for (alias, f) in files.entries() {
-                if f.get("before").truthy() {
+        if let Some(files) = record["files"].as_object() {
+            for (alias, f) in files {
+                if is_set(&f["before"]) {
                     before.insert(
                         alias.clone(),
                         read(&format!("state/before/{alias}")).unwrap_or_default(),
                     );
                 }
-                if f.get("after").truthy() {
+                if is_set(&f["after"]) {
                     after.insert(
                         alias.clone(),
                         read(&format!("state/after/{alias}")).unwrap_or_default(),
@@ -111,7 +51,6 @@ impl Case {
             }
         }
         Ok(Case {
-            output: read("output.txt"),
             record,
             before,
             after,
@@ -119,34 +58,13 @@ impl Case {
     }
 
     pub fn platform(&self) -> Platform {
-        Platform::from_name(self.record.get("platform").as_str().unwrap_or("linux"))
-    }
-
-    /// The tags the recorder gave the case ("scripts", "conversations").
-    pub fn tags(&self) -> Vec<String> {
-        self.record
-            .get("tags")
-            .as_arr()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|t| t.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default()
+        Platform::from_name(self.record["platform"].as_str().unwrap_or("linux"))
     }
 
     /// Does the state file `alias` hold the bar's directories as roots (the face cache)?
     fn named(&self, alias: &str) -> bool {
-        self.record.get("files").get(alias).get("roots").truthy()
+        is_set(&self.record["files"][alias]["roots"])
     }
-}
-
-/// The files of the bar's own package a replay reads in place (games, skins, images).
-pub trait PackageFiles {
-    /// A file by its path inside the package, with forward slashes.
-    fn read(&self, rel: &str) -> Option<Vec<u8>>;
-    /// A directory's entries, or None when it is not a directory.
-    fn read_dir(&self, rel: &str) -> Option<Vec<DirEntry>>;
 }
 
 /// The roots a replay moves the bar's directories to: absolute paths that exist nowhere.
@@ -167,7 +85,7 @@ pub fn replay_roots(platform: Platform) -> [(&'static str, String); 3] {
 
 /// The JSON form of a directory, as it appears inside a JSON file's bytes.
 fn json_form(dir: &str) -> String {
-    let q = json_stringify(&Value::str(dir), "").unwrap_or_default();
+    let q = stringify(&Value::from(dir));
     q[1..q.len() - 1].to_string()
 }
 
@@ -201,22 +119,21 @@ struct RatesView {
 }
 
 /// A host that plays a case back.
-pub struct CaseHost<'a> {
+pub struct CaseHost {
     paths: Paths,
     roots: Vec<(String, String)>,
-    package: &'a dyn PackageFiles,
     utc_offset: i64,
     env: HashMap<String, String>,
     observed: HashMap<String, Vec<Value>>,
     at: HashMap<String, usize>,
     files: BTreeMap<String, Vec<u8>>,
     dirs: BTreeSet<String>,
-    /// Everything that went differently from the recording, besides output and state bytes.
+    /// Everything that went differently from the recording, besides state bytes.
     pub diverged: Vec<String>,
 }
 
-impl<'a> CaseHost<'a> {
-    pub fn new(case: &Case, package: &'a dyn PackageFiles) -> CaseHost<'a> {
+impl CaseHost {
+    pub fn new(case: &Case) -> CaseHost {
         let platform = case.platform();
         let roots: Vec<(String, String)> = replay_roots(platform)
             .into_iter()
@@ -227,8 +144,7 @@ impl<'a> CaseHost<'a> {
         let mut host = CaseHost {
             paths,
             roots,
-            package,
-            utc_offset: case.record.get("utcOffset").as_num().unwrap_or(0.0) as i64,
+            utc_offset: case.record["utcOffset"].as_f64().unwrap_or(0.0) as i64,
             env: HashMap::new(),
             observed: HashMap::new(),
             at: HashMap::new(),
@@ -236,8 +152,8 @@ impl<'a> CaseHost<'a> {
             dirs: BTreeSet::new(),
             diverged: Vec::new(),
         };
-        if let Some(env) = host.expand_value(case.record.get("env")).as_obj() {
-            for (k, v) in env.entries() {
+        if let Some(env) = host.expand_value(&case.record["env"]).as_object() {
+            for (k, v) in env {
                 if let Some(s) = v.as_str() {
                     host.env.insert(k.clone(), s.to_string());
                 }
@@ -250,10 +166,10 @@ impl<'a> CaseHost<'a> {
         host.env.insert("GAMEBAR_USER_DIR".into(), user.clone());
         host.dirs.insert(runtime);
         host.dirs.insert(user);
-        if let Some(obs) = host.expand_value(case.record.get("observed")).as_obj() {
-            for (k, v) in obs.entries() {
+        if let Some(obs) = host.expand_value(&case.record["observed"]).as_object() {
+            for (k, v) in obs {
                 host.observed
-                    .insert(k.clone(), v.as_arr().cloned().unwrap_or_default());
+                    .insert(k.clone(), v.as_array().cloned().unwrap_or_default());
             }
         }
         for (alias, bytes) in &case.before {
@@ -278,9 +194,9 @@ impl<'a> CaseHost<'a> {
             .observed
             .get("account")
             .and_then(|l| l.first())
-            .map(|e| e.get("value").clone())
-            .filter(Value::truthy)
-            .map_or("global".to_owned(), |k| k.to_js_string());
+            .map(|e| text(&e["value"]))
+            .filter(|k| !k.is_empty())
+            .unwrap_or("global");
         let name = format!("gamebar_ratehealth_{account}.json");
         let health = self.paths.join(&[&self.root("runtime"), &name]);
         Some((pool.clone(), health))
@@ -332,19 +248,6 @@ impl<'a> CaseHost<'a> {
             let mut t = s.to_string();
             for (name, dir) in &self.roots {
                 t = t.replace(&format!("{{{name}}}"), dir);
-            }
-            t
-        })
-    }
-
-    /// Every root directory in the strings inside `v` replaced by its token, longest first.
-    pub fn alias_value(&self, v: &Value) -> Value {
-        let mut roots = self.roots.clone();
-        roots.sort_by_key(|(_, d)| std::cmp::Reverse(d.len()));
-        map_strings(v, &|s| {
-            let mut t = s.to_string();
-            for (name, dir) in &roots {
-                t = t.replace(dir.as_str(), &format!("{{{name}}}"));
             }
             t
         })
@@ -409,19 +312,6 @@ impl<'a> CaseHost<'a> {
         self.files.keys().find(|f| self.key(f) == k)
     }
 
-    /// A path inside the package, with forward slashes, or None.
-    fn package_rel(&self, path: &str) -> Option<String> {
-        let root = self.root("package");
-        let rel = self.paths.relative(&root, path);
-        if rel.is_empty() {
-            return Some(String::new());
-        }
-        if rel.starts_with("..") || self.paths.is_absolute(&rel) {
-            return None;
-        }
-        Some(rel.replace('\\', "/"))
-    }
-
     /// Is `path` inside the runtime or the user directory, where a replay may write?
     fn writable(&self, path: &str) -> bool {
         ["runtime", "user"].iter().any(|r| {
@@ -434,7 +324,7 @@ impl<'a> CaseHost<'a> {
     pub fn after(&self, case: &Case) -> BTreeMap<String, Option<Vec<u8>>> {
         let mut out = BTreeMap::new();
         let rates = self.rates_view();
-        if let Some(files) = case.record.get("files").as_obj() {
+        if let Some(files) = case.record["files"].as_object() {
             for alias in files.keys() {
                 let file = self.file_of(alias);
                 if let Some(r) = &rates {
@@ -468,11 +358,8 @@ impl<'a> CaseHost<'a> {
     fn rates_view(&self) -> Option<RatesView> {
         let (pool_file, health_file) = self.rate_files()?;
         let bytes = self.files.get(self.find_file(&pool_file)?)?;
-        let doc = json_parse(&String::from_utf8_lossy(bytes)).ok()?;
-        let part = |k: &str| match doc.get(k) {
-            v @ Value::Obj(_) => json_stringify(v, "").map(String::into_bytes),
-            _ => None,
-        };
+        let doc = parse(&String::from_utf8_lossy(bytes))?;
+        let part = |k: &str| doc[k].is_object().then(|| stringify(&doc[k]).into_bytes());
         Some(RatesView {
             pool: part("pool"),
             health: part("health"),
@@ -503,19 +390,14 @@ impl<'a> CaseHost<'a> {
 /// Every string inside `v`, keys included, mapped through `f`.
 pub fn map_strings(v: &Value, f: &dyn Fn(&str) -> String) -> Value {
     match v {
-        Value::Str(s) => Value::Str(f(s)),
-        Value::Arr(a) => Value::Arr(a.iter().map(|x| map_strings(x, f)).collect()),
-        Value::Obj(o) => Value::Obj(
-            o.entries()
-                .into_iter()
-                .map(|(k, x)| (f(k), map_strings(x, f)))
-                .collect::<Obj>(),
-        ),
+        Value::String(s) => Value::String(f(s)),
+        Value::Array(a) => a.iter().map(|x| map_strings(x, f)).collect(),
+        Value::Object(o) => o.iter().map(|(k, x)| (f(k), map_strings(x, f))).collect(),
         other => other.clone(),
     }
 }
 
-impl Host for CaseHost<'_> {
+impl Host for CaseHost {
     fn paths(&self) -> &Paths {
         &self.paths
     }
@@ -548,12 +430,10 @@ impl Host for CaseHost<'_> {
             ));
             return Some(Err(format!("replay diverged at {name}")));
         };
-        if let Some(o) = entry.as_obj()
-            && o.has("throws")
-        {
-            return Some(Err(o.at("throws").to_js_string()));
+        if let Some(error) = entry.get("throws") {
+            return Some(Err(text(error).to_owned()));
         }
-        Some(Ok(entry.get("value").clone()))
+        Some(Ok(entry["value"].clone()))
     }
 
     fn live(&mut self, name: &str, _args: &Value) -> Result<Value, String> {
@@ -565,9 +445,6 @@ impl Host for CaseHost<'_> {
     fn read(&mut self, path: &str) -> Result<Vec<u8>, FsError> {
         if let Some(f) = self.find_file(path).cloned() {
             return Ok(self.files[&f].clone());
-        }
-        if let Some(rel) = self.package_rel(path) {
-            return self.package.read(&rel).ok_or(FsError::NotFound);
         }
         Err(FsError::NotFound)
     }
@@ -624,22 +501,6 @@ impl Host for CaseHost<'_> {
                 mtime_ms: 0.0,
             });
         }
-        if let Some(rel) = self.package_rel(path) {
-            if self.package.read_dir(&rel).is_some() {
-                return Ok(FileStat {
-                    is_dir: true,
-                    size: 0,
-                    mtime_ms: 0.0,
-                });
-            }
-            if let Some(b) = self.package.read(&rel) {
-                return Ok(FileStat {
-                    is_dir: false,
-                    size: b.len() as u64,
-                    mtime_ms: 0.0,
-                });
-            }
-        }
         Err(FsError::NotFound)
     }
 
@@ -662,9 +523,6 @@ impl Host for CaseHost<'_> {
                 .map(|(name, is_dir)| DirEntry { name, is_dir })
                 .collect());
         }
-        if let Some(rel) = self.package_rel(path) {
-            return self.package.read_dir(&rel).ok_or(FsError::NotFound);
-        }
         Err(FsError::NotFound)
     }
 
@@ -681,40 +539,6 @@ impl Host for CaseHost<'_> {
         self.add_parents(&p);
         Ok(())
     }
-}
-
-/// Compares a replay with its case: the differences, empty when it matches byte for byte.
-pub fn compare(
-    case: &Case,
-    output: Option<&[u8]>,
-    after: &BTreeMap<String, Option<Vec<u8>>>,
-    diverged: &[String],
-) -> Vec<String> {
-    let mut diffs: Vec<String> = diverged.to_vec();
-    match (case.output.as_deref(), output) {
-        (Some(want), Some(got)) if want == got => {}
-        (Some(want), Some(got)) => diffs.push(format!(
-            "output.txt differs at byte {}",
-            first_difference(want, got)
-        )),
-        _ => diffs.push("output.txt differs".into()),
-    }
-    for (alias, got) in after {
-        let want = case.after.get(alias);
-        match (want, got) {
-            (None, None) => {}
-            (Some(w), Some(g)) if w == g => {}
-            (Some(w), Some(g)) => diffs.push(format!(
-                "state after differs: {alias} at byte {}",
-                first_difference(w, g)
-            )),
-            (Some(_), None) => diffs.push(format!("state after differs: {alias} (not written)")),
-            (None, Some(_)) => {
-                diffs.push(format!("state after differs: {alias} (should not exist)"))
-            }
-        }
-    }
-    diffs
 }
 
 /// The index of the first byte where `a` and `b` differ.

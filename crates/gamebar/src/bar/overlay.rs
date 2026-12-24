@@ -1,7 +1,7 @@
 //! The session process's host: the live host with the session's own files kept in memory.
 //!
 //! Every file `session_paths` names for the session (the checkpoint, the journal, the advisor
-//! cache, the CPU sample and the git and bash-count markers) lives in [`SessionFiles`], which the process keeps for
+//! cache and the CPU sample) lives in [`SessionFiles`], which the process keeps for
 //! its life, so a session leaves none of them on disk and starts empty after a restart. Every other
 //! path goes to the live host as it is, and a shared file's update goes to the live host's writer,
 //! which holds the file lock: the trait's unlocked default is never used for it.
@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use gamebar_core::dirs::session_paths;
 use gamebar_core::host::{DirEntry, FileStat, FsError, Host, SharedUpdate, update_now};
-use gamebar_core::js::Value;
-use gamebar_core::path::Paths;
+use gamebar_core::paths::Paths;
+use serde_json::Value;
 
 use crate::host::LiveHost;
 
@@ -84,11 +84,11 @@ impl<'h, 's> Overlay<'h, 's> {
     pub fn new(
         inner: &'h mut LiveHost<'s>,
         files: &'h mut SessionFiles,
-        session_id: &Value,
+        session_id: &str,
         hidden_dir: Option<&str>,
     ) -> Overlay<'h, 's> {
         let p = session_paths(inner, session_id);
-        let own_paths = [p.checkpoint, p.journal, p.git, p.msys, p.adv, p.cpu];
+        let own_paths = [p.checkpoint, p.journal, p.adv, p.cpu];
         let own = own_paths.iter().map(|f| key_of(inner, f)).collect();
         let hidden = hidden_dir.map(|d| key_of(inner, d));
         Overlay {
@@ -165,6 +165,15 @@ impl Host for Overlay<'_, '_> {
             return Err(FsError::NotFound);
         }
         self.inner.read(path)
+    }
+
+    fn read_tail(&mut self, path: &str, most: usize) -> Result<Vec<u8>, FsError> {
+        if self.own_key(path).is_none() && !self.is_hidden(path) {
+            return self.inner.read_tail(path, most);
+        }
+        let mut bytes = self.read(path)?;
+        bytes.drain(..bytes.len().saturating_sub(most));
+        Ok(bytes)
     }
 
     fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), FsError> {
@@ -276,7 +285,7 @@ mod tests {
             rt.to_string_lossy().into_owned(),
         )]
         .into();
-        LiveHost::new("/", Arc::new(HashMap::new()), env)
+        LiveHost::new(Arc::new(HashMap::new()), env)
     }
 
     fn s(p: &Path) -> String {
@@ -288,11 +297,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut host = live(tmp.path());
         let mut files = SessionFiles::new();
-        let sid = Value::str("abc");
+        let sid = "abc";
         let checkpoint = tmp.path().join("gamebar_abc.json");
         let shared = tmp.path().join("shared.json");
         {
-            let mut o = Overlay::new(&mut host, &mut files, &sid, None);
+            let mut o = Overlay::new(&mut host, &mut files, sid, None);
             o.write(&s(&checkpoint), b"{\"offset\":0}").unwrap();
             o.write(&s(&shared), b"on disk").unwrap();
             assert_eq!(o.read(&s(&checkpoint)).unwrap(), b"{\"offset\":0}");
@@ -304,7 +313,7 @@ mod tests {
         );
         assert_eq!(std::fs::read(&shared).unwrap(), b"on disk");
         // The next render reads what the last one wrote.
-        let mut o = Overlay::new(&mut host, &mut files, &sid, None);
+        let mut o = Overlay::new(&mut host, &mut files, sid, None);
         assert_eq!(o.read(&s(&checkpoint)).unwrap(), b"{\"offset\":0}");
         let journal = format!("{}.jsonl", s(&checkpoint));
         assert_eq!(o.read(&journal), Err(FsError::NotFound));
@@ -325,7 +334,7 @@ mod tests {
             format!("{}{sep}x{sep}..", s(&rt)),
             format!("{}{sep}{sep}", s(&rt)),
         ] {
-            let mut o = Overlay::new(&mut host, &mut files, &Value::str("abc"), Some(&spelled));
+            let mut o = Overlay::new(&mut host, &mut files, "abc", Some(&spelled));
             assert_eq!(o.read(&s(&planted)), Err(FsError::NotFound), "{spelled}");
             let dotted = format!("{}{sep}.{sep}rates.json", s(&rt));
             assert_eq!(o.read(&dotted), Err(FsError::NotFound), "{spelled}");
@@ -340,7 +349,7 @@ mod tests {
         let journal = s(&tmp.path().join("gamebar_abc.json.jsonl"));
         files.append(&journal, b"a\n");
         files.append(&journal, b"b\n");
-        let mut o = Overlay::new(&mut host, &mut files, &Value::str("abc"), None);
+        let mut o = Overlay::new(&mut host, &mut files, "abc", None);
         assert_eq!(o.read(&journal).unwrap(), b"a\nb\n");
         assert_eq!(o.stat(&journal).unwrap().size, 4);
     }
@@ -351,7 +360,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut host = live(tmp.path());
         let mut files = SessionFiles::new();
-        let mut o = Overlay::new(&mut host, &mut files, &Value::str("abc"), None);
+        let mut o = Overlay::new(&mut host, &mut files, "abc", None);
         let checkpoint = s(&tmp.path().join("gamebar_abc.json"));
         let other = checkpoint.to_uppercase().replace('\\', "/");
         o.write(&other, b"x").unwrap();
@@ -377,7 +386,7 @@ mod tests {
         let shared = tmp.path().join("rates.json");
         let lock = format!("{}.lock", s(&shared));
         let held = FileLock::acquire(Path::new(&lock), Duration::ZERO).unwrap();
-        let mut o = Overlay::new(&mut host, &mut files, &Value::str("abc"), None);
+        let mut o = Overlay::new(&mut host, &mut files, "abc", None);
         o.update_shared(&s(&shared), Arc::new(New)).unwrap();
         assert_eq!(o.read_shared(&s(&shared)).unwrap(), b"new");
         assert!(!shared.exists(), "written without the lock");
@@ -396,7 +405,7 @@ mod tests {
         let outside = tmp.path().join("outside.json");
         let mut host = live(&rt);
         let mut files = SessionFiles::new();
-        let mut o = Overlay::new(&mut host, &mut files, &Value::str("abc"), Some(&s(&rt)));
+        let mut o = Overlay::new(&mut host, &mut files, "abc", Some(&s(&rt)));
         assert_eq!(o.read(&s(&planted)), Err(FsError::NotFound));
         assert!(o.write(&s(&rt.join("new.json")), b"x").is_ok());
         assert!(!rt.join("new.json").exists());

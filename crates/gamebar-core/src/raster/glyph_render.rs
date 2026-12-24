@@ -20,7 +20,6 @@
 use super::asset_raster::Cell;
 use super::glyphs::{GRID, glyphs_for};
 use super::png::Image;
-use crate::js::{js_max, math_round};
 
 const N: usize = GRID * GRID;
 const SHORTLIST: usize = 5;
@@ -92,7 +91,7 @@ pub fn convert_image(
         out.push(Vec::new());
     } else if w == 0 || h == 0 {
         // No pixels on one side: there is nothing to fit, so no glyph is found.
-        return Err("Cannot read properties of null (reading 'mask')".into());
+        return Err("no glyph to draw the cell with".into());
     } else {
         let size = face_size(w as f64, h as f64, rows);
         let comp = composited(img, background)?;
@@ -233,8 +232,8 @@ pub fn convert_image(
                         best_fg = (fr, fg, fb, n);
                     }
                 }
-                let best = best.ok_or("Cannot read properties of null (reading 'mask')")?;
-                total += js_max(0.0, best_err);
+                let best = best.ok_or("no glyph to draw the cell with")?;
+                total += best_err.max(0.0);
 
                 // Colours, and no colour for a side that is all transparent.
                 let (fr, fg, fb, n) = best_fg;
@@ -252,7 +251,7 @@ pub fn convert_image(
                 }
                 let mean = |a: f64, b: f64, cc: f64, k: usize| {
                     let k = k as f64;
-                    [math_round(a / k), math_round(b / k), math_round(cc / k)]
+                    [(a / k).round(), (b / k).round(), (cc / k).round()]
                 };
                 let fg_col = (n > 0 && !fg_clear).then(|| mean(fr, fg, fb, n));
                 let bg_col = (nb > 0 && !bg_clear).then(|| mean(sr - fr, sg - fg, sb - fb, nb));

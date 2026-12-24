@@ -7,20 +7,26 @@
 //! else from the file), and names its account-wide files by it, so two accounts never share a
 //! rate-limit pool.
 //!
-//! Null when the file or the account cannot be read (an API-key login, an unreadable file): the bar
+//! None when the file or the account cannot be read (an API-key login, an unreadable file): the bar
 //! then uses its one shared pool, as before accounts were told apart. A session left open across an
 //! account switch pools under the new account until it restarts.
 //!
-//! The file is read on every render; keeping the key in memory until the file's size or
-//! modification time changes would give the same result within one render.
+//! The file is read on every render and can be hundreds of kilobytes, so only the id is taken out
+//! of it and the rest skipped.
 
-use crate::dirs::read_json;
+use serde::Deserialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
 use crate::host::{Host, observe};
-use crate::js::{Value, js_trim};
+use crate::text::hex;
 
-use super::ops::sha256_hex;
+const KEY_BYTES: usize = 6;
 
-const KEY_LEN: usize = 12;
+/// The start of the text's SHA-256: names an account or a session without saying which it is.
+pub fn short_hash(text: &str) -> String {
+    hex(&Sha256::digest(text.as_bytes())[..KEY_BYTES])
+}
 
 /// Claude Code's config file.
 pub fn claude_config_file<H: Host + ?Sized>(host: &H) -> String {
@@ -30,27 +36,33 @@ pub fn claude_config_file<H: Host + ?Sized>(host: &H) -> String {
     }
 }
 
-/// The key of an account id, or null.
-pub fn key_of_account(id: &Value) -> Value {
-    match id.as_str() {
-        Some(s) if !js_trim(s).is_empty() => Value::Str(sha256_hex(js_trim(s), KEY_LEN)),
-        _ => Value::Null,
-    }
+/// The key of an account id; None for an empty one.
+pub fn key_of_account(id: &str) -> Option<String> {
+    let id = id.trim();
+    (!id.is_empty()).then(|| short_hash(id))
 }
 
-/// The logged-in account's key, or null. The file is Claude Code's: a recorded render keeps only
+/// The logged-in account's key, or None. The file is Claude Code's: a recorded render keeps only
 /// the key.
-pub fn account_key<H: Host + ?Sized>(host: &mut H) -> Result<Value, String> {
-    observe(host, "account", |h| Ok(read_account_key(h)))
+pub fn account_key<H: Host + ?Sized>(host: &mut H) -> Result<Option<String>, String> {
+    let key = observe(host, "account", |h| Ok(Value::from(read_account_key(h))))?;
+    Ok(key.as_str().filter(|k| !k.is_empty()).map(str::to_owned))
 }
 
-fn read_account_key<H: Host + ?Sized>(host: &mut H) -> Value {
+#[derive(Deserialize)]
+struct Config {
+    #[serde(rename = "oauthAccount")]
+    account: Account,
+}
+
+#[derive(Deserialize)]
+struct Account {
+    #[serde(rename = "accountUuid")]
+    id: String,
+}
+
+fn read_account_key<H: Host + ?Sized>(host: &mut H) -> Option<String> {
     let file = claude_config_file(host);
-    if host.stat(&file).is_err() {
-        return Value::Null;
-    }
-    match read_json(host, &file) {
-        Some(v) => key_of_account(v.get("oauthAccount").get("accountUuid")),
-        None => Value::Null,
-    }
+    let config: Config = serde_json::from_slice(&host.read(&file).ok()?).ok()?;
+    key_of_account(&config.account.id)
 }

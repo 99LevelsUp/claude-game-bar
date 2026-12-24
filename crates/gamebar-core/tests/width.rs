@@ -1,30 +1,27 @@
-//! The width corpus: every character the corpus draws, the bundled games' files hold and the image
-//! raster uses, with its recorded display width (`corpus/widths.json`, frozen). The core must
-//! measure each one the same, or fit decisions differ.
+//! The width corpus: characters with their recorded display widths (`corpus/widths.json`, frozen).
+//! The core must measure each one the same, or texts fit differently.
 
 use std::fs;
 use std::path::Path;
 
-use gamebar_core::js::{Value, json_parse};
+use gamebar_core::json::parse;
 use gamebar_core::text::vlen;
 
 #[test]
-fn every_glyph_in_the_width_corpus_measures_as_3x_measured_it() {
+fn every_glyph_in_the_width_corpus_measures_as_recorded() {
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/widths.json");
-    let corpus = json_parse(&fs::read_to_string(file).expect("corpus/widths.json")).unwrap();
-    assert_eq!(corpus.get("version").as_num(), Some(1.0));
-    let Value::Obj(widths) = corpus.get("widths") else {
-        panic!("widths is an object");
-    };
+    let corpus = parse(&fs::read_to_string(file).expect("corpus/widths.json")).unwrap();
+    assert_eq!(corpus["version"].as_f64(), Some(1.0));
+    let widths = corpus["widths"].as_object().expect("widths is an object");
     let mut wrong = Vec::new();
-    for (name, width) in widths.entries() {
+    for (name, width) in widths {
         let cp = name
             .strip_prefix("U+")
             .and_then(|hex| u32::from_str_radix(hex, 16).ok())
             .and_then(char::from_u32)
             .unwrap_or_else(|| panic!("{name} names a character"));
         let want = width
-            .as_num()
+            .as_f64()
             .unwrap_or_else(|| panic!("{name}: {width:?}")) as usize;
         let got = vlen(&cp.to_string());
         if got != want {

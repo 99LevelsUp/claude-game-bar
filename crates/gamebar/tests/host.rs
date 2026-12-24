@@ -1,23 +1,13 @@
-//! The host over the real machine: its files, the session's environment, the live reads, the
-//! clock's offset, and a whole render drawn through it.
+//! The host over the real machine: its files, the session's environment, the live reads and
+//! the clock's offset.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gamebar::host::{LiveHost, ScriptHost};
+use gamebar::host::LiveHost;
 use gamebar_core::host::{DirEntry, FsError, Host};
-use gamebar_core::js::{Obj, Value, json_parse};
-use gamebar_core::render::{RenderOptions, ScriptState, Scripts, WarningStore, render_session};
-use gamebar_core::skin::scripts::PASS_BUDGET_MS;
-
-/// The repository root: the package root the games are read from.
-fn repo_root() -> String {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
-    let p = std::fs::canonicalize(p).expect("the repository root");
-    let s = p.to_string_lossy().to_string();
-    s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
-}
+use serde_json::{Value, json};
 
 fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
     pairs
@@ -27,7 +17,7 @@ fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
 }
 
 fn host<'s>(base: &[(&str, &str)], session: &[(&str, &str)]) -> LiveHost<'s> {
-    LiveHost::new(&repo_root(), std::sync::Arc::new(map(base)), map(session))
+    LiveHost::new(std::sync::Arc::new(map(base)), map(session))
 }
 
 fn s(p: &Path) -> String {
@@ -93,7 +83,7 @@ fn a_written_file_reads_back() {
         .map(|e| e.name)
         .collect();
     assert_eq!(names, ["a.json"]);
-    // Like Node's writeFileSync, a write does not make the folder it writes into.
+    // A write does not make the folder it writes into.
     let deep = s(&tmp.path().join("no").join("such.json"));
     assert_eq!(h.write(&deep, b"x"), Err(FsError::NotFound));
 }
@@ -214,8 +204,8 @@ fn the_home_and_runtime_directories_come_from_the_host_env() {
 #[test]
 fn the_wall_clock_is_now() {
     let mut h = host(&[], &[]);
-    let wall = h.live("clock.wall", &Value::Undefined).unwrap();
-    let wall = wall.as_num().expect("a number");
+    let wall = h.live("clock.wall", &Value::Null).unwrap();
+    let wall = wall.as_f64().expect("a number");
     assert!((wall - now_ms()).abs() < 1000.0, "{wall}");
     assert_eq!(wall.fract(), 0.0, "whole milliseconds, as Date.now()");
 }
@@ -224,15 +214,15 @@ fn the_wall_clock_is_now() {
 fn the_clock_is_the_local_time_of_day() {
     let mut h = host(&[], &[]);
     let now = now_ms() / 1000.0;
-    let clock = h.live("sys.clock", &Value::Num(now)).unwrap();
-    let clock = clock.as_num().expect("a number");
+    let clock = h.live("sys.clock", &json!(now)).unwrap();
+    let clock = clock.as_f64().expect("a number");
     assert!((0.0..86400.0).contains(&clock), "{clock}");
     assert_eq!(clock.fract(), 0.0);
     // Worked out apart from the offset, the two must agree.
     let offset = h.utc_offset();
     let expect = (now.floor() as i64 + offset).rem_euclid(86400);
     assert_eq!(clock as i64, expect, "offset {offset}");
-    assert!(h.live("sys.clock", &Value::Undefined).is_err());
+    assert!(h.live("sys.clock", &Value::Null).is_err());
 }
 
 #[test]
@@ -261,26 +251,21 @@ fn the_offset_is_a_real_time_zone() {
 #[test]
 fn memory_has_free_within_total() {
     let mut h = host(&[], &[]);
-    let ram = h.live("sys.ram", &Value::Undefined).unwrap();
+    let ram = h.live("sys.ram", &Value::Null).unwrap();
     let (free, total) = (
-        ram.get("free").as_num().unwrap(),
-        ram.get("total").as_num().unwrap(),
+        ram["free"].as_f64().unwrap(),
+        ram["total"].as_f64().unwrap(),
     );
     assert!(0.0 < free && free <= total, "free {free}, total {total}");
     assert!(total > 64.0 * 1024.0 * 1024.0, "bytes, not kB: {total}");
 }
 
 fn cpu(h: &mut LiveHost) -> Vec<(f64, f64)> {
-    let v = h.live("sys.cpu", &Value::Undefined).unwrap();
-    v.as_arr()
+    let v = h.live("sys.cpu", &Value::Null).unwrap();
+    v.as_array()
         .expect("an array")
         .iter()
-        .map(|c| {
-            (
-                c.get("total").as_num().unwrap(),
-                c.get("idle").as_num().unwrap(),
-            )
-        })
+        .map(|c| (c["total"].as_f64().unwrap(), c["idle"].as_f64().unwrap()))
         .collect()
 }
 
@@ -316,143 +301,37 @@ fn each_core_has_its_times() {
 fn a_disk_has_free_blocks_within_its_blocks() {
     let tmp = tempfile::tempdir().unwrap();
     let mut h = host(&[], &[]);
-    for arg in [Value::str(s(tmp.path())), Value::Undefined] {
+    for arg in [json!(s(tmp.path())), Value::Null] {
         let d = h.live("sys.disk", &arg).unwrap();
-        let (blocks, bfree) = (
-            d.get("blocks").as_num().unwrap(),
-            d.get("bfree").as_num().unwrap(),
-        );
+        let (blocks, bfree) = (d["blocks"].as_f64().unwrap(), d["bfree"].as_f64().unwrap());
         assert!(
             blocks >= bfree && bfree > 0.0,
             "blocks {blocks}, bfree {bfree}"
         );
     }
     let missing = s(&tmp.path().join("no-such-dir"));
-    assert!(h.live("sys.disk", &Value::str(missing)).is_err());
+    assert!(h.live("sys.disk", &json!(missing)).is_err());
 }
 
 #[test]
 fn an_unknown_read_fails() {
     let mut h = host(&[], &[]);
-    let e = h.live("sys.nope", &Value::Undefined).unwrap_err();
+    let e = h.live("sys.nope", &Value::Null).unwrap_err();
     assert!(e.contains("sys.nope"), "{e}");
     assert!(h.replayed("sys.ram").is_none());
 }
 
 #[test]
-fn the_pass_counts_the_time_batches_take() {
-    // Without a script host the pass has no time.
-    let mut bare = host(&[], &[]);
+fn a_files_tail_is_its_last_bytes_and_no_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = s(&dir.path().join("t"));
+    std::fs::write(&file, "0123456789").unwrap();
+    let mut host = host(&[], &[]);
+    assert_eq!(host.read_tail(&file, 4).unwrap(), b"6789");
+    assert_eq!(host.read_tail(&file, 10).unwrap(), b"0123456789");
+    assert_eq!(host.read_tail(&file, 99).unwrap(), b"0123456789");
     assert_eq!(
-        bare.live("scripts.left", &Value::Undefined)
-            .unwrap()
-            .as_num(),
-        Some(0.0)
+        host.read_tail(&format!("{file}x"), 4),
+        Err(FsError::NotFound)
     );
-    let batch = gamebar_core::obj! { "calls" => Value::Arr(vec![]), "deadlineMs" => 100.0 };
-    assert!(bare.live("scripts.run", &batch).is_err());
-
-    let mut scripts = ScriptHost::new();
-    {
-        let mut h = host(&[], &[]).with_scripts(&mut scripts);
-        assert_eq!(
-            h.live("scripts.left", &Value::Undefined).unwrap().as_num(),
-            Some(PASS_BUDGET_MS)
-        );
-        let results = h.live("scripts.run", &batch).unwrap();
-        assert_eq!(results.as_arr().map(Vec::len), Some(0));
-        let left = h.live("scripts.left", &Value::Undefined).unwrap();
-        assert!(left.as_num().unwrap() <= PASS_BUDGET_MS);
-    }
-    scripts.start_pass();
-    assert_eq!(scripts.left_ms(), PASS_BUDGET_MS);
-    // A batch that fails still hands the script host back: the next batch runs.
-    {
-        let mut h = host(&[], &[]).with_scripts(&mut scripts);
-        let broken = gamebar_core::obj! { "calls" => "not a list", "deadlineMs" => 100.0 };
-        let _ = h.live("scripts.run", &broken);
-        let again = h.live("scripts.run", &batch).unwrap();
-        assert_eq!(again.as_arr().map(Vec::len), Some(0));
-    }
-}
-
-#[test]
-fn a_session_renders_through_the_host() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = |name: &str| {
-        let p = tmp.path().join(name);
-        std::fs::create_dir_all(&p).unwrap();
-        s(&p)
-    };
-    let (runtime, user, home, work) = (dir("runtime"), dir("user"), dir("home"), dir("work"));
-    let base = [
-        ("GAMEBAR_RUNTIME_DIR", runtime.as_str()),
-        ("GAMEBAR_USER_DIR", user.as_str()),
-        ("HOME", home.as_str()),
-        ("USERPROFILE", home.as_str()),
-        ("GAMEBAR_INERT", "1"),
-        // The session's own count wins over the base's.
-        ("COLUMNS", "40"),
-    ];
-    let session = [("COLUMNS", "100"), ("GAMEBAR_SKIN", "doom")];
-    let transcript = s(&PathBuf::from(&work).join("session.jsonl"));
-    let payload = json_parse(&format!(
-        r#"{{
-            "session_id": "smoke",
-            "cwd": {work},
-            "workspace": {{ "current_dir": {work} }},
-            "model": {{ "display_name": "Opus" }},
-            "context_window": {{ "used_percentage": 61.4, "context_window_size": 1000000 }},
-            "rate_limits": {{
-                "five_hour": {{ "used_percentage": 47, "resets_at": {five} }},
-                "seven_day": {{ "used_percentage": 22, "resets_at": {seven} }}
-            }},
-            "cost": {{ "total_cost_usd": 3.27, "total_duration_ms": 5432000 }},
-            "transcript_path": {transcript}
-        }}"#,
-        work = serde_json::to_string(&work).unwrap(),
-        transcript = serde_json::to_string(&transcript).unwrap(),
-        five = (now_ms() / 1000.0) as i64 + 3600,
-        seven = (now_ms() / 1000.0) as i64 + 86400,
-    ))
-    .expect("the payload parses");
-
-    let mut scripts = ScriptHost::new();
-    let mut state = ScriptState::default();
-    let mut store = Obj::new();
-    let lines = {
-        let mut h = host(&base, &session).with_scripts(&mut scripts);
-        render_session(
-            &mut h,
-            RenderOptions {
-                data: payload,
-                now: now_ms() / 1000.0,
-                blank: false,
-                session: None,
-                warning_store: WarningStore::Memory(&mut store),
-                scripts: Scripts::Kept(&mut state),
-            },
-        )
-        .expect("the session renders")
-    };
-    let text: Vec<String> = lines
-        .iter()
-        .map(|l| gamebar_core::text::strip_ansi(l))
-        .collect();
-    assert!(
-        text.iter().any(|l| !l.trim().is_empty()),
-        "{}",
-        text.join("\n")
-    );
-    assert!(
-        text.iter().all(|l| !l.contains("cannot be drawn")),
-        "{}",
-        text.join("\n")
-    );
-    // The DOOM mugshot's script ran in the shared pass.
-    assert!(
-        scripts.left_ms() < PASS_BUDGET_MS,
-        "the scripts took no time from the pass"
-    );
-    assert!(!state.0.is_empty(), "the session's script state is kept");
 }

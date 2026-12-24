@@ -60,7 +60,7 @@ Code mod holds. The mod and the process speak one JSON object per line on the pr
 stdout (`crates/gamebar/src/bar/lines.rs`, whose header comment shows every line): the mod sends
 `hello` with the protocol version, the status line's `site` (columns and rows), the `session`, its
 `usage`, the settings it sees (`env`, `effort`, `outputStyle`) and `event` lines; the process sends
-`hello`, `frame` (the text, the size it was drawn for and the placements of the session's skin),
+`hello`, `frame` (the text and the size it was drawn for),
 `keepalive`, `notice`, `warning`, `error` and `restart`. A line of a type a side does not know is
 ignored; a change an older peer would misread takes a new protocol version. A process whose first
 line is not `hello`, or whose `hello` names another protocol version, draws no frames: the mod shows one
@@ -82,13 +82,13 @@ reloads.
 - A keepalive goes out once a second from a thread of its own, whatever the render is doing. It
   says for how long the render in progress has been running (`stuck_ms`); above 5 s the mod counts
   the process as silent and restarts it.
-- One render thread with an 8 MiB stack owns the script host and every core call. It draws on each
+- One render thread with an 8 MiB stack makes every core call. It draws on each
   change and at each whole second, at most ten times a second, and sends a frame only when its
-  bytes or its size differ from the last one sent. The width is the status line's columns; the row
-  budget is its rows, or `GAMEBAR_MAX_ROWS` when that is lower (`sized_env` in `bar/render.rs`).
+  bytes or its size differ from the last one sent. Until skins return it
+  draws one line of plain text (`crates/gamebar/src/bar/plain.rs`), cut to the status line's
+  columns, and nothing in a status line without rows.
 - Renders go through an overlay host (`crates/gamebar/src/bar/overlay.rs`): every file the core
-  names for the session (checkpoint, journal, advisor cache, CPU sample, git and bash-count markers)
-  lives in memory for the life of the process, so a session leaves none on disk and starts empty
+  names for the session (checkpoint, journal, advisor cache, CPU sample) lives in memory for the life of the process, so a session leaves none on disk and starts empty
   after a restart. Every other path goes to the live host.
 - The account's shared rate file is written by a thread of its own
   (`crates/gamebar/src/rates_writer.rs`), which alone takes the file's lock, so no frame waits for
@@ -105,12 +105,18 @@ reloads.
   becomes a line of the session's journal, cut down to what the fold reads
   (`crates/gamebar/src/bar/events.rs`), and the render folds the journal into the session's state:
   the last reaction, tool activity, running subagents, tasks and errors.
-- Git is probed on a thread of its own (`crates/gamebar/src/bar/git.rs`): the branch, the commits
-  ahead and behind, and the working tree's status, each command with a one-second timeout, at the
-  session's start, at each turn's end, after a write tool and on a new directory. Its result
-  becomes a `git` journal line; a probe that runs out of time gives none, so the branch stays.
-- On Windows the process counts the live Git Bash shells at most once per `GAMEBAR_MSYS_TTL`
-  (default 4 s) and journals the count, which the `sys.zombies` metric shows.
+- What sessions can measure for each other is measured on a thread of its own
+  (`crates/gamebar/src/bar/shared.rs`), and only while something drawn demands it: git per worktree
+  (the branch, the commits ahead and behind, the changed files, the lines added and removed), the
+  pull request of the branch through the user's `gh`, and on Windows the live Git Bash shells. Each
+  measurement has one file in the runtime directory (`crates/gamebar/src/lease.rs`): the session
+  that finds it due and gets its lock measures, the others read the file, and a held lock is never
+  waited for. Git is measured every 30 s, and sooner after a turn's end or a write tool, but at most
+  once per `GAMEBAR_GIT_TTL` (default 4 s); the shells once per `GAMEBAR_MSYS_TTL` (default 4 s).
+- A command has one second and 1 MiB of output (`crates/gamebar/src/tool.rs`), and however it ends,
+  every process it started ends with it. After one that failed or ran out of time the last value
+  stays; it goes after a second failure in a row or three times its frequency. Git is run without
+  the file-system monitor a repository's configuration may name.
 - The mod's `hello` names the plugin's version (`crates/gamebar/src/bar/version.rs`). A process of
   another version looks for that version among its install's owner-only version folders and, when
   it is there, answers `restart` with its binary and ends. When it is not, the process draws anyway
@@ -205,6 +211,14 @@ decoder, a shape-matching renderer and a per-image cache. The glyph step (half, 
 wedge, octant) comes from `GAMEBAR_GLYPHS` or the terminal's identity in the session's environment
 (`raster/glyph_level.rs`), capped per image by the sprite's `glyphs` parameter.
 
+## Text width
+
+`crates/gamebar-core/src/text.rs` counts the columns of a text by its own table. Joined emoji
+(`text/joined.rs`) count as one glyph of two columns when Unicode's list has them up to Emoji 15.0;
+`cells::printable` takes the joiners out of all others, and out of every one when the session sets
+`GAMEBAR_JOINED_EMOJI=0`. A text is therefore measured after `printable`, never before. The list
+itself is a test fixture, and the tests hold the rules to it exactly.
+
 ## Files
 
 - **Runtime directory:** `GAMEBAR_RUNTIME_DIR` when set; on Windows the temp directory; on Linux
@@ -220,7 +234,5 @@ wedge, octant) comes from `GAMEBAR_GLYPHS` or the terminal's identity in the ses
 - `docs/plans/`: the plans of the larger changes, newest last; each starts with its status.
 - `docs/ideation/`: the explorations behind them; `2026-06-06-doom-statusbar-ideation.md` is the
   original idea of the bar, `2026-11-20-skin-component-system.md` the design of the skin engine.
-- `docs/4.0-drop-ledger.md`: a historical record of what the Node.js and bash bar did that 4.0
-  does not carry, and why.
 - Open proposals and bugs: [GitHub Issues](https://github.com/99LevelsUp/claude-game-bar/issues).
   `docs/BACKLOG.md` maps the IDs of the old backlog (D-18, G-5, …) to issues.

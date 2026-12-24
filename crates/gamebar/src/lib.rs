@@ -8,12 +8,14 @@ pub mod fsx;
 pub mod host;
 pub mod identity;
 pub mod install;
+pub mod lease;
 pub mod lock;
 #[cfg(windows)]
 pub mod owner;
 pub mod procs;
 pub mod rates_writer;
 pub mod runtime_dir;
+pub mod tool;
 #[cfg(windows)]
 mod win;
 

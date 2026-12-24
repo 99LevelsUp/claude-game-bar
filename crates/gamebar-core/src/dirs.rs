@@ -1,7 +1,9 @@
 //! The bar's directories and the names of the files its processes share.
 
+use serde_json::Value;
+
 use crate::host::{FsError, Host, env_get};
-use crate::js::{Value, json_parse};
+use crate::json::parse;
 
 /// Every file of a session starts with this prefix.
 pub const FILE_PREFIX: &str = "gamebar_";
@@ -11,12 +13,8 @@ pub const FACES_PREFIX: &str = "gamebar_faces_";
 /// A file-system-safe session key, shared by every process so they agree on file names: the id
 /// (or "default") with every UTF-16 code unit outside `[A-Za-z0-9_-]` replaced by `_`, cut to 48
 /// code units.
-pub fn sid_key(id: &Value) -> String {
-    let s = if id.truthy() {
-        id.to_js_string()
-    } else {
-        "default".to_string()
-    };
+pub fn sid_key(id: &str) -> String {
+    let s = if id.is_empty() { "default" } else { id };
     let mut out = String::new();
     for unit in s.encode_utf16().take(48) {
         let c = char::from_u32(unit as u32)
@@ -46,14 +44,14 @@ pub fn user_dir<H: Host + ?Sized>(host: &mut H) -> String {
     }
 }
 
-/// A session's checkpoint (the folded state) and journal (the events hooks append): next to
+/// A session's checkpoint (the folded state) and journal (the events since): next to
 /// each other, so every process derives the same pair from the session id.
 pub struct StatePaths {
     pub checkpoint: String,
     pub journal: String,
 }
 
-pub fn state_paths<H: Host + ?Sized>(host: &mut H, session_id: &Value) -> StatePaths {
+pub fn state_paths<H: Host + ?Sized>(host: &mut H, session_id: &str) -> StatePaths {
     let rt = runtime_dir(host);
     let name = format!("{FILE_PREFIX}{}.json", sid_key(session_id));
     let checkpoint = host.paths().join(&[&rt, &name]);
@@ -69,21 +67,17 @@ pub fn cpu_sample_path<H: Host + ?Sized>(host: &mut H) -> String {
     host.paths().join(&[&rt, &format!("{FILE_PREFIX}cpu.json")])
 }
 
-/// Every per-session file the render and the hooks name, next to the checkpoint.
+/// Every per-session file, next to the checkpoint.
 pub struct SessionPaths {
     pub checkpoint: String,
     pub journal: String,
-    /// The git probe's throttle marker.
-    pub git: String,
-    /// The bash-count probe's throttle marker.
-    pub msys: String,
     /// The advisor consult cache.
     pub adv: String,
     /// The last CPU sample ([`cpu_sample_path`]).
     pub cpu: String,
 }
 
-pub fn session_paths<H: Host + ?Sized>(host: &mut H, session_id: &Value) -> SessionPaths {
+pub fn session_paths<H: Host + ?Sized>(host: &mut H, session_id: &str) -> SessionPaths {
     let StatePaths {
         checkpoint,
         journal,
@@ -92,8 +86,6 @@ pub fn session_paths<H: Host + ?Sized>(host: &mut H, session_id: &Value) -> Sess
     let key = sid_key(session_id);
     let p = host.paths().clone();
     SessionPaths {
-        git: p.join(&[&dir, &format!("{FILE_PREFIX}git_{key}.json")]),
-        msys: p.join(&[&dir, &format!("{FILE_PREFIX}msys_{key}.json")]),
         adv: p.join(&[&dir, &format!("{FILE_PREFIX}adv_{key}.json")]),
         cpu: cpu_sample_path(host),
         checkpoint,
@@ -103,7 +95,7 @@ pub fn session_paths<H: Host + ?Sized>(host: &mut H, session_id: &Value) -> Sess
 
 /// A file's JSON, or None when it cannot be read or parsed.
 pub fn read_json<H: Host + ?Sized>(host: &mut H, path: &str) -> Option<Value> {
-    host.read_text(path).ok().and_then(|t| json_parse(&t).ok())
+    parse(&host.read_text(path).ok()?)
 }
 
 /// `writeAtomic`: the whole file at once.
@@ -113,13 +105,9 @@ pub fn write_atomic<H: Host + ?Sized>(host: &mut H, file: &str, text: &str) -> R
 
 /// A numeric setting: unset, empty or not a number means the default.
 pub fn env_num(v: Option<&str>, dflt: f64) -> f64 {
-    match v {
-        Some(s) if !s.is_empty() => {
-            let n = crate::js::string_to_number(s);
-            if n.is_finite() { n } else { dflt }
-        }
-        _ => dflt,
-    }
+    v.and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|n| n.is_finite())
+        .unwrap_or(dflt)
 }
 
 #[cfg(test)]
@@ -128,11 +116,11 @@ mod tests {
 
     #[test]
     fn session_keys_are_file_safe() {
-        assert_eq!(sid_key(&Value::str("abc-1_2")), "abc-1_2");
-        assert_eq!(sid_key(&Value::str("a b/c")), "a_b_c");
-        assert_eq!(sid_key(&Value::str("😀")), "__");
-        assert_eq!(sid_key(&Value::Null), "default");
-        assert_eq!(sid_key(&Value::str("x".repeat(60))).len(), 48);
+        assert_eq!(sid_key("abc-1_2"), "abc-1_2");
+        assert_eq!(sid_key("a b/c"), "a_b_c");
+        assert_eq!(sid_key("😀"), "__");
+        assert_eq!(sid_key(""), "default");
+        assert_eq!(sid_key(&"x".repeat(60)).len(), 48);
     }
 
     #[test]

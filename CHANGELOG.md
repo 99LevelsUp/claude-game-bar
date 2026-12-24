@@ -20,31 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A package store (`crates/gamebar/src/assets/`): downloads a package's archive, checks it against
   its SHA-256 before unpacking it, and holds a failed download back for 10 minutes. Nothing calls it
   yet; skins from added sources will.
-- The Rust core (`crates/gamebar-core`) renders a session byte for byte as 3.x does: metrics,
-  reaction, skins, layout, image raster and the skin script pass. `cargo test` replays every corpus
-  case against it; `corpus/divergences.md` lists the excused cases. Nothing in it ships yet.
-- **Data forms of the game scripts, for 4.0:** DOOM's mugshot, the Minecraft hotbar highlight and
-  the Minecraft conversation library each have a TOML data form next to their JavaScript
-  (`mugshot.toml`, `hotbar-highlight.toml`, `minecraft.toml`). The Rust 4.0 bar runs these through a
-  data engine instead of a script VM; 3.x keeps running the JavaScript, and tests check that both
-  give the same output and that every corpus case running scripts draws the same with the data
-  engine answering its script batch. The asset packages `@claude-game-bar/doom` and `@claude-game-bar/minecraft`
-  move to 1.1.0 to carry them (CONTRIBUTING.md, *Script data forms*).
-- **Placements in the 4.0 skin format:** a skin entry of the Rust core may carry a `placements`
-  table that puts its parts on five surfaces: under the prompt through the mod or through the
-  statusLine command, the band above the prompt, the pane and the underlay, with a frame-rate cap
-  of at most 60 on the last three. A skin uses at most one of the two under-prompt surfaces; a
-  table that does not hold is reported and the session draws the default skin. A skin without the
-  table draws its whole tree under the prompt through the mod, so every existing skin is
-  unchanged. 3.x does not read the table and warns about it, so no bundled skin has one yet
-  (CONTRIBUTING.md, *Placements*).
-- **A frame stream in the 4.0 daemon:** besides its one-shot `render` and `status` requests, the
-  Rust daemon takes a `stream` request that holds the connection open for one session. The client
-  sends the session's payload, settings and surface size as they change; the daemon sends a frame
-  when its bytes or its size change, at most ten a second, each tagged with the size it was drawn
-  for and the placements of the session's skin. A streamed session is never evicted while its
-  stream is open. Every corpus case streamed at its width, row budget and time draws its recorded
-  bytes. Nothing uses the stream yet (docs/architecture.md, *The 4.0 daemon's protocol*).
+- The Rust core (`crates/gamebar-core`) collects a session's metrics and its reaction, and draws
+  into cells that carry colours with transparency. `cargo test` replays the corpus's recorded values
+  against it. Nothing in it ships yet.
+- **Metrics measured on demand, for 4.0:** a metric is read only while something drawn uses it, at
+  its own frequency. Git per worktree, a branch's pull request (through `gh`) and the Git Bash count
+  are measured by one session for all of them, beside the render. New are the lines added and
+  removed and the pull request's state.
 - **One bar process per session, for 4.0:** `claude-game-bar bar` draws one session's whole bar as
   the child of the Claude Code mod, over lines on its stdin and stdout. It keeps the session's own
   files in memory, so a session leaves none on disk, updates the account's shared rate file under
@@ -61,12 +43,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **The bundled games moved from `src/games/` to `games/`** (`games/<game>/game.toml` and
-  `games/<game>/<game>.toml`). The binary reads them from the `games/` folder next to it or in a
-  folder above it.
+- **The Rust bar draws one line of plain text** (the model, the context's use and the two rate limits)
+  until the skins of 4.0 are there.
 
 ### Removed
 
+- **The TOML skins, their engine and the bundled games**, with the script data forms: 4.0's skins are
+  written in Luau.
 - **claude-game-bar 3.x is gone from the repository:** the Node.js and bash bar (`src/`), the
   `claude-game-bar` CLI (`bin/cli.js`), the JavaScript tests and their snapshots, the development
   scripts, the MSYS repair tool and the workflows that tested and published the npm package

@@ -17,7 +17,6 @@
 
 use super::glyphs::{STEPS, step_index};
 use crate::host::{Host, env_get};
-use crate::js::js_trim;
 
 /// Windows Terminal draws every step of the test card correctly.
 pub const WINDOWS_TERMINAL_STEP: &str = "octant";
@@ -54,7 +53,8 @@ fn is_step(s: &str) -> bool {
 
 /// The richest step the session's terminal draws.
 pub fn terminal_step<H: Host + ?Sized>(host: &H) -> String {
-    let over = js_trim(&env_get(host, "GLYPHS").unwrap_or_default()).to_lowercase();
+    let over = env_get(host, "GLYPHS").unwrap_or_default();
+    let over = over.trim().to_lowercase();
     if is_step(&over) {
         return over;
     }
