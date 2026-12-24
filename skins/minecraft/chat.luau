@@ -68,7 +68,7 @@ end
 
 -- What happens -----------------------------------------------------------------------------------
 
--- So short that what is said about it still has room in the three rows of a narrow chat.
+-- So short that "joined the game" still has room after it in the three rows of the narrowest chat.
 local function short(title: string): string
 	local length = utf8.len(title)
 	return if length and length > 28
