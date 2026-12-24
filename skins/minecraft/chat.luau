@@ -79,7 +79,7 @@ type Agent = { key: string, label: string }
 type Seen = {
 	model: string?,
 	errors: number?,
-	agents: { Agent },
+	agents: { Agent }?,
 	branch: string?,
 	is_same_branch: boolean,
 	ahead: number?,
@@ -91,14 +91,15 @@ type Seen = {
 -- What is there now. A value that is missing for a while stays what it was in `old`; those of Git only
 -- as long as the branch is known to be the same.
 local function look(old: Seen?): Seen
-	local before: Seen = old or { agents = {}, is_same_branch = false }
+	local before: Seen = old or { is_same_branch = false }
 	local agents = before.agents
 	local running = metrics.agents.list.value
 	if running then
-		agents = {}
+		local now = {}
 		for _, agent in running do
-			table.insert(agents, { key = agent.key, label = agent.label or "agent" })
+			table.insert(now, { key = agent.key, label = agent.label or "agent" })
 		end
+		agents = now
 	end
 	local branch = git.branch.value
 	local is_same = branch ~= nil and branch == before.branch
@@ -171,11 +172,13 @@ local function tell(old: Seen, new: Seen, age: number): boolean
 	if old.errors and new.errors and new.errors > old.errors then
 		announce(`{me} {DEATHS[(new.errors - 1) % #DEATHS + 1]}`, RED)
 	end
-	for _, agent in without(new.agents, old.agents) do
-		announce(`{short(agent.label)} joined the game`)
-	end
-	for _, agent in without(old.agents, new.agents) do
-		announce(`{short(agent.label)} left the game`)
+	if old.agents and new.agents then
+		for _, agent in without(new.agents, old.agents) do
+			announce(`{short(agent.label)} joined the game`)
+		end
+		for _, agent in without(old.agents, new.agents) do
+			announce(`{short(agent.label)} left the game`)
+		end
 	end
 	for _, title in finished() do
 		advance(me, short(title))

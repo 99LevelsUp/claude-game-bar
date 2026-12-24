@@ -85,6 +85,7 @@ fn session(more: impl IntoIterator<Item = (&'static str, MetricValue)>) -> Value
         ("activity.errors", MetricValue::Count(3.0)),
         ("git.branch", MetricValue::text("main")),
         ("git.ahead", MetricValue::Count(2.0)),
+        ("agents.list", items("label", &[])),
     ];
     still.into_iter().chain(more).collect()
 }
@@ -224,13 +225,15 @@ fn the_chat_tells_what_happens() {
         "{said:?}"
     );
     // A list that is missing for a while says nothing of the agents.
-    let steps = [
-        (session([agent.clone()]), 3),
-        (session([]), 3),
-        (session([agent]), 3),
-    ];
-    let said = chat(&steps);
-    assert!(!said.iter().any(|m| m.contains("reviewer")), "{said:?}");
+    let mut missing = session([]);
+    missing.shift_remove("agents.list");
+    let there = session([agent]);
+    let at_first = [(missing.clone(), 4), (there.clone(), 3)];
+    let between = [(there.clone(), 3), (missing, 3), (there, 3)];
+    for steps in [&at_first[..], &between[..]] {
+        let said = chat(steps);
+        assert!(!said.iter().any(|m| m.contains("reviewer")), "{said:?}");
+    }
     // A limit that is not known is not one that is back.
     let unknown = Values::from_iter([("model.name", MetricValue::text("Opus 5"))]);
     let said = chat(&[(session([]), 3), (unknown, 3)]);
