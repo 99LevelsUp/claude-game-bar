@@ -50,9 +50,11 @@ pub fn install(setup: &Setup, out: &mut dyn Write) -> Result<bool, String> {
     if is_done {
         say(out, "Start a new session of Claude Code to see the bar.");
     }
+    // PowerShell, which the installer ran in, takes a quoted path alone for a text.
+    let call = if cfg!(windows) { "& " } else { "" };
     say(
         out,
-        &format!("To remove it, run: \"{}\" uninstall", exe.display()),
+        &format!("To remove it, run: {call}\"{}\" uninstall", exe.display()),
     );
     Ok(is_done)
 }

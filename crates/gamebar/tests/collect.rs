@@ -56,9 +56,11 @@ fn a_version_unused_for_a_month_is_removed_and_one_in_use_is_not() {
     .write(&dir)
     .unwrap();
     let pin = Pin::take(&used).unwrap();
+    let left = [ended(&current, 1, 3), ended(&current, 2, 2)];
 
     assert!(collect(&dir, in_days(29)).unwrap().is_empty());
     assert!(!aside.exists() && old.exists());
+    assert!(!left[0].exists(), "a file of a bar that ended piles up");
     // Once a day is enough.
     version(&dir, "3.0.0");
     ensure_owner_only(&aside).unwrap();

@@ -18,6 +18,7 @@ use gamebar_core::metrics::models::FAMILY_FILE;
 use gamebar_core::metrics::ratelimits::SHARED_RATES_PREFIX;
 
 use super::{LOCKED, Setup, claude, say};
+use crate::fsx::real_dir;
 use crate::identity::{self, BIN_DIR};
 use crate::install::pins::last_use;
 use crate::install::verify::MANIFEST;
@@ -41,12 +42,15 @@ pub fn uninstall(setup: &Setup, out: &mut dyn Write) -> Result<bool, String> {
     let skins = skins_dir(user_dir);
     let mut gone: Vec<PathBuf> = downloaded(user_dir).into_iter().map(|d| d.path).collect();
     gone.extend(named(&skins, store::is_its_own));
-    gone.extend(named(user_dir, |name| {
+    let mut files = named(user_dir, |name| {
         [FAMILY_FILE, settings::LOCK].contains(&name)
-    }));
-    gone.extend(named(&setup.runtime_dir, |name| {
+    });
+    files.extend(named(&setup.runtime_dir, |name| {
         name.starts_with(FILE_PREFIX) || name.starts_with(SHARED_RATES_PREFIX)
     }));
+    // The bar makes no folder of such a name, so one is somebody else's.
+    let is_file = |path: &PathBuf| fs::symlink_metadata(path).is_ok_and(|m| !m.is_dir());
+    gone.extend(files.into_iter().filter(is_file));
     for path in gone {
         if let Err(e) = remove(&path) {
             left.push(format!("{}: {e}", path.display()));
@@ -75,16 +79,19 @@ pub fn uninstall(setup: &Setup, out: &mut dyn Write) -> Result<bool, String> {
         })
         .map(|path| format!("  {}", path.display()))
         .collect();
-    if kept.is_empty() {
-        say(out, "claude-game-bar is removed.");
+    let is_done = is_out && left.is_empty();
+    let what = if is_done {
+        "claude-game-bar is removed."
     } else {
-        say(
-            out,
-            "claude-game-bar is removed. This stays, for it is yours:",
-        );
+        "claude-game-bar is removed but for what is named above."
+    };
+    if kept.is_empty() {
+        say(out, what);
+    } else {
+        say(out, &format!("{what} This stays, for it is yours:"));
         say(out, &kept.join("\n"));
     }
-    Ok(is_out && left.is_empty())
+    Ok(is_done)
 }
 
 /// Has every bar end and removes the install.
@@ -98,7 +105,14 @@ fn remove_versions(
     check_owner_only(dir).map_err(failed)?;
     // Nobody places a version meanwhile.
     let lock = InstallLock::acquire(dir, LOCKED).map_err(failed)?;
-    let versions = named(&dir.join(BIN_DIR), |_| true);
+    let is_real = |path: &Path| real_dir(path).is_ok_and(|m| m.is_some());
+    let bin = dir.join(BIN_DIR);
+    let mut versions = Vec::new();
+    if is_real(&bin) {
+        versions = named(&bin, |_| true);
+        // What a link leads to is not the bar's.
+        versions.retain(|version| is_real(version));
+    }
     for version in &versions {
         let manifest = version.join(MANIFEST);
         match fs::remove_file(&manifest) {
@@ -146,7 +160,7 @@ fn named(dir: &Path, is_wanted: impl Fn(&str) -> bool) -> Vec<PathBuf> {
 
 /// Removes a file, a folder with all that is in it, or a link itself.
 fn remove(path: &Path) -> io::Result<()> {
-    match crate::fsx::real_dir(path)? {
+    match real_dir(path)? {
         Some(_) => fs::remove_dir_all(path),
         None => fs::remove_file(path).or_else(|_| fs::remove_dir(path)),
     }

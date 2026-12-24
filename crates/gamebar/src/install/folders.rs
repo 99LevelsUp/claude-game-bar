@@ -171,7 +171,9 @@ pub fn collect(install_dir: &Path, now_ms: i64) -> io::Result<Vec<String>> {
             .current
             .as_deref()
             .is_some_and(|c| fold(c) == fold(&name));
-        if version_of(&name).is_none() || is_current || !is_unused(&folder, now) {
+        // Asked of the current one too: it deletes what bars that ended left in the folder.
+        let is_old = version_of(&name).is_some() && is_unused(&folder, now);
+        if is_current || !is_old {
             continue;
         }
         // Renamed first, so that a version is there whole or not at all.

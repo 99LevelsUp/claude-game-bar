@@ -150,12 +150,13 @@ fn install_places_the_binary_and_has_claude_code_install_the_plugin() {
     let sources = gamebar::settings::read(&m.user()).unwrap().sources;
     assert_eq!(sources.len(), 1);
     assert_eq!(sources[0].as_str(), "99levelsup/claude-game-bar");
+    let call = if cfg!(windows) { "& " } else { "" };
     let of_source = said
         .lines()
         .filter(|l| l.contains("99levelsup/claude-game-bar"));
     assert_eq!(of_source.count(), 1, "{said}");
     assert!(
-        said.contains(&format!("\"{}\" uninstall", exe.display())),
+        said.contains(&format!("run: {call}\"{}\" uninstall\n", exe.display())),
         "{said}"
     );
 
@@ -253,14 +254,13 @@ fn a_claude_code_in_a_relative_folder_is_none() {
     let find = |path: &str| gamebar::cli::claude::find(path.as_ref());
     assert_eq!(find(m.at("path").to_str().unwrap()), Some(m.claude()));
     // It is there, seen from the folder the tests run in.
-    let here = std::env::current_dir().unwrap();
-    let name = format!("claude{}", std::env::consts::EXE_SUFFIX);
-    let made = here.join("target-of-a-test");
-    fs::create_dir_all(&made).unwrap();
-    fs::copy(m.claude(), made.join(name)).unwrap();
-    let found = find("target-of-a-test");
-    fs::remove_dir_all(&made).unwrap();
-    assert_eq!(found, None);
+    let mut made = tempfile::Builder::new();
+    let made = made.prefix("gamebar-test-").tempdir_in(".").unwrap();
+    let name = m.claude();
+    fs::copy(&name, made.path().join(name.file_name().unwrap())).unwrap();
+    let relative = made.path().file_name().unwrap().to_str().unwrap();
+    assert!(Path::new(relative).is_dir());
+    assert_eq!(find(relative), None);
 }
 
 #[test]
@@ -302,8 +302,9 @@ fn uninstall_removes_what_the_bar_made_and_keeps_what_the_user_did() {
     ];
     fs::write(&gone[7], "x").unwrap();
     fs::write(&gone[8], "x").unwrap();
-    let foreign = m.at("rt/gamebar.txt");
-    fs::write(&foreign, "x").unwrap();
+    let foreign = [m.at("rt/gamebar.txt"), m.at("rt/gamebar_project")];
+    fs::write(&foreign[0], "x").unwrap();
+    fs::create_dir(&foreign[1]).unwrap();
     for path in kept.iter().chain(&gone) {
         assert!(path.exists(), "{path:?}");
     }
@@ -317,7 +318,7 @@ fn uninstall_removes_what_the_bar_made_and_keeps_what_the_user_did() {
             "plugin|marketplace|remove|game-bar"
         ]
     );
-    for path in kept.iter().chain([&foreign]) {
+    for path in kept.iter().chain(&foreign) {
         assert!(path.exists(), "{path:?}");
     }
     for path in gone {
@@ -349,6 +350,31 @@ fn uninstall_leaves_no_folder_when_the_user_made_nothing() {
     assert_eq!(m.uninstall().0, Ok(true));
 }
 
+/// What a link in the place of a version leads to belongs to somebody else.
+#[test]
+fn uninstall_follows_no_link() {
+    let m = Machine::new().with_claude();
+    m.install("4.0.0").0.unwrap();
+    let elsewhere = m.at("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let manifest = elsewhere.join(MANIFEST);
+    fs::write(&manifest, "x").unwrap();
+    let link = install_dir(&m.user())
+        .join(BIN_DIR)
+        .join("4.0.1-aaaaaaaaaa");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+    #[cfg(windows)]
+    {
+        let mut make = Command::new("cmd");
+        make.args(["/C", "mklink", "/J"]).arg(&link).arg(&elsewhere);
+        assert!(make.output().unwrap().status.success());
+    }
+    let (done, said) = m.uninstall();
+    assert_eq!(done, Ok(true), "{said}");
+    assert!(manifest.exists() && !m.user().join("installs").exists());
+}
+
 #[test]
 fn a_bar_that_does_not_end_is_told_of() {
     let m = Machine::new().with_claude();
@@ -361,6 +387,7 @@ fn a_bar_that_does_not_end_is_told_of() {
         said.contains("Not removed: a bar that still runs"),
         "{said}"
     );
+    assert!(said.contains("removed but for what is named above"));
 }
 
 #[cfg(unix)]
