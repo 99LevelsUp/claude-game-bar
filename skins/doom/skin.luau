@@ -159,11 +159,15 @@ local function project(rows: number): Element
 			text { value = git.removed, format = "-{value}", color = BAD, min_ch_width = 5 },
 			text { value = git.pr, format = "PR {value}", color = DIM, priority = LEAST, min_ch_width = 9 }
 		),
-		line(
-			text { value = git.changed, format = "~{value}", min_ch_width = 4 },
-			text { value = git.ahead, format = "↑{value}", min_ch_width = 4 },
-			text { value = git.behind, format = "↓{value}", min_ch_width = 4 }
-		),
+		-- One text, so that a short count leaves its room to a long one.
+		text {
+			spans = {
+				{ value = git.changed, format = "~{value} " },
+				{ value = git.ahead, format = "↑{value} " },
+				{ value = git.behind, format = "↓{value}" },
+			},
+			max_ch_height = 1,
+		},
 	})
 end
 

@@ -49,10 +49,7 @@ under 120x5
   anchor[3] grid[1] row[1] project[4] row[1] text 68,3 6x1
   anchor[3] grid[1] row[1] project[4] row[2] text 75,3 6x1
   anchor[3] grid[1] row[1] project[4] row[3] text 82,3 9x1
-  anchor[3] grid[1] row[1] project[5] row 68,4 29x1
-  anchor[3] grid[1] row[1] project[5] row[1] text 68,4 6x1
-  anchor[3] grid[1] row[1] project[5] row[2] text 75,4 6x1
-  anchor[3] grid[1] row[1] project[5] row[3] text 82,4 6x1
+  anchor[3] grid[1] row[1] project[5] text 68,4 29x1
   anchor[3] grid[1] row[2] activity 99,0 21x5
   anchor[3] grid[1] row[2] activity[1] text 105,0 8x1
   anchor[3] grid[1] row[2] activity[2] row 100,1 19x1

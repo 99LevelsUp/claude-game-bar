@@ -48,10 +48,7 @@ under 80x5
   anchor[3] grid[1] row[1] project[4] row 48,3 14x1
   anchor[3] grid[1] row[1] project[4] row[1] text 48,3 6x1
   anchor[3] grid[1] row[1] project[4] row[2] text 55,3 6x1
-  anchor[3] grid[1] row[1] project[5] row 48,4 14x1, shrunk from 20 columns
-  anchor[3] grid[1] row[1] project[5] row[1] text 48,4 4x1, shrunk from 6 columns
-  anchor[3] grid[1] row[1] project[5] row[2] text 53,4 4x1, shrunk from 6 columns
-  anchor[3] grid[1] row[1] project[5] row[3] text 58,4 4x1, shrunk from 6 columns
+  anchor[3] grid[1] row[1] project[5] text 48,4 14x1, shrunk from 20 columns
   anchor[3] grid[1] row[2] activity 64,0 16x5, shrunk from 20 columns
   anchor[3] grid[1] row[2] activity[1] text 68,0 8x1
   anchor[3] grid[1] row[2] activity[2] row 65,1 14x1, shrunk from 18 columns
