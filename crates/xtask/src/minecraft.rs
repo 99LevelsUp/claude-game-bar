@@ -512,6 +512,23 @@ fn another_size_keeps_the_chat_and_tells_nothing_of_the_time_between() {
 }
 
 #[test]
+fn a_long_name_leaves_room_for_what_is_said_in_the_narrowest_chat() {
+    let named = |name| session([("agents.list", items("label", &[("a", name)]))]);
+    for name in [
+        "Review the documentation of all skins again",
+        "Investigate authentication middleware regressions",
+        "a-name-without-any-space-in-it-that-goes-on-and-on",
+    ] {
+        let lines = &lines_after((113, 5), &[(session([]), 3), (named(name), 2)])[1];
+        let left = |line: &String| strip_ansi(line).chars().take(18).collect::<String>();
+        let chat: Vec<String> = lines.iter().map(left).collect();
+        let words = chat.join(" ");
+        let words: Vec<&str> = words.split_whitespace().collect();
+        assert!(words.join(" ").contains("joined the game"), "{chat:?}");
+    }
+}
+
+#[test]
 fn an_error_in_the_first_second_is_told() {
     let errors = |n| session([("activity.errors", MetricValue::Count(n))]);
     let said = chat(&[(errors(3.0), 1), (errors(4.0), 4)]);

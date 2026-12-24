@@ -68,10 +68,11 @@ end
 
 -- What happens -----------------------------------------------------------------------------------
 
+-- So short that what is said about it still has room in the three rows of a narrow chat.
 local function short(title: string): string
 	local length = utf8.len(title)
-	return if length and length > 40
-		then string.sub(title, 1, utf8.offset(title, 40) :: number - 1) .. "…"
+	return if length and length > 28
+		then string.sub(title, 1, utf8.offset(title, 28) :: number - 1) .. "…"
 		else title
 end
 
