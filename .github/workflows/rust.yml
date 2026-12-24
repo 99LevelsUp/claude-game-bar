@@ -48,6 +48,37 @@ jobs:
             skin-lib/stdlib.luau crates/gamebar-core/tests/fixtures/skins/sample/skin.luau \
             skins/minimal/skin.luau skins/test/skin.luau
 
+  # The mod's own tests, with a fake bar. Claude Code runs them without an account.
+  mod:
+    name: mod (Claude Code ${{ matrix.claude }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest version that the mod's manifest allows, and a recent one.
+        claude: ["2.1.348", "2.1.357"]
+    runs-on: ubuntu-latest
+    env:
+      DISABLE_AUTOUPDATER: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # The package's own install step puts the binary of this system in place.
+      - name: Install Claude Code
+        run: |
+          npm install --global --ignore-scripts "@anthropic-ai/claude-code@${{ matrix.claude }}"
+          node "$(npm root --global)/@anthropic-ai/claude-code/install.cjs"
+          claude --version
+
+      - name: Validate the marketplace and the mod
+        run: |
+          claude plugin validate .
+          claude plugin validate mod
+
+      - name: Test the mod
+        run: claude plugin test mod
+
   test:
     # Named by what a branch rule asks for, not by every value of the matrix.
     name: test (${{ matrix.os }}, ${{ matrix.target }})

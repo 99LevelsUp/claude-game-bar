@@ -68,5 +68,5 @@ Type-check with `tsc -p mod` once Claude Code has laid its declarations in `mod/
 
 ## Version floor
 
-`engines["claude-code"]` is `>=2.1.348`, the version the mod was validated and tested on. The
-lowest version it really runs on is still to be confirmed in a live session.
+`engines["claude-code"]` is `>=2.1.348`. CI runs the mod's tests on that version and on a recent one.
+That it draws in a live session of that version is still to be confirmed.

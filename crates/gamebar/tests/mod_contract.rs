@@ -10,7 +10,7 @@
 //!   [`FORWARDED_ENV`], and both must be the per-session settings the product documents;
 //! - both sides name the line protocol they speak, and a bump on one side alone would leave every
 //!   session on its mismatch notice;
-//! - the manifest's Claude Code floor must read as `>=X.Y.Z`.
+//! - the manifest's Claude Code floor must read as `>=X.Y.Z`, and CI tests the mod on that version.
 
 use std::collections::BTreeSet;
 
@@ -141,4 +141,13 @@ fn the_manifest_floor_reads_as_a_lowest_version() {
                 .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())),
         "{floor} reads as >=X.Y.Z"
     );
+}
+
+#[test]
+fn the_mod_is_tested_on_the_oldest_claude_code_it_allows() {
+    let manifest = manifest();
+    let floor = manifest["engines"]["claude-code"].as_str().unwrap();
+    let workflow = include_str!("../../../.github/workflows/rust.yml");
+    let oldest = format!("claude: [\"{}\",", floor.trim_start_matches(">="));
+    assert!(workflow.contains(&oldest), "{oldest}");
 }
