@@ -210,8 +210,11 @@ emoji and signs that every supported terminal draws.
   value and not above it as in 3.x.
 - **The slot in the hand** is that of what just happened, for six seconds; otherwise another one every
   seven seconds.
-- **Order of giving way**: the chat, then the slots from the right, then the frame of the hotbar. Hearts,
-  hunger and the level stay down to two rows; one row has the numbers.
+- **Order of giving way**: wide slots with whole values, the chat, then the slots from the right; the
+  frame of the hotbar below five rows, the hotbar below three. Hearts, hunger and the level stay down to
+  two rows; one row has the numbers, and those say what is used.
+- What is not known is not shown as nothing used: there are no hearts and no hunger, and the level is "-".
+- News of Git and of the pull request are told only while the branch stays the same.
 
 | Unit | What | Proof |
 |---|---|---|
