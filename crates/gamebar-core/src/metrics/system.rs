@@ -54,18 +54,19 @@ fn cpu_util(prev: &Value, cur: &Value) -> Option<f64> {
 }
 
 /// Two cumulative CPU snapshots as the aggregate percent (`system.cpu`, 0..100) and the per-core
-/// use (`system.cores`, 0..1 each): `{ cpu, cores }`. A cold start (`prev` null) or a different core
-/// count gives null for that field. A core with no elapsed time reads 0.
+/// use (`system.cores`, 0..1 each): `{ cpu, cores }`. Both are null at a cold start (`prev` null) and
+/// after the core count changed: the sums are of other cores then. A core with no elapsed time reads 0.
 pub fn cpu_deltas(prev: &Value, cur: &Value) -> Value {
-    let cpu = cpu_util(prev, cur).map(|c| num(pyround(c * 100.0)));
-    let cores = match (prev["cores"].as_array(), cur["cores"].as_array()) {
+    match (prev["cores"].as_array(), cur["cores"].as_array()) {
         (Some(p), Some(c)) if p.len() == c.len() => {
             let used = p.iter().zip(c).map(|(p, c)| cpu_util(p, c).unwrap_or(0.0));
-            Some(used.map(num).collect::<Vec<Value>>())
+            json!({
+                "cpu": cpu_util(prev, cur).map(|c| num(pyround(c * 100.0))),
+                "cores": used.map(num).collect::<Vec<Value>>(),
+            })
         }
-        _ => None,
-    };
-    json!({ "cpu": cpu, "cores": cores })
+        _ => json!({ "cpu": null, "cores": null }),
+    }
 }
 
 /// Each core's cumulative `{ total, idle }` and the wall clock they were read at, or null.
@@ -157,13 +158,11 @@ mod tests {
         json!({ "total": total, "idle": idle })
     }
 
-    fn snapshot(total: f64, idle: f64, cores: Option<Vec<Value>>) -> Value {
+    fn snapshot(total: f64, idle: f64, cores: Vec<Value>) -> Value {
         let mut o = Map::new();
         o.insert("total".into(), json!(total));
         o.insert("idle".into(), json!(idle));
-        if let Some(c) = cores {
-            o.insert("cores".into(), Value::Array(c));
-        }
+        o.insert("cores".into(), Value::Array(cores));
         Value::Object(o)
     }
 
@@ -178,16 +177,8 @@ mod tests {
 
     #[test]
     fn per_core_use_from_two_snapshots() {
-        let prev = snapshot(
-            200.0,
-            200.0,
-            Some(vec![core(100.0, 100.0), core(100.0, 100.0)]),
-        );
-        let cur = snapshot(
-            400.0,
-            250.0,
-            Some(vec![core(200.0, 150.0), core(200.0, 100.0)]),
-        );
+        let prev = snapshot(200.0, 200.0, vec![core(100.0, 100.0), core(100.0, 100.0)]);
+        let cur = snapshot(400.0, 250.0, vec![core(200.0, 150.0), core(200.0, 100.0)]);
         let r = cpu_deltas(&prev, &cur);
         assert_eq!(cores_of(&r), [0.5, 1.0]);
         assert_eq!(r["cpu"].as_f64(), Some(75.0));
@@ -195,25 +186,20 @@ mod tests {
         // A cold start gives nothing.
         let r = cpu_deltas(
             &Value::Null,
-            &snapshot(100.0, 50.0, Some(vec![core(100.0, 50.0)])),
+            &snapshot(100.0, 50.0, vec![core(100.0, 50.0)]),
         );
         assert!(r["cpu"].is_null() && r["cores"].is_null());
 
         // A core with no elapsed time reads 0.
-        let same = snapshot(100.0, 50.0, Some(vec![core(100.0, 50.0)]));
+        let same = snapshot(100.0, 50.0, vec![core(100.0, 50.0)]);
         assert_eq!(cores_of(&cpu_deltas(&same, &same)), [0.0]);
 
-        // An old snapshot without cores: no cores, the aggregate still.
+        // Another number of cores, as a machine that woke up may have, gives nothing either.
         let r = cpu_deltas(
-            &snapshot(200.0, 200.0, None),
-            &snapshot(
-                400.0,
-                250.0,
-                Some(vec![core(200.0, 125.0), core(200.0, 125.0)]),
-            ),
+            &snapshot(200.0, 200.0, vec![core(200.0, 200.0)]),
+            &snapshot(400.0, 250.0, vec![core(200.0, 125.0), core(200.0, 125.0)]),
         );
-        assert!(r["cores"].is_null());
-        assert_eq!(r["cpu"].as_f64(), Some(75.0));
+        assert!(r["cpu"].is_null() && r["cores"].is_null());
     }
 
     #[test]

@@ -9,7 +9,7 @@ use crate::dirs::{StatePaths, state_paths, write_atomic};
 use crate::host::{Host, env_get, observe};
 use crate::json::{id_text, is_set, num, parse, stringify, text};
 
-use super::journal::fold_batch;
+use super::journal::{MAX_TASKS, fold_batch};
 
 /// Claude Code keeps each session's task list on disk (`~/.claude/tasks/<list id>/<task id>.json`),
 /// and that survives a reboot and `claude --resume`; the journal in the runtime directory does
@@ -39,23 +39,27 @@ pub fn read_disk_tasks<H: Host + ?Sized>(host: &mut H, dir: Option<&str>) -> Res
 
 /// The most ids a high-water mark is believed for.
 const MAX_MARK: u64 = 10_000;
+/// The size of the largest task file that is read.
+const MAX_TASK_FILE: u64 = 256 * 1024;
 
 fn read_task_files<H: Host + ?Sized>(host: &mut H, dir: &str) -> Option<Map<String, Value>> {
-    let names = host.read_dir(dir).ok()?;
+    let entries = host.read_dir(dir).ok()?.into_iter();
+    let mut stems: Vec<String> = entries
+        .filter_map(|e| Some(e.name.strip_suffix(".json")?.to_owned()))
+        .filter(|stem| !stem.starts_with('.'))
+        .collect();
+    // The ids count up, so of too many tasks the newest are read.
+    stems.sort_by_key(|stem| stem.parse::<u64>().unwrap_or(u64::MAX));
+    let older = stems.len().saturating_sub(MAX_TASKS);
+    let mut unread: HashSet<String> = stems.drain(..older).collect();
     let mut out = Map::new();
-    let mut unread = HashSet::new();
-    for entry in names {
-        let Some(stem) = entry.name.strip_suffix(".json") else {
-            continue;
-        };
-        if stem.starts_with('.') {
-            continue;
-        }
-        let f = host.paths().join(&[dir, &entry.name]);
+    for stem in stems {
+        let f = host.paths().join(&[dir, &format!("{stem}.json")]);
+        let stat = host.stat(&f).ok().filter(|s| s.size <= MAX_TASK_FILE);
         // A half-written or foreign file is skipped.
-        let read = host.read_text(&f).ok().and_then(|t| parse(&t));
-        let (Some(t), Ok(stat)) = (read.filter(Value::is_object), host.stat(&f)) else {
-            unread.insert(stem.to_owned());
+        let read = stat.and_then(|s| Some((parse(&host.read_text(&f).ok()?)?, s)));
+        let Some((t, stat)) = read.filter(|(t, _)| t.is_object()) else {
+            unread.insert(stem);
             continue;
         };
         let first = |of: &[&str], dflt: &str| {
@@ -63,7 +67,7 @@ fn read_task_files<H: Host + ?Sized>(host: &mut H, dir: &str) -> Option<Map<Stri
             texts.find(|s| !s.is_empty()).unwrap_or(dflt).to_owned()
         };
         out.insert(
-            id_text(&t["id"]).unwrap_or_else(|| stem.to_owned()),
+            id_text(&t["id"]).unwrap_or(stem),
             json!({
                 "title": first(&["subject", "title"], "task"),
                 "status": first(&["status"], "pending"),
@@ -235,6 +239,23 @@ mod tests {
             MetricValue::Ratio { done, total } => (done, total),
             ref v => panic!("{v:?}"),
         }
+    }
+
+    #[test]
+    fn of_too_many_task_files_the_newest_are_read_and_of_a_huge_one_nothing() {
+        let mut h = host();
+        for id in 1..=MAX_TASKS + 2 {
+            h.put(&format!("/t/{id}.json"), r#"{"subject":"one"}"#);
+        }
+        let huge = format!("{{\"subject\":\"{}\"}}", "x".repeat(MAX_TASK_FILE as usize));
+        h.put(&format!("/t/{}.json", MAX_TASKS + 2), &huge);
+        // They are there, so the mark does not make them finished ones.
+        h.put("/t/.highwatermark", "3");
+        let read = read_disk_tasks(&mut h, Some("/t")).unwrap();
+        let ids: Vec<&String> = read.as_object().unwrap().keys().collect();
+        assert_eq!(ids.len(), MAX_TASKS - 1);
+        assert_eq!(ids[0], "3");
+        assert_eq!(*ids[ids.len() - 1], (MAX_TASKS + 1).to_string());
     }
 
     #[test]
