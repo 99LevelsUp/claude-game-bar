@@ -397,7 +397,7 @@ export type Sprite = {
 	cell_color: Color?,
 	cell_fill: (Color | { Color })?,
 	--- The frame to show: its name, or its number from 1.
-	frame: Field<string> | Field<number>,
+	frame: string | number | Field<string> | Field<number>,
 	frames: ({ string } | { [string]: string })?,
 	src: string?,
 	columns: number?,

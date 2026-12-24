@@ -2,14 +2,16 @@
 //!
 //! No element subscribes to anything. Each time a surface is painted it says which tiles it lacks,
 //! and that list replaces the one before, so what nobody shows any more is not converted. One tile
-//! is converted at a time, round the list: an image that changes its size with every frame does not
+//! is converted at a time, drawn by lot: an image that changes its size with every frame does not
 //! keep the others waiting. Until its tile is there, an element draws the last one it had.
 //!
-//! Both have a limit on each surface. What does not fit into the first is not converted, so an
-//! element that waits is never held up by what the others drew before.
+//! The tiles that a surface wants and those that it had have a limit each. What does not fit into the
+//! first is not converted, so an element that waits is never held up by what the others drew before.
+//! The number of what waits and of what failed needs no limit of its own: all that a surface can show
+//! has room there, for a smaller limit would have to leave out something, maybe the same each time.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,13 +19,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::error::{Notices, shortened};
 use super::package::{Package, reason};
 use super::scheduler::Surface;
+use super::tree::ELEMENTS;
 use crate::raster::decode::{HEADER, header};
 use crate::raster::tile::{Job, Size, Tile};
 
-/// The most tiles that wait for one surface. The other elements ask again when these are drawn.
-const WAITING: usize = 256;
-/// The most failures that are known. All that wait must fit, or a list of them would never end.
-const FAILED: usize = WAITING * Surface::ALL.len();
+/// The most failures that are known: all that can be shown at one time.
+const FAILED: usize = ELEMENTS * Surface::ALL.len();
 /// The most files whose size is known: more than a package that is downloaded can have.
 const SIZES: usize = 4096;
 /// The bytes of all tiles together above which those go that no element draws.
@@ -67,8 +68,8 @@ struct State {
     running: Option<Running>,
     /// What the next lot is drawn from.
     lot: u64,
-    /// The parts of files that cannot be drawn, at any size, and why.
-    failed: VecDeque<(Part, String)>,
+    /// The files of which something cannot be drawn, at any size.
+    failed: HashMap<String, Failed>,
     /// Whether sizes were let go of, so that one may be in use that is not known.
     has_let_go: bool,
     /// Whether a file was written whose size may be in use.
@@ -76,8 +77,11 @@ struct State {
     notices: Notices,
 }
 
-/// A file and which frame of it.
-type Part = (String, Option<(Size, usize)>);
+struct Failed {
+    why: String,
+    /// The frames, or None for the whole image.
+    parts: HashSet<Option<(Size, usize)>>,
+}
 
 /// Whether no element draws `tile`.
 fn is_free(tile: &Rc<Tile>) -> bool {
@@ -134,7 +138,10 @@ impl Images {
         let state = self.state.borrow();
         let sizes = state.sizes.iter();
         let unread = sizes.filter_map(|(path, size)| Some((path, size.as_ref().err()?)));
-        let undrawn = state.failed.iter().map(|((path, _), why)| (path, why));
+        let undrawn = state
+            .failed
+            .iter()
+            .map(|(path, failed)| (path, &failed.why));
         let all: BTreeMap<_, _> = undrawn.chain(unread).collect();
         let all = all.into_iter().map(|(path, why)| format!("{path} ({why})"));
         all.collect()
@@ -221,7 +228,7 @@ impl Images {
         state.sizes.retain(|other, _| !is_it(other));
         let is_resized = state.sizes.len() < count || state.has_let_go;
         state.is_resized |= is_resized;
-        state.failed.retain(|((other, _), _)| !is_it(other));
+        state.failed.retain(|other, _| !is_it(other));
         if let Some(running) = &mut state.running {
             running.is_stale |= is_it(&running.job.path);
         }
@@ -251,8 +258,8 @@ impl Images {
 
 impl State {
     fn has_failed(&self, job: &Job) -> bool {
-        let is_it = |(path, sheet): &Part| *path == job.path && *sheet == job.sheet;
-        self.failed.iter().any(|(part, _)| is_it(part))
+        let failed = self.failed.get(&job.path);
+        failed.is_some_and(|failed| failed.parts.contains(&job.sheet))
     }
 
     /// Asks for what is missing of `shows`, and returns those there is room for.
@@ -263,7 +270,7 @@ impl State {
     ) -> HashSet<&'a Job> {
         self.asked.retain(|asked| asked.surface != surface);
         let (mut wanted, mut left_out) = (HashSet::new(), HashSet::new());
-        let (mut room, mut missing) = (DRAWN, 0);
+        let mut room = DRAWN;
         for (_, job) in shows.iter().flatten() {
             if wanted.contains(job) || left_out.contains(job) || self.has_failed(job) {
                 continue;
@@ -274,15 +281,11 @@ impl State {
             };
             room = rest;
             wanted.insert(job);
-            match self.tiles.get(job) {
-                Some(kept) if !is_free(&kept.tile) => continue,
-                // It must not go before it is drawn.
-                Some(_) => {}
-                None if missing == WAITING => continue,
-                None => missing += 1,
+            // One that is there and free must not go before it is drawn.
+            if self.tiles.get(job).is_none_or(|kept| is_free(&kept.tile)) {
+                let job = job.clone();
+                self.asked.push(Asked { surface, job });
             }
-            let job = job.clone();
-            self.asked.push(Asked { surface, job });
         }
         self.asked.sort_by_key(|asked| asked.surface);
         if !left_out.is_empty() {
@@ -370,11 +373,16 @@ impl State {
             }
             Err(why) => {
                 self.notices.tell(&format!("{}: {why}", job.path));
-                if self.failed.len() == FAILED {
-                    self.failed.pop_front();
+                let count: usize = self.failed.values().map(|f| f.parts.len()).sum();
+                if count >= FAILED {
+                    // What is still shown fails once more, and all of it has room then.
+                    self.failed.clear();
                 }
-                let part = (job.path, job.sheet);
-                self.failed.push_back((part, shortened(&why).to_owned()));
+                let failed = self.failed.entry(job.path).or_insert_with(|| Failed {
+                    why: shortened(&why).to_owned(),
+                    parts: HashSet::new(),
+                });
+                failed.parts.insert(job.sheet);
             }
         }
     }
@@ -791,7 +799,7 @@ mod tests {
     }
 
     #[test]
-    fn only_so_many_wait() {
+    fn all_that_is_shown_waits_and_nothing_else() {
         let mut wall = Wall::new();
         let jobs = |all: std::ops::Range<usize>| {
             let of = |n| Job {
@@ -803,17 +811,62 @@ mod tests {
         let waiting = |wall: &Wall| wall.images.state.borrow().asked.len();
         wall.paint(&jobs(0..400));
         assert!(wall.images.take_notices().is_empty());
-        assert_eq!(waiting(&wall), WAITING);
+        assert_eq!(waiting(&wall), 400);
         // The list is another one with each painting, and what runs goes on.
         wall.paint(&jobs(100..400));
-        assert_eq!(waiting(&wall), WAITING);
+        assert_eq!(waiting(&wall), 300);
         assert_eq!(wall.slow.started.borrow()[0].1, jobs(0..1)[0]);
         wall.paint(&jobs(100..102));
         assert_eq!(waiting(&wall), 2);
         for surface in Surface::ALL {
             wall.images.show(surface, &shows(&jobs(0..400)));
         }
-        assert_eq!(waiting(&wall), WAITING * Surface::ALL.len());
+        assert_eq!(waiting(&wall), 400 * Surface::ALL.len());
+    }
+
+    #[test]
+    fn a_surface_full_of_broken_images_comes_to_an_end() {
+        struct Mostly(Vec<u8>, RefCell<usize>);
+        impl Package for Mostly {
+            fn read(&self, path: &str, _: usize) -> Result<Vec<u8>, FsError> {
+                *self.1.borrow_mut() += 1;
+                (path == "good")
+                    .then(|| self.0.clone())
+                    .ok_or(FsError::NotFound)
+            }
+        }
+        let good = picture(64, 128, |_, _| [200, 0, 0, 255]);
+        let package = Rc::new(Mostly(good, RefCell::default()));
+        let images = Images::new(package.clone());
+        // Of these there were as many as are known.
+        let old = Failed {
+            why: "broken".into(),
+            parts: (0..FAILED - 100).map(|n| Some(((1, 1), n))).collect(),
+        };
+        images.state.borrow_mut().failed.insert("old".into(), old);
+        let broken = |n: usize| job(&(n % 7).to_string(), (1, 1));
+        let frame = |n: usize| Job {
+            sheet: Some(((40, 50), n)),
+            ..broken(n)
+        };
+        let mut jobs: Vec<Job> = (0..ELEMENTS - 1).map(frame).collect();
+        jobs.push(job("good", (1, 1)));
+        images.show(Surface::Under, &shows(&jobs));
+        let drawn = images.show(Surface::Under, &shows(&jobs));
+        assert!(drawn.last().unwrap().is_some());
+        assert!(has_failed(&images, &jobs[0]) && !images.state.borrow().failed.contains_key("old"));
+        let reads = *package.1.borrow();
+        assert!(reads <= ELEMENTS + 100, "{reads}");
+        images.show(Surface::Under, &shows(&jobs));
+        assert_eq!(*package.1.borrow(), reads, "nothing is tried again");
+        assert_eq!(images.failures().len(), 7);
+        // One that is there stays when what is converted for the same painting is too much.
+        let large = |width| job("good", (width, 64));
+        images.show(Surface::Under, &shows(&[large(32)]));
+        images.show(Surface::Under, &[]);
+        let drawn = images.show(Surface::Under, &shows(&[large(64), large(32)]));
+        assert!(drawn.iter().all(Option::is_some));
+        assert_eq!(*package.1.borrow(), reads + 2);
     }
 
     #[test]
@@ -865,12 +918,7 @@ mod tests {
             images.show(surface, &shows(&jobs));
         }
         assert_eq!(images.take_notices().len(), MESSAGES);
-        // The first ones are forgotten when there are too many, and so are the sizes.
-        for jobs in jobs.chunks(WAITING) {
-            images.show(Surface::Under, &shows(jobs));
-            assert!(has_failed(&images, jobs.last().unwrap()));
-        }
-        assert_eq!(images.state.borrow().failed.len(), FAILED);
+        assert!(jobs.iter().all(|job| has_failed(&images, job)));
         assert!(!images.note_written("other"));
         for n in 0..=SIZES {
             assert!(images.size(&n.to_string()).is_none());
