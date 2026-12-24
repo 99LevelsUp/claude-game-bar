@@ -301,32 +301,44 @@ impl Cells {
             (start(width, columns), start(height, rows));
         let (x, y) = (x + before, y + above);
         for at in self.visible(y..y + rows) {
+            let of = |column| [left + column, top + at - y];
+            // A wide letter goes whole, before its first cell is mixed with the image.
+            for column in 0..columns {
+                if let Some(i) = self.index(x + column, at)
+                    && self.has_letter(i)
+                    && covers_half(&tile[of(column)])
+                {
+                    self.erase(i);
+                }
+            }
             for column in 0..columns {
                 if let Some(i) = self.index(x + column, at) {
-                    self.lay_tile(i, tile, [left + column, top + at - y], link);
+                    self.lay_tile(i, tile, of(column), link);
                 }
             }
         }
     }
 
-    /// Lays the cell `at` of `tile` over cell `i`.
+    fn has_letter(&self, i: usize) -> bool {
+        match self.cells[i].shown {
+            Shown::Nothing => false,
+            Shown::Rest => true,
+            _ => self.cells[i].mask().is_none(),
+        }
+    }
+
+    /// Lays the cell `at` of `tile` over cell `i`, which has no letter that the tile hides.
     fn lay_tile(&mut self, i: usize, tile: &Rc<Tile>, at: [usize; 2], link: Option<&Link>) {
         let picture = &tile[at];
         if picture.iter().all(|part| part.is_clear()) {
             return;
         }
-        let covers_half = covers_half(picture);
-        let is_letter = match self.cells[i].shown {
-            Shown::Nothing => false,
-            Shown::Rest => true,
-            _ => self.cells[i].mask().is_none(),
-        };
-        if is_letter && !covers_half {
+        if self.has_letter(i) {
             let cell = &mut self.cells[i];
             cell.ground = mean(picture).over(cell.ground);
             return;
         }
-        if is_letter || picture.iter().all(|part| part.is_opaque()) {
+        if picture.iter().all(|part| part.is_opaque()) {
             self.erase(i);
         }
         let cell = &mut self.cells[i];
@@ -335,7 +347,7 @@ impl Cells {
         } else {
             cell.mix(|i| picture[i]);
         }
-        cell.relink(link, covers_half);
+        cell.relink(link, covers_half(picture));
     }
 
     /// Takes what cell `i` shows away whole, with the other cell of a wide glyph.
@@ -605,6 +617,25 @@ mod tests {
             assert!(stays.cells[0].link.is_some() && stays.cells[1].link.is_some());
             assert_eq!(stays.cells[x].ground, Some([50, 0, 150]));
             assert_eq!(stays.cells[1 - x].ground, BLUE_RGB);
+        }
+        // One image over both its cells of which only one hides it: the other keeps its picture.
+        for wide in [0, 1] {
+            let cell = |is_whole: bool| -> Picture {
+                std::array::from_fn(|i| match is_whole || i < 16 {
+                    true => RED,
+                    false => CLEAR,
+                })
+            };
+            let both = Rc::new(Tile::of(2, vec![cell(wide == 0), cell(wide == 1)]));
+            let mut c = Cells::new(2, 1);
+            c.fill(0, 0, 2, 1, BLUE);
+            c.draw(0, 0, "漢", &link);
+            c.draw_tile([0, 0], [2, 1], &both, None);
+            let Shown::Picture(small) = &c.cells[1 - wide].shown else {
+                panic!("it is a picture");
+            };
+            assert_eq!(*small.get(), cell(false));
+            assert_eq!(c.cells[1 - wide].ground, BLUE_RGB);
         }
         // Drawn over two images it stands on the first one's colour.
         let mut c = Cells::new(2, 1);

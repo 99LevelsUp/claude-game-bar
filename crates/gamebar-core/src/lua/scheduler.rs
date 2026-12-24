@@ -15,7 +15,7 @@ use super::element::{Change, Context, Measured, number};
 use super::layout::{Laid, Placed, Rect, What};
 use super::level::{SAMPLES, Samples};
 use super::list::Mark;
-use super::paint::{jobs, paint};
+use super::paint::{paint, shows};
 use super::stage::AGAIN;
 use super::tree::{Id, Missing, Tree};
 use super::{Entry, ErrorKind, Script, ScriptError};
@@ -823,15 +823,9 @@ impl Script {
         let placed = placed.and_then(|b| b.placed.as_deref()).unwrap_or_default();
         let context = self.shared.context.borrow();
         let tree = self.shared.tree.borrow();
-        let jobs = jobs(&tree, placed, &context);
-        let drawn = |what| match what {
-            What::Element(id) => tree.node(id)?.tile.borrow().clone(),
-            What::Function { .. } => None,
-        };
-        let asked = placed.iter().zip(&jobs);
-        let asked = asked.filter_map(|(p, job)| Some((job.as_ref()?, drawn(p.what))));
-        context.images.ask(surface, asked);
-        paint(&tree, placed, &jobs, self.time(), &context, cells);
+        let shows = shows(&tree, placed, &context);
+        let tiles = context.images.show(surface, &shows);
+        paint(&tree, placed, &tiles, self.time(), &context, cells);
     }
 
     /// Scrolls the list whose sign for more items is at `x`, `y` of `surface`; false when there is

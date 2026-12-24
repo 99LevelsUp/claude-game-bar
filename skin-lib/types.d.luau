@@ -335,8 +335,9 @@ export type List = {
 	scroll_step: ("item" | "page" | number)?,
 }
 
---- An image is a PNG file of the skin: at most 4096 pixels a side, 2 million in all and 4 MiB. It is
---- never larger than one cell for each pixel of its width, and has two colours in a cell.
+--- An image is a PNG file of the skin with 8 bits a channel, not interlaced: at most 4096 pixels a
+--- side, 2 million in all and 4 MiB. It is never larger than one cell for each pixel of its width, and
+--- has two colours in a cell.
 export type Image = {
 	--- What messages about the element call it.
 	name: string?,
@@ -396,7 +397,7 @@ export type Sprite = {
 	cell_color: Color?,
 	cell_fill: (Color | { Color })?,
 	--- The frame to show: its name, or its number from 1.
-	frame: (Field<string> | Field<number>)?,
+	frame: Field<string> | Field<number>,
 	frames: ({ string } | { [string]: string })?,
 	src: string?,
 	columns: number?,

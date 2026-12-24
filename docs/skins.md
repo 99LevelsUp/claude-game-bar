@@ -129,9 +129,9 @@ counted from 1 along the rows. `frame` can also be a metric that gives the name 
 - An image is made into cells beside the drawing, which takes a moment the first time. Until then its
   place is empty, and a sprite shows the frame before. Keep the element outside the surface function, or
   it starts empty each time the function runs.
-- A file has at most 4 MiB, 4096 pixels a side and 2 million in all, a sprite at most 256 frames, and an
-  element draws at most 4096 cells. What all images of the skin draw at one time is at most 4 MiB, at 256
-  bytes for each cell.
+- A PNG file has 8 bits a channel and is not interlaced. It has at most 4 MiB, 4096 pixels a side and 2
+  million in all, a sprite at most 256 frames, and an element draws at most 4096 cells. What the images
+  of one surface show at one time is at most 4 MiB, at 256 bytes for each cell.
 - What cannot be drawn leaves its place empty. The user is told once, and `/game-bar skin debug` lists it.
 
 ## Values

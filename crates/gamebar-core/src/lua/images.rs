@@ -4,6 +4,9 @@
 //! and that list replaces the one before, so what nobody shows any more is not converted. One tile
 //! is converted at a time, round the list: an image that changes its size with every frame does not
 //! keep the others waiting. Until its tile is there, an element draws the last one it had.
+//!
+//! Both have a limit on each surface. What does not fit into the first is not converted, so an
+//! element that waits is never held up by what the others drew before.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -21,11 +24,12 @@ use crate::raster::tile::{Job, Size, Tile};
 const WAITING: usize = 256;
 /// The most failures that are known. All that wait must fit, or a list of them would never end.
 const FAILED: usize = WAITING * Surface::ALL.len();
-/// The most files whose size is known.
-const SIZES: usize = 1024;
+/// The most files whose size is known: more than a package that is downloaded can have.
+const SIZES: usize = 4096;
 /// The bytes of all tiles together above which those go that no element draws.
 const KEPT: usize = 1 << 20;
-/// The most bytes of the tiles that elements draw.
+/// The most bytes of the tiles that one surface wants, and of those that its elements draw in place
+/// of them.
 const DRAWN: usize = 4 << 20;
 
 /// The number of the next job, unlike that of any other in the process.
@@ -35,9 +39,6 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 struct Asked {
     surface: Surface,
     job: Job,
-    /// The bytes that are free once it is drawn: those of the tiles that only the elements which
-    /// ask for it draw now.
-    frees: usize,
 }
 
 struct Running {
@@ -58,8 +59,8 @@ struct State {
     /// Or why it is no image to draw.
     sizes: HashMap<String, Result<Size, String>>,
     tiles: HashMap<Job, Kept>,
-    /// The tiles of files that were written since. They are drawn until there are new ones.
-    old: Vec<Rc<Tile>>,
+    /// What the elements of each surface drew last, by their numbers.
+    shown: BTreeMap<Surface, HashMap<u64, Rc<Tile>>>,
     drawings: u64,
     /// Those of a surface stand together.
     asked: Vec<Asked>,
@@ -68,7 +69,9 @@ struct State {
     last: Option<(usize, Job)>,
     /// The parts of files that cannot be drawn, at any size, and why.
     failed: VecDeque<(Part, String)>,
-    /// Whether a file was written whose size was known.
+    /// Whether sizes were let go of, so that one may be in use that is not known.
+    has_let_go: bool,
+    /// Whether a file was written whose size may be in use.
     is_resized: bool,
     notices: Notices,
 }
@@ -76,22 +79,9 @@ struct State {
 /// A file and which frame of it.
 type Part = (String, Option<(Size, usize)>);
 
-/// Whether only the cache has `tile`, and no element draws it.
+/// Whether no element draws `tile`.
 fn is_free(tile: &Rc<Tile>) -> bool {
     Rc::strong_count(tile) == 1
-}
-
-/// The bytes of those of `tiles` that nobody draws but the elements they were taken from, one entry
-/// for each element.
-fn freed(tiles: &[Rc<Tile>]) -> usize {
-    let mut counts: HashMap<*const Tile, (usize, &Rc<Tile>)> = HashMap::new();
-    for tile in tiles {
-        counts.entry(Rc::as_ptr(tile)).or_insert((0, tile)).0 += 1;
-    }
-    // The cache has each once, and an element and its entry here once each.
-    let free = counts.into_values();
-    let free = free.filter(|(count, tile)| Rc::strong_count(tile) == 1 + 2 * count);
-    free.map(|(_, tile)| tile.bytes()).sum()
 }
 
 /// The images of one skin.
@@ -133,6 +123,7 @@ impl Images {
         let known = size.as_ref().ok().copied();
         if state.sizes.len() >= SIZES {
             state.sizes.clear();
+            state.has_let_go = true;
         }
         state.sizes.insert(path.into(), size);
         known
@@ -149,59 +140,21 @@ impl Images {
         all.collect()
     }
 
-    /// Notes what the elements on `surface` draw now, each with the tile it drew last, and starts
-    /// what is missing.
-    pub fn ask<'a>(
-        &self,
-        surface: Surface,
-        jobs: impl Iterator<Item = (&'a Job, Option<Rc<Tile>>)>,
-    ) {
-        let state = &mut *self.state.borrow_mut();
-        state.asked.retain(|asked| asked.surface != surface);
-        let mut missing = 0;
-        // Each with the tiles that the elements asking for it draw now.
-        let mut own: Vec<(&Job, Vec<Rc<Tile>>)> = Vec::new();
-        for (job, drawn) in jobs {
-            match state.tiles.get(job) {
-                // It draws the right one already.
-                Some(kept) if drawn.as_ref().is_some_and(|d| Rc::ptr_eq(d, &kept.tile)) => continue,
-                Some(_) => {}
-                None if missing == WAITING || state.has_failed(job) => continue,
-                None => missing += 1,
-            }
-            match own.iter_mut().find(|(asked, _)| *asked == job) {
-                Some((_, tiles)) => tiles.extend(drawn),
-                None => own.push((job, Vec::from_iter(drawn))),
-            }
-        }
-        let own = own.into_iter().map(|(job, tiles)| Asked {
-            surface,
-            job: job.clone(),
-            frees: freed(&tiles),
-        });
-        state.asked.extend(own);
-        state.asked.sort_by_key(|asked| asked.surface);
-        self.start_next(state);
-    }
-
-    /// Forgets what is asked for on surfaces that `is_there` does not know.
-    pub fn keep_surfaces(&self, is_there: impl Fn(Surface) -> bool) {
-        let asked = &mut self.state.borrow_mut().asked;
-        asked.retain(|asked| is_there(asked.surface));
-    }
-
-    /// The tile of `job`; None while there is none.
-    pub fn tile(&self, job: &Job) -> Option<Rc<Tile>> {
+    /// Notes what the elements on `surface` show now, each with its number, starts what is missing
+    /// and returns the tile that each of them draws.
+    pub fn show(&self, surface: Surface, shows: &[Option<(u64, Job)>]) -> Vec<Option<Rc<Tile>>> {
         let state = &mut *self.state.borrow_mut();
         state.drawings += 1;
-        let kept = state.tiles.get_mut(job)?;
-        kept.used = state.drawings;
-        Some(kept.tile.clone())
+        let wanted = state.choose(surface, shows);
+        self.start_next(state);
+        state.draw(surface, shows, &wanted)
     }
 
-    /// Whether `job` was tried and cannot be done.
-    pub fn has_failed(&self, job: &Job) -> bool {
-        self.state.borrow().has_failed(job)
+    /// Forgets the surfaces that `is_there` does not know.
+    pub fn keep_surfaces(&self, is_there: impl Fn(Surface) -> bool) {
+        let state = &mut *self.state.borrow_mut();
+        state.asked.retain(|asked| is_there(asked.surface));
+        state.shown.retain(|surface, _| is_there(*surface));
     }
 
     /// Takes in what is finished, and returns the surfaces that lacked it.
@@ -261,14 +214,13 @@ impl Images {
         let is_it = |other: &str| other == path || other.to_lowercase() == lower;
         let count = state.sizes.len();
         state.sizes.retain(|other, _| !is_it(other));
-        let is_resized = state.sizes.len() < count;
+        let is_resized = state.sizes.len() < count || state.has_let_go;
         state.is_resized |= is_resized;
         state.failed.retain(|((other, _), _)| !is_it(other));
         if let Some(running) = &mut state.running {
             running.is_stale |= is_it(&running.job.path);
         }
-        let gone = state.tiles.extract_if(|job, _| is_it(&job.path));
-        state.old.extend(gone.map(|(_, kept)| kept.tile));
+        state.tiles.retain(|job, _| !is_it(&job.path));
         is_resized
     }
 
@@ -298,59 +250,108 @@ impl State {
         self.failed.iter().any(|(part, _)| is_it(part))
     }
 
-    /// Every tile there is, of files as they are and as they were.
-    fn all(&self) -> impl Iterator<Item = &Rc<Tile>> {
-        let kept = self.tiles.values().map(|kept| &kept.tile);
-        kept.chain(&self.old)
-    }
-
-    /// The first tile that is missing after the place of the last one, round the list.
-    fn next(&mut self) -> Option<(usize, Job)> {
-        let count = self.asked.len();
-        if count == 0 {
-            return None;
-        }
-        let from = self.last.as_ref().map_or(0, |(at, job)| {
-            let is_at = self.asked.iter().position(|asked| asked.job == *job);
-            is_at.unwrap_or(*at) + 1
-        });
-        let drawn = self.drawn();
-        let mut is_too_much = false;
-        for at in (0..count).map(|i| (from + i) % count) {
-            let Asked { job, frees, .. } = &self.asked[at];
-            if self.tiles.contains_key(job) || self.has_failed(job) {
+    /// Asks for what is missing of `shows`, and returns those there is room for.
+    fn choose<'a>(
+        &mut self,
+        surface: Surface,
+        shows: &'a [Option<(u64, Job)>],
+    ) -> HashSet<&'a Job> {
+        self.asked.retain(|asked| asked.surface != surface);
+        let (mut wanted, mut left_out) = (HashSet::new(), HashSet::new());
+        let (mut room, mut missing) = (DRAWN, 0);
+        for (_, job) in shows.iter().flatten() {
+            if wanted.contains(job) || left_out.contains(job) || self.has_failed(job) {
                 continue;
             }
-            if (drawn + Tile::bytes_of(job.cells)).saturating_sub(*frees) <= DRAWN {
-                return Some((at, job.clone()));
+            let Some(rest) = room.checked_sub(Tile::bytes_of(job.cells)) else {
+                left_out.insert(job);
+                continue;
+            };
+            room = rest;
+            wanted.insert(job);
+            match self.tiles.get(job) {
+                Some(kept) if !is_free(&kept.tile) => continue,
+                // It must not go before it is drawn.
+                Some(_) => {}
+                None if missing == WAITING => continue,
+                None => missing += 1,
             }
-            is_too_much = true;
+            let job = job.clone();
+            self.asked.push(Asked { surface, job });
         }
-        if is_too_much {
+        self.asked.sort_by_key(|asked| asked.surface);
+        if !left_out.is_empty() {
             self.notices.tell(&format!(
                 "its images take more than {} MiB, so not all of them are drawn",
                 DRAWN >> 20
             ));
         }
-        None
+        wanted
     }
 
-    /// The bytes of the tiles that are drawn, once those that came since the last painting are.
-    fn drawn(&self) -> usize {
-        let drawn = self.all().filter(|tile| !is_free(tile));
-        let mut bytes: usize = drawn.map(|tile| tile.bytes()).sum();
-        let mut frees = 0;
-        let mut counted = HashSet::new();
-        for asked in &self.asked {
-            if let Some(kept) = self.tiles.get(&asked.job).filter(|k| is_free(&k.tile)) {
-                // Another surface may wait for it too.
-                if counted.insert(&asked.job) {
-                    bytes += kept.tile.bytes();
-                }
-                frees += asked.frees;
+    /// The tile that each of `shows` draws: its own when that is `wanted` and there, else the one
+    /// that the element drew last.
+    fn draw(
+        &mut self,
+        surface: Surface,
+        shows: &[Option<(u64, Job)>],
+        wanted: &HashSet<&Job>,
+    ) -> Vec<Option<Rc<Tile>>> {
+        let mut last = self.shown.remove(&surface).unwrap_or_default();
+        let mut own = |job: &Job| {
+            let kept = self.tiles.get_mut(job).filter(|_| wanted.contains(job))?;
+            kept.used = self.drawings;
+            Some(kept.tile.clone())
+        };
+        let tiles = shows.iter().map(|show| own(&show.as_ref()?.1));
+        let mut tiles: Vec<_> = tiles.collect();
+        let mut drawn: HashSet<_> = tiles.iter().flatten().map(Rc::as_ptr).collect();
+        let mut room = DRAWN;
+        let mut shown = HashMap::new();
+        for (tile, show) in tiles.iter_mut().zip(shows) {
+            let Some((number, job)) = show else {
+                continue;
+            };
+            if tile.is_none() && !self.has_failed(job) {
+                *tile = last.remove(number).filter(|tile| {
+                    let is_new = !drawn.contains(&Rc::as_ptr(tile));
+                    let Some(rest) = room.checked_sub(if is_new { tile.bytes() } else { 0 }) else {
+                        return false;
+                    };
+                    room = rest;
+                    drawn.insert(Rc::as_ptr(tile));
+                    true
+                });
             }
+            shown.extend(tile.clone().map(|tile| (*number, tile)));
         }
-        bytes.saturating_sub(frees)
+        self.shown.insert(surface, shown);
+        tiles
+    }
+
+    /// The first tile that is missing after the place of the last one, round the list.
+    fn next(&self) -> Option<(usize, Job)> {
+        let count = self.asked.len();
+        let from = self.last.as_ref().map_or(0, |(at, job)| {
+            let is_at = self.asked.iter().position(|asked| asked.job == *job);
+            is_at.unwrap_or(*at) + 1
+        });
+        let mut round = (0..count).map(|i| (from + i) % count);
+        let at = round.find(|at| {
+            let job = &self.asked[*at].job;
+            !self.tiles.contains_key(job) && !self.has_failed(job)
+        })?;
+        Some((at, self.asked[at].job.clone()))
+    }
+
+    /// The bytes of all tiles, each counted once.
+    fn bytes(&self) -> usize {
+        let shown = self.shown.values().flat_map(HashMap::values);
+        let kept = self.tiles.values().map(|kept| &kept.tile);
+        let mut counted = HashSet::new();
+        let all = kept.chain(shown);
+        let all = all.filter(|tile| counted.insert(Rc::as_ptr(tile)));
+        all.map(|tile| tile.bytes()).sum()
     }
 
     fn take(&mut self, job: Job, result: Result<Tile, String>) {
@@ -376,8 +377,7 @@ impl State {
 
     /// Lets go of what nobody draws, the longest unused first, when it is too much.
     fn shrink(&mut self) {
-        self.old.retain(|tile| !is_free(tile));
-        let mut bytes: usize = self.all().map(|tile| tile.bytes()).sum();
+        let mut bytes = self.bytes();
         if bytes <= KEPT {
             return;
         }
@@ -490,26 +490,60 @@ mod tests {
         drawn: Vec<Option<Rc<Tile>>>,
     }
 
+    /// What elements with the numbers from 0 show.
+    fn shows(jobs: &[Job]) -> Vec<Option<(u64, Job)>> {
+        (0..).zip(jobs.iter().cloned()).map(Some).collect()
+    }
+
+    fn has_failed(images: &Images, job: &Job) -> bool {
+        images.state.borrow().has_failed(job)
+    }
+
+    /// Whether there is a tile for `job`.
+    fn has(images: &Images, job: &Job) -> bool {
+        images.state.borrow().tiles.contains_key(job)
+    }
+
     impl Wall {
-        fn new(count: usize) -> Wall {
+        fn new() -> Wall {
             let names: Vec<String> = (0..9).map(|n| n.to_string()).collect();
             let names: Vec<_> = names.iter().map(|n| (n.as_str(), (64, 128))).collect();
             let slow = Slow::with(&names);
             Wall {
                 images: Images::new(slow.clone()),
                 slow,
-                drawn: vec![None; count],
+                drawn: Vec::new(),
             }
         }
 
         fn paint(&mut self, jobs: &[Job]) {
-            let asking = jobs.iter().zip(self.drawn.iter().cloned());
-            self.images.ask(Surface::Under, asking);
-            for (drawn, job) in self.drawn.iter_mut().zip(jobs) {
-                if let Some(tile) = self.images.tile(job) {
-                    *drawn = Some(tile);
-                }
+            self.drawn = self.images.show(Surface::Under, &shows(jobs));
+        }
+
+        /// Paints until nothing is converted any more.
+        fn settle(&mut self, jobs: &[Job]) {
+            self.paint(jobs);
+            while self.running().is_some() {
+                self.finish();
+                self.paint(jobs);
             }
+        }
+
+        /// The files whose images are drawn, "-" for none.
+        fn files(&self, jobs: &[Job]) -> String {
+            let state = self.images.state.borrow();
+            let name = |tile: &Option<Rc<Tile>>| {
+                let is_it = |job: &&Job| {
+                    let kept = state.tiles.get(job).map(|kept| &kept.tile);
+                    kept.zip(tile.as_ref())
+                        .is_some_and(|(a, b)| Rc::ptr_eq(a, b))
+                };
+                jobs.iter()
+                    .find(is_it)
+                    .map_or("-", |job| &job.path)
+                    .to_owned()
+            };
+            self.drawn.iter().map(name).collect()
         }
 
         fn running(&self) -> Option<(String, Size)> {
@@ -526,7 +560,7 @@ mod tests {
 
     #[test]
     fn one_that_never_settles_keeps_nobody_waiting() {
-        let mut wall = Wall::new(3);
+        let mut wall = Wall::new();
         let mut order = Vec::new();
         for n in 1..=8 {
             wall.paint(&[job("0", (n, 1)), job("1", (n, 2)), job("2", (1, 1))]);
@@ -546,7 +580,7 @@ mod tests {
 
     #[test]
     fn elements_share_a_tile_and_what_nobody_shows_is_not_converted() {
-        let mut wall = Wall::new(3);
+        let mut wall = Wall::new();
         wall.paint(&[job("0", (2, 2)), job("1", (2, 2)), job("0", (2, 2))]);
         assert_eq!(wall.running(), Some(("0".into(), (2, 2))));
         // By now they show something else.
@@ -562,7 +596,10 @@ mod tests {
         assert!(Rc::ptr_eq(a, b) && !Rc::ptr_eq(a, late));
         // Another surface that is gone waits for nothing.
         let lacks = job("3", (1, 1));
-        let ask = |surface| wall.images.ask(surface, [(&lacks, None)].into_iter());
+        let ask = |surface| {
+            wall.images
+                .show(surface, &shows(std::slice::from_ref(&lacks)))
+        };
         ask(Surface::Pane);
         wall.slow.finish();
         ask(Surface::Above);
@@ -573,7 +610,7 @@ mod tests {
 
     #[test]
     fn an_answer_to_another_question_is_dropped() {
-        let mut wall = Wall::new(1);
+        let mut wall = Wall::new();
         wall.paint(&[job("0", (1, 1))]);
         let tile = convert(&wall.slow.files.borrow()["1"], &job("1", (3, 3)));
         wall.slow.finished.borrow_mut().push((u64::MAX, tile));
@@ -583,24 +620,22 @@ mod tests {
         let again = Images::new(wall.slow.clone());
         wall.slow.finish();
         let lacks = job("0", (1, 1));
-        again.ask(Surface::Under, [(&lacks, None)].into_iter());
+        again.show(Surface::Under, &shows(std::slice::from_ref(&lacks)));
         assert!(again.collect().is_empty());
-        assert!(again.tile(&lacks).is_none());
+        assert!(!has(&again, &lacks));
         assert_eq!(wall.slow.started().len(), 1);
         wall.slow.finish();
         assert_eq!(again.collect(), [Surface::Under]);
-        assert!(again.tile(&lacks).is_some());
+        assert!(has(&again, &lacks));
     }
 
     fn kept(images: &Images) -> usize {
-        let state = images.state.borrow();
-        let tiles = state.tiles.values().map(|kept| kept.tile.bytes());
-        tiles.sum::<usize>() + state.old.iter().map(|tile| tile.bytes()).sum::<usize>()
+        images.state.borrow().bytes()
     }
 
     #[test]
     fn tiles_that_nobody_draws_go_the_longest_unused_first() {
-        let mut wall = Wall::new(1);
+        let mut wall = Wall::new();
         // A quarter of what is kept each.
         let one = |path: &str| [job(path, (32, 32))];
         for path in ["0", "1", "2", "3"] {
@@ -615,7 +650,7 @@ mod tests {
         wall.paint(&one("4"));
         wall.finish();
         assert_eq!(kept(&wall.images), KEPT);
-        let is_there = |path| wall.images.tile(&one(path)[0]).is_some();
+        let is_there = |path| has(&wall.images, &one(path)[0]);
         assert_eq!(
             ["0", "1", "2", "3", "4"].map(is_there),
             [true, false, true, true, true]
@@ -628,105 +663,157 @@ mod tests {
         assert_eq!(wall.drawn[0].as_ref().unwrap().size(), (64, 64));
     }
 
+    const LARGE: Size = (64, 64);
+
+    fn large(paths: &str) -> Vec<Job> {
+        paths.chars().map(|c| job(&c.to_string(), LARGE)).collect()
+    }
+
     #[test]
-    fn what_is_drawn_has_a_limit_and_gets_out_of_it_again() {
-        let mut wall = Wall::new(6);
-        let large = (64, 64);
-        let mut jobs: Vec<Job> = (0..6).map(|n| job(&n.to_string(), large)).collect();
-        for _ in 0..4 {
-            wall.paint(&jobs);
+    fn what_a_surface_wants_has_a_limit() {
+        let mut wall = Wall::new();
+        wall.settle(&large("0123"));
+        assert!(wall.images.take_notices().is_empty());
+        wall.settle(&large("012345"));
+        assert_eq!(wall.files(&large("012345")), "0123--");
+        assert!(wall.images.take_notices()[0].contains("more than 4 MiB"));
+        assert_eq!(kept(&wall.images), DRAWN);
+        // One that is there already, for another surface has it, takes the same room.
+        while wall.images.show(Surface::Pane, &shows(&large("4")))[0].is_none() {
             wall.finish();
         }
-        assert!(wall.images.take_notices().is_empty());
-        wall.paint(&jobs);
-        assert!(wall.images.take_notices()[0].contains("more than 4 MiB"));
-        assert_eq!(wall.running(), None);
-        assert_eq!(kept(&wall.images), DRAWN);
-        // One takes the place of the tile its element draws.
-        jobs[1] = job("6", large);
-        wall.paint(&jobs);
-        assert_eq!(wall.running().unwrap().0, "6");
-        wall.finish();
-        wall.paint(&jobs);
-        assert!(kept(&wall.images) <= DRAWN + KEPT);
-        assert_eq!(wall.running(), None);
-        // Two smaller ones leave room for the next.
-        jobs[2] = job("7", (1, 1));
-        jobs[3] = job("7", (1, 1));
-        wall.paint(&jobs);
-        wall.finish();
-        wall.paint(&jobs);
-        assert_eq!(wall.running().unwrap().0, "4");
+        wall.paint(&large("01234"));
+        assert_eq!(wall.files(&large("01234")), "0123-");
+        wall.images
+            .keep_surfaces(|surface| surface == Surface::Under);
+        // Two elements with one tile take it once, and small ones leave room for the next.
+        let mut jobs = large("001234");
+        wall.settle(&jobs);
+        assert_eq!(wall.files(&jobs), "00123-");
+        (jobs[2], jobs[3]) = (job("7", (1, 1)), job("7", (1, 1)));
+        wall.settle(&jobs);
+        assert_eq!(wall.files(&jobs), "007734");
         assert!(wall.images.take_notices().is_empty(), "it is told once");
     }
 
     #[test]
-    fn a_tile_that_another_element_draws_makes_no_room() {
-        let mut wall = Wall::new(5);
-        let large = (64, 64);
-        let mut jobs = ["0", "1", "2", "3", "0"].map(|path| job(path, large));
-        for _ in 0..4 {
-            wall.paint(&jobs);
-            wall.finish();
+    fn what_was_drawn_before_never_holds_up_what_is_wanted() {
+        // Each of these pairs is as much as a surface may want.
+        for (before, after) in [("0123", "4567"), ("01233", "01255"), ("0123", "0124")] {
+            let mut wall = Wall::new();
+            wall.settle(&large(before));
+            wall.paint(&large(after));
+            assert_eq!(wall.files(&large(before)), before, "until there is more");
+            wall.settle(&large(after));
+            assert_eq!(wall.files(&large(after)), after);
+            assert!(wall.images.take_notices().is_empty());
         }
-        wall.paint(&jobs);
-        jobs[4] = job("5", large);
-        wall.paint(&jobs);
-        assert_eq!(wall.running(), None);
-        // Both leave it.
-        jobs[0] = job("5", large);
-        wall.paint(&jobs);
-        assert_eq!(wall.running().unwrap().0, "5");
+        // One that is left out keeps what it had.
+        let mut wall = Wall::new();
+        let small = [job("7", (1, 1)), job("8", (1, 1))];
+        wall.settle(&[&large("012")[..], &small].concat());
+        wall.settle(&large("01234"));
+        let all = [&large("01234")[..], &small].concat();
+        assert_eq!(wall.files(&all), "01238");
     }
 
     #[test]
-    fn a_tile_that_two_surfaces_wait_for_counts_once() {
-        let wall = Wall::new(1);
-        let asked = job("0", (8, 8));
+    fn what_was_drawn_before_has_a_limit_too() {
+        let mut wall = Wall::new();
+        wall.settle(&large("0123"));
+        // The first four wait for another one each, while the next four get theirs.
+        let small = |n: usize| job("8", (n, 1));
+        let waiting = [1, 2, 3, 4].map(small);
+        let jobs = [&waiting[..], &large("4567")[..3]].concat();
+        wall.paint(&jobs);
+        let state = || wall.images.state.borrow();
+        assert_eq!(state().shown[&Surface::Under].len(), 4);
+        assert_eq!(kept(&wall.images), DRAWN);
+        // All eight draw something large now, and want something small.
+        let tiles = wall.images.state.borrow().shown[&Surface::Under].clone();
+        let more = (4..8).map(|n| {
+            (
+                n,
+                Rc::new(convert(&wall.slow.files.borrow()["4"], &large("4")[0]).unwrap()),
+            )
+        });
+        wall.images
+            .state
+            .borrow_mut()
+            .shown
+            .insert(Surface::Under, tiles.into_iter().chain(more).collect());
+        let small = Vec::from_iter((1..=8).map(small));
+        wall.paint(&small);
+        let drawn = wall.drawn.iter().map(Option::is_some);
+        assert_eq!(Vec::from_iter(drawn), [[true; 4], [false; 4]].concat());
+    }
+
+    #[test]
+    fn elements_that_are_not_shown_hold_nothing() {
+        let mut wall = Wall::new();
+        for n in 0..9 {
+            let show = Some((n, large(&n.to_string()).remove(0)));
+            for _ in 0..2 {
+                wall.images
+                    .show(Surface::Under, std::slice::from_ref(&show));
+                if wall.running().is_some() {
+                    wall.finish();
+                }
+            }
+            assert!(kept(&wall.images) <= 2 * KEPT);
+        }
+        wall.images.keep_surfaces(|_| false);
+        assert!(wall.images.state.borrow().shown.is_empty());
+        wall.settle(&[job("0", (1, 1))]);
+        assert!(kept(&wall.images) <= KEPT);
+    }
+
+    #[test]
+    fn only_so_many_wait() {
+        let mut wall = Wall::new();
+        let jobs = |all: std::ops::Range<usize>| {
+            let of = |n| Job {
+                sheet: Some(((20, 20), n)),
+                ..job("0", (1, 1))
+            };
+            Vec::from_iter(all.map(of))
+        };
+        let waiting = |wall: &Wall| wall.images.state.borrow().asked.len();
+        wall.paint(&jobs(0..400));
+        assert!(wall.images.take_notices().is_empty());
+        assert_eq!(waiting(&wall), WAITING);
+        // The list is another one with each painting, and what runs goes on.
+        wall.paint(&jobs(100..400));
+        assert_eq!(waiting(&wall), WAITING);
+        assert_eq!(wall.slow.started.borrow()[0].1, jobs(0..1)[0]);
+        wall.paint(&jobs(100..102));
+        assert_eq!(waiting(&wall), 2);
         for surface in Surface::ALL {
-            wall.images.ask(surface, [(&asked, None)].into_iter());
+            wall.images.show(surface, &shows(&jobs(0..400)));
         }
-        assert_eq!(wall.finish().len(), Surface::ALL.len());
-        let drawn = wall.images.state.borrow().drawn();
-        assert_eq!(drawn, Tile::bytes_of((8, 8)));
+        assert_eq!(waiting(&wall), WAITING * Surface::ALL.len());
     }
 
     #[test]
-    fn a_tile_that_came_counts_instead_of_the_one_it_replaces() {
-        let mut wall = Wall::new(1);
-        for path in ["0", "1"] {
-            wall.paint(&[job(path, (8, 8))]);
-            wall.finish();
-            let drawn = wall.images.state.borrow().drawn();
-            assert_eq!(drawn, Tile::bytes_of((8, 8)), "{path}");
-            wall.paint(&[job(path, (8, 8))]);
-        }
-    }
-
-    #[test]
-    fn the_tile_of_a_written_file_counts_as_long_as_it_is_drawn() {
-        let mut wall = Wall::new(1);
+    fn the_tile_of_a_written_file_is_drawn_until_there_is_another() {
+        let mut wall = Wall::new();
         let jobs = [job("0", (8, 8))];
-        let drawn = |wall: &Wall| wall.images.state.borrow().drawn();
-        wall.paint(&jobs);
-        wall.finish();
-        wall.paint(&jobs);
+        wall.settle(&jobs);
         let bytes = Tile::bytes_of((8, 8));
-        assert_eq!(drawn(&wall), bytes);
         wall.images.note_written("0");
-        assert_eq!((drawn(&wall), kept(&wall.images)), (bytes, bytes));
-        // It goes when something comes after the new one is drawn.
+        assert_eq!(kept(&wall.images), bytes);
         wall.paint(&jobs);
+        assert!(wall.drawn[0].is_some());
         wall.finish();
+        assert_eq!(kept(&wall.images), 2 * bytes);
         wall.paint(&jobs);
-        wall.paint(&[job("1", (1, 1))]);
-        wall.finish();
-        assert!(wall.images.state.borrow().old.is_empty());
+        assert_eq!(kept(&wall.images), bytes);
+        assert_eq!(wall.files(&jobs), "0");
     }
 
     #[test]
     fn a_failure_is_told_once_and_not_tried_again() {
-        let mut wall = Wall::new(2);
+        let mut wall = Wall::new();
         let broken = wall.slow.files.borrow()["0"][..60].to_vec();
         wall.slow.files.borrow_mut().insert("0".into(), broken);
         for n in 1..4 {
@@ -735,7 +822,7 @@ mod tests {
             wall.finish();
             assert!(n == 1 || wall.running().is_none());
             wall.paint(&jobs);
-            assert!(wall.images.has_failed(&jobs[0]) && !wall.images.has_failed(&jobs[1]));
+            assert!(has_failed(&wall.images, &jobs[0]) && !has_failed(&wall.images, &jobs[1]));
             if n == 1 {
                 wall.finish();
             }
@@ -753,24 +840,27 @@ mod tests {
         let images = Images::new(Rc::new(Broken));
         let jobs: Vec<Job> = (0..2000).map(|n| job(&n.to_string(), (1, 1))).collect();
         for surface in Surface::ALL {
-            images.ask(surface, jobs.iter().map(|job| (job, None)));
+            images.show(surface, &shows(&jobs));
         }
         assert_eq!(images.take_notices().len(), MESSAGES);
         // The first ones are forgotten when there are too many, and so are the sizes.
         for jobs in jobs.chunks(WAITING) {
-            images.ask(Surface::Under, jobs.iter().map(|job| (job, None)));
-            assert!(images.has_failed(jobs.last().unwrap()));
+            images.show(Surface::Under, &shows(jobs));
+            assert!(has_failed(&images, jobs.last().unwrap()));
         }
         assert_eq!(images.state.borrow().failed.len(), FAILED);
-        for job in &jobs {
-            assert!(images.size(&job.path).is_none());
+        assert!(!images.note_written("other"));
+        for n in 0..=SIZES {
+            assert!(images.size(&n.to_string()).is_none());
             assert!(images.state.borrow().sizes.len() <= SIZES);
         }
+        // Now a file may be shown whose size is not known any more.
+        assert!(images.note_written("0") && images.take_resized());
     }
 
     #[test]
     fn a_written_file_is_measured_and_drawn_again() {
-        let mut wall = Wall::new(2);
+        let mut wall = Wall::new();
         let jobs = [job("0", (1, 1)), job("1", (1, 1))];
         assert_eq!(wall.images.size("0"), Some((64, 128)));
         wall.paint(&jobs);
@@ -785,7 +875,7 @@ mod tests {
         assert_eq!(wall.images.size("0"), Some((5, 10)));
         // What was on its way is of the old file, and what is drawn stays until there is more.
         assert_eq!(wall.finish(), [Surface::Under]);
-        assert!(wall.images.tile(&jobs[1]).is_none());
+        assert!(!has(&wall.images, &jobs[1]));
         let old = wall.drawn[0].clone().unwrap();
         wall.paint(&jobs);
         assert!(Rc::ptr_eq(&old, wall.drawn[0].as_ref().unwrap()));
@@ -1090,7 +1180,7 @@ mod tests {
         let slow = Slow::with(&[]);
         let file = picture(4, 16, |_, y| [(y / 2 * 20) as u8, 0, 0, 255]);
         slow.files.borrow_mut().insert("a.png".into(), file);
-        let source = "surfaces.under = function() return list{ focus = 'last', scroll_step = 1, image{ src = 'a.png' } } end";
+        let source = "surfaces.under = function() return list{ focus = 'last', scroll_step = 1, text{ value = 'x' }, image{ src = 'a.png' } } end";
         let mut skin = Skin::new(slow, source);
         let mut draw = |height: usize| {
             skin.frame(4, height);
@@ -1101,13 +1191,10 @@ mod tests {
             skin.frame(4, height);
             skin.lines(4, height)
         };
-        let whole = draw(8);
-        assert_eq!(HashSet::<&String>::from_iter(&whole).len(), 8, "{whole:?}");
+        let whole = draw(9);
+        assert_eq!(HashSet::<&String>::from_iter(&whole).len(), 9, "{whole:?}");
         let cut = draw(3);
-        assert!(
-            cut.iter().any(|line| !line.is_empty()) && cut.iter().all(|l| whole.contains(l)),
-            "{cut:?}"
-        );
+        assert_eq!(cut, whole[1..4]);
         assert!(skin.slow.started().is_empty(), "it is the same tile");
     }
 
@@ -1137,7 +1224,6 @@ mod tests {
             ),
             ("frames = { 'a.png' }, frame = '1'", Some("\"1\""), None),
             ("frames = { x = 'a.png' }, frame = 1", Some("1"), None),
-            ("frames = { x = 'a.png' }", None, None),
             (
                 "frames = { x = 'a.png' }, frame = metrics.git.branch",
                 None,
@@ -1190,6 +1276,7 @@ mod tests {
                 "sprite: only a src has columns and rows",
             ),
             ("sprite{ frames = {} }", "sprite: frames: there are none"),
+            ("sprite{ frames = { 'a.png' } }", "sprite: it needs a frame"),
             (
                 "sprite{ frames = { 'a.png', x = 'a.png' } }",
                 "sprite: frames: some have a name and some a number",

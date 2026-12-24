@@ -22,7 +22,9 @@ earlier run of `test` on Windows took 1.6 to 1.8 % of a core.
   more at the peak on Windows, 0.1 MiB on the Raspberry Pi.
 - Images make the picking of glyphs the largest part of a frame: 0.2 to 0.6 ms of it.
 - The number of sizes is small, so after some seconds most tiles come from memory. A picture that never
-  repeats costs its conversion each time, about 0.3 ms for 24 x 16 cells, in the image thread.
+  repeats costs its conversion each time, in the image thread. On the Windows host that is about 0.3 ms
+  for a mugshot of DOOM, about 24 x 30 pixels, in 24 x 16 cells, without reading the file. A larger
+  file takes longer, for all of it is unpacked.
 - The limits proposed after the skins were measured, 5 % and 8 MiB on Windows and 3 % and 4 MiB on the
   Raspberry Pi, hold with images too.
 

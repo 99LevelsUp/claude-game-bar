@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use super::shapes::Shapes;
+use super::tile::MAX_CELLS;
 use crate::cells::{Rgb, Rgba};
 use crate::glyph_sets::GlyphSets;
 
@@ -27,8 +28,9 @@ pub type Picture = [Rgba; PARTS];
 
 /// How many shapes are scored.
 const SHORTLIST: usize = 6;
-/// The most cells of one generation that are remembered.
-const REMEMBERED: usize = 2048;
+/// The most cells of one generation that are remembered: those of the largest tile, or a picture
+/// that stands still would be picked anew in every frame.
+const REMEMBERED: usize = MAX_CELLS;
 
 /// What a cell shows. A colour is None where the terminal's own is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -409,6 +411,18 @@ mod tests {
             picker.pick(&[Rgba([a, b, 0, 255]); PARTS], None);
         }
         assert!(picker.recent.len() + picker.older.len() <= 2 * REMEMBERED);
+        // The largest tile there is stands still without any work.
+        let tile = |n: usize| {
+            let color = Rgba([n as u8, (n >> 8) as u8, 9, 255]);
+            picture(|x, _| if x < 4 { color } else { BLUE })
+        };
+        let mut still = Picker::default();
+        for _ in 0..2 {
+            for n in 0..MAX_CELLS {
+                still.pick(&tile(n), None);
+            }
+            assert_eq!((still.recent.len(), still.older.len()), (MAX_CELLS, 0));
+        }
         picker.use_sets(GlyphSets::named("quadrant").unwrap());
         assert!(picker.recent.is_empty());
         let is = picker.pick(&left, Some([0, 0, 200]));

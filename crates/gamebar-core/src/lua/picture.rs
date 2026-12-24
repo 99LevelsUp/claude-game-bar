@@ -115,6 +115,7 @@ impl Picture {
                 _ if sheet.is_some_and(|(x, y)| x * y > FRAMES) => {
                     Err(format!("there are more than {FRAMES} frames"))
                 }
+                _ if self.frame.is_none() => Err("it needs a frame".into()),
                 _ => Ok(()),
             },
             _ => Ok(()),

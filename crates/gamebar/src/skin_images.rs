@@ -67,7 +67,8 @@ impl Loader {
         Loader { to, done, wake }
     }
 
-    /// Has `job` of the package at `root` done. It is done at once when there is no thread for it.
+    /// Has `job` of the package at `root` done. It fails at once when there is no thread for it: a
+    /// frame does not wait for an image.
     pub fn start(&self, number: u64, root: &Path, job: &Job) -> Option<Result<Tile, String>> {
         let request = Request {
             number,
@@ -78,7 +79,7 @@ impl Loader {
         };
         let worker = WORKER.get_or_init(start_worker).as_ref();
         let is_sent = worker.is_some_and(|worker| worker.send(request).is_ok());
-        (!is_sent).then(|| draw(root, job))
+        (!is_sent).then(|| Err("the thread that draws images could not be started".into()))
     }
 
     pub fn finished(&self) -> Vec<Done> {

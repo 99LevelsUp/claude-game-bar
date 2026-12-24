@@ -374,13 +374,25 @@ pub(crate) mod tests {
 
     #[test]
     fn what_a_file_has_too_much_of_is_not_unpacked() {
-        let mut raw = vec![0; 1 << 20];
-        raw[..6].copy_from_slice(&[0, 1, 2, 0, 3, 4]);
-        let is = pixels(&png([2, 2], 0, &raw, &[])).unwrap();
+        // Blocks as they are, the last of which is none: whoever gets there fails.
+        let block = |bytes: &[u8]| {
+            let size = bytes.len() as u16;
+            [&[0][..], &size.to_le_bytes(), &(!size).to_le_bytes(), bytes].concat()
+        };
+        let good = block(&[0, 1, 2, 0, 3, 4]);
+        let more = [block(&[0; 60_000]), vec![7; 9]].concat();
+        let file = |blocks: &[u8]| {
+            let mut file = png([2, 2], 0, &[], &[]);
+            file.truncate(HEADER);
+            file.extend(chunk(b"IDAT", &[&[0x78, 1], blocks].concat()));
+            file
+        };
+        let is = pixels(&file(&[good, more.clone()].concat())).unwrap();
         assert_eq!(
             is.concat().iter().step_by(4).collect::<Vec<_>>(),
             [&1, &2, &3, &4]
         );
+        assert!(pixels(&file(&[block(&[0]), vec![7; 9]].concat())).is_err());
         let mut seen = 0;
         let file = picture(3, 100, |_, _| [0; 4]);
         lines(&file, |y, _| {
