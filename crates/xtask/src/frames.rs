@@ -19,7 +19,7 @@ use gamebar_core::text::JoinedEmoji;
 /// How many refreshes there are, a second apart. The histories and trends need more than one.
 const REFRESHES: u32 = 4;
 /// How often it is tried on a machine so busy that a script runs out of its time.
-const TRIES: usize = 20;
+pub const TRIES: usize = 20;
 
 /// What a skin says, as it may be printed.
 fn clean(text: &str) -> String {

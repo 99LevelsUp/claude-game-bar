@@ -9,6 +9,8 @@
 use std::process::ExitCode;
 
 mod args;
+#[cfg(test)]
+mod doom;
 mod frames;
 mod golden;
 mod measure_bar;

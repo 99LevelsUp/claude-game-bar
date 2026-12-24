@@ -1,0 +1,36 @@
+under 58x3
+  anchor 0,0 58x3
+  anchor[1] grid 0,0 24x3
+  anchor[1] grid[1] row 0,0 24x3
+  anchor[1] grid[1] row[2] usage 0,0 24x3
+  anchor[1] grid[1] row[2] usage[1] row 1,0 22x1
+  anchor[1] grid[1] row[2] usage[1] row[1] text 1,0 2x1
+  anchor[1] grid[1] row[2] usage[1] row[2] bar 4,0 13x1
+  anchor[1] grid[1] row[2] usage[1] row[3] text 18,0 5x1
+  anchor[1] grid[1] row[2] usage[2] row 1,1 22x1
+  anchor[1] grid[1] row[2] usage[2] row[1] text 1,1 2x1
+  anchor[1] grid[1] row[2] usage[2] row[2] bar 4,1 13x1
+  anchor[1] grid[1] row[2] usage[2] row[3] text 18,1 5x1
+  anchor[1] grid[1] row[2] usage[3] row 1,2 22x1
+  anchor[1] grid[1] row[2] usage[3] row[1] text 1,2 2x1
+  anchor[1] grid[1] row[2] usage[3] row[2] bar 4,2 13x1
+  anchor[1] grid[1] row[2] usage[3] row[3] text 18,2 5x1
+  anchor[2] grid 25,0 8x3
+  anchor[2] grid[1] grid 25,0 8x3
+  anchor[2] grid[1] grid[1] face 26,0 6x3
+  anchor[3] grid 34,0 24x3
+  anchor[3] grid[1] row 34,0 24x3
+  anchor[3] grid[1] row[2] activity 34,0 24x3
+  anchor[3] grid[1] row[2] activity[1] row 35,0 22x1
+  anchor[3] grid[1] row[2] activity[1] row[1] text 35,0 2x1
+  anchor[3] grid[1] row[2] activity[1] row[2] sparkline 38,0 19x1
+  anchor[3] grid[1] row[2] activity[2] row 35,1 22x1
+  anchor[3] grid[1] row[2] activity[2] row[1] text 35,1 2x1
+  anchor[3] grid[1] row[2] activity[2] row[2] text 38,1 5x1
+  anchor[3] grid[1] row[2] activity[2] row[3] text 44,1 2x1
+  anchor[3] grid[1] row[2] activity[2] row[4] text 47,1 5x1
+  anchor[3] grid[1] row[2] activity[3] row 35,2 22x1
+  anchor[3] grid[1] row[2] activity[3] row[1] text 35,2 2x1
+  anchor[3] grid[1] row[2] activity[3] row[2] text 38,2 19x1
+  anchor[1] grid[1] row[1] model, dropped
+  anchor[3] grid[1] row[1] project, dropped

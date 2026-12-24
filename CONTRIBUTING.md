@@ -68,9 +68,10 @@ reports what they cost in CPU and memory, how long their frames took and how man
 
 `skins/minimal/` is compiled into the binary. `skins/test/` uses every element, every property and
 every metric, and a test fails when it misses one: whoever adds an element, a property or a metric
-adds it there too.
+adds it there too. `skins/doom/` is DOOM's status bar; its pictures are from DOOM (1993), id Software,
+and not under the license of this repository.
 
-`golden/` holds what the two show at some sizes, drawn from fixed metrics:
+`golden/` holds what they show at some sizes, drawn from fixed metrics:
 
 - `<skin>/<size>.rects` says where each element is and what there was no room for. The rules of the
   layout are a part of the contract with every skin, so `cargo test` compares these files exactly.
