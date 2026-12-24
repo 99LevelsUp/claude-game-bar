@@ -12,6 +12,9 @@ use super::folder::{MARKER, downloaded, find, skins_dir};
 use super::store;
 use crate::fsx::{is_link, real_dir};
 
+/// How long it waits for a session that is installing something.
+const WAIT: Duration = Duration::from_secs(10);
+
 /// Copies what is in the folder `from` to the new folder `to`.
 fn copy(from: &Path, to: &Path) -> io::Result<()> {
     if real_dir(from)?.is_none() {
@@ -41,7 +44,7 @@ pub fn start(user_dir: &Path, name: &str) -> Result<(), String> {
     let skins = skins_dir(user_dir);
     let failed = |why: String| format!("{name} is not copied: {why}");
     // While it is held, nobody replaces what is copied.
-    let _lock = store::lock(&skins, Duration::from_secs(1)).map_err(|e| failed(e.to_string()))?;
+    let _lock = store::lock(&skins, WAIT).map_err(|e| failed(e.to_string()))?;
     let own = skins.join(name);
     if fs::symlink_metadata(&own).is_ok() {
         return Err(failed(format!("{} is there already", own.display())));

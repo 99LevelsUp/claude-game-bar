@@ -7,9 +7,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use gamebar::lock::FileLock;
 use gamebar::settings;
 use gamebar::skins::folder::find;
-use session::User;
+use session::{LONG, User};
 use source_server::{file, skin};
 
 /// The files under `dir` with what is in them, and the folders with nothing.
@@ -46,7 +47,12 @@ fn a_downloaded_skin_is_copied_and_drawn_by_every_session() {
     let other = u.session();
     assert!(other.shows("a/skins"));
 
-    assert_eq!(s.ask("dev doom"), "doom is the skin now");
+    // Something is installed meanwhile, which holds the copy up and nothing else.
+    let installing = FileLock::acquire(&u.dir().join("skins/.lock"), LONG).unwrap();
+    assert_eq!(s.ask("dev doom"), "copying doom");
+    assert!(s.ask("list").contains("* doom 1.2.0, from a/skins"));
+    drop(installing);
+    assert_eq!(s.result(), "doom is the skin now");
     let own = u.dir().join("skins/doom");
     let mut names: Vec<_> = tree(&own).into_keys().collect();
     names
@@ -89,6 +95,31 @@ fn a_downloaded_skin_is_copied_and_drawn_by_every_session() {
 }
 
 #[test]
+fn a_copy_that_is_late_does_not_take_the_place_of_a_later_choice() {
+    let u = User::new();
+    u.offer("a/skins", &[("doom", "1.0.0")]);
+    u.add_source("a/skins");
+    let mut s = u.session();
+    let mut other = u.session();
+    for in_this_one in [true, false] {
+        if s.ask("use doom") != "doom is the skin now" {
+            s.result();
+        }
+        let installing = FileLock::acquire(&u.dir().join("skins/.lock"), LONG).unwrap();
+        s.ask("dev doom");
+        let later = if in_this_one { &mut s } else { &mut other };
+        assert_eq!(later.ask("use minimal"), "minimal is the skin now");
+        drop(installing);
+        let said = s.result();
+        assert!(said.starts_with("doom is a skin of your own now"), "{said}");
+        let chosen = settings::read(&u.dir()).unwrap().skin;
+        assert_eq!(chosen.as_deref(), Some("minimal"));
+        assert!(find(&u.dir(), "doom").unwrap().marker.is_none());
+        fs::remove_dir_all(u.dir().join("skins/doom")).unwrap();
+    }
+}
+
+#[test]
 fn a_skin_with_a_link_in_it_is_not_copied() {
     let u = User::new();
     u.offer("a/skins", &[("doom", "1.0.0")]);
@@ -100,7 +131,8 @@ fn a_skin_with_a_link_in_it_is_not_copied() {
     fs::create_dir(&victim).unwrap();
     fs::write(victim.join("secret"), "x").unwrap();
     session::link_dir(&victim, &u.dir().join("skins/doom@1.0.0/img"));
-    let why = s.ask("dev doom");
+    s.ask("dev doom");
+    let why = s.result();
     assert!(why.contains("is a link"), "{why}");
     let mut left = tree(&u.dir().join("skins")).into_keys();
     let is_new = |p: PathBuf| {

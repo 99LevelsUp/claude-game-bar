@@ -26,6 +26,7 @@ use super::keeper::{Errand, Keeper, Then};
 use super::lines::BarLine;
 use super::show::MINIMAL;
 use crate::fsx::real_dir;
+use crate::lock::FileLock;
 use crate::settings::{self, Settings};
 use crate::skins::folder::{Downloaded, SkinFolder, downloaded, downloaded_as, find, is_own, list};
 use crate::skins::source::Source;
@@ -85,6 +86,7 @@ struct Desk {
     keeper: Keeper,
     again: Again,
     choices: Choices,
+    out: Out,
 }
 
 /// What a session decides on: which skin is drawn, how the skin of a name is pinned, or whether a
@@ -105,8 +107,9 @@ impl Choices {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Notes that `matter` is decided on.
-    fn choose(&self, matter: Matter) -> Choice {
+    /// Notes that `matter` is decided on, by whoever has the turn: what they decide by is looked at
+    /// while they hold it too.
+    fn choose(&self, _turn: &FileLock, matter: Matter) -> Choice {
         let number = {
             let mut all = self.all();
             let number = all.entry(matter.clone()).or_default();
@@ -174,6 +177,7 @@ impl Commands {
             keeper,
             again,
             choices: Choices::default(),
+            out: out.clone(),
         };
         let run = move || {
             for one in asked {
@@ -349,8 +353,8 @@ impl Desk {
             ["use", what, yes @ ..] if is_yes(yes) => {
                 self.choose(asked, &settings, what, yes.get(1).copied())
             }
-            ["next"] => self.next(dir, &settings, own),
-            ["add", source] => self.add(dir, &settings, source),
+            ["next"] => self.next(dir, own),
+            ["add", source] => self.add(dir, source),
             ["remove", source] => self.remove(dir, source),
             ["update"] => self.update(dir, None, None),
             ["update", "auto", is @ ("on" | "off")] => {
@@ -362,18 +366,18 @@ impl Desk {
                 self.update_one(dir, &settings, name, yes.get(1).copied())
             }
             ["pin", name] => {
-                let _turn = turn(dir)?;
+                let held = turn(dir)?;
                 let one = not_own(dir, &settings, name)?;
-                self.choices.choose(Matter::Pin((*name).into()));
+                self.choices.choose(&held, Matter::Pin((*name).into()));
                 pin(dir, name, &one.version).and_then(say)
             }
             ["pin", name, version, yes @ ..] if is_yes(yes) => {
-                self.pin(dir, &settings, name, version, yes.get(1).copied())
+                self.pin(dir, name, version, yes.get(1).copied())
             }
             ["unpin", name] => {
-                let _turn = turn(dir)?;
+                let held = turn(dir)?;
                 // Also when there is no pin yet: one may be on its way.
-                self.choices.choose(Matter::Pin((*name).into()));
+                self.choices.choose(&held, Matter::Pin((*name).into()));
                 if !settings::read(dir)?.pins.contains_key(*name) {
                     let why = format!("{name} is not pinned");
                     let is_known = is_own(dir, name) || names(dir, &settings).contains(*name);
@@ -399,13 +403,7 @@ impl Desk {
                 }
                 set(dir, &settings, name, variable, rest)
             }
-            ["dev", name] => {
-                if downloaded_as(dir, name).is_none() {
-                    skin(dir, &settings, name)?;
-                }
-                dev::start(dir, name)?;
-                self.select(dir, name, own)
-            }
+            ["dev", name] => self.dev(asked, &settings, name),
             ["forget", name] => forget(dir, &settings, name),
             _ => usage(),
         }
@@ -477,13 +475,11 @@ impl Desk {
     }
 
     fn select(&self, dir: &Path, name: &str, own: Option<&str>) -> Lines {
-        let _turn = turn(dir)?;
-        self.select_now(dir, name, own)
+        self.select_now(&turn(dir)?, dir, name, own)
     }
 
-    /// The caller has the turn.
-    fn select_now(&self, dir: &Path, name: &str, own: Option<&str>) -> Lines {
-        self.choices.choose(Matter::Skin);
+    fn select_now(&self, held: &FileLock, dir: &Path, name: &str, own: Option<&str>) -> Lines {
+        self.choices.choose(held, Matter::Skin);
         let said = select(dir, name, own)?;
         (self.again)();
         say(said)
@@ -523,14 +519,14 @@ impl Desk {
             }
             return self.select(dir, name, own);
         }
-        let _turn = turn(dir)?;
+        let held = turn(dir)?;
         let settings = &settings::read(dir)?;
         let there = downloaded_as(dir, name).filter(|d| {
             let is_from = |s: &Source| s.as_str() == d.marker.source;
             source.as_ref().is_none_or(is_from)
         });
         if let Some(there) = there.filter(|_| find(dir, name).is_ok()) {
-            let mut said = self.select_now(dir, name, own)?;
+            let mut said = self.select_now(&held, dir, name, own)?;
             said.extend(waiting_for(dir, settings, &there));
             return Ok(said);
         }
@@ -552,7 +548,7 @@ impl Desk {
             version,
             agreed: agreed.map(str::to_owned),
             command: format!("/game-bar skin use {what} confirm"),
-            choice: self.choices.choose(Matter::Skin),
+            choice: self.choices.choose(&held, Matter::Skin),
             basis: Basis::of(dir, settings, name, true).into(),
             then: Then::Use {
                 own: asked.own.clone(),
@@ -565,7 +561,50 @@ impl Desk {
         )
     }
 
-    fn next(&self, dir: &Path, settings: &Settings, own: Option<&str>) -> Lines {
+    /// Copies a downloaded skin to an own one and chooses that. A large one takes longer than the mod
+    /// waits for an answer, so the copy has a thread of its own, which says what came of it.
+    fn dev(&self, asked: &Asked, settings: &Settings, name: &str) -> Lines {
+        let dir = asked.user_dir.clone();
+        if downloaded_as(&dir, name).is_none() {
+            skin(&dir, settings, name)?;
+        }
+        if is_own(&dir, name) {
+            return Err(format!("a skin {name} of your own is there already"));
+        }
+        let held = turn(&dir)?;
+        let choice = self.choices.choose(&held, Matter::Skin);
+        let basis = Basis::of(&dir, &settings::read(&dir)?, name, true);
+        // Whoever has the turn has it for a moment only.
+        drop(held);
+        let (name, own) = (name.to_owned(), asked.own.clone());
+        let (again, out) = (self.again.clone(), self.out.clone());
+        let now = format!("copying {name}");
+        let copy = move || {
+            let choose = |()| {
+                let _turn = turn(&dir)?;
+                let is_same = Basis::of(&dir, &settings::read(&dir)?, &name, true) == basis;
+                if !is_same || !choice.is_last() {
+                    return Ok(format!(
+                        "{name} is a skin of your own now; it is not chosen, as you asked for \
+                         something else meanwhile"
+                    ));
+                }
+                let said = select(&dir, &name, own.as_deref())?;
+                again();
+                Ok(said)
+            };
+            let said = dev::start(&dir, &name).and_then(choose);
+            out.say(&BarLine::Result(&clean(&[said.unwrap_or_else(|why| why)])));
+        };
+        let copying = std::thread::Builder::new().name("gamebar-copy".into());
+        let copying = copying.spawn(copy);
+        copying.map_err(|e| format!("it is not copied: {e}"))?;
+        say(now)
+    }
+
+    fn next(&self, dir: &Path, own: Option<&str>) -> Lines {
+        let held = turn(dir)?;
+        let settings = settings::read(dir)?;
         let mut names: BTreeSet<String> =
             list(dir).0.into_iter().map(|s| s.manifest.name).collect();
         names.insert(MINIMAL.into());
@@ -573,15 +612,16 @@ impl Desk {
         let after = names.iter().find(|name| name.as_str() > now);
         let next = after.or(names.first()).filter(|name| *name != now);
         let next = next.ok_or("there is no other skin; /game-bar skin add <owner>/<repository>")?;
-        self.select(dir, next, own)
+        self.select_now(&held, dir, next, own)
     }
 
-    fn add(&self, dir: &Path, settings: &Settings, text: &str) -> Lines {
+    fn add(&self, dir: &Path, text: &str) -> Lines {
         let source = source_of(text)?;
         let now = format!("asking {source} for its skins");
+        let held = turn(dir)?;
         let errand = Errand::Add {
-            choice: self.choices.choose(Matter::Source(source.clone())),
-            was_there: settings.sources.contains(&source),
+            choice: self.choices.choose(&held, Matter::Source(source.clone())),
+            was_there: settings::read(dir)?.sources.contains(&source),
             source,
         };
         self.send(dir, errand, now)
@@ -589,9 +629,9 @@ impl Desk {
 
     fn remove(&self, dir: &Path, text: &str) -> Lines {
         let source = source_of(text)?;
-        let _turn = turn(dir)?;
+        let held = turn(dir)?;
         // Also when it is none yet: it may be on its way.
-        self.choices.choose(Matter::Source(source.clone()));
+        self.choices.choose(&held, Matter::Source(source.clone()));
         let sources = settings::read(dir)?.sources;
         if !sources.contains(&source) {
             let all: Vec<&str> = sources.iter().map(Source::as_str).collect();
@@ -635,24 +675,15 @@ impl Desk {
         self.update(dir, Some(name), agreed)
     }
 
-    fn pin(
-        &self,
-        dir: &Path,
-        settings: &Settings,
-        name: &str,
-        version: &str,
-        agreed: Option<&str>,
-    ) -> Lines {
+    fn pin(&self, dir: &Path, name: &str, version: &str, agreed: Option<&str>) -> Lines {
         let wanted = version_of(version);
         let wanted = wanted.ok_or_else(|| format!("{version:?} is not a version like 1.2.3"))?;
-        let basis = {
-            let _turn = turn(dir)?;
-            if downloaded_as(dir, name).is_some_and(|d| d.version == wanted) && !is_own(dir, name) {
-                self.choices.choose(Matter::Pin(name.into()));
-                return pin(dir, name, &wanted).and_then(say);
-            }
-            Basis::of(dir, &settings::read(dir)?, name, false)
-        };
+        let held = turn(dir)?;
+        let settings = &settings::read(dir)?;
+        if downloaded_as(dir, name).is_some_and(|d| d.version == wanted) && !is_own(dir, name) {
+            self.choices.choose(&held, Matter::Pin(name.into()));
+            return pin(dir, name, &wanted).and_then(say);
+        }
         let (_, source) = from_source(dir, settings, name)?;
         let errand = Errand::Get {
             source: Some(source),
@@ -660,8 +691,8 @@ impl Desk {
             command: format!("/game-bar skin pin {name} {wanted} confirm"),
             version: Some(wanted),
             agreed: agreed.map(str::to_owned),
-            choice: self.choices.choose(Matter::Pin(name.into())),
-            basis: basis.into(),
+            choice: self.choices.choose(&held, Matter::Pin(name.into())),
+            basis: Basis::of(dir, settings, name, false).into(),
             then: Then::Pin,
         };
         self.send(dir, errand, format!("downloading {name} {version}"))
