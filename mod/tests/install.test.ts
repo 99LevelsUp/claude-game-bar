@@ -27,7 +27,7 @@ test('of two builds of the wanted version the current one starts', async ($, on)
 })
 
 test('a large binary is read in pieces', async ($, on) => {
-  const large = await release(undefined, 'x'.repeat((3 << 20) + 5))
+  const large = await release(undefined, `${'x'.repeat(3 << 20)}tail!`)
   const host = fakeHost(on, { installed: [large] })
   const ui = await $.ui.mount(statusLine())
   await settle(host)

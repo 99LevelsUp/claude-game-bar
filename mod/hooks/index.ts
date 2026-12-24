@@ -654,7 +654,8 @@ async function onLine($: EngineInterface, b: Bar, text: string) {
  * again would start a loop: it is not followed, and a notice holds until the module reloads.
  */
 async function onRestart($: EngineInterface, b: Bar) {
-  if (b.isHandedOver || b.folder === undefined) {
+  // The next start finds out whether there is another one than this.
+  if (b.folder === undefined) {
     latched = NO_HANDOVER
     await patchView($, () => ({ notice: NO_HANDOVER, link: 'live' }))
     return

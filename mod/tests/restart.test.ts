@@ -131,6 +131,22 @@ test('a child that sends nothing for 5 s is closed and started again after the b
   await ui.unmount()
 })
 
+test('the time a child takes to open does not count as its silence', async ($, on) => {
+  const host = fakeHost(on)
+  let open: () => void = () => undefined
+  host.openGate = new Promise<void>(resolve => (open = resolve))
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  await host.clock.advance(6_000)
+  open()
+  await settle(host)
+  await host.clock.advance(1_000)
+  await settle(host)
+  expect(host.children).toHaveLength(1)
+  expect(host.child().isClosed).toBe(false)
+  await ui.unmount()
+})
+
 test('a status line ask while a silent child is being closed starts the only next child', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())
