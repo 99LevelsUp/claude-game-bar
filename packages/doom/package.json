@@ -1,9 +1,8 @@
 {
   "name": "@claude-game-bar/doom",
   "version": "1.1.0",
-  "description": "Assets of the DOOM game of claude-game-bar: the mugshot images and its frame selection script",
+  "description": "Assets of the DOOM game of claude-game-bar: the mugshot's frame selection script",
   "files": [
-    "images/mugshot",
     "scripts"
   ],
   "repository": {

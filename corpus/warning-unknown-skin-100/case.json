@@ -91,11 +91,6 @@
     "MUGSHOT_STATE": null
   },
   "observed": {
-    "theme": [
-      {
-        "value": null
-      }
-    ],
     "clock.wall": [
       {
         "value": 1793500000000
@@ -155,18 +150,6 @@
         "value": 8800
       }
     ],
-    "savings.leanctx": [
-      {
-        "value": {
-          "size": -1
-        }
-      }
-    ],
-    "savings.lingua": [
-      {
-        "value": null
-      }
-    ],
     "advisor": [
       {
         "value": [
@@ -215,10 +198,6 @@
     "runtime/pool_session-1.json": {
       "before": false,
       "after": true
-    },
-    "runtime/savings_session-1.json": {
-      "before": false,
-      "after": false
     },
     "user/models.json": {
       "before": true,

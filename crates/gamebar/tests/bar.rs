@@ -20,13 +20,13 @@ use serde_json::{Value, json};
 use gamebar::bar::git::{GIT_TIMEOUT, GIT_TTL, GitCommand};
 use gamebar::bar::lines::PROTOCOL;
 use gamebar::bar::{Config, EXIT_GRACE, KEEPALIVE, Out, events, serve, version, wall_clock};
-use gamebar::host::AssetInstall;
 use gamebar::identity::{BIN_DIR, Placed};
 use gamebar::install;
-use gamebar_core::dirs::{runtime_dir, session_paths};
+use gamebar::lock::FileLock;
+use gamebar_core::dirs::{runtime_dir, session_paths, state_paths};
 use gamebar_core::host::Host;
 use gamebar_core::js::json_stringify;
-use gamebar_core::metrics::tasks;
+use gamebar_core::metrics::{ratelimits, system, tasks};
 use gamebar_core::render::RenderOptions;
 
 const BIN: &str = env!("CARGO_BIN_EXE_claude-game-bar");
@@ -301,9 +301,10 @@ fn a_new_site_draws_at_once_at_its_size() {
 }
 
 /// The names a session may leave in the runtime directory: the account's shared rate file and
-/// its lock, and the machine's CPU sample, which every session shares.
+/// its lock.
 fn shared_by_design(name: &str) -> bool {
-    name.starts_with("claude-game-bar-ratelimits-") || name == "gamebar_cpu.json"
+    name.starts_with("claude-game-bar-ratelimits-")
+        && (name.ends_with(".json") || name.ends_with(".json.lock"))
 }
 
 #[test]
@@ -345,6 +346,10 @@ fn closed_processes_end_within_a_second_and_leave_no_session_file() {
     let stray: Vec<&String> = names.iter().filter(|n| !shared_by_design(n)).collect();
     assert!(stray.is_empty(), "left in the runtime directory: {stray:?}");
     assert!(
+        names.iter().any(|n| n.ends_with(".json")),
+        "no rate file was written: {names:?}"
+    );
+    assert!(
         names.iter().all(|n| !n.ends_with(".tmp")),
         "a write was left half done: {names:?}"
     );
@@ -352,27 +357,32 @@ fn closed_processes_end_within_a_second_and_leave_no_session_file() {
 
 #[test]
 fn a_missing_runtime_directory_is_made_and_holds_the_account_file_and_its_lock() {
-    let sb = Sandbox::new();
-    assert!(!sb.rt().exists());
-    let mut b = sb.bar();
-    b.greet("s", 100, 3);
-    b.frame(Duration::from_secs(10));
-    assert!(
-        eventually(Duration::from_secs(5), || {
-            let names = sb.rt_names();
-            names
-                .iter()
-                .any(|n| n.starts_with("claude-game-bar-ratelimits-") && n.ends_with(".json"))
-                && names.iter().any(|n| n.ends_with(".json.lock"))
-        }),
-        "{:?}",
-        sb.rt_names()
-    );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(sb.rt()).unwrap().permissions().mode();
-        assert_eq!(mode & 0o077, 0, "{mode:o}");
+    // An inert bar, and one that acts on the machine as an installed one does.
+    for inert in ["1", ""] {
+        let sb = Sandbox::new();
+        assert!(!sb.rt().exists());
+        let mut b = sb.bar_with(&[("GAMEBAR_INERT", inert)]);
+        b.greet("s", 100, 3);
+        b.frame(Duration::from_secs(10));
+        assert!(
+            eventually(Duration::from_secs(5), || {
+                let names = sb.rt_names();
+                names
+                    .iter()
+                    .any(|n| n.starts_with("claude-game-bar-ratelimits-") && n.ends_with(".json"))
+                    && names.iter().any(|n| n.ends_with(".json.lock"))
+            }),
+            "{:?}",
+            sb.rt_names()
+        );
+        let names = sb.rt_names();
+        assert!(names.iter().all(|n| shared_by_design(n)), "{names:?}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(sb.rt()).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "{mode:o}");
+        }
     }
 }
 
@@ -564,9 +574,6 @@ impl InProcess {
             package_root: root.path().to_string_lossy().into_owned(),
             base_env: Arc::new(env),
             inert: true,
-            install: Some(Box::new(|i: &AssetInstall| {
-                INSTALLS.lock().unwrap().push(i.key.clone());
-            })),
             render,
             clock: wall_clock,
             count_bash: || None,
@@ -623,7 +630,7 @@ impl Drop for InProcess {
 /// A render that writes every file of the session, and one shared file, through its host.
 fn writes_files(host: &mut dyn Host, o: RenderOptions<'_>) -> Result<Vec<String>, String> {
     let p = session_paths(host, o.data.get("session_id"));
-    for f in [p.checkpoint, p.journal, p.git, p.msys, p.adv, p.savings] {
+    for f in [p.checkpoint, p.journal, p.git, p.msys, p.adv, p.cpu] {
         host.write(&f, b"kept").unwrap();
         assert_eq!(host.read(&f).unwrap(), b"kept");
     }
@@ -644,6 +651,35 @@ fn a_sessions_own_files_stay_in_memory_and_shared_ones_reach_the_disk() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(names, ["shared.json"]);
+}
+
+/// A render that draws the CPU use alone, or a dash before there is one.
+fn cpu_use(host: &mut dyn Host, o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+    let v = system::sys_values(host, o.data.get("cwd"), o.now)?;
+    Ok(vec![match v.at("sys.cpu").as_num() {
+        Some(p) => format!("cpu {p}"),
+        None => "-".to_owned(),
+    }])
+}
+
+#[test]
+fn the_cpu_use_comes_from_a_sample_kept_in_memory() {
+    let p = InProcess::start(cpu_use);
+    let text = |within| {
+        let f = line_where(&p.lines, within, |v| v["type"] == "frame").expect("no frame");
+        f.1["text"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(
+        text(Duration::from_secs(5)),
+        "-\n",
+        "nothing to compare with"
+    );
+    let second = text(Duration::from_secs(5));
+    assert!(second.starts_with("cpu "), "{second}");
+    let names: Vec<_> = std::fs::read_dir(p.rt())
+        .map(|d| d.map(|e| e.unwrap().file_name()).collect())
+        .unwrap_or_default();
+    assert!(names.is_empty(), "on the disk: {names:?}");
 }
 
 #[test]
@@ -701,7 +737,6 @@ fn a_render_still_running_when_stdout_breaks_ends_within_the_grace() {
         package_root: root.path().to_string_lossy().into_owned(),
         base_env: Arc::new([("GAMEBAR_RUNTIME_DIR".to_owned(), rt)].into()),
         inert: true,
-        install: None,
         render: stalled,
         clock: wall_clock,
         count_bash: || None,
@@ -740,28 +775,6 @@ fn a_render_still_running_when_stdout_breaks_ends_within_the_grace() {
         took < KEEPALIVE + EXIT_GRACE + Duration::from_millis(500),
         "serve ended {took:?} after stdout broke"
     );
-}
-
-/// The installs every in-process bar was asked for, by store key.
-static INSTALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-/// A render that asks for an asset install, as a skin's missing pinned package does.
-fn asks_for_assets(host: &mut dyn Host, _o: RenderOptions<'_>) -> Result<Vec<String>, String> {
-    let args =
-        gamebar_core::obj! { "game" => "doom", "dir" => "doom", "key" => "doom@test-install" };
-    host.live("assets.install", &args)?;
-    Ok(vec!["assets".to_owned()])
-}
-
-#[test]
-fn an_install_a_render_asks_for_is_started() {
-    let p = InProcess::start(asks_for_assets);
-    line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "frame").expect("no frame");
-    assert!(eventually(Duration::from_secs(2), || INSTALLS
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|k| k == "doom@test-install")));
 }
 
 static STILL: AtomicUsize = AtomicUsize::new(0);
@@ -812,19 +825,91 @@ fn keepalives_go_on_while_a_render_is_blocked() {
     assert!(eventually(Duration::from_secs(5), || BLOCKED_STARTED
         .load(Ordering::SeqCst)));
     let start = Instant::now();
-    let mut keepalives = 0;
-    while start.elapsed() < Duration::from_secs(5) {
-        let left = Duration::from_secs(5).saturating_sub(start.elapsed());
-        match line_where(&p.lines, left, |_| true) {
-            Some((_, v)) if v["type"] == "keepalive" => keepalives += 1,
-            Some((_, v)) => assert_ne!(v["type"], "frame", "the blocked render drew: {v}"),
-            None => break,
+    let blocked_for = Duration::from_millis(6500);
+    let mut stuck = Vec::new();
+    while let Some((_, v)) = line_where(
+        &p.lines,
+        blocked_for.saturating_sub(start.elapsed()),
+        |_| true,
+    ) {
+        assert_ne!(v["type"], "frame", "the blocked render drew: {v}");
+        if v["type"] == "keepalive" {
+            stuck.push(v["stuck_ms"].as_u64().unwrap());
         }
     }
     BLOCKED.store(true, Ordering::SeqCst);
+    assert!(stuck.len() >= 5, "{stuck:?} in {blocked_for:?}");
+    assert!(stuck.is_sorted(), "{stuck:?}");
+    assert!(*stuck.last().unwrap() > 5000, "{stuck:?}");
+    // The render ended: the process says it is well again.
+    line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "frame").expect("no frame");
+    line_where(&p.lines, Duration::from_secs(5), |v| {
+        v["type"] == "keepalive" && v["stuck_ms"].as_u64().unwrap() < 1000
+    })
+    .expect("still stuck");
+}
+
+/// How long each render of [`pools_a_reading`] took.
+static POOLING: Mutex<Vec<Duration>> = Mutex::new(Vec::new());
+
+/// A render that pools a 5-hour reading that climbs with every render, so each one hands an update
+/// over, and a 7-day one that never changes.
+fn pools_a_reading(host: &mut dyn Host, o: RenderOptions<'_>) -> Result<Vec<String>, String> {
+    let started = Instant::now();
+    let before = POOLING.lock().unwrap().len();
+    let mine = gamebar_core::obj! {
+        "five_hour" => gamebar_core::obj! { "used_percentage" => 10.0 + before as f64 },
+        "seven_day" => gamebar_core::obj! { "used_percentage" => 30.0 },
+    };
+    let (merged, rates) = ratelimits::sync_rate_limits(host, &mine, o.data.get("session_id"))?;
+    let data = gamebar_core::obj! { "rate_limits" => merged };
+    ratelimits::rate_health_value(host, &data, Some(rates))?;
+    let mut took = POOLING.lock().unwrap();
+    took.push(started.elapsed());
+    Ok(vec![format!("render {}", took.len())])
+}
+
+#[test]
+fn a_held_rate_lock_stalls_no_frame_and_the_reading_lands_with_its_first_time() {
+    let mut shared = PathBuf::new();
+    let mut lock = None;
+    let p = InProcess::start_with(pools_a_reading, |root, c| {
+        shared = root.join("shared.json");
+        lock = Some(FileLock::acquire(&root.join("shared.json.lock"), Duration::ZERO).unwrap());
+        let mut env = (*c.base_env).clone();
+        env.insert(
+            "GAMEBAR_RATELIMITS".to_owned(),
+            shared.to_string_lossy().into_owned(),
+        );
+        c.base_env = Arc::new(env);
+    });
+    let frame = |within| line_where(&p.lines, within, |v| v["type"] == "frame");
+    let (first, _) = frame(Duration::from_secs(5)).expect("no frame");
+    let first_drawn = wall_clock();
+    // Frames go on at their pace of one a second while the lock is held.
+    let mut last = first;
+    while last - first < Duration::from_secs(2) {
+        let (at, _) = frame(Duration::from_millis(1500)).expect("a frame was held up");
+        last = at;
+    }
+    assert!(!shared.exists(), "written without the lock");
+    // Every render had an update to hand over, and a render that wrote it itself would wait 50 ms
+    // for the lock each time. The least of them is compared, since a busy machine slows some.
+    let least = *POOLING.lock().unwrap().iter().min().unwrap();
+    assert!(least < Duration::from_millis(40), "{least:?}");
+    drop(lock.take());
+    assert!(eventually(Duration::from_secs(5), || shared.exists()));
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&shared).unwrap()).unwrap();
+    let pool = &file["pool"];
     assert!(
-        keepalives >= 4,
-        "{keepalives} keepalives in 5 s of a blocked render"
+        pool["five_hour"]["used_percentage"].as_f64().unwrap() >= 12.0,
+        "{pool}"
+    );
+    assert_eq!(pool["seven_day"]["used_percentage"], 30);
+    let at = pool["seven_day"]["at"].as_f64().unwrap();
+    assert!(
+        at <= first_drawn,
+        "changed at {at}, first drawn {first_drawn}"
     );
 }
 
@@ -1179,17 +1264,19 @@ fn a_restarted_process_shows_the_tasks_on_disk_and_no_tool_counts() {
     assert!(st["spans"].as_array().is_none_or(|s| s.is_empty()), "{st}");
 }
 
-/// The state `journal` folds into, through the core's own fold, with the offset left out.
-fn fold_journal(dir: &Path, name: &str, journal: &[u8]) -> Value {
-    let checkpoint = dir.join(name);
-    std::fs::write(dir.join(format!("{name}.jsonl")), journal).unwrap();
+/// The state `journal` folds into, through the core's own fold, with the offset left out. `rt` is
+/// a runtime directory of its own.
+fn fold_journal(rt: &Path, journal: &[u8]) -> Value {
+    std::fs::create_dir(rt).unwrap();
     let env: HashMap<String, String> = [(
-        "GAMEBAR_STATE".to_owned(),
-        checkpoint.to_string_lossy().into_owned(),
+        "GAMEBAR_RUNTIME_DIR".to_owned(),
+        rt.to_string_lossy().into_owned(),
     )]
     .into();
     let mut host = gamebar::host::LiveHost::new("/", Arc::new(HashMap::new()), env);
     let data = gamebar_core::obj! { "session_id" => "s" };
+    let file = state_paths(&mut host, data.get("session_id")).journal;
+    std::fs::write(file, journal).unwrap();
     let st = tasks::load_state(&mut host, &data).unwrap();
     let mut st: Value = serde_json::from_str(&json_stringify(&st, "").unwrap()).unwrap();
     st.as_object_mut().unwrap().remove("offset");
@@ -1223,8 +1310,8 @@ fn a_3x_journal_replayed_as_event_lines_folds_the_same() {
         .prefix("gamebar-bar-test-")
         .tempdir()
         .unwrap();
-    let want = fold_journal(dir.path(), "recorded.json", &recorded);
-    let got = fold_journal(dir.path(), "replayed.json", &replayed);
+    let want = fold_journal(&dir.path().join("recorded"), &recorded);
+    let got = fold_journal(&dir.path().join("replayed"), &replayed);
     assert!(
         want["squad"].is_object() && want["tasks"].is_object(),
         "{want}"
@@ -1314,74 +1401,68 @@ fn the_shared_daemon_and_probe_modes_are_unknown() {
     }
 }
 
-/// An install under `root` whose record a switch to `v2` left pending after it wrote the
-/// settings, so settling it makes `v2` current.
-fn pending_install(root: &Path) -> Placed {
-    let placed = install_at(root, &["v1", "v2"]);
-    let settings = root.join("settings.json");
-    let command = format!(
-        "{} bar",
-        placed
-            .install_dir
-            .join(BIN_DIR)
-            .join("v2")
-            .join(version::binary_name())
-            .display()
-    );
-    let json = json!({ "statusLine": { "type": "command", "command": command } });
-    std::fs::write(&settings, json.to_string()).unwrap();
-    install::Record {
-        current: Some("v1".into()),
-        pending: Some("v2".into()),
-        planned: vec![install::Wiring {
-            file: settings,
-            commands: vec![command],
-        }],
-        ..install::Record::default()
+/// A Claude Code settings file at `file` that `command` runs from. On Unix it is a pipe nobody
+/// writes to, so a process that opens it to read stays there, where [`is_being_read`] finds it.
+fn settings_naming(file: &Path, command: &str) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let _ = command;
+        let path = std::ffi::CString::new(file.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `path` is NUL-terminated.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
     }
-    .write(&placed.install_dir)
-    .unwrap();
-    placed
+    #[cfg(windows)]
+    {
+        let json = json!({ "statusLine": { "type": "command", "command": command } });
+        std::fs::write(file, json.to_string()).unwrap();
+    }
 }
 
+/// Whether someone has the pipe at `file` open to read: only then does a writer that does not wait
+/// open it.
+#[cfg(unix)]
+fn is_being_read(file: &Path) -> bool {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(file)
+        .is_ok()
+}
+
+/// An installed bar whose record, written by an older build, names a settings file and a switch
+/// left pending: it reads no settings file and leaves the record as it is.
 #[test]
-fn a_bar_settles_a_pending_install_record_at_its_start() {
-    let dir = Arc::new(Mutex::new(PathBuf::new()));
-    let seen = Arc::clone(&dir);
-    let p = InProcess::start_with(still, move |root, c| {
-        let placed = pending_install(root);
-        *seen.lock().unwrap() = placed.install_dir.clone();
+fn an_installed_bar_reads_no_claude_code_settings_file() {
+    let mut settings = PathBuf::new();
+    let mut record = PathBuf::new();
+    let mut written = String::new();
+    let p = InProcess::start_with(still, |root, c| {
+        let placed = install_at(root, &["v1", "v2"]);
+        let exe = placed.install_dir.join(BIN_DIR).join("v2");
+        let command = format!("{} bar", exe.join(version::binary_name()).display());
+        settings = root.join("settings.json");
+        settings_naming(&settings, &command);
+        let wiring = json!([{ "file": settings, "commands": [command] }]);
+        written = json!({ "current": "v1", "pending": "v2", "planned": wiring }).to_string();
+        record = placed.install_dir.join(install::record::RECORD_FILE);
+        std::fs::write(&record, &written).unwrap();
+        let mut env = (*c.base_env).clone();
+        env.insert(
+            "CLAUDE_CONFIG_DIR".to_owned(),
+            root.to_string_lossy().into_owned(),
+        );
+        c.base_env = Arc::new(env);
         c.inert = false;
         c.placed = Some(placed);
     });
-    let dir = dir.lock().unwrap().clone();
-    let settled = eventually(Duration::from_secs(5), || {
-        install::Record::read(&dir).pending.is_none()
-    });
-    assert!(settled, "the record is still pending");
-    assert_eq!(install::Record::read(&dir).current.as_deref(), Some("v2"));
-    drop(p);
-}
-
-#[test]
-fn an_inert_bar_leaves_a_pending_install_record_alone() {
-    let dir = Arc::new(Mutex::new(PathBuf::new()));
-    let seen = Arc::clone(&dir);
-    let p = InProcess::start_with(still, move |root, c| {
-        let placed = pending_install(root);
-        *seen.lock().unwrap() = placed.install_dir.clone();
-        c.placed = Some(placed);
-    });
     line_where(&p.lines, Duration::from_secs(5), |v| v["type"] == "frame").expect("no frame");
-    // A settling bar does so on a thread of its own: give it the time it would take.
+    // A read off the render thread would come within this time.
     std::thread::sleep(Duration::from_millis(500));
-    let record = install::Record::read(&dir.lock().unwrap());
-    assert_eq!(
-        record.pending.as_deref(),
-        Some("v2"),
-        "it settled the record"
-    );
-    assert_eq!(record.current.as_deref(), Some("v1"));
+    #[cfg(unix)]
+    assert!(!is_being_read(&settings), "the settings file was opened");
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), written);
 }
 
 #[test]

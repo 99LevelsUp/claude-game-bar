@@ -1,4 +1,4 @@
-//! The game registry, the skin selection, themes and the warning line, as this layer hands them
+//! The game registry, the skin selection and the warning line, as this layer hands them
 //! to the render (the selection, the entry, the warnings). The command line and the whole render
 //! are not run here.
 
@@ -22,10 +22,6 @@ use gamebar_core::skin::resolve::resolve_tree;
 use gamebar_core::skin::vars::Scope;
 use gamebar_core::skin::warnings::{WARNING_SECONDS, warning_line};
 use gamebar_core::skin_assets::entry_of;
-use gamebar_core::theme::{
-    chosen_theme, clear_theme, current_theme, next_theme, resolve_theme, save_theme, theme_file,
-    themes,
-};
 
 fn root(host: &TestHost) -> String {
     host.paths.cwd.clone()
@@ -74,17 +70,6 @@ fn select(
     s
 }
 
-fn write_theme(host: &mut TestHost, name: &str) {
-    let f = theme_file(host);
-    host.put(&f, &format!("{{\"theme\":\"{name}\"}}\n"));
-}
-
-fn reset(host: &mut TestHost) {
-    let _ = clear_theme(host);
-    let f = gamebar_core::select::saved_skin_file(host);
-    let _ = gamebar_core::host::Host::remove(host, &f);
-}
-
 /// A user skin `name`: a copy of `from` (a file of the repository) as skins/<name>/<name>.toml.
 fn user_skin_from(host: &mut TestHost, name: &str, from: &str) {
     let text = host.get(from).expect("the fixture reads");
@@ -129,26 +114,6 @@ fn the_production_list() {
         ["default", "doom", "minecraft"],
         "default, doom, then minecraft"
     );
-    let t: Vec<String> = themes(&reg).into_iter().map(|(n, _)| n).collect();
-    assert_eq!(
-        t,
-        ["default", "doom", "minecraft"],
-        "the theme names follow the registry's order"
-    );
-    assert_eq!(next_theme(&reg, "default").as_deref(), Some("doom"));
-    assert_eq!(next_theme(&reg, "doom").as_deref(), Some("minecraft"));
-    assert_eq!(
-        next_theme(&reg, "minecraft").as_deref(),
-        Some("default"),
-        "theme next cycles"
-    );
-    // An older theme name ([legacy] aliases) is not read any more.
-    assert_eq!(
-        resolve_theme(&reg, &Value::str("minecraft-hud")),
-        None,
-        "minecraft-hud is unknown now"
-    );
-    assert_eq!(resolve_theme(&reg, &Value::str("satisfactory")), None);
     assert_eq!(reg.games.iter().filter(|g| g.default).count(), 1);
     assert_eq!(
         reg.default_game().unwrap().name,
@@ -192,20 +157,6 @@ fn the_production_list() {
             "{}",
             g.name
         );
-        if g.name == "default" {
-            assert!(g.assets.is_none(), "default: it needs no asset package");
-        } else {
-            let a = g.assets.as_ref().expect("an asset package");
-            assert_eq!(
-                a.package.as_str(),
-                Some(format!("@claude-game-bar/{}", g.name).as_str())
-            );
-            assert!(
-                a.version.as_str().is_some() && a.integrity.as_str().is_some(),
-                "{}: pinned",
-                g.name
-            );
-        }
         let file = host.paths.join(&[&dir, &format!("{}.toml", g.name)]);
         assert!(
             g.skins
@@ -249,24 +200,14 @@ fn the_fixture_game_is_data_only_and_draws() {
         "its skin loads without a warning"
     );
 
-    let before = select(&mut host, &reg, &[("GAMEBAR_THEME", "fixture")]);
+    let before = select(&mut host, &reg, &[("GAMEBAR_SKIN", "fixture")]);
     assert_eq!(
         before.skin.name, "default",
-        "before it is registered, the fixture theme is not drawn"
+        "before it is registered, the fixture skin is not drawn"
     );
     reg.games.push(fixture.clone());
-    // [legacy] aliases are not read any more.
-    assert_eq!(resolve_theme(&reg, &Value::str("fixture-old")), None);
-    let via_theme = select(&mut host, &reg, &[("GAMEBAR_THEME", "fixture")]);
-    let via_skin = select(&mut host, &reg, &[("GAMEBAR_SKIN", "fixture")]);
-    assert_eq!(via_theme.skin.name, "fixture");
-    assert_eq!(
-        via_skin.skin.name, "fixture",
-        "chosen as a theme or as a skin, it draws its own skin"
-    );
-    host.set_env("GAMEBAR_THEME", "fixture");
-    assert_eq!(current_theme(&mut host, &reg).as_deref(), Some("fixture"));
-    host.env.remove("GAMEBAR_THEME");
+    let s = select(&mut host, &reg, &[("GAMEBAR_SKIN", "fixture")]);
+    assert_eq!(s.skin.name, "fixture");
     let mut cache = SkinCache::new();
     let o = Opts {
         width: 120.0,
@@ -318,22 +259,6 @@ lines = [\"x\", \"y\"]
     // and a list gives its indexes.
     assert_eq!(game.vars.len(), 0, "{:?}", game.vars);
     assert_eq!(game.lines.keys(), ["0", "1"]);
-}
-
-#[test]
-fn a_game_with_no_legacy_table_is_a_theme() {
-    let mut host = TestHost::new();
-    let mut reg = Registry::load(&mut host).unwrap();
-    let dir = host.at(&["skin-era-game"]);
-    host.put(
-        &host.paths.join(&[&dir, "game.toml"]),
-        "name = \"skinera\"\ndescription = \"a game with skins and no presets\"\ndefault_skin = \"skinera\"\n",
-    );
-    reg.games.push(Rc::new(read_game(&mut host, &dir).unwrap()));
-    assert!(
-        themes(&reg).iter().any(|(n, _)| n == "skinera"),
-        "the game is one of the themes"
-    );
 }
 
 #[test]
@@ -508,32 +433,6 @@ fn v2_entries_of_one_file() {
 }
 
 #[test]
-fn v2_old_names_are_not_read() {
-    let mut host = TestHost::new();
-    let (reg, _, fx_default) = v2(&mut host);
-    let s = select(&mut host, &reg, &[("GAMEBAR_SKIN", "fx-old-small")]);
-    assert_eq!(
-        s.skin.name, "plain",
-        "an old name ([legacy] skins) is an unknown skin"
-    );
-    assert!(s.warnings.iter().any(|w| w.cause == "unknown-skin"));
-    let f = gamebar_core::select::saved_skin_file(&mut host);
-    host.put(&f, "{\"skin\":\"fx-old-full\"}");
-    let s = select(&mut host, &reg, &[]);
-    assert_eq!(
-        s.skin.name, "plain",
-        "an old name saved in skin.json is unknown too"
-    );
-    let s = select(
-        &mut host,
-        &reg,
-        &[("GAMEBAR_PRESET", "/old/presets/small.toml")],
-    );
-    assert_eq!(s.skin.name, "plain", "GAMEBAR_PRESET is not read");
-    assert!(Rc::ptr_eq(s.skin.game.as_ref().unwrap(), &fx_default));
-}
-
-#[test]
 fn v2_the_default_game() {
     let mut host = TestHost::new();
     let (reg, _, fx_default) = v2(&mut host);
@@ -547,10 +446,6 @@ fn v2_the_default_game() {
         "with no saved choice the default game is drawn"
     );
     assert!(Rc::ptr_eq(s.skin.game.as_ref().unwrap(), &fx_default));
-    assert!(
-        fx_default.assets.is_none(),
-        "the default game needs no asset package"
-    );
     let s = select(&mut host, &reg, &[("GAMEBAR_SKIN", "ghost")]);
     assert!(s.warnings.iter().any(|w| w.cause == "unknown-skin") && s.skin.name == "plain");
 }
@@ -629,90 +524,25 @@ fn the_user_directory() {
 }
 
 #[test]
-fn the_theme_picks_the_game() {
+fn nothing_chosen_draws_the_default_game() {
     let mut host = TestHost::new();
     let (reg, fixture) = with_fixtures(&mut host);
-    let sized = reg.find_game("sized").unwrap();
-    assert_eq!(
-        fixture
-            .skins
-            .iter()
-            .map(|s| s.name.as_str())
-            .collect::<Vec<_>>(),
-        ["fixture"]
-    );
-    assert_eq!(
-        sized
-            .skins
-            .iter()
-            .map(|s| s.name.as_str())
-            .collect::<Vec<_>>(),
-        ["sized-full", "sized-minimal"]
-    );
-    write_theme(&mut host, "fixture");
     let s = select(&mut host, &reg, &[]);
-    assert!(s.skin.name == "fixture" && s.warnings.is_empty());
+    assert!(s.skin.name == "default" && s.warnings.is_empty());
+    assert_eq!(s.source, "default");
+    assert_eq!(
+        select(&mut host, &reg, &[("GAMEBAR_THEME", "fixture")])
+            .skin
+            .name,
+        "default",
+        "GAMEBAR_THEME is not read"
+    );
+    let s = select(&mut host, &reg, &[("GAMEBAR_SKIN", "fixture")]);
     assert_eq!(
         s.skin.file, fixture.skins[0].file,
         "the selection carries the skin's file"
     );
     assert_eq!(s.skin.entry.as_deref(), Some("fixture"), "and its entry");
-    write_theme(&mut host, "fixture-old");
-    assert_eq!(
-        select(&mut host, &reg, &[]).skin.name,
-        "default",
-        "a [legacy] alias is not read"
-    );
-    write_theme(&mut host, "fixture");
-    assert_eq!(
-        select(&mut host, &reg, &[("GAMEBAR_THEME", "sized")])
-            .skin
-            .name,
-        "sized-full",
-        "GAMEBAR_THEME wins"
-    );
-    reset(&mut host);
-    write_theme(&mut host, "sized");
-    let s = select(
-        &mut host,
-        &reg,
-        &[("GAMEBAR_PRESET", "/old/presets/minimal.toml")],
-    );
-    assert!(
-        s.skin.name == "sized-full" && s.warnings.is_empty(),
-        "GAMEBAR_PRESET is not read"
-    );
-    reset(&mut host);
-    let s = select(&mut host, &reg, &[]);
-    assert!(
-        s.skin.name == "default" && s.warnings.is_empty(),
-        "nothing chosen: the default game's default skin"
-    );
-    assert_eq!(s.source, "legacy");
-}
-
-#[test]
-fn the_selection_observes_only_the_theme() {
-    let mut host = TestHost::new();
-    let reg = Registry::load(&mut host).unwrap();
-    let observed = |host: &mut TestHost, env: &[(&str, &str)]| {
-        host.observed.clear();
-        select(host, &reg, env);
-        host.observed.clone()
-    };
-    // "theme" is observed once, and only when neither the session nor a saved choice names a
-    // skin.
-    assert!(
-        observed(&mut host, &[("GAMEBAR_SKIN", "doom")]).is_empty(),
-        "the session's skin"
-    );
-    assert_eq!(
-        observed(&mut host, &[]),
-        ["theme"],
-        "the theme picks the game"
-    );
-    save_skin(&mut host, "doom").unwrap();
-    assert!(observed(&mut host, &[]).is_empty(), "the saved skin");
 }
 
 #[test]
@@ -734,20 +564,14 @@ fn the_sessions_skin_and_the_saved_skin() {
         ("sized-minimal", "saved"),
         "DOOMBAR_SKIN is ignored"
     );
-    write_theme(&mut host, "fixture");
-    assert_eq!(
-        select(&mut host, &reg, &[]).skin.name,
-        "sized-minimal",
-        "the saved skin wins over the theme"
-    );
     save_skin(&mut host, "fixture").unwrap();
     let s = select(&mut host, &reg, &[("GAMEBAR_SKIN", "nope")]);
     assert!(s.skin.name == "fixture" && s.warnings.iter().any(|w| w.message.contains("nope")));
     save_skin(&mut host, "gone").unwrap();
     let s = select(&mut host, &reg, &[]);
     assert!(
-        s.skin.name == "fixture" && s.warnings.iter().any(|w| w.message.contains("gone")),
-        "the theme's game"
+        s.skin.name == "default" && s.warnings.iter().any(|w| w.message.contains("gone")),
+        "a saved skin that is gone gives way to the default"
     );
     let k1 = s.warnings[0].key.clone();
     assert_eq!(
@@ -867,10 +691,8 @@ fn user_skins_never_take_a_bundled_name() {
     );
 }
 
-// ---- themes -------------------------------------------------------------------------------------
-
 #[test]
-fn themes_and_the_skin_cycle() {
+fn the_skin_cycle() {
     let mut host = TestHost::new();
     let reg = Registry::load(&mut host).unwrap();
     assert_eq!(
@@ -887,89 +709,6 @@ fn themes_and_the_skin_cycle() {
         Some("doom-minimal"),
         "on through the skins"
     );
-
-    let file = theme_file(&host);
-    save_theme(&mut host, &reg, "minecraft").unwrap();
-    assert_eq!(
-        json_parse(&host.get(&file).unwrap())
-            .unwrap()
-            .get("theme")
-            .as_str(),
-        Some("minecraft")
-    );
-    assert_eq!(chosen_theme(&mut host, &reg).as_deref(), Some("minecraft"));
-    assert_eq!(
-        select(&mut host, &reg, &[]).skin.name,
-        "minecraft",
-        "a saved theme picks its game"
-    );
-    save_theme(&mut host, &reg, "default").unwrap();
-    assert!(
-        host.get(&file).is_none(),
-        "the default theme is no file at all"
-    );
-    assert_eq!(chosen_theme(&mut host, &reg), None);
-    assert_eq!(current_theme(&mut host, &reg).as_deref(), Some("default"));
-
-    write_theme(&mut host, "minecraft-hud");
-    assert_eq!(
-        select(&mut host, &reg, &[]).skin.name,
-        "default",
-        "a saved name from before 1.0.0 is not read"
-    );
-    write_theme(&mut host, "satisfactory");
-    assert_eq!(
-        current_theme(&mut host, &reg).as_deref(),
-        Some("default"),
-        "an unknown theme falls back"
-    );
-    write_theme(&mut host, "minecraft");
-    save_skin(&mut host, "doom").unwrap();
-    assert_eq!(
-        select(&mut host, &reg, &[]).skin.name,
-        "doom",
-        "a chosen skin wins over the saved theme"
-    );
-    assert!(
-        host.get(&file).unwrap().contains("minecraft"),
-        "and the theme file is left as it is"
-    );
-}
-
-#[test]
-fn old_theme_names_are_not_read() {
-    let mut host = TestHost::new();
-    let reg = Registry::load(&mut host).unwrap();
-    assert_eq!(
-        select(&mut host, &reg, &[("DOOMBAR_THEME", "minecraft")])
-            .skin
-            .name,
-        "default"
-    );
-    assert_eq!(
-        select(
-            &mut host,
-            &reg,
-            &[("GAMEBAR_THEME", "doom"), ("DOOMBAR_THEME", "minecraft")]
-        )
-        .skin
-        .name,
-        "doom"
-    );
-    // The theme file of a release before 1.0.0 (~/.claude/doombar-theme.json) is not read either.
-    host.env.remove("GAMEBAR_THEME_FILE");
-    let home = host.home.clone();
-    let old = host.paths.join(&[&home, ".claude", "doombar-theme.json"]);
-    host.put(&old, "{\"theme\":\"minecraft\"}\n");
-    assert_eq!(
-        chosen_theme(&mut host, &reg),
-        None,
-        "the old theme file is not read"
-    );
-    let new = host.paths.join(&[&home, ".claude", "gamebar-theme.json"]);
-    assert_eq!(theme_file(&host), new);
-    host.put(&new, "{\"theme\":\"doom\"}\n");
-    assert_eq!(chosen_theme(&mut host, &reg).as_deref(), Some("doom"));
 }
 
 // ---- a skin that does not load ------------------------------------------------------------------

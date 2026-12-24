@@ -12,7 +12,6 @@ pub mod ratelimits;
 #[cfg(test)]
 mod ratelimits_tests;
 pub mod reaction;
-pub mod savings;
 pub mod session;
 pub mod subagents;
 pub mod system;
@@ -109,8 +108,7 @@ pub fn try_collect_values<H: Host + ?Sized>(
         subagents::subagent_meta(host, &transcript, id)
     })?;
     let system = system::sys_values(host, &cwd, now)?;
-    let savings = savings::stats_values(host, data, &cwd)?;
-    for part in [activity, system, savings] {
+    for part in [activity, system] {
         for (k, v) in part.entries() {
             values.set(k.clone(), v.clone());
         }
@@ -166,7 +164,8 @@ mod tests {
             "five_hour" => window(40.0, soon - 3600.0),
             "seven_day" => window(16.0, soon),
         };
-        h.put(POOL, &json_stringify(&pool, "").unwrap());
+        let file = obj! { "v" => 1.0, "pool" => pool };
+        h.put(POOL, &json_stringify(&file, "").unwrap());
         let now = h.clock_ms / 1000.0;
         let mut data = obj! { "session_id" => "new", "cwd" => "/work/p" };
         let c = try_collect_values(&mut h, &mut data, now).unwrap();

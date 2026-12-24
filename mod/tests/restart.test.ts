@@ -149,6 +149,7 @@ test('a status line ask while a silent child is being closed starts the only nex
   expect(host.children).toHaveLength(2)
   host.closeGate = undefined
   release()
+  host.child(1).hello()
   await settle(host)
   for (let i = 0; i < 3; i++) {
     await host.clock.advance(1_000)
@@ -160,7 +161,7 @@ test('a status line ask while a silent child is being closed starts the only nex
   await ui.unmount()
 })
 
-test('a child that sends only keepalives, as while it waits on a lock, is not closed', async ($, on) => {
+test('a child that sends only keepalives, its renders ending in time, is not closed', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())
   await settle(host)
@@ -168,11 +169,56 @@ test('a child that sends only keepalives, as while it waits on a lock, is not cl
   child.hello()
   for (let i = 0; i < 10; i++) {
     await host.clock.advance(1_000)
-    child.say({ type: 'keepalive' })
+    child.say({ type: 'keepalive', stuck_ms: i % 2 === 0 ? 0 : 4_000 })
     await settle(host)
   }
   expect(child.isClosed).toBe(false)
   expect(host.children).toHaveLength(1)
+  await ui.unmount()
+})
+
+test('a child whose render does not end is drawn faint, closed and started again', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  const child = host.child()
+  child.hello()
+  child.frame('bar', 116, 1)
+  await settle(host)
+  for (let stuck = 0; stuck <= 5_000; stuck += 1_000) {
+    child.say({ type: 'keepalive', stuck_ms: stuck })
+    await settle(host)
+    expect(child.isClosed).toBe(false)
+    await host.clock.advance(1_000)
+    await settle(host)
+  }
+  expect(child.isClosed).toBe(false)
+  child.say({ type: 'keepalive', stuck_ms: 6_000 })
+  await settle(host)
+  await host.clock.advance(1_000)
+  await settle(host)
+  expect(child.isClosed).toBe(true)
+  expect(await answer(host, ui)).toEqual({ text: '\x1b[2mbar\x1b[22m' })
+  await host.clock.advance(1_000)
+  await settle(host)
+  expect(host.children).toHaveLength(2)
+  await ui.unmount()
+})
+
+test('a frame right after a stuck keepalive does not save the child from the restart', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  const child = host.child()
+  child.hello()
+  await host.clock.advance(1_000)
+  child.say({ type: 'keepalive', stuck_ms: 5_500 })
+  child.frame('late', 116, 1)
+  await settle(host)
+  expect(child.isClosed).toBe(true)
+  await host.clock.advance(1_000)
+  await settle(host)
+  expect(host.children).toHaveLength(2)
   await ui.unmount()
 })
 

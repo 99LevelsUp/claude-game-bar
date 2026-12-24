@@ -12,8 +12,11 @@ The mod keeps one child per session:
 - it starts the child at the first status line ask on a terminal;
 - when the session's id changes (`/clear`, a resume), it ends the old child's input and starts a
   new one, which is sent the new id first; the 1 s tick compares the id, so no one event is relied on;
-- a child that sends no line for 5 s (it sends a keepalive every second) is closed and started
-  again, with a backoff from 1 to 30 s;
+- a child that sends no line for 5 s (it sends a keepalive every second), or whose keepalives say
+  that a render has been running for more than 5 s, is closed and started again, with a backoff from
+  1 to 30 s;
+- a child whose first line is not `hello`, or that speaks another protocol, draws no frames: one
+  notice shows until the mod reloads;
 - a child that names the binary of the version the mod wants (`restart`) hands over to it; a
   handed-over binary that names yet another is not followed, and a notice says so.
 

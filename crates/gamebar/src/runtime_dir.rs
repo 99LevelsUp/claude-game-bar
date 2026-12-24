@@ -40,7 +40,7 @@ pub fn ensure_runtime_dir(dir: &Path) -> io::Result<()> {
 /// real directory of this user that no one else can enter.
 #[cfg(unix)]
 pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
-    use std::fs::{self, DirBuilder};
+    use std::fs::DirBuilder;
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 
     if !dir.exists() {
@@ -50,10 +50,11 @@ pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
             Err(e) => return Err(e),
         }
     }
-    let meta = fs::symlink_metadata(dir)?;
     // SAFETY: geteuid cannot fail.
     let euid = unsafe { libc::geteuid() };
-    if !meta.file_type().is_dir() || meta.uid() != euid || meta.mode() & 0o077 != 0 {
+    let private = crate::fsx::real_dir(dir)?
+        .is_some_and(|meta| meta.uid() == euid && meta.mode() & 0o077 == 0);
+    if !private {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "the runtime directory is not a private directory of this user",

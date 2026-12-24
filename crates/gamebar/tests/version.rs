@@ -15,7 +15,9 @@ fn version_flag_prints_name_and_version() {
 
 #[test]
 fn any_other_argument_fails() {
-    let out = Command::new(BIN).arg("tick").output().unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    assert!(out.stdout.is_empty());
+    for mode in ["tick", "retire-3x"] {
+        let out = Command::new(BIN).arg(mode).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{mode}");
+        assert!(out.stdout.is_empty(), "{mode}");
+    }
 }

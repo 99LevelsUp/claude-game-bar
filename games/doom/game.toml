@@ -4,17 +4,6 @@ name = "doom"
 description = "DOOM (1993) HUD with the Doomguy mugshot"
 default_skin = "doom"
 
-# What a release before 3.0.0 saved, and what it draws now.
-[legacy]
-# Older theme names that still choose this game.
-aliases = []
-# The file name of the preset setting (GAMEBAR_PRESET) picks the size.
-reads_presets = true
-presets = { full = "doom-full", standard = "doom-standard", minimal = "doom-minimal" }
-# The skin names of 2.x and the entries they draw: the full and standard bars are the tall bar at
-# different widths. doom-minimal, doom-compact and doom-line are entries of their own.
-skins = { "doom-full" = "doom", "doom-standard" = "doom" }
-
 # The game's style: the panel, its titles and text, and the colours a value takes as it rises.
 [vars]
 panel = "#1c2036"
@@ -24,9 +13,3 @@ good = "#60c868"
 warn = "#e0b840"
 bad = "#e05440"
 threshold = ["$good", "$warn", "$bad"]
-
-# The npm package of the game's assets, pinned to one version and its npm integrity.
-[assets]
-package = "@claude-game-bar/doom"
-version = "1.1.0"
-integrity = "sha512-fOGHP6ADKWzbQTJ0+P4HQ20xkIY86Lrvxup0o52raaGcMHCleLmJXiYQQj2b1ktmbq5Yknkb6hLtw4UqLbCPcw=="

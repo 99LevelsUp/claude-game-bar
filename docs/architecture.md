@@ -9,8 +9,7 @@ the user-facing behaviour is in the [README](../README.md), the skin format and 
 The bar has one general part, the **platform**, and **games** that are only data. The platform reads
 the session, turns it into raw metric values and a game-neutral reaction, and draws a **skin**: a
 tree of shared nodes (containers and metric visuals) described in TOML. A game brings a manifest,
-one skin file of named skins and an npm package of assets (images, script data forms, conversation
-libraries). One game, the one-row `default` game, ships inside the bar and is drawn when nothing
+one skin file of named skins and its assets (images, script data forms, conversation libraries). One game, the one-row `default` game, ships inside the bar and is drawn when nothing
 is chosen. Nothing in the platform names a game; it finds games through the registry.
 
 Each session's bar is one process, `claude-game-bar bar`, held by the Claude Code mod. There is no
@@ -28,8 +27,7 @@ flowchart LR
   core --> scripts[script pass and data engine<br/>skin/scripts.rs, script/]
   games[games: manifests and skins<br/>games/] --> core
   bar --> rates[(shared rate file<br/>runtime directory)]
-  bar --> store[asset store<br/>crates/gamebar/src/assets/]
-  packages[asset packages<br/>@claude-game-bar/&lt;game&gt;] --> store
+  packages[game assets<br/>packages/] --> core
 ```
 
 ## Repository layout
@@ -39,16 +37,17 @@ crates/gamebar-core/  the render core: metrics, reaction, games registry, skin s
                       loader, variables and expressions, nodes, fit and draw, image raster, chat
                       library, script data engine, replay of recorded cases
 crates/gamebar/       the claude-game-bar binary: the bar process (bar/), the live host (host/),
-                      the asset store (assets/), the file lock, the runtime directory, install
+                      the package store (assets/), the shared rate file's writer
+                      (rates_writer.rs), the file lock, the runtime directory, install
                       records (install/, identity.rs)
-crates/xtask/         developer tooling: `cargo xtask measure`, `cargo xtask spawn-loop`
+crates/xtask/         developer tooling: `cargo xtask measure`
 mod/                  the Claude Code mod, plugin game-bar (see mod/README.md)
 games/<game>/         the bundled games, as data:
   game.toml           the manifest
   <game>.toml         the game's skins, as named entries of one file
   default/            the built-in one-row game drawn when nothing is chosen
-packages/<game>/      the npm package @claude-game-bar/<game>: images, scripts and their data
-                      forms, conversations (see packages/README.md)
+packages/<game>/      the game's assets: images, scripts and their data forms, conversations
+                      (see packages/README.md)
 corpus/               recorded render cases the Rust tests replay byte for byte
 assets/images/        the pictures the README shows
 docs/                 this file, plans, ideation, measurements, the old backlog's ID map
@@ -63,7 +62,9 @@ stdout (`crates/gamebar/src/bar/lines.rs`, whose header comment shows every line
 `usage`, the settings it sees (`env`, `effort`, `outputStyle`) and `event` lines; the process sends
 `hello`, `frame` (the text, the size it was drawn for and the placements of the session's skin),
 `keepalive`, `notice`, `warning`, `error` and `restart`. A line of a type a side does not know is
-ignored; a change an older peer would misread takes a new protocol version.
+ignored; a change an older peer would misread takes a new protocol version. A process whose first
+line is not `hello`, or whose `hello` names another protocol version, draws no frames: the mod shows one
+notice until it reloads, unless the process hands over to another binary.
 
 The mod (`mod/hooks/index.ts`) holds one such child per session. It starts it at the first status
 line ask on a terminal, as `<binary> bar`, with the binary's path from its `bridgePath` option, and
@@ -78,17 +79,22 @@ reloads.
 - From the mod's data the process composes the payload the render reads
   (`crates/gamebar/src/bar/payload.rs`, whose header lists each field and its source). A field the
   mod has no source for is left out, never set to null or zero.
-- A keepalive goes out once a second from a thread of its own, whatever the render is doing, so the
-  mod can tell a live process from a stuck one.
+- A keepalive goes out once a second from a thread of its own, whatever the render is doing. It
+  says for how long the render in progress has been running (`stuck_ms`); above 5 s the mod counts
+  the process as silent and restarts it.
 - One render thread with an 8 MiB stack owns the script host and every core call. It draws on each
   change and at each whole second, at most ten times a second, and sends a frame only when its
   bytes or its size differ from the last one sent. The width is the status line's columns; the row
   budget is its rows, or `GAMEBAR_MAX_ROWS` when that is lower (`sized_env` in `bar/render.rs`).
 - Renders go through an overlay host (`crates/gamebar/src/bar/overlay.rs`): every file the core
-  names for the session (checkpoint, journal, advisor cache, savings, git and bash-count markers)
+  names for the session (checkpoint, journal, advisor cache, CPU sample, git and bash-count markers)
   lives in memory for the life of the process, so a session leaves none on disk and starts empty
-  after a restart. Every other path goes to the live host, and the account's shared rate file is
-  updated under its file lock.
+  after a restart. Every other path goes to the live host.
+- The account's shared rate file is written by a thread of its own
+  (`crates/gamebar/src/rates_writer.rs`), which alone takes the file's lock, so no frame waits for
+  it. A render hands over its readings and draws them at once; what cannot be written is tried
+  again every second until it lands, with the time each reading changed at. At most 64 updates
+  wait, the oldest going first, and a process that ends tries once more.
 - The mod forwards the session's events as `event` lines named like Claude Code's hook events,
   made from its own events, not from classic hooks, which an organization's required plugin can
   keep from a user's mod. `tool.call` gives PreToolUse, then PostToolUse or PostToolUseFailure (a
@@ -111,13 +117,10 @@ reloads.
   with a warning that it is behind and looks again about once a minute. No version is promoted
   into a folder yet.
 - The process lowers its own priority once its `hello` is out, so the bar yields to the work the
-  machine is for. A process placed in an install directory settles the install record a crashed
-  switch left pending, on a thread of its own, since it may wait for the install lock.
+  machine is for. It never reads Claude Code's `settings.json`.
 - The runtime directory is made before the first render that uses it, owner-only. One that is not
   a private directory of this user is hidden from every render, with a warning: the bar then draws
   without the shared rate limits and writes nothing there.
-- Asset installs a render asks for run in the background (`crates/gamebar/src/bar/installer.rs`);
-  a render never fetches anything itself.
 - When stdin closes or stdout breaks, the render in progress finishes, so no write is left half
   done, and the process exits; a render still running 0.8 seconds later is left to the process's
   end.
@@ -130,8 +133,7 @@ case (`crates/gamebar-core/src/replay.rs`), so a recorded render replays exactly
 (`render_session` in `crates/gamebar-core/src/render.rs`):
 
 1. picks the session's skin (`select.rs`): the session's `GAMEBAR_SKIN`, the choice saved in
-   `skin.json` in the user directory, the theme's game (`GAMEBAR_THEME` or the saved theme), or the
-   default game's default skin;
+   `skin.json` in the user directory, or the default game's default skin;
 2. builds the metric values (`metrics/`) from the payload, the session's journal and the live reads
    of the machine, with the rate limits pooled across the sessions of one Claude account
    (`metrics/ratelimits.rs`, the account from `metrics/account.rs`), and the game-neutral
@@ -187,17 +189,14 @@ growing cooldown. A script never changes a node's size. The interface is in CONT
 
 ## Game assets
 
-A skin names an asset as `<game>:<path>`. The asset store resolves it:
+A skin names an asset as `<game>:<path>`, a file in `packages/<game>/` of the checkout the bar runs
+from. Without a checkout there are no assets, and each node that needs one draws its default. The
+bar downloads nothing.
 
-1. in a checkout of the repository, from `packages/<game>/`;
-2. otherwise from `~/.claude/claude-game-bar/assets/<game>@<version>/`, the one version of
-   `@claude-game-bar/<game>` that the game's manifest pins by version and integrity.
-
-A missing pinned package is fetched in the background from the npm registry over HTTPS
-(`crates/gamebar/src/assets/`), checked against the pinned sha512 before anything is unpacked, and
-renamed into the store under its lock; until then the node draws its default and the warning line
-names the package. A failed fetch is retried after 10 minutes, and a version no skin used for 30
-days is removed. The packages are published from `master` by `.github/workflows/publish-assets.yml`.
+`crates/gamebar/src/assets/` is the package store that skins from added sources will use: it
+downloads an archive, checks the whole file against its SHA-256 before anything is
+unpacked, takes only plain files and folders, and renames the result into the store under the
+store's lock. A failed download is held back for 10 minutes. Nothing calls it yet.
 
 ## Glyphs
 
@@ -213,7 +212,7 @@ wedge, octant) comes from `GAMEBAR_GLYPHS` or the terminal's identity in the ses
   account's rate file, `claude-game-bar-ratelimits-<key>.json`, and its lock. A session's own
   files are not on disk.
 - **User directory:** `~/.claude/claude-game-bar/` (`GAMEBAR_USER_DIR` moves it): the saved skin
-  choice (`skin.json`), the user's own skins (`skins/`), the asset store (`assets/`), the learned
+  choice (`skin.json`), the user's own skins (`skins/`), the learned
   model family (`models.json`) and the install records (`installs/`).
 
 ## Where the design came from

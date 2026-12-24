@@ -8,7 +8,7 @@
 //! Everything about the session the drawing reads is built here for this render only, so sessions
 //! rendered in turn never see each other's values or settings.
 
-use crate::assets::{RenderAssets, record_usage};
+use crate::assets::RenderAssets;
 use crate::games::{Game, Registry};
 use crate::host::{Host, env_get};
 use crate::js::{Obj, Value, parse_int, string_to_number};
@@ -220,7 +220,7 @@ pub fn render_session(
 
 /// The selected skin, fitted, its scripts run and drawn, or None when nothing of it (nor of the
 /// default skin) can be drawn. A node whose asset is missing draws its default, and the warning
-/// line names the missing package.
+/// line names a file that is not there.
 fn render_skin(
     host: &mut dyn Host,
     r: &mut Render,
@@ -301,8 +301,8 @@ fn render_skin(
     };
     let tree = resolve_tree(&entry.root, &scope, values, &mut report);
     // What the fit measures with: the skin's assets found from its folder, so a sprite is sized
-    // by its frames. Lookups only: a missing package is installed and reported below.
-    let mut measure = RenderAssets::new(host, r.reg, now * 1000.0, Some(folder.clone()), false);
+    // by its frames. What is missing is reported below.
+    let mut measure = RenderAssets::new(host, r.reg, Some(folder.clone()));
     let step = effective_step(host, None);
     let rows = rows_of(host);
     let fit = fit_tree(
@@ -317,15 +317,14 @@ fn render_skin(
         &mut report,
     );
     // Every expression of the skin is evaluated by now (the scripts meter their own), so a skin
-    // past the meter fails before it installs assets or runs scripts.
+    // past the meter fails before it runs scripts.
     if values_too_large() {
         return Err(OVERSIZED.into());
     }
     warnings.append(&mut reported);
-    // Assets come through the asset store: the skin's own references from its folder, a game's
-    // from the checkout or the installed package. Every game the whole tree uses is looked up
-    // now, so a missing package starts installing before a narrower terminal needs it.
-    let mut assets = RenderAssets::new(host, r.reg, now * 1000.0, Some(folder.clone()), true);
+    // The skin's own references are found from its folder, a game's in the checkout. Every game
+    // the whole tree uses is looked up now, so an unknown one is reported at every width.
+    let mut assets = RenderAssets::new(host, r.reg, Some(folder.clone()));
     for g in entry_games(&entry) {
         assets.need(host, &g);
     }
@@ -363,7 +362,6 @@ fn render_skin(
         return Ok(Some(lines));
     }
     warnings.extend(assets.warnings());
-    record_usage(host, &selected.name, &assets.packages(), now * 1000.0);
     let mut lines = lines;
     if let Some(line) = warning_line(host, &warnings, &mut r.store, now, width)? {
         lines.push(line);

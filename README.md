@@ -20,7 +20,7 @@ There are three games: the built-in **default** game, **DOOM** and **Minecraft**
 
 ### The default game
 
-Until you choose a game, the bar draws one row with the basics: the model and its effort, the context, the 5h and 7d limits with their resets, the folder and a column per CPU core. It ships inside the bar and needs no asset package.
+Until you choose a game, the bar draws one row with the basics: the model and its effort, the context, the 5h and 7d limits with their resets, the folder and a column per CPU core. It ships inside the bar and needs no assets.
 
 ### DOOM
 
@@ -28,7 +28,7 @@ Until you choose a game, the bar draws one row with the basics: the model and it
   <img src="assets/images/hud.png" alt="The doom skin: MODEL, USAGE, PROJECT, the DOOM mugshot, ACTIVITY, AGENTS, TASKS and SYSTEM boxes">
 </p>
 
-The Doomguy HUD: a mugshot whose face tracks your health, boxes for usage, model, project and system, and live lists of running agents and tasks. The mugshot's health follows your usage headroom (the 5h and 7d rate-limit room, with context as a fallback), and its face reacts to errors, writes and finished work. The mugshot is the real DOOM (1993) status-face sprite, drawn in the terminal with block glyphs.
+The Doomguy HUD: a mugshot whose face tracks your health, boxes for usage, model, project and system, and live lists of running agents and tasks. The mugshot's health follows your usage headroom (the 5h and 7d rate-limit room, with context as a fallback), and its face reacts to errors, writes and finished work. The face in the picture is the DOOM (1993) status-face sprite; the development version ships without its images and draws the skin without the face.
 
 `doom` holds the tall, balanced, compact and one-row bars in one tree and draws the largest that fits; `doom-minimal` and `doom-compact` start at the balanced and the compact bar, and `doom-line` is always one row.
 
@@ -59,7 +59,6 @@ The selected hotbar slot jumps to what just happened and wanders on its own when
 - Windows x64, or Linux x64 or arm64.
 - A terminal with truecolor and a colour emoji font.
 - To build: the Rust toolchain that `rust-toolchain.toml` pins (rustup installs it).
-- The npm registry, reachable over HTTPS, the first time a skin needs a game's assets outside a checkout. A checkout uses its own `packages/<game>/` folders and fetches nothing.
 
 ## Running from a checkout
 
@@ -95,8 +94,7 @@ The bar draws, in this order:
 
 1. the skin `GAMEBAR_SKIN` names, in the environment Claude Code runs with;
 2. the skin saved in `~/.claude/claude-game-bar/skin.json`, as `{ "skin": "<name>" }`;
-3. the default skin of the game `GAMEBAR_THEME` names;
-4. the default game.
+3. the default game.
 
 Your own skins live in `~/.claude/claude-game-bar/skins/<name>/<name>.toml`, with any images of their own beside them; a copy of a game's skin file in `games/<game>/` is the easiest start. A name a bundled skin already has is taken by the bundled one. `GAMEBAR_USER_DIR` moves `~/.claude/claude-game-bar/`. [CONTRIBUTING.md](CONTRIBUTING.md#skins) describes the skin format.
 

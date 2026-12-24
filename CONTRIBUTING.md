@@ -58,8 +58,7 @@ claude plugin test mod
 ```
 
 `cargo xtask measure` starts a number of `claude-game-bar bar` processes fed by a fake mod and
-reports what they cost in CPU and memory; `cargo xtask spawn-loop` counts failed starts of a binary
-started over and over.
+reports what they cost in CPU and memory.
 
 ## The corpus
 
@@ -69,12 +68,10 @@ the images a skin draws from the user directory) and the bytes it drew. `cargo t
 case against the render core (`crates/gamebar-core/tests/corpus.rs`) and fails when one draws other
 bytes. `corpus/widths.json` freezes the display width of every character the corpus draws.
 
-The corpus is frozen data. No recorded file is edited to make a case pass, with one exception: when
-the bundled games moved from `src/games/` to `games/` on 19.12.2026, the games path in the recorded
-script state keys of 63 cases was rewritten, and nothing else changed. `corpus/divergences.md`
-lists every case the core is excused from matching, and why (none at present); a change that makes
-a case draw differently is a defect of the change, unless that file names it as an intentional
-difference. Corpus files are binary in git.
+The corpus is frozen data. No recorded file is edited to make a case pass; `corpus/divergences.md`
+names the two exceptions. It also lists every case the core is excused from matching, and why; a
+change that makes a case draw differently is a defect of the change, unless that file names it as an
+intentional difference. Corpus files are binary in git.
 
 ## Adding a game
 
@@ -88,9 +85,8 @@ outside its two folders. A new kind of node, such as a minimap, is ordinary plat
 games/<game>/
   game.toml          the manifest
   <game>.toml        the game's skins, as named entries of one file
-packages/<game>/     the npm package @claude-game-bar/<game> (see packages/README.md)
-  package.json
-  images/, scripts/, conversations/   its assets, in subfolders by kind
+packages/<game>/     its assets (see packages/README.md)
+  images/, scripts/, conversations/   in subfolders by kind
 ```
 
 The registry (`crates/gamebar-core/src/games.rs`) finds the game folders under `games/` itself,
@@ -98,18 +94,12 @@ sorted by name. The rest of the code reaches a game only through it.
 
 The manifest, `game.toml` (the comment at the top of `games.rs` lists every key):
 
-- `name`, `description`: the game's name, which also selects it as a theme, and a one-line blurb.
+- `name`, `description`: the game's name and a one-line blurb.
 - `default`: true for the one game drawn when nothing is chosen, the built-in `default` game.
   `default_skin`: the skin drawn when the game itself is chosen.
 - `[vars]`: the game's style, variables its skins read (`panel = "#1c2036"`,
   `threshold = ["$good", "$warn", "$bad"]`); see [Variables and expressions](#variables-and-expressions).
 - `[lines]`: line sets of its own, eleven characters each (see [Lines](#lines)).
-- `[assets]`: `package` (`@claude-game-bar/<game>`), `version` and `integrity`, the one version of
-  the assets package the bar installs. `0.0.0`, or an integrity that is not a sha512 one, pins
-  nothing: the assets then come only from a checkout's `packages/<game>/`. A game without
-  `[assets]` (the built-in default game) has no package at all. See [Asset packages](#asset-packages).
-
-A `[legacy]` table is not read.
 
 `crates/gamebar-core/tests/fixtures/games/fixture-game/` is a working example of a game that is a
 folder and nothing else; `crates/gamebar-core/tests/games.rs` registers and draws it.
@@ -276,20 +266,13 @@ joint, bottom-left corner, bottom joint, bottom-right corner. The bar has `light
 
 ### Assets
 
-An asset reference is `<game>:<path>`, a path inside that game's assets package
-(`doom:images/mugshot/STFST01.png`). A plain path is the skin's own: inside a user skin's folder,
+An asset reference is `<game>:<path>`, a path inside that game's `packages/<game>/` folder
+(`doom:scripts/mugshot.js`). A plain path is the skin's own: inside a user skin's folder,
 or for a bundled skin inside its game folder `games/<game>/`. A reference naming an npm package
-(`@scope/...`) is refused with a warning; the bar installs only the packages game manifests pin.
+(`@scope/...`) is refused with a warning.
 
-A checkout finds a game's assets in its own `packages/<game>/`. Anywhere else the bar installs the
-pinned version into the store, `<user dir>/assets/<game>@<version>/node_modules/@claude-game-bar/<game>/`
-(`crates/gamebar/src/assets/`). It fetches the tarball from the npm registry over HTTPS (rustls
-with bundled roots), checks that the whole file hashes to the pinned sha512 before decompressing
-anything, refuses a tarball larger than 50 MiB, and unpacks only plain files and folders below
-`package/` into a temporary folder of the store, which it renames into place under the store's
-`install.lock`. A failed install leaves a `<game>@<version>.retry` marker that holds the next
-attempt back for 10 minutes, and a version no skin drawn within 30 days used is removed. With
-`GAMEBAR_INERT=1` the store fetches nothing and writes nothing.
+A game's assets are found only when the bar runs from a checkout; without them each element draws
+its default. The bar downloads nothing.
 
 A `sprite` draws every frame of its `frames` folder on one canvas, the size of the folder's largest
 frame, so frames of different sizes keep one scale and never jump; it is as wide as that canvas
@@ -360,7 +343,7 @@ of the chat with a warning. `packages/minecraft/conversations/minecraft.toml` is
 
 The facts a library reads are every fact the chat can say (model, effort, context, rate limits,
 branch, tasks, CPU and more), as strings and numbers, unknown when the session does not report
-them; a value the bar formats (the cost, the resets, the clock, the task ratio, the savings) is the
+them; a value the bar formats (the cost, the resets, the clock, the task ratio) is the
 same string the bar shows (`"$1.83"`, `"2h13m"`, `"14:23"`, `"2/5"`). `family` lists the Claude
 model family by display name, one model per tier, which the bar learns from the models it sees
 (`crates/gamebar-core/src/metrics/models.rs`) and keeps in `models.json` in the user directory. The
@@ -485,49 +468,6 @@ lines = [
 A line is any line form of a library (above), or `{ when = "...", line = ... }`, said only while
 its condition holds. A plain line that an expression computes as null is left out. Placeholders such
 as `{clock}` stay in the text: the chat fills them in.
-
-## Asset packages
-
-Each game's assets are their own npm package, `@claude-game-bar/<game>`, published from
-`packages/<game>/`. The binary ships no game assets: outside a checkout it fetches the version its
-game manifests pin, in the background, the first time a skin needs it.
-
-`.github/workflows/publish-assets.yml` runs on every push to `master` that touches an asset package.
-It publishes each package whose version is not on npm yet, with trusted publishing and provenance,
-from the GitHub environment `npm-assets`, whose deployment rule allows only `master`. A version
-already on npm, the placeholder `0.0.0` and a package npm does not know yet are skipped with a
-notice.
-
-To change a game's assets:
-
-1. In one pull request, change the files, bump `version` in `packages/<game>/package.json`, and
-   set the same `version` in `games/<game>/game.toml` (`[assets]`). A version is never `0.0.0`,
-   which means "not published".
-2. Merge it. The workflow publishes the new version.
-3. In a second pull request, set `integrity` in `game.toml` to what
-   `npm view @claude-game-bar/<game>@<version> dist.integrity` prints. Until then `game.toml` pins
-   the new version with the old version's integrity. A checkout is not affected: it uses its own
-   `packages/<game>/` folder. A bar outside a checkout would refuse the fetched tarball, whose
-   hash is not the pinned one, and draw the game without its assets.
-
-### One-time bootstrap (owner)
-
-Trusted publishing can be set up only for a package that exists, so each new package name starts by
-hand:
-
-1. Create the npm organisation `claude-game-bar` (once).
-2. Set the package's first version (not `0.0.0`) in its `package.json` and manifest, then publish
-   it from its folder: `cd packages/<game> && npm publish --access public`.
-3. On npm, add a trusted publisher to the package: this repository, workflow `publish-assets.yml`,
-   environment `npm-assets`. In the repository settings, create the `npm-assets` environment with a
-   deployment rule that allows only `master`.
-4. In the package's settings on npm, require two-factor authentication and disallow tokens.
-5. Pin the published version and its integrity in the manifest, as in step 3 above.
-
-Status: `@claude-game-bar/doom` and `@claude-game-bar/minecraft` were published by hand at 1.0.0
-(steps 1 and 2). Both have a trusted publisher for `publish-assets.yml` (step 3): minecraft since
-1.0.1 (18.11.2026), doom since 1.1.0 (09.12.2026), which the workflow published with provenance
-and the manifests pin (step 5).
 
 ## What comes next
 

@@ -209,7 +209,7 @@ mod tests {
     use super::*;
 
     fn mugshots() -> std::path::PathBuf {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/doom/images/mugshot")
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mugshot")
     }
 
     #[test]

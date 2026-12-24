@@ -8,22 +8,6 @@ pub fn env_nonempty(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.is_empty())
 }
 
-/// `GAMEBAR_INERT=1`: no updates, no settings writes, no bash count and no network access.
-/// Tests and replays set it.
-pub fn inert() -> bool {
-    std::env::var("GAMEBAR_INERT").as_deref() == Ok("1")
-}
-
-/// The runtime directory: `GAMEBAR_RUNTIME_DIR` when set; on Windows the temp directory; else
-/// `$XDG_RUNTIME_DIR/gamebar` when that is an absolute path that is missing or owned by this
-/// user, else `/tmp/gamebar-<euid>`.
-pub fn runtime_dir() -> PathBuf {
-    if let Some(dir) = env_nonempty("GAMEBAR_RUNTIME_DIR") {
-        return PathBuf::from(dir);
-    }
-    default_runtime_dir(env_nonempty)
-}
-
 /// The runtime directory when `GAMEBAR_RUNTIME_DIR` is not set, with `env` answering the
 /// variables the rule reads (a value that is unset or empty is None). On Windows that is the
 /// temp directory, which always comes from this process's own environment, as every other mode
@@ -82,28 +66,6 @@ fn holds_games(dir: &std::path::Path) -> bool {
 
 /// The variable that names the user's home directory.
 pub const HOME_KEY: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-
-/// The user's home directory: `USERPROFILE` on Windows, `HOME` elsewhere.
-pub fn home_dir() -> Option<PathBuf> {
-    env_nonempty(HOME_KEY).map(PathBuf::from)
-}
-
-/// The user directory: `GAMEBAR_USER_DIR`, else `~/.claude/claude-game-bar`. None when neither
-/// the variable nor a home directory is known.
-pub fn user_dir() -> Option<PathBuf> {
-    user_dir_from(env_nonempty)
-}
-
-/// The user directory by the rule of [`user_dir`], with `env` answering the variables the rule
-/// reads (a value that is unset or empty is None).
-pub fn user_dir_from(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    if let Some(dir) = env("GAMEBAR_USER_DIR").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(dir));
-    }
-    env(HOME_KEY)
-        .filter(|v| !v.is_empty())
-        .map(|home| PathBuf::from(home).join(".claude").join("claude-game-bar"))
-}
 
 /// A setting in milliseconds, read by [`gamebar_core::dirs::env_num`]: unset, empty or not a
 /// finite number means `default`; a negative value is none, one too large to hold is the longest

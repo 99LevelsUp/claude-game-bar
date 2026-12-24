@@ -13,10 +13,8 @@ fn main() -> ExitCode {
         }
         // One session's bar, the child the Claude Code mod holds.
         [mode] if mode == "bar" => gamebar::bar::run(),
-        // Run in place of the old status line: removes the old wiring once the plugin takes over.
-        [mode] if mode == "retire-3x" => gamebar::retire::run(),
         _ => {
-            eprintln!("claude-game-bar {VERSION}: only --version is supported yet");
+            eprintln!("claude-game-bar {VERSION}: expected --version or bar");
             ExitCode::from(2)
         }
     }

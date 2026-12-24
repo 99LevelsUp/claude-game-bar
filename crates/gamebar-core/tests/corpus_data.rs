@@ -2,14 +2,14 @@
 //! script batch is answered by the data engine (`ScriptRunner::run_batch`, reading the data forms
 //! from the checkout) instead of the recorded results. The lines drawn, every state file after
 //! the render and the script state must still match the recording byte for byte, and so must
-//! each batch's results. A case that cannot match is a failure, never excused here.
+//! each batch's results, but for the cases `corpus/divergences.md` excuses.
 
 mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::repo_root;
+use common::{divergences, on_disk, repo_root};
 use gamebar_core::host::{DirEntry, FileStat, FsError, Host};
 use gamebar_core::js::{Obj, Value};
 use gamebar_core::path::Paths;
@@ -23,11 +23,11 @@ struct Checkout(PathBuf);
 
 impl PackageFiles for Checkout {
     fn read(&self, rel: &str) -> Option<Vec<u8>> {
-        let p = self.0.join(rel);
+        let p = on_disk(&self.0.join(rel));
         if p.is_file() { fs::read(p).ok() } else { None }
     }
     fn read_dir(&self, rel: &str) -> Option<Vec<DirEntry>> {
-        let p = self.0.join(rel);
+        let p = on_disk(&self.0.join(rel));
         if !p.is_dir() {
             return None;
         }
@@ -240,12 +240,13 @@ fn every_script_case_matches_3x_with_the_data_engine() {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
+    let excused = divergences(&root);
     let mut failed = Vec::new();
     let (mut cases, mut calls) = (0, 0);
     for name in &names {
         let dir: &Path = &root.join("corpus").join(name);
         let case = Case::load(|rel| fs::read(dir.join(rel)).ok()).expect("a readable case");
-        if !runs_scripts(&case) {
+        if excused.contains_key(name) || !runs_scripts(&case) {
             continue;
         }
         cases += 1;

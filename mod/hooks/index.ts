@@ -25,7 +25,8 @@ const FAINT_MS = 5_000
 const LOST_MS = 30_000
 /**
  * No line from one child for this long closes it and starts another: a child sends a keepalive
- * every second from its own thread, whatever its rendering or a lock wait is doing.
+ * every second from its own thread, whatever its rendering is doing. A keepalive that says a render
+ * has been running for longer than this counts as no line: the child draws nothing any more.
  */
 const SILENT_MS = 5_000
 /** A liveness tick this long after the last one, instead of a second, came late. */
@@ -47,6 +48,8 @@ const MAX_LINE = 1 << 22
 
 const NO_PATH = 'claude-game-bar: no bar binary is set up; run `claude-game-bar install`'
 const LOST = 'claude-game-bar: the bar has not answered for 30 s'
+const NO_HELLO =
+  "claude-game-bar: the bar's binary does not speak the protocol of the bar's mod; update both"
 const HANDED_OVER_TWICE =
   'claude-game-bar: the bar binary the mod was handed over to names another one; run `claude-game-bar install`'
 const HANDOVER_FAILED =
@@ -180,40 +183,18 @@ async function sessionLine($: EngineInterface): Promise<Record<string, unknown>>
 async function envLine($: EngineInterface): Promise<Record<string, unknown>> {
   // `$.env.get` takes literal names only.
   const reads: Record<string, Promise<string | undefined>> = {
-    // COLUMNS and LINES are left out: the site's own size is what the child draws for.
-    GAMEBAR_PRESET: $.env.get('GAMEBAR_PRESET'),
-    DOOMBAR_PRESET: $.env.get('DOOMBAR_PRESET'),
-    GAMEBAR_THEME: $.env.get('GAMEBAR_THEME'),
-    DOOMBAR_THEME: $.env.get('DOOMBAR_THEME'),
     GAMEBAR_SKIN: $.env.get('GAMEBAR_SKIN'),
-    DOOMBAR_SKIN: $.env.get('DOOMBAR_SKIN'),
-    GAMEBAR_TEXT_OVERFLOW: $.env.get('GAMEBAR_TEXT_OVERFLOW'),
-    DOOMBAR_TEXT_OVERFLOW: $.env.get('DOOMBAR_TEXT_OVERFLOW'),
-    GAMEBAR_INDENT: $.env.get('GAMEBAR_INDENT'),
-    DOOMBAR_INDENT: $.env.get('DOOMBAR_INDENT'),
-    GAMEBAR_FRAME_WINDOW: $.env.get('GAMEBAR_FRAME_WINDOW'),
-    DOOMBAR_FRAME_WINDOW: $.env.get('DOOMBAR_FRAME_WINDOW'),
-    GAMEBAR_STATE: $.env.get('GAMEBAR_STATE'),
-    MUGSHOT_STATE: $.env.get('MUGSHOT_STATE'),
-    GAMEBAR_EVENTS: $.env.get('GAMEBAR_EVENTS'),
-    DOOMBAR_EVENTS: $.env.get('DOOMBAR_EVENTS'),
-    GAMEBAR_LLMLINGUA: $.env.get('GAMEBAR_LLMLINGUA'),
-    DOOMBAR_LLMLINGUA: $.env.get('DOOMBAR_LLMLINGUA'),
-    GAMEBAR_SAVINGS_STATE: $.env.get('GAMEBAR_SAVINGS_STATE'),
-    DOOMBAR_SAVINGS_STATE: $.env.get('DOOMBAR_SAVINGS_STATE'),
     GAMEBAR_MAX_ROWS: $.env.get('GAMEBAR_MAX_ROWS'),
-    DOOMBAR_MAX_ROWS: $.env.get('DOOMBAR_MAX_ROWS'),
-    GAMEBAR_CAPTURE: $.env.get('GAMEBAR_CAPTURE'),
-    DOOMBAR_CAPTURE: $.env.get('DOOMBAR_CAPTURE'),
     GAMEBAR_GLYPHS: $.env.get('GAMEBAR_GLYPHS'),
-    DOOMBAR_GLYPHS: $.env.get('DOOMBAR_GLYPHS'),
-    CLAUDE_CODE_TASK_LIST_ID: $.env.get('CLAUDE_CODE_TASK_LIST_ID'),
-    CLAUDE_CONFIG_DIR: $.env.get('CLAUDE_CONFIG_DIR'),
-    WT_SESSION: $.env.get('WT_SESSION'),
+    TERM: $.env.get('TERM'),
     TERM_PROGRAM: $.env.get('TERM_PROGRAM'),
     TMUX: $.env.get('TMUX'),
-    TERM: $.env.get('TERM'),
     VTE_VERSION: $.env.get('VTE_VERSION'),
+    WT_SESSION: $.env.get('WT_SESSION'),
+    SSH_CONNECTION: $.env.get('SSH_CONNECTION'),
+    SSH_TTY: $.env.get('SSH_TTY'),
+    CLAUDE_CONFIG_DIR: $.env.get('CLAUDE_CONFIG_DIR'),
+    CLAUDE_CODE_TASK_LIST_ID: $.env.get('CLAUDE_CODE_TASK_LIST_ID'),
   }
   const env: Record<string, string | null> = {}
   const values = await Promise.all(Object.values(reads).map(read => read.catch(() => undefined)))
@@ -571,29 +552,51 @@ async function onExit($: EngineInterface, b: Bar) {
 
 type Line = { type?: unknown; [k: string]: unknown }
 
-async function onLine($: EngineInterface, b: Bar, text: string) {
-  if (bar !== b) return
-  let line: Line
+/** The line's object; an empty one for a line that holds none. */
+function parseLine(text: string): Line {
   try {
-    line = JSON.parse(text) as Line
+    const line: unknown = JSON.parse(text)
+    return typeof line === 'object' && line !== null ? (line as Line) : {}
   } catch {
+    return {}
+  }
+}
+
+/** Takes no frame from this child, and holds the notice until the module reloads. */
+async function refuse($: EngineInterface, b: Bar, notice: string) {
+  b.greeting = 'refused'
+  latched = notice
+  await patchView($, () => ({ notice, link: 'live' }))
+}
+
+async function onLine($: EngineInterface, b: Bar, text: string) {
+  if (bar !== b || text.trim() === '') return
+  const line = parseLine(text)
+  const now = await $.clock.now()
+  // A new session may have replaced the child meanwhile: what it said no longer counts.
+  if (bar !== b) return
+  // A binary of another protocol may still name the one to hand over to, whatever it says first.
+  if (b.greeting === 'waiting' && line.type !== 'hello') await refuse($, b, NO_HELLO)
+  // A refused child draws nothing and may still name the binary to hand over to: it is not closed.
+  if (b.greeting === 'spoken' && line.type === 'keepalive' && typeof line.stuck_ms === 'number' && line.stuck_ms > SILENT_MS) {
+    // As silent as if its last line had come when the render began. It is closed now, not at the
+    // next tick: a frame in between would hide that the render hung. After a tick that is late,
+    // the mod and the process may both have been held, so the next keepalive decides.
+    lastLineAt = now - line.stuck_ms
+    b.heardAt = now
+    if (now - lastTickAt <= LATE_TICK_MS) await closeSilent($, b, now)
     return
   }
-  if (typeof line !== 'object' || line === null) return
-  const now = await $.clock.now()
   lastLineAt = now
   b.heardAt = now
   switch (line.type) {
     case 'hello':
-      if (line.protocol === PROTOCOL) {
-        b.greeting = 'spoken'
-      } else {
-        b.greeting = 'refused'
-        const notice = `claude-game-bar: the bar's mod speaks protocol ${PROTOCOL} and its binary ${String(line.protocol)}; update both`
-        latched = notice
-        await patchView($, () => ({ notice, link: 'live' }))
+      if (b.greeting !== 'waiting') break
+      if (line.protocol !== PROTOCOL) {
+        await refuse($, b, `claude-game-bar: the bar's mod speaks protocol ${PROTOCOL} and its binary ${String(line.protocol)}; update both`)
         return
       }
+      b.greeting = 'spoken'
       break
     case 'frame':
       if (b.greeting === 'spoken') await onFrame($, b, line)
@@ -682,6 +685,13 @@ function raiseWarning($: EngineInterface, b: Bar, text: string) {
   $.ui.toast(text, { place: 'bar', key, timeoutMs: WARNING_MS })
 }
 
+/** Closes a child that hangs, its whole tree, and starts another after the backoff. */
+async function closeSilent($: EngineInterface, b: Bar, now: number) {
+  retire($, b)
+  await attempt(() => $.process.close({ token: b.token }))
+  scheduleRestart($, now)
+}
+
 async function liveness($: EngineInterface) {
   const now = await $.clock.now()
   // A tick that comes late means the mod itself was held (a suspend, a busy host): the silence
@@ -690,15 +700,12 @@ async function liveness($: EngineInterface) {
   lastTickAt = now
   const b = bar
   if (b && isLate) b.heardAt = now
-  if (b && now - b.heardAt >= SILENT_MS) {
-    // Not even a keepalive: the child hangs. Its tree is closed and another starts.
-    retire($, b)
-    await attempt(() => $.process.close({ token: b.token }))
-    scheduleRestart($, now)
-  }
+  // Not even a keepalive.
+  if (b && now - b.heardAt >= SILENT_MS) await closeSilent($, b, now)
   const quiet = now - lastLineAt
   const link: GameBarLink = quiet >= LOST_MS ? 'lost' : quiet >= FAINT_MS ? 'faint' : 'live'
-  await patchView($, () => ({ link }))
+  // The host may have refused to store a latched notice while a render hook drew: stored again.
+  await patchView($, () => (latched === undefined ? { link } : { link, notice: latched }))
   await checkSession($)
 }
 

@@ -12,7 +12,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::host::{DirEntry, FileStat, FsError, Host};
 use crate::js::{Obj, Value, json_parse, json_stringify};
-use crate::metrics::ratelimits::{SHARED_RATES_PREFIX, account_file_name};
 use crate::path::{Paths, Platform};
 
 /// A case as read from its directory.
@@ -190,39 +189,15 @@ fn replace_all_bytes(buf: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The bar keeps the two recorded rate files, the pool and the rate-health accumulator, as two
-/// parts of one shared file. A replay is compared with the recording by reading each recorded file
-/// back from its part; a file whose part the shared file lacks is read as it is.
+/// The bar keeps the two recorded rate files, the pool and the rate-health accumulator, as the two
+/// parts of one shared file, the one `GAMEBAR_RATELIMITS` names, where the recording kept its pool.
+/// A replay starts with the recorded files in that form ([`CaseHost::pack_rates`]) and is compared
+/// with the recording by reading each back from its part.
 struct RatesView {
-    file: String,
-    /// The shared file is the one `GAMEBAR_RATELIMITS` names, where the recording kept its pool.
-    set: bool,
-    runtime: String,
-    pool_name: String,
-    health_name: String,
+    pool_file: String,
+    health_file: String,
     pool: Option<Vec<u8>>,
     health: Option<Vec<u8>>,
-}
-
-impl RatesView {
-    /// The bytes of the recorded file `file` as the shared file holds it; None when `file` is not
-    /// one of the two or its part is missing.
-    fn part_for(&self, host: &CaseHost, file: &str) -> Option<Option<Vec<u8>>> {
-        if self.set && host.key(file) == host.key(&self.file) {
-            return Some(self.pool.clone());
-        }
-        if host.key(&host.paths.dirname(file)) != host.key(&self.runtime) {
-            return None;
-        }
-        let name = host.paths.basename(file);
-        if !self.set && name == self.pool_name {
-            return self.pool.clone().map(Some);
-        }
-        if name == self.health_name {
-            return self.health.clone().map(Some);
-        }
-        None
-    }
 }
 
 /// A host that plays a case back.
@@ -291,7 +266,46 @@ impl<'a> CaseHost<'a> {
             host.add_parents(&file);
             host.files.insert(file, bytes);
         }
+        host.pack_rates();
         host
+    }
+
+    /// The paths of the two recorded rate files: the pool, and the rate health of the account the
+    /// render read. None when the case names no rate file.
+    fn rate_files(&self) -> Option<(String, String)> {
+        let pool = self.env.get("GAMEBAR_RATELIMITS")?;
+        let account = self
+            .observed
+            .get("account")
+            .and_then(|l| l.first())
+            .map(|e| e.get("value").clone())
+            .filter(Value::truthy)
+            .map_or("global".to_owned(), |k| k.to_js_string());
+        let name = format!("gamebar_ratehealth_{account}.json");
+        let health = self.paths.join(&[&self.root("runtime"), &name]);
+        Some((pool.clone(), health))
+    }
+
+    /// Puts the two recorded rate files into the one shared file the bar keeps.
+    fn pack_rates(&mut self) {
+        let Some((pool, health)) = self.rate_files() else {
+            return;
+        };
+        let mut shared = String::from("{\"v\":1");
+        let mut found = false;
+        for (part, file) in [("pool", &pool), ("health", &health)] {
+            if let Some(bytes) = self
+                .find_file(file)
+                .cloned()
+                .and_then(|f| self.files.remove(&f))
+            {
+                shared += &format!(",\"{part}\":{}", String::from_utf8_lossy(&bytes));
+                found = true;
+            }
+        }
+        if found {
+            self.files.insert(pool, (shared + "}").into_bytes());
+        }
     }
 
     fn root(&self, name: &str) -> String {
@@ -423,9 +437,16 @@ impl<'a> CaseHost<'a> {
         if let Some(files) = case.record.get("files").as_obj() {
             for alias in files.keys() {
                 let file = self.file_of(alias);
-                if let Some(part) = rates.as_ref().and_then(|r| r.part_for(self, &file)) {
-                    out.insert(alias.clone(), part);
-                    continue;
+                if let Some(r) = &rates {
+                    let key = self.key(&file);
+                    if key == self.key(&r.pool_file) {
+                        out.insert(alias.clone(), r.pool.clone());
+                        continue;
+                    }
+                    if key == self.key(&r.health_file) {
+                        out.insert(alias.clone(), r.health.clone());
+                        continue;
+                    }
                 }
                 let bytes = self
                     .find_file(&file)
@@ -443,50 +464,20 @@ impl<'a> CaseHost<'a> {
         out
     }
 
-    /// The shared rate file the replay wrote, as the two recorded files, or None when it wrote
-    /// none.
+    /// The shared rate file after the render, as the two recorded files, or None when there is none.
     fn rates_view(&self) -> Option<RatesView> {
-        let runtime = self.root("runtime");
-        let (file, set, key) = match self.env.get("GAMEBAR_RATELIMITS") {
-            Some(set) if !set.is_empty() => {
-                // The account the render read, which names the recorded rate-health file.
-                let key = self
-                    .observed
-                    .get("account")
-                    .and_then(|l| l.first())
-                    .map(|e| e.get("value").clone())
-                    .unwrap_or(Value::Null);
-                (set.clone(), true, key)
-            }
-            _ => {
-                let file = self.files.keys().find(|f| {
-                    self.key(&self.paths.dirname(f)) == self.key(&runtime)
-                        && self.paths.basename(f).starts_with(SHARED_RATES_PREFIX)
-                })?;
-                let name = self.paths.basename(file);
-                let key = name
-                    .strip_prefix(SHARED_RATES_PREFIX)?
-                    .strip_suffix(".json")?;
-                (file.clone(), false, Value::str(key))
-            }
-        };
-        let bytes = self.files.get(self.find_file(&file)?)?;
+        let (pool_file, health_file) = self.rate_files()?;
+        let bytes = self.files.get(self.find_file(&pool_file)?)?;
         let doc = json_parse(&String::from_utf8_lossy(bytes)).ok()?;
-        if !doc.as_obj()?.has("v") {
-            return None; // still the recorded pool
-        }
         let part = |k: &str| match doc.get(k) {
             v @ Value::Obj(_) => json_stringify(v, "").map(String::into_bytes),
             _ => None,
         };
         Some(RatesView {
-            file,
-            set,
-            runtime,
-            pool_name: account_file_name("ratelimits", &key),
-            health_name: account_file_name("ratehealth", &key),
             pool: part("pool"),
             health: part("health"),
+            pool_file,
+            health_file,
         })
     }
 

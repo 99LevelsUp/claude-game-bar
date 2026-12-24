@@ -1,22 +1,20 @@
 //! The session process's host: the live host with the session's own files kept in memory.
 //!
 //! Every file `session_paths` names for the session (the checkpoint, the journal, the advisor
-//! cache, the savings accumulator and the git and bash-count markers) lives in [`SessionFiles`],
-//! which the process keeps for its life, so a session leaves none of them on disk and starts empty
-//! after a restart. Every other path goes to the live host as it is, and a shared file's update
-//! goes to the live host's own update, which holds the file lock: the trait's unlocked default is
-//! never used here.
+//! cache, the CPU sample and the git and bash-count markers) lives in [`SessionFiles`], which the process keeps for
+//! its life, so a session leaves none of them on disk and starts empty after a restart. Every other
+//! path goes to the live host as it is, and a shared file's update goes to the live host's writer,
+//! which holds the file lock: the trait's unlocked default is never used for it.
 //!
 //! When the runtime directory could not be made private, the overlay hides it: every path inside
 //! it reads as missing, a write there is dropped, and a shared file's update there fails, so the
 //! render draws without the shared file and writes nothing into a directory others can touch.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use gamebar_core::dirs::session_paths;
-use gamebar_core::host::{
-    DirEntry, FileStat, FsError, Host, SharedUpdate, env_get, read_update_write,
-};
+use gamebar_core::host::{DirEntry, FileStat, FsError, Host, SharedUpdate, update_now};
 use gamebar_core::js::Value;
 use gamebar_core::path::Paths;
 
@@ -90,12 +88,7 @@ impl<'h, 's> Overlay<'h, 's> {
         hidden_dir: Option<&str>,
     ) -> Overlay<'h, 's> {
         let p = session_paths(inner, session_id);
-        let mut own_paths = vec![p.checkpoint, p.journal, p.git, p.msys, p.adv, p.savings];
-        // The savings accumulator the settings name in place of the session's own is the
-        // session's all the same: the metric writes it there (`lean_ctx_savings`).
-        if let Some(set) = env_get(inner, "SAVINGS_STATE").filter(|s| !s.is_empty()) {
-            own_paths.push(set);
-        }
+        let own_paths = [p.checkpoint, p.journal, p.git, p.msys, p.adv, p.cpu];
         let own = own_paths.iter().map(|f| key_of(inner, f)).collect();
         let hidden = hidden_dir.map(|d| key_of(inner, d));
         Overlay {
@@ -247,9 +240,16 @@ impl Host for Overlay<'_, '_> {
         self.inner.mkdir_all(path)
     }
 
-    fn update_shared(&mut self, path: &str, update: &mut SharedUpdate<'_>) -> Result<(), FsError> {
+    fn read_shared(&mut self, path: &str) -> Result<Vec<u8>, FsError> {
+        if self.own_key(path).is_some() || self.is_hidden(path) {
+            return self.read(path);
+        }
+        self.inner.read_shared(path)
+    }
+
+    fn update_shared(&mut self, path: &str, update: Arc<dyn SharedUpdate>) -> Result<(), FsError> {
         if self.own_key(path).is_some() {
-            return read_update_write(self, path, update);
+            return update_now(self, path, update.as_ref());
         }
         if self.is_hidden(path) {
             return Err(hidden_error());
@@ -262,10 +262,12 @@ impl Host for Overlay<'_, '_> {
 mod tests {
     use super::*;
     use std::path::Path;
-    use std::sync::Arc;
     use std::time::Duration;
 
+    use gamebar_core::host::Updated;
+
     use crate::lock::FileLock;
+    use crate::rates_writer::RatesWriter;
 
     /// A live host whose runtime directory is `rt`.
     fn live(rt: &Path) -> LiveHost<'static> {
@@ -331,24 +333,6 @@ mod tests {
     }
 
     #[test]
-    fn a_savings_accumulator_the_settings_name_stays_in_memory() {
-        let tmp = tempfile::tempdir().unwrap();
-        let named = tmp.path().join("savings.json");
-        // The name the savings metric reads (`env_get`, as here).
-        let env = [
-            ("GAMEBAR_RUNTIME_DIR".to_owned(), s(tmp.path())),
-            ("GAMEBAR_SAVINGS_STATE".to_owned(), s(&named)),
-        ]
-        .into();
-        let mut host = LiveHost::new("/", Arc::new(HashMap::new()), env);
-        let mut files = SessionFiles::new();
-        let mut o = Overlay::new(&mut host, &mut files, &Value::str("abc"), None);
-        o.write(&s(&named), b"{\"n\":1}").unwrap();
-        assert_eq!(o.read(&s(&named)).unwrap(), b"{\"n\":1}");
-        assert!(!named.exists(), "the accumulator reached the disk");
-    }
-
-    #[test]
     fn an_appended_journal_reads_back_whole() {
         let tmp = tempfile::tempdir().unwrap();
         let mut host = live(tmp.path());
@@ -375,26 +359,30 @@ mod tests {
         assert!(!Path::new(&checkpoint).exists());
     }
 
+    /// Writes `new` whatever the file holds.
+    struct New;
+
+    impl SharedUpdate for New {
+        fn apply(&self, _current: Option<&[u8]>, _may_replace: bool) -> Updated {
+            Updated::Write(b"new".to_vec())
+        }
+    }
+
     #[test]
-    fn a_shared_update_takes_the_live_hosts_lock() {
+    fn a_shared_update_goes_to_the_live_hosts_writer() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut host = live(tmp.path());
+        let writer = RatesWriter::new();
+        let mut host = live(tmp.path()).with_rates(&writer);
         let mut files = SessionFiles::new();
         let shared = tmp.path().join("rates.json");
         let lock = format!("{}.lock", s(&shared));
         let held = FileLock::acquire(Path::new(&lock), Duration::ZERO).unwrap();
         let mut o = Overlay::new(&mut host, &mut files, &Value::str("abc"), None);
-        let mut called = false;
-        let r = o.update_shared(&s(&shared), &mut |_| {
-            called = true;
-            Some(b"new".to_vec())
-        });
-        assert!(r.is_err(), "a held lock skips the update");
-        assert!(!called);
-        assert!(!shared.exists());
+        o.update_shared(&s(&shared), Arc::new(New)).unwrap();
+        assert_eq!(o.read_shared(&s(&shared)).unwrap(), b"new");
+        assert!(!shared.exists(), "written without the lock");
         drop(held);
-        o.update_shared(&s(&shared), &mut |_| Some(b"new".to_vec()))
-            .unwrap();
+        drop(writer);
         assert_eq!(std::fs::read(&shared).unwrap(), b"new");
     }
 
@@ -412,10 +400,8 @@ mod tests {
         assert_eq!(o.read(&s(&planted)), Err(FsError::NotFound));
         assert!(o.write(&s(&rt.join("new.json")), b"x").is_ok());
         assert!(!rt.join("new.json").exists());
-        assert!(
-            o.update_shared(&s(&planted), &mut |_| Some(b"x".to_vec()))
-                .is_err()
-        );
+        assert!(o.update_shared(&s(&planted), Arc::new(New)).is_err());
+        assert_eq!(o.read_shared(&s(&planted)), Err(FsError::NotFound));
         assert_eq!(std::fs::read(&planted).unwrap(), b"planted");
         o.write(&s(&outside), b"y").unwrap();
         assert_eq!(std::fs::read(&outside).unwrap(), b"y");

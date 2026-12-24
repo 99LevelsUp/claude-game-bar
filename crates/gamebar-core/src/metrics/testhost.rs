@@ -2,8 +2,9 @@
 //! live readings and a wall clock. POSIX paths; nothing is replayed.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::Arc;
 
-use crate::host::{DirEntry, FileStat, FsError, Host, SharedUpdate, read_update_write};
+use crate::host::{DirEntry, FileStat, FsError, Host, SharedUpdate, update_now};
 use crate::js::Value;
 use crate::path::{Paths, Platform};
 
@@ -183,10 +184,10 @@ impl Host for MemHost {
     fn mkdir_all(&mut self, _path: &str) -> Result<(), FsError> {
         Ok(())
     }
-    fn update_shared(&mut self, path: &str, update: &mut SharedUpdate<'_>) -> Result<(), FsError> {
+    fn update_shared(&mut self, path: &str, update: Arc<dyn SharedUpdate>) -> Result<(), FsError> {
         if let Some((file, text)) = self.before_update.take() {
             self.put(&file, &text);
         }
-        read_update_write(self, path, update)
+        update_now(self, path, update.as_ref())
     }
 }

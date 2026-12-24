@@ -1,9 +1,7 @@
 //! Which skin a session draws, read on every render. In order:
 //!   1. the session's own GAMEBAR_SKIN;
 //!   2. the saved choice, skin.json in the user directory (`claude-game-bar skin <name>`);
-//!   3. the theme (GAMEBAR_THEME, then the saved theme file) picks the game, and that game's
-//!      default skin is drawn;
-//!   4. the default game's default skin.
+//!   3. the default game's default skin.
 //!
 //! Names and settings from before 3.0.0 (old skin names, preset sizes) are not read: an old name
 //! is an unknown skin.
@@ -18,13 +16,12 @@ use std::rc::Rc;
 
 use crate::dirs::user_dir;
 use crate::games::{BundledSkin, Game, Registry};
-use crate::host::{FsError, Host, env_get, observe};
+use crate::host::{FsError, Host, env_get};
 use crate::js::{Value, json_parse, json_stringify, utf16_cmp};
 use crate::skin::load::{Entry, SkinCache};
 use crate::skin::placements::Placements;
 use crate::skin::warnings::make_warning;
 use crate::skin_assets::entry_of;
-use crate::theme::chosen_theme;
 use crate::warning::Warning;
 
 /// A skin: its name, its file (None for a skin a bundled game names whose file it does not ship
@@ -38,8 +35,8 @@ pub struct Skin {
     pub user: bool,
 }
 
-/// The skin a session draws, how it was chosen ("session", "saved" or "legacy" for the theme and
-/// the default), and the warnings of the selection.
+/// The skin a session draws, how it was chosen ("session", "saved" or "default"), and the warnings
+/// of the selection.
 #[derive(Clone, Debug)]
 pub struct Selected {
     pub skin: Skin,
@@ -279,7 +276,7 @@ fn warning(cause: &str, subject: &str, message: String) -> Warning {
 }
 
 /// The skin this render draws. Err when nothing can be selected at all (no default skin to fall
-/// back to), or when a replayed read of the theme failed.
+/// back to).
 pub fn select_skin(host: &mut dyn Host, reg: &Registry) -> Result<Selected, String> {
     let mut warnings = Vec::new();
     let pick =
@@ -321,15 +318,10 @@ pub fn select_skin(host: &mut dyn Host, reg: &Registry) -> Result<Selected, Stri
             format!("no skin is called {saved} (the saved skin)"),
         ));
     }
-    // The theme file is in Claude Code's folder, outside the bar's: a recorded render keeps the
-    // theme.
-    let chosen = observe(host, "theme", |h| Ok(Value::from(chosen_theme(h, reg))))?;
-    let game = chosen
-        .as_str()
-        .and_then(|c| reg.find_game(c))
-        .or_else(|| reg.default_game())
+    let game = reg
+        .default_game()
         .ok_or("Cannot read properties of undefined (reading 'defaultSkin')")?;
     let skin = find_skin_at(host, reg, &game.default_skin, 0)
         .ok_or("Cannot read properties of null (reading 'user')")?;
-    Ok(pick(host, skin, "legacy", warnings))
+    Ok(pick(host, skin, "default", warnings))
 }

@@ -1,50 +1,17 @@
-//! Where a game's assets (images, scripts, conversation libraries) are found for a render, and
-//! the record of which store versions the skins drawn use.
+//! Where a game's assets (images, scripts, conversation libraries) are found for a render.
 //!
 //! A skin names an asset as `<game>:<path>`; a path without a game is the skin's own, inside its
-//! folder. A game's assets are found:
-//!   1. in a checkout of the repository, in its `packages/<game>/` folder;
-//!   2. else in the store, as the one version of the game's npm package its manifest pins:
-//!      `<user dir>/assets/<game>@<version>/node_modules/@claude-game-bar/<game>/`.
-//!
-//! A manifest whose version is 0.0.0 or whose integrity is not a sha512 one pins nothing: that
-//! game's assets come from the checkout only. A pinned package that is missing is installed in the
-//! background by the host while the element that needs it draws its default and the bar names the
-//! package in a warning. Fetching and unpacking belong to the binary, not the core.
+//! folder. A game's assets are in the `packages/<game>/` folder of a checkout of the repository.
+//! Without one, the elements that need them draw their defaults.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use indexmap::IndexMap;
 
-use crate::dirs::user_dir;
-use crate::games::{Game, Registry};
+use crate::games::Registry;
 use crate::host::{Host, observe};
-use crate::js::{Obj, Value, json_parse, json_stringify};
+use crate::js::Value;
 use crate::warning::Warning;
-
-pub const RETRY_MS: f64 = 10.0 * 60.0 * 1000.0;
-pub const USAGE_KEEP_MS: f64 = 30.0 * 24.0 * 3600.0 * 1000.0;
-pub const USAGE_EVERY_MS: f64 = 60.0 * 1000.0;
-pub const ASSET_SCOPE: &str = "@claude-game-bar/";
-
-/// A game as the asset lookups need it: its name, its manifest's `[assets]` table and its folder.
-#[derive(Clone, Debug)]
-pub struct GameRef {
-    pub name: String,
-    pub assets: Value,
-    pub dir: String,
-}
-
-/// The package a game's manifest pins.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pin {
-    pub game: String,
-    pub package: String,
-    pub version: String,
-    pub integrity: String,
-    /// The store folder's name, `<game>@<version>`.
-    pub key: String,
-}
 
 /// `[A-Za-z0-9][A-Za-z0-9_-]*`
 pub fn is_game_name(s: &str) -> bool {
@@ -53,117 +20,26 @@ pub fn is_game_name(s: &str) -> bool {
         && c.all(|x| x.is_ascii_alphanumeric() || x == '_' || x == '-')
 }
 
-fn is_ident_part(s: &str) -> bool {
-    !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
-}
-
-/// `^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`
-pub fn is_version(v: &str) -> bool {
-    let (core, build) = match v.split_once('+') {
-        Some((c, b)) => {
-            if !is_ident_part(b) {
-                return false;
-            }
-            (c, Some(b))
-        }
-        None => (v, None),
-    };
-    let _ = build;
-    let (nums, pre) = match core.split_once('-') {
-        Some((n, p)) => {
-            if !is_ident_part(p) {
-                return false;
-            }
-            (n, Some(p))
-        }
-        None => (core, None),
-    };
-    let _ = pre;
-    let parts: Vec<&str> = nums.split('.').collect();
-    parts.len() == 3
-        && parts
-            .iter()
-            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-}
-
-/// `^sha512-[A-Za-z0-9+/]+={0,2}$`
-pub fn is_integrity(s: &str) -> bool {
-    let Some(rest) = s.strip_prefix("sha512-") else {
-        return false;
-    };
-    let body = rest.trim_end_matches('=');
-    let pad = rest.len() - body.len();
-    pad <= 2
-        && !body.is_empty()
-        && body
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/')
-}
-
-/// The package a game's manifest pins, or None for a placeholder (version 0.0.0, an integrity that
-/// is not sha512) or a package outside the project's scope.
-pub fn pin_of(game: &GameRef) -> Option<Pin> {
-    if !game.assets.is_plain_object() || !is_game_name(&game.name) {
-        return None;
-    }
-    let pkg = game.assets.get("package").as_str()?;
-    if pkg != format!("{ASSET_SCOPE}{}", game.name) {
-        return None;
-    }
-    let version = game.assets.get("version").as_str()?;
-    if !is_version(version) || version == "0.0.0" {
-        return None;
-    }
-    let integrity = game.assets.get("integrity").as_str()?;
-    if !is_integrity(integrity) {
-        return None;
-    }
-    Some(Pin {
-        game: game.name.clone(),
-        package: pkg.to_string(),
-        version: version.to_string(),
-        integrity: integrity.to_string(),
-        key: format!("{}@{version}", game.name),
-    })
-}
-
 fn is_dir<H: Host + ?Sized>(host: &mut H, p: &str) -> bool {
     host.stat(p).map(|s| s.is_dir).unwrap_or(false)
 }
 
-/// The store directory: `<user dir>/assets`.
-pub fn assets_dir<H: Host + ?Sized>(host: &mut H) -> String {
-    let u = user_dir(host);
-    host.paths().join(&[&u, "assets"])
-}
-
-/// Where a checkout keeps each game's asset package: `<package root>/packages`.
+/// Where a checkout keeps each game's assets: `<package root>/packages`.
 pub fn checkout_packages<H: Host + ?Sized>(host: &H) -> String {
     let p = host.paths();
     p.join(&[&p.cwd, "packages"])
 }
 
-/// A checkout's folder of `game`'s assets, or None.
+/// A checkout's folder of the assets of `game`, or None.
 pub fn checkout_root<H: Host + ?Sized>(
     host: &mut H,
-    game: &GameRef,
+    game: &str,
     packages_root: &str,
 ) -> Option<String> {
-    if !is_game_name(&game.name) {
+    if !is_game_name(game) {
         return None;
     }
-    let dir = host.paths().join(&[packages_root, &game.name]);
-    if is_dir(host, &dir) { Some(dir) } else { None }
-}
-
-/// The store folder of a pinned package that is installed, or None.
-pub fn installed_root<H: Host + ?Sized>(host: &mut H, pin: &Pin) -> Option<String> {
-    let store = assets_dir(host);
-    let mut parts = vec![store.as_str(), pin.key.as_str(), "node_modules"];
-    parts.extend(pin.package.split('/'));
-    let dir = host.paths().join(&parts);
+    let dir = host.paths().join(&[packages_root, game]);
     if is_dir(host, &dir) { Some(dir) } else { None }
 }
 
@@ -237,30 +113,6 @@ pub fn has_game_prefix(r: &str) -> bool {
         .is_some_and(|(g, _)| g.len() >= 2 && is_game_name(g))
 }
 
-/// A failed install's retry marker, while it holds: `(until, reason)`.
-pub fn retry_state<H: Host + ?Sized>(
-    host: &mut H,
-    pin: &Pin,
-    now_ms: f64,
-) -> Option<(f64, String)> {
-    let store = assets_dir(host);
-    let file = host.paths().join(&[&store, &format!("{}.retry", pin.key)]);
-    let text = host.read_text(&file).ok()?;
-    let m = json_parse(&text).ok()?;
-    let until = m.get("until");
-    if until.is_finite_num() && now_ms < until.to_number() {
-        let reason = m.get("reason");
-        let reason = if reason.truthy() {
-            reason.to_js_string()
-        } else {
-            String::new()
-        };
-        Some((until.to_number(), reason))
-    } else {
-        None
-    }
-}
-
 fn warning(cause: &str, subject: &str, message: String) -> Warning {
     Warning {
         key: format!("assets|{cause}|{subject}"),
@@ -272,39 +124,23 @@ fn warning(cause: &str, subject: &str, message: String) -> Warning {
     }
 }
 
-fn minutes(ms: f64) -> f64 {
-    (ms / 60000.0).ceil().max(1.0)
-}
-
 /// One render's asset lookups.
 pub struct AssetResolver {
-    now_ms: f64,
     folder: Option<String>,
     packages_root: String,
-    /// Whether a missing pinned package may be installed (the fit's measuring lookups may not).
-    install: bool,
     roots: HashMap<String, Option<String>>,
     warned: IndexMap<String, Warning>,
-    used: BTreeSet<String>,
 }
 
 impl AssetResolver {
     /// `folder` is where a skin's own references resolve (a user skin's folder, a bundled skin's
-    /// game folder); `install` is false for lookups that must never start an install.
-    pub fn new<H: Host + ?Sized>(
-        host: &H,
-        now_ms: f64,
-        folder: Option<String>,
-        install: bool,
-    ) -> AssetResolver {
+    /// game folder).
+    pub fn new<H: Host + ?Sized>(host: &H, folder: Option<String>) -> AssetResolver {
         AssetResolver {
-            now_ms,
             folder,
             packages_root: checkout_packages(host),
-            install,
             roots: HashMap::new(),
             warned: IndexMap::new(),
-            used: BTreeSet::new(),
         }
     }
 
@@ -312,12 +148,11 @@ impl AssetResolver {
         self.warned.entry(w.key.clone()).or_insert(w);
     }
 
-    /// The folder of game `name`'s assets, starting its install when it is missing. `lookup`
-    /// finds a game by name in the registry.
+    /// The folder of game `name`'s assets. `lookup` gives the name of a game of the registry.
     pub fn need<H: Host + ?Sized>(
         &mut self,
         host: &mut H,
-        lookup: &dyn Fn(&str) -> Option<GameRef>,
+        lookup: &dyn Fn(&str) -> Option<String>,
         name: &str,
     ) -> Option<String> {
         if let Some(r) = self.roots.get(name) {
@@ -338,8 +173,7 @@ impl AssetResolver {
                     format!("no game is called {name}; its assets are not used"),
                 )),
                 Some(game) => {
-                    // Where the game's assets were found is a recorded read: a case captured from
-                    // an installed bar finds them in its store when it is replayed from a checkout.
+                    // Where the game's assets were found is a recorded read.
                     let packages_root = self.packages_root.clone();
                     let found = observe(host, "assets.checkout", |h| {
                         Ok(Value::from(checkout_root(h, &game, &packages_root)))
@@ -347,7 +181,7 @@ impl AssetResolver {
                     .unwrap_or(Value::Null);
                     root = match found {
                         Value::Str(s) if !s.is_empty() => Some(s),
-                        _ => self.pinned(host, &game),
+                        _ => None,
                     };
                 }
             }
@@ -356,64 +190,12 @@ impl AssetResolver {
         root
     }
 
-    fn pinned<H: Host + ?Sized>(&mut self, host: &mut H, game: &GameRef) -> Option<String> {
-        let pin = pin_of(game)?;
-        self.used.insert(pin.key.clone());
-        let found = observe(host, "assets.installed", |h| {
-            Ok(Value::from(installed_root(h, &pin)))
-        })
-        .unwrap_or(Value::Null);
-        if let Value::Str(s) = found
-            && !s.is_empty()
-        {
-            return Some(s);
-        }
-        let id = format!("{}@{}", pin.package, pin.version);
-        if let Some((until, reason)) = retry_state(host, &pin, self.now_ms) {
-            let why = if reason.is_empty() {
-                String::new()
-            } else {
-                format!(" ({reason})")
-            };
-            let mins = crate::js::num_to_string(minutes(until - self.now_ms));
-            self.warn(warning(
-                "asset-failed",
-                &id,
-                format!(
-                    "assets of {} ({id}) failed to install{why}; trying again in {mins} min",
-                    game.name
-                ),
-            ));
-            return None;
-        }
-        // A recorded read, so a replay never starts an install of its own. The measuring lookups
-        // make the read too, with an install that does nothing.
-        let install = self.install;
-        let args = crate::obj! { "game" => game.name.clone(), "dir" => game.dir.clone(), "key" => pin.key.clone() };
-        let _ = observe(host, "assets.install", |h| {
-            if install {
-                h.live("assets.install", &args)
-            } else {
-                Ok(Value::Undefined)
-            }
-        });
-        self.warn(warning(
-            "asset-missing",
-            &id,
-            format!(
-                "assets of {} ({id}) are not installed yet; installing them in the background",
-                game.name
-            ),
-        ));
-        None
-    }
-
     /// The file or folder a reference names, or None (the element then draws its default); a
     /// path its folder does not have is reported.
     pub fn resolve<H: Host + ?Sized>(
         &mut self,
         host: &mut H,
-        lookup: &dyn Fn(&str) -> Option<GameRef>,
+        lookup: &dyn Fn(&str) -> Option<String>,
         r: &str,
     ) -> Option<String> {
         if r.is_empty() {
@@ -456,35 +238,15 @@ impl AssetResolver {
         }
     }
 
-    /// The store folders (`<game>@<version>`) of the pinned games met so far, sorted.
-    pub fn packages(&self) -> Vec<String> {
-        self.used.iter().cloned().collect()
-    }
-
     /// What the bar should say, one warning per package or reference, in the order first met.
     pub fn warnings(&self) -> Vec<Warning> {
         self.warned.values().cloned().collect()
     }
 }
 
-/// A registry game as the asset lookups need it.
-pub fn game_ref_of(game: &Game) -> GameRef {
-    GameRef {
-        name: game.name.clone(),
-        assets: game.assets.as_ref().map_or(Value::Undefined, |a| {
-            crate::obj! {
-                "package" => a.package.clone(),
-                "version" => a.version.clone(),
-                "integrity" => a.integrity.clone(),
-            }
-        }),
-        dir: game.dir.clone(),
-    }
-}
-
 /// The lookup of a game by name in `registry`, as the asset lookups need it.
-fn find_in(registry: &Registry) -> impl Fn(&str) -> Option<GameRef> + '_ {
-    move |n| registry.find_game(n).map(|g| game_ref_of(&g))
+fn find_in(registry: &Registry) -> impl Fn(&str) -> Option<String> + '_ {
+    move |n| registry.find_game(n).map(|g| g.name.clone())
 }
 
 /// One render's asset lookups with the registry's games: what the fit and the draw resolve a
@@ -498,23 +260,17 @@ impl<'a> RenderAssets<'a> {
     pub fn new(
         host: &dyn Host,
         registry: &'a Registry,
-        now_ms: f64,
         folder: Option<String>,
-        install: bool,
     ) -> RenderAssets<'a> {
         RenderAssets {
-            lookups: AssetResolver::new(host, now_ms, folder, install),
+            lookups: AssetResolver::new(host, folder),
             registry,
         }
     }
 
-    /// The folder of game `name`'s assets, starting its install when it is missing.
+    /// The folder of game `name`'s assets.
     pub fn need(&mut self, host: &mut dyn Host, name: &str) -> Option<String> {
         self.lookups.need(host, &find_in(self.registry), name)
-    }
-
-    pub fn packages(&self) -> Vec<String> {
-        self.lookups.packages()
     }
 
     pub fn warnings(&self) -> Vec<Warning> {
@@ -531,73 +287,6 @@ impl crate::nodes::AssetResolver for RenderAssets<'_> {
     fn report(&mut self, cause: &str, reference: &str) {
         self.lookups.report(cause, reference);
     }
-}
-
-/// Records that `skin` was drawn now with the store folders `packages`; at most once a minute per
-/// skin, and nothing for a skin that uses no package. The file is named by the installation's hash,
-/// a recorded read. Returns whether it wrote.
-pub fn record_usage<H: Host + ?Sized>(
-    host: &mut H,
-    skin: &str,
-    packages: &[String],
-    now_ms: f64,
-) -> bool {
-    let list: Vec<String> = packages
-        .iter()
-        .cloned()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    if list.is_empty() {
-        return false;
-    }
-    let Ok(hash) = observe(host, "assets.usage", |h| {
-        h.live("assets.usage", &Value::Undefined)
-    }) else {
-        return false;
-    };
-    let u = user_dir(host);
-    let file = host
-        .paths()
-        .join(&[&u, &format!("usage-{}.json", hash.to_js_string())]);
-    let sig = list.join(",");
-    let mut data = host
-        .read_text(&file)
-        .ok()
-        .and_then(|t| json_parse(&t).ok())
-        .unwrap_or(Value::Null);
-    let skins_ok = matches!(&data, Value::Obj(_)) && data.get("skins").is_plain_object();
-    if !skins_ok {
-        data = crate::obj! { "skins" => Obj::new() };
-    }
-    let cur = data.get("skins").get(skin).clone();
-    if let Some(cur_packages) = cur.get("packages").as_arr() {
-        let cur_sig = Value::Arr(cur_packages.clone()).to_js_string();
-        let time = cur.get("time");
-        // `now >= seen.time && now - seen.time < USAGE_EVERY_MS` with JavaScript's comparisons:
-        // a missing time compares false.
-        if cur_sig == sig
-            && time.is_finite_num()
-            && now_ms >= time.to_number()
-            && now_ms - time.to_number() < USAGE_EVERY_MS
-        {
-            return false;
-        }
-    }
-    let entry = crate::obj! { "time" => now_ms, "packages" => Value::Arr(list.into_iter().map(Value::Str).collect()) };
-    if let Some(skins) = data
-        .as_obj_mut()
-        .and_then(|o| o.get_mut("skins"))
-        .and_then(Value::as_obj_mut)
-    {
-        skins.set(skin, entry);
-    }
-    let dir = host.paths().dirname(&file);
-    if host.mkdir_all(&dir).is_err() {
-        return false;
-    }
-    let text = json_stringify(&data, "").unwrap_or_default();
-    host.write(&file, text.as_bytes()).is_ok()
 }
 
 #[cfg(test)]
@@ -624,17 +313,6 @@ mod tests {
             "C:\\r\\doom",
             "C:\\r\\doom2\\x.png"
         ));
-    }
-
-    #[test]
-    fn versions_and_integrities_are_checked() {
-        assert!(is_version("1.2.3"));
-        assert!(is_version("1.2.3-rc.1+b5"));
-        assert!(!is_version("1.2"));
-        assert!(!is_version("v1.2.3"));
-        assert!(is_integrity("sha512-abc+/="));
-        assert!(!is_integrity("sha1-abc"));
-        assert!(!is_integrity("sha512-ab==="));
     }
 
     #[test]

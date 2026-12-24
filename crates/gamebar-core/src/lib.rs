@@ -24,5 +24,4 @@ pub mod select;
 pub mod skin;
 pub mod skin_assets;
 pub mod text;
-pub mod theme;
 pub mod warning;

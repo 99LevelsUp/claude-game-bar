@@ -1,10 +1,11 @@
 //! What the integration tests share: a host over memory that reads the repository's own files
-//! (games, fixtures, asset packages) from disk, the recorded metric sample, drawing helpers and a
+//! (games, fixtures, assets) from disk, the recorded metric sample, drawing helpers and a
 //! clock for the script runner.
 #![allow(dead_code)]
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gamebar_core::host::{DirEntry, FileStat, FsError, Host};
@@ -28,6 +29,18 @@ pub fn repo_root() -> String {
     let p = std::fs::canonicalize(p).expect("the repository root");
     let s = p.to_string_lossy().to_string();
     s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+}
+
+/// Where a file of the checkout is on disk. The skins still name the mugshot's images inside
+/// `packages/`, but the images are a test fixture, so only the tests draw them.
+pub fn on_disk(path: &Path) -> PathBuf {
+    let slashed = path.to_string_lossy().replace('\\', "/");
+    match slashed.split_once("packages/doom/images/mugshot") {
+        Some((_, rest)) => Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/mugshot")
+            .join(rest.trim_start_matches('/')),
+        None => path.to_path_buf(),
+    }
 }
 
 /// A host over memory. Paths under the repository root are read from disk (never written);
@@ -65,9 +78,7 @@ impl TestHost {
             paths,
         };
         let user = h.at(&["user"]);
-        let theme = h.at(&["theme.json"]);
         h.set_env("GAMEBAR_USER_DIR", &user);
-        h.set_env("GAMEBAR_THEME_FILE", &theme);
         h.dirs.insert(mem);
         h
     }
@@ -150,7 +161,7 @@ impl Host for TestHost {
             return Ok(b.clone());
         }
         if self.on_disk(path) {
-            return std::fs::read(path).map_err(|e| match e.kind() {
+            return std::fs::read(on_disk(Path::new(path))).map_err(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => FsError::NotFound,
                 _ => FsError::Other(e.to_string()),
             });
@@ -202,7 +213,7 @@ impl Host for TestHost {
             });
         }
         if self.on_disk(path) {
-            let m = std::fs::metadata(path).map_err(|_| FsError::NotFound)?;
+            let m = std::fs::metadata(on_disk(Path::new(path))).map_err(|_| FsError::NotFound)?;
             return Ok(FileStat {
                 is_dir: m.is_dir(),
                 size: m.len(),
@@ -215,7 +226,7 @@ impl Host for TestHost {
         let k = self.key(path);
         if self.on_disk(path) {
             let mut out = Vec::new();
-            for e in std::fs::read_dir(path).map_err(|_| FsError::NotFound)? {
+            for e in std::fs::read_dir(on_disk(Path::new(path))).map_err(|_| FsError::NotFound)? {
                 let e = e.map_err(|e| FsError::Other(e.to_string()))?;
                 out.push(DirEntry {
                     name: e.file_name().to_string_lossy().to_string(),
@@ -556,4 +567,20 @@ impl CallClock {
             })
         })
     }
+}
+
+/// The cases `corpus/divergences.md` excuses, with their reasons: lines of the form
+/// "- `case-name`: reason".
+pub fn divergences(root: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+    let text = std::fs::read_to_string(root.join("corpus/divergences.md")).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| {
+            let rest = l.strip_prefix("- `")?;
+            let (name, reason) = rest.split_once('`')?;
+            Some((
+                name.to_string(),
+                reason.trim_start_matches(':').trim().to_string(),
+            ))
+        })
+        .collect()
 }

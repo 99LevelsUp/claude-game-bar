@@ -7,10 +7,9 @@
 //!   leaves unset is unset for the render, whatever the base says;
 //! - Node's `path` for the platform it runs on, with the package root (the folder holding
 //!   `games/`) as the directory paths resolve from;
-//! - the asset installs the render asked for, queued for the caller to drain
-//!   ([`LiveHost::take_installs`]): a render never fetches anything itself;
 //! - the script host its scripts run in ([`ScriptHost`]), lent by the caller, which keeps it for
-//!   the life of the process, and the pass the scripts' time comes from.
+//!   the life of the process, and the pass the scripts' time comes from;
+//! - the writer of the account's shared rate file ([`RatesWriter`]), lent the same way.
 //!
 //! Files are read and written with `std::fs`; a write goes through a temporary file, so a reader
 //! never sees it half written. The live reads are answered from the operating system
@@ -24,52 +23,29 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gamebar_core::host::{DirEntry, FileStat, FsError, Host, SharedUpdate, read_update_write};
+use gamebar_core::host::{DirEntry, FileStat, FsError, Host, SharedUpdate};
 use gamebar_core::js::Value;
 use gamebar_core::path::{Paths, Platform};
 use gamebar_core::script::batch::ScriptRunner;
 use gamebar_core::skin::scripts::PASS_BUDGET_MS;
 
-use crate::lock::FileLock;
+use crate::rates_writer::RatesWriter;
 
-/// The variables a session forwards to the render, each setting under both its names. The old
-/// name of `GAMEBAR_STATE` is `MUGSHOT_STATE`; every other setting's is `DOOMBAR_<key>`.
+/// The per-session settings: the variables the mod forwards from the session's environment. Every
+/// other setting is the process's own.
 pub const FORWARDED_ENV: &[&str] = &[
-    "COLUMNS",
-    "LINES",
-    "GAMEBAR_PRESET",
-    "DOOMBAR_PRESET",
-    "GAMEBAR_THEME",
-    "DOOMBAR_THEME",
     "GAMEBAR_SKIN",
-    "DOOMBAR_SKIN",
-    "GAMEBAR_TEXT_OVERFLOW",
-    "DOOMBAR_TEXT_OVERFLOW",
-    "GAMEBAR_INDENT",
-    "DOOMBAR_INDENT",
-    "GAMEBAR_FRAME_WINDOW",
-    "DOOMBAR_FRAME_WINDOW",
-    "GAMEBAR_STATE",
-    "MUGSHOT_STATE",
-    "GAMEBAR_EVENTS",
-    "DOOMBAR_EVENTS",
-    "GAMEBAR_LLMLINGUA",
-    "DOOMBAR_LLMLINGUA",
-    "GAMEBAR_SAVINGS_STATE",
-    "DOOMBAR_SAVINGS_STATE",
     "GAMEBAR_MAX_ROWS",
-    "DOOMBAR_MAX_ROWS",
-    "GAMEBAR_CAPTURE",
-    "DOOMBAR_CAPTURE",
-    "CLAUDE_CODE_TASK_LIST_ID",
-    "CLAUDE_CONFIG_DIR",
-    "WT_SESSION",
+    "GAMEBAR_GLYPHS",
+    "TERM",
     "TERM_PROGRAM",
     "TMUX",
-    "GAMEBAR_GLYPHS",
-    "DOOMBAR_GLYPHS",
-    "TERM",
     "VTE_VERSION",
+    "WT_SESSION",
+    "SSH_CONNECTION",
+    "SSH_TTY",
+    "CLAUDE_CONFIG_DIR",
+    "CLAUDE_CODE_TASK_LIST_ID",
 ];
 
 /// This process's environment as a map. A variable whose name or value is not valid Unicode is
@@ -78,15 +54,6 @@ pub fn process_env() -> HashMap<String, String> {
     std::env::vars_os()
         .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
         .collect()
-}
-
-/// An asset install a render asked for: the game, its folder and the store key of the pinned
-/// package (`<game>@<version>`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AssetInstall {
-    pub game: String,
-    pub dir: String,
-    pub key: String,
 }
 
 /// The script host and the pass its time comes from. The runner keeps which scripts are off for
@@ -138,7 +105,7 @@ pub struct LiveHost<'s> {
     base: Arc<HashMap<String, String>>,
     session: HashMap<String, String>,
     scripts: Option<&'s mut ScriptHost>,
-    installs: Vec<AssetInstall>,
+    rates: Option<&'s RatesWriter>,
     /// The UTC offset, read once per host so one render sees one offset.
     utc_offset: Cell<Option<i64>>,
 }
@@ -157,7 +124,7 @@ impl<'s> LiveHost<'s> {
             base,
             session,
             scripts: None,
-            installs: Vec::new(),
+            rates: None,
             utc_offset: Cell::new(None),
         }
     }
@@ -168,9 +135,11 @@ impl<'s> LiveHost<'s> {
         self
     }
 
-    /// The asset installs asked for since the last call, in order.
-    pub fn take_installs(&mut self) -> Vec<AssetInstall> {
-        std::mem::take(&mut self.installs)
+    /// The host with its shared rate file written by `rates`; without one, every update of the file
+    /// is dropped.
+    pub fn with_rates(mut self, rates: &'s RatesWriter) -> LiveHost<'s> {
+        self.rates = Some(rates);
+        self
     }
 
     fn env_nonempty(&self, key: &str) -> Option<String> {
@@ -185,22 +154,7 @@ impl<'s> LiveHost<'s> {
         self.scripts = Some(scripts);
         results
     }
-
-    fn queue_install(&mut self, args: &Value) -> Value {
-        let text = |k: &str| args.get(k).as_str().unwrap_or_default().to_string();
-        self.installs.push(AssetInstall {
-            game: text("game"),
-            dir: text("dir"),
-            key: text("key"),
-        });
-        Value::Undefined
-    }
 }
-
-/// How long an update of a shared file waits for another process's lock before it skips its write.
-/// The write it waits for is one small file, so the lock is held for a few milliseconds; one held
-/// longer belongs to a process that is stuck, and a frame does not wait for it.
-pub const SHARED_LOCK_WAIT: Duration = Duration::from_millis(50);
 
 fn fs_error(e: std::io::Error) -> FsError {
     match e.kind() {
@@ -302,8 +256,6 @@ impl Host for LiveHost<'_> {
                 let (blocks, bfree) = machine::disk(&dir).map_err(err)?;
                 Ok(gamebar_core::obj! { "blocks" => blocks, "bfree" => bfree })
             }
-            "assets.usage" => Ok(Value::str(crate::identity::current().id)),
-            "assets.install" => Ok(self.queue_install(args)),
             "scripts.left" => Ok(Value::Num(
                 self.scripts.as_ref().map_or(0.0, |s| s.left_ms()),
             )),
@@ -353,28 +305,25 @@ impl Host for LiveHost<'_> {
         std::fs::create_dir_all(path).map_err(fs_error)
     }
 
-    /// The update under the file lock of `<path>.lock`, a sibling that is never deleted, so the
-    /// readers of the shared file never meet it. A lock still held after [`SHARED_LOCK_WAIT`]
-    /// skips the update: a frame never waits longer for another process's write.
-    fn update_shared(&mut self, path: &str, update: &mut SharedUpdate<'_>) -> Result<(), FsError> {
-        let _lock = FileLock::acquire(Path::new(&format!("{path}.lock")), SHARED_LOCK_WAIT)
-            .map_err(fs_error)?;
-        read_update_write(self, path, update)
+    fn read_shared(&mut self, path: &str) -> Result<Vec<u8>, FsError> {
+        match self.rates {
+            Some(rates) => rates.read(path).map_err(fs_error),
+            None => self.read(path),
+        }
+    }
+
+    /// Hands the update over to the writer's thread, which alone takes the file's lock.
+    fn update_shared(&mut self, path: &str, update: Arc<dyn SharedUpdate>) -> Result<(), FsError> {
+        let rates = self
+            .rates
+            .ok_or_else(|| FsError::Other("the host has no rate writer".to_owned()))?;
+        rates.update(path, update).map_err(fs_error)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_forwarded_names_are_3x_list() {
-        assert_eq!(FORWARDED_ENV.len(), 35);
-        assert!(FORWARDED_ENV.contains(&"MUGSHOT_STATE"));
-        assert!(!FORWARDED_ENV.contains(&"DOOMBAR_STATE"));
-        let unique: std::collections::HashSet<_> = FORWARDED_ENV.iter().collect();
-        assert_eq!(unique.len(), FORWARDED_ENV.len());
-    }
 
     #[test]
     fn the_temp_directory_loses_a_trailing_separator() {

@@ -18,6 +18,7 @@ test('the output style comes from the settings, once per change, and again to a 
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())
   await settle(host)
+  host.child().hello()
   const keepAlive = () => host.child().say({ type: 'keepalive' })
   host.settings.outputStyle = 'Explanatory'
   // The settings are read again with the usage, every 15 s.
@@ -81,6 +82,33 @@ test("a new session never draws the old session's frame", async ($, on) => {
   next.say({ type: 'keepalive' })
   await settle(host)
   expect(await answer(host, ui)).toEqual({ empty: true })
+  next.frame('session two', 116, 1)
+  await settle(host)
+  expect(await answer(host, ui)).toEqual({ text: 'session two' })
+  await ui.unmount()
+})
+
+test('a line the old child sent just before it was replaced does not stop the new one', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  const old = host.child()
+
+  // The mod has read the line, no hello, and is held before it judges it.
+  let release = () => {}
+  host.nowGate = new Promise<void>(resolve => (release = resolve))
+  old.frame('too early', 116, 1)
+  await settle(host)
+  expect(host.nowGate).toBe(undefined)
+  host.sessionId = 'session-2'
+  await $.session.end({ reason: 'clear', sessionId: 'session-1', resume: { id: 'session-1' } } as never)
+  await settle(host)
+  expect(old.isEnded).toBe(true)
+  release()
+  await settle(host)
+
+  const next = await liveChild(host)
+  next.hello()
   next.frame('session two', 116, 1)
   await settle(host)
   expect(await answer(host, ui)).toEqual({ text: 'session two' })

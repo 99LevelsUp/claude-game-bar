@@ -1,35 +1,26 @@
-# Game asset packages
+# Game assets
 
-Each folder here is the source of one npm package, `@claude-game-bar/<game>`: the assets of one
-game, published apart from the bar. The bar itself (`claude-game-bar`) ships no game assets.
-Outside a checkout the bar downloads the version its game manifest pins, the first time a skin
-needs it, and removes it after 30 days unused. A checkout of this repository uses these folders
-directly and installs nothing.
+Each folder here holds the assets of one game. The bar finds them when it runs from a checkout of
+this repository; it downloads nothing, and no new versions of the npm packages these folders were
+published as (`@claude-game-bar/<game>`) are made.
 
-The rest of a game is in `games/<game>/`: its manifest (`game.toml`, which pins this package's
-version and integrity) and its bundled skins. That part ships with the bar.
+The rest of a game is in `games/<game>/`: its manifest (`game.toml`) and its bundled skins.
 
 ## Structure
 
 ```
 packages/<game>/
-  package.json      name @claude-game-bar/<game>, version, and the folders it publishes
-  images/           pictures the skins draw, such as the DOOM mugshot frames
+  package.json      the manifest of the npm package that was published from here
+  images/           pictures the skins draw
   scripts/          skin scripts and their TOML data forms, which the bar runs, such as the
                     mugshot's frame choice or the hotbar highlight
   conversations/    conversation libraries for the chat element
 ```
 
-A game has only the folders it needs. A skin names an asset by game and path inside the package,
-for example `doom:images/mugshot/STFST01.png`.
+A game has only the folders it needs. A skin names an asset by game and path inside the folder,
+for example `doom:scripts/mugshot.js`.
 
-| Folder | Package | What it holds |
-|---|---|---|
-| `doom/` | `@claude-game-bar/doom` | the mugshot frames (DOOM status-face sprites) and the script that picks a frame |
-| `minecraft/` | `@claude-game-bar/minecraft` | the hotbar highlight script and the Minecraft chat's conversation library |
-
-## Changing a package
-
-A changed package needs a new version, the same version in its game's `game.toml`, a publish from
-`master` by `.github/workflows/publish-assets.yml` and then the new integrity pinned in the manifest.
-The steps are in [CONTRIBUTING.md, *Asset packages*](../CONTRIBUTING.md#asset-packages).
+| Folder | What it holds |
+|---|---|
+| `doom/` | the script that picks the mugshot's frame; the frames are a test fixture (`crates/gamebar-core/tests/fixtures/mugshot/`), so the bar draws the skin without the face |
+| `minecraft/` | the hotbar highlight script and the Minecraft chat's conversation library |

@@ -25,7 +25,7 @@ fn corpus_dir() -> PathBuf {
 }
 
 /// The reads the metrics make; other parts of the render make the rest.
-const METRIC_READS: [&str; 12] = [
+const METRIC_READS: [&str; 10] = [
     "clock.wall",
     "tasks",
     "subagent",
@@ -33,8 +33,6 @@ const METRIC_READS: [&str; 12] = [
     "sys.cpu",
     "sys.disk",
     "sys.clock",
-    "savings.leanctx",
-    "savings.lingua",
     "advisor",
     "account",
     "ratehealth.unread",

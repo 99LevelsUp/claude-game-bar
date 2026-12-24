@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gamebar::host::{AssetInstall, FORWARDED_ENV, LiveHost, ScriptHost};
+use gamebar::host::{LiveHost, ScriptHost};
 use gamebar_core::host::{DirEntry, FsError, Host};
 use gamebar_core::js::{Obj, Value, json_parse};
 use gamebar_core::render::{RenderOptions, ScriptState, Scripts, WarningStore, render_session};
@@ -164,27 +164,21 @@ fn mkdir_all_makes_the_missing_parents() {
 fn the_session_env_is_the_base_with_the_forwarded_names_replaced() {
     let h = host(
         &[
-            ("COLUMNS", "80"),
             ("GAMEBAR_SKIN", "doom"),
-            ("DOOMBAR_SKIN", "doom-line"),
-            ("MUGSHOT_STATE", "/base/state.json"),
+            ("GAMEBAR_GLYPHS", "octant"),
             ("GAMEBAR_USER_DIR", "/base/user"),
             ("PATH", "/bin"),
         ],
-        &[("COLUMNS", "120"), ("DOOMBAR_SKIN", "minecraft")],
+        &[("GAMEBAR_SKIN", "minecraft")],
     );
     // A forwarded name the session sets wins over the base.
-    assert_eq!(h.env("COLUMNS").as_deref(), Some("120"));
-    assert_eq!(h.env("DOOMBAR_SKIN").as_deref(), Some("minecraft"));
-    // A forwarded name the session leaves unset is unset, whatever the base has: a session that
-    // sets only the old name is never overruled by a new name the base inherited.
-    assert_eq!(h.env("GAMEBAR_SKIN"), None);
-    assert_eq!(h.env("MUGSHOT_STATE"), None);
+    assert_eq!(h.env("GAMEBAR_SKIN").as_deref(), Some("minecraft"));
+    // A forwarded name the session leaves unset is unset, whatever the base has.
+    assert_eq!(h.env("GAMEBAR_GLYPHS"), None);
     // Any other name comes from the base.
     assert_eq!(h.env("GAMEBAR_USER_DIR").as_deref(), Some("/base/user"));
     assert_eq!(h.env("PATH").as_deref(), Some("/bin"));
     assert_eq!(h.env("NOT_SET"), None);
-    assert!(FORWARDED_ENV.contains(&"COLUMNS"));
 }
 
 #[test]
@@ -338,31 +332,6 @@ fn a_disk_has_free_blocks_within_its_blocks() {
 }
 
 #[test]
-fn the_usage_hash_is_the_install_id() {
-    let mut h = host(&[], &[]);
-    let v = h.live("assets.usage", &Value::Undefined).unwrap();
-    assert_eq!(v.as_str(), Some(gamebar::identity::current().id.as_str()));
-}
-
-#[test]
-fn an_install_is_queued_not_run() {
-    let mut h = host(&[], &[]);
-    let args =
-        gamebar_core::obj! { "game" => "doom", "dir" => "/games/doom", "key" => "doom@1.2.3" };
-    let v = h.live("assets.install", &args).unwrap();
-    assert!(matches!(v, Value::Undefined));
-    assert_eq!(
-        h.take_installs(),
-        [AssetInstall {
-            game: "doom".into(),
-            dir: "/games/doom".into(),
-            key: "doom@1.2.3".into(),
-        }]
-    );
-    assert!(h.take_installs().is_empty(), "drained");
-}
-
-#[test]
 fn an_unknown_read_fails() {
     let mut h = host(&[], &[]);
     let e = h.live("sys.nope", &Value::Undefined).unwrap_err();
@@ -422,7 +391,7 @@ fn a_session_renders_through_the_host() {
         ("HOME", home.as_str()),
         ("USERPROFILE", home.as_str()),
         ("GAMEBAR_INERT", "1"),
-        // Forwarded names in the base are dropped: the session's own count.
+        // The session's own count wins over the base's.
         ("COLUMNS", "40"),
     ];
     let session = [("COLUMNS", "100"), ("GAMEBAR_SKIN", "doom")];
@@ -453,7 +422,7 @@ fn a_session_renders_through_the_host() {
     let mut store = Obj::new();
     let lines = {
         let mut h = host(&base, &session).with_scripts(&mut scripts);
-        let lines = render_session(
+        render_session(
             &mut h,
             RenderOptions {
                 data: payload,
@@ -464,9 +433,7 @@ fn a_session_renders_through_the_host() {
                 scripts: Scripts::Kept(&mut state),
             },
         )
-        .expect("the session renders");
-        assert!(h.take_installs().is_empty(), "the checkout has the assets");
-        lines
+        .expect("the session renders")
     };
     let text: Vec<String> = lines
         .iter()

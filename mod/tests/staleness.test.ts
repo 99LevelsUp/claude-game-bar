@@ -25,7 +25,7 @@ test('no line for 5 s draws the frame faint, and the next line restores it', asy
 
   const next = await liveChild(host)
   expect(next).not.toBe(child)
-  next.say({ type: 'keepalive' })
+  next.hello()
   await settle(host)
   expect(await answer(host, ui)).toEqual({ text: BAR })
   await ui.unmount()
@@ -61,7 +61,7 @@ test('no line for 30 s draws the notice line, until a line arrives', async ($, o
   expect(await answer(host, ui)).toEqual({ text: LOST })
 
   const next = await liveChild(host)
-  next.say({ type: 'keepalive' })
+  next.hello()
   await settle(host)
   expect(await answer(host, ui)).toEqual({ text: BAR })
   await ui.unmount()

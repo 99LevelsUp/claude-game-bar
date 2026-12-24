@@ -6,7 +6,7 @@
 //!   both must be the binary's own version: a process whose version is not the one the mod wants
 //!   looks for that version's binary and draws as behind until it finds one;
 //! - the mod reads each forwarded setting by a literal name, so its list must be the binary's
-//!   [`FORWARDED_ENV`], less `COLUMNS` and `LINES` (the child draws for the status line's own size);
+//!   [`FORWARDED_ENV`], and both must be the per-session settings the product documents;
 //! - both sides name the line protocol they speak, and a bump on one side alone would leave every
 //!   session on its mismatch notice;
 //! - the manifest's Claude Code floor must read as `>=X.Y.Z`.
@@ -54,17 +54,28 @@ fn the_mod_the_manifest_and_the_binary_share_one_version() {
 
 #[test]
 fn the_mod_forwards_the_settings_the_binary_reads() {
-    let binary: BTreeSet<&str> = FORWARDED_ENV
-        .iter()
-        .copied()
-        .filter(|n| *n != "COLUMNS" && *n != "LINES")
-        .collect();
+    let settings = BTreeSet::from([
+        "GAMEBAR_SKIN",
+        "GAMEBAR_MAX_ROWS",
+        "GAMEBAR_GLYPHS",
+        "TERM",
+        "TERM_PROGRAM",
+        "TMUX",
+        "VTE_VERSION",
+        "WT_SESSION",
+        "SSH_CONNECTION",
+        "SSH_TTY",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_CODE_TASK_LIST_ID",
+    ]);
+    let binary: BTreeSet<&str> = FORWARDED_ENV.iter().copied().collect();
+    assert_eq!(binary, settings, "the per-session settings, no others");
+    assert_eq!(binary.len(), FORWARDED_ENV.len(), "no name twice");
     let mut module = BTreeSet::new();
     for piece in HOOKS.split("$.env.get('").skip(1) {
         let name = piece.split('\'').next().unwrap_or_default();
         module.insert(name);
     }
-    assert!(!binary.is_empty(), "FORWARDED_ENV names settings");
     assert_eq!(
         module, binary,
         "the mod's $.env.get names are the binary's FORWARDED_ENV"

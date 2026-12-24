@@ -3,7 +3,7 @@
 use crate::host::{FsError, Host, env_get};
 use crate::js::{Value, json_parse};
 
-/// Every file the bar names starts with this prefix, except the savings accumulator.
+/// Every file of a session starts with this prefix.
 pub const FILE_PREFIX: &str = "gamebar_";
 /// The disk cache of a game that draws faces from images.
 pub const FACES_PREFIX: &str = "gamebar_faces_";
@@ -47,30 +47,29 @@ pub fn user_dir<H: Host + ?Sized>(host: &mut H) -> String {
 }
 
 /// A session's checkpoint (the folded state) and journal (the events hooks append): next to
-/// each other, so every process derives the same pair from the session id. `GAMEBAR_STATE`
-/// overrides the checkpoint's path; the journal hangs off it.
+/// each other, so every process derives the same pair from the session id.
 pub struct StatePaths {
     pub checkpoint: String,
     pub journal: String,
 }
 
 pub fn state_paths<H: Host + ?Sized>(host: &mut H, session_id: &Value) -> StatePaths {
-    let base = match env_get(host, "STATE") {
-        Some(s) if !s.is_empty() => s,
-        _ => {
-            let rt = runtime_dir(host);
-            let name = format!("{FILE_PREFIX}{}.json", sid_key(session_id));
-            host.paths().join(&[&rt, &name])
-        }
-    };
+    let rt = runtime_dir(host);
+    let name = format!("{FILE_PREFIX}{}.json", sid_key(session_id));
+    let checkpoint = host.paths().join(&[&rt, &name]);
     StatePaths {
-        journal: format!("{base}.jsonl"),
-        checkpoint: base,
+        journal: format!("{checkpoint}.jsonl"),
+        checkpoint,
     }
 }
 
-/// Every per-session file the render and the hooks name. Most sit next to the checkpoint, so
-/// `GAMEBAR_STATE` relocates them.
+/// The last CPU sample a process took: the use of the CPU is worked out against it.
+pub fn cpu_sample_path<H: Host + ?Sized>(host: &mut H) -> String {
+    let rt = runtime_dir(host);
+    host.paths().join(&[&rt, &format!("{FILE_PREFIX}cpu.json")])
+}
+
+/// Every per-session file the render and the hooks name, next to the checkpoint.
 pub struct SessionPaths {
     pub checkpoint: String,
     pub journal: String,
@@ -80,8 +79,8 @@ pub struct SessionPaths {
     pub msys: String,
     /// The advisor consult cache.
     pub adv: String,
-    /// The lean-ctx savings accumulator.
-    pub savings: String,
+    /// The last CPU sample ([`cpu_sample_path`]).
+    pub cpu: String,
 }
 
 pub fn session_paths<H: Host + ?Sized>(host: &mut H, session_id: &Value) -> SessionPaths {
@@ -96,15 +95,10 @@ pub fn session_paths<H: Host + ?Sized>(host: &mut H, session_id: &Value) -> Sess
         git: p.join(&[&dir, &format!("{FILE_PREFIX}git_{key}.json")]),
         msys: p.join(&[&dir, &format!("{FILE_PREFIX}msys_{key}.json")]),
         adv: p.join(&[&dir, &format!("{FILE_PREFIX}adv_{key}.json")]),
-        savings: p.join(&[&dir, &format!("savings_{key}.json")]),
+        cpu: cpu_sample_path(host),
         checkpoint,
         journal,
     }
-}
-
-/// A file's text, or None when it cannot be read. (Names from before 1.0.0 are not read.)
-pub fn read_learned<H: Host + ?Sized>(host: &mut H, file: &str) -> Option<String> {
-    host.read_text(file).ok()
 }
 
 /// A file's JSON, or None when it cannot be read or parsed.

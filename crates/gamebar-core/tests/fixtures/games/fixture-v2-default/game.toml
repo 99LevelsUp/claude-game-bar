@@ -1,4 +1,4 @@
-# The default game of the registry tests: drawn when nothing is chosen. It has no asset package.
+# The default game of the registry tests: drawn when nothing is chosen. It has no assets.
 name = "fixture-v2-default"
 description = "a default fixture game"
 default = true
