@@ -34,7 +34,7 @@ The script downloads the binary for your system, compares it with its SHA-256 an
 
 A newer version comes with the plugin's update: the bar downloads the binary of exactly that version, checks the owner's signature and goes on with it in the same session. It never looks for a version that the plugin does not ask for.
 
-To remove the bar, run the binary with `uninstall`; the installer printed the command with its path. Your own skins, what skins keep and the settings stay.
+To remove the bar, run the binary with `uninstall`; the installer printed the command with its path, which on Windows is one for PowerShell. Your own skins, what skins keep and the settings stay.
 
 ## Skins
 
@@ -123,7 +123,7 @@ The family is then drawn as 👨👩👧 and takes the six columns the bar count
 
 The Claude Code mod starts one `claude-game-bar bar` process per session and talks to it in JSON lines over the process's stdin and stdout: the mod sends the status line's size, the session, its usage, the settings it sees and the session's events; the process draws the session and sends back frames, which the mod draws under the prompt. There is no shared daemon and no statusLine command. [docs/architecture.md](docs/architecture.md) describes the parts.
 
-No prompt, no answer of Claude's, no input or output of a tool and no content of a file is written to disk by the bar.
+No prompt, no answer of Claude's, no input or output of a tool and no content of a file is written to disk by the bar, but for the titles of tasks and the few words that say what an agent was started for. A skin sees what the metrics tell and may keep some of it in its variables.
 
 ## Contributing
 

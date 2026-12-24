@@ -32,8 +32,8 @@ Scripts, layout, cells and text of one session, in milliseconds.
 | Raspberry Pi 5, 3 sessions | 0.44 / 1.22 | 4.23 / 7.58 | 0 of 310 |
 | Raspberry Pi 5, 6 sessions, 10 events/s | 0.66 / 1.70 | 5.10 / 9.18 | 0 of 592 |
 
-A surface was built three or four times in a minute. All other frames took new values, scrolled, or
-went on with a coroutine, and cost about a tenth.
+Most frames built no surface: they took new values, scrolled, or went on with a coroutine, and cost
+about a tenth.
 
 ## What was not the same
 

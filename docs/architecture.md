@@ -78,8 +78,8 @@ id is compared on the mod's 1 s tick, so no single event is relied on. A child t
 for 5 s is closed and started again with a 1 to 30 s backoff; without a line the mod draws the last
 frame faint after 5 s and a notice after 30 s. After a `restart` line the version the mod wants
 starts; when that leads to the same binary again, it is not followed, and a notice says so until the
-mod reloads. When the wanted version cannot take over, the one before it goes on, and the mod no longer
-names a version to it.
+mod reloads. When the wanted version fails to take over twice, the one before it goes on, a toast says
+why, and the mod no longer names a version to it.
 
 Which binary it starts, the mod finds out at every start (`mod/hooks/install.ts`). The install
 directory holds one owner-only folder per version, `bin/<version>-<hash>/`, with the binary and its
