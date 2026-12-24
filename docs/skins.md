@@ -130,8 +130,10 @@ counted from 1 along the rows. `frame` can also be a metric that gives the name 
   place is empty, and a sprite shows the frame before. Keep the element outside the surface function, or
   it starts empty each time the function runs.
 - A PNG file has 8 bits a channel and is not interlaced. It has at most 4 MiB, 4096 pixels a side and 2
-  million in all, a sprite at most 256 frames, and an element draws at most 4096 cells. What the images
-  of one surface show at one time is at most 4 MiB, at 256 bytes for each cell.
+  million in all, a sprite at most 256 frames, and an element draws at most 4096 cells.
+- The images of one surface have 4 MiB together, at 256 bytes for each cell, in the order of the
+  elements. One that has no room there keeps the picture that it had, for which there are another 4 MiB,
+  or its place stays empty.
 - What cannot be drawn leaves its place empty. The user is told once, and `/game-bar skin debug` lists it.
 
 ## Values

@@ -65,8 +65,8 @@ struct State {
     /// Those of a surface stand together.
     asked: Vec<Asked>,
     running: Option<Running>,
-    /// The job that was started last and where in the list it was.
-    last: Option<(usize, Job)>,
+    /// What the next lot is drawn from.
+    lot: u64,
     /// The parts of files that cannot be drawn, at any size, and why.
     failed: VecDeque<(Part, String)>,
     /// Whether sizes were let go of, so that one may be in use that is not known.
@@ -147,14 +147,20 @@ impl Images {
         state.drawings += 1;
         let wanted = state.choose(surface, shows);
         self.start_next(state);
-        state.draw(surface, shows, &wanted)
+        let tiles = state.draw(surface, shows, &wanted);
+        state.shrink();
+        tiles
     }
 
     /// Forgets the surfaces that `is_there` does not know.
     pub fn keep_surfaces(&self, is_there: impl Fn(Surface) -> bool) {
         let state = &mut *self.state.borrow_mut();
         state.asked.retain(|asked| is_there(asked.surface));
+        let count = state.shown.len();
         state.shown.retain(|surface, _| is_there(*surface));
+        if state.shown.len() < count {
+            state.shrink();
+        }
     }
 
     /// Takes in what is finished, and returns the surfaces that lacked it.
@@ -187,10 +193,9 @@ impl Images {
             return;
         };
         while state.running.is_none() {
-            let Some((at, job)) = state.next() else {
+            let Some(job) = state.next() else {
                 return;
             };
-            state.last = Some((at, job.clone()));
             let number = NEXT.fetch_add(1, Ordering::Relaxed);
             match package.start(number, &job) {
                 Some(result) => state.take(job, result),
@@ -329,19 +334,18 @@ impl State {
         tiles
     }
 
-    /// The first tile that is missing after the place of the last one, round the list.
-    fn next(&self) -> Option<(usize, Job)> {
-        let count = self.asked.len();
-        let from = self.last.as_ref().map_or(0, |(at, job)| {
-            let is_at = self.asked.iter().position(|asked| asked.job == *job);
-            is_at.unwrap_or(*at) + 1
-        });
-        let mut round = (0..count).map(|i| (from + i) % count);
-        let at = round.find(|at| {
-            let job = &self.asked[*at].job;
-            !self.tiles.contains_key(job) && !self.has_failed(job)
-        })?;
-        Some((at, self.asked[at].job.clone()))
+    /// One of the tiles that are missing, by lot. The list may be another one each time, so with any
+    /// order there would be a skin in which some image never has its turn.
+    fn next(&mut self) -> Option<Job> {
+        let missing = self.asked.iter().map(|asked| &asked.job);
+        let missing = missing.filter(|j| !self.tiles.contains_key(j) && !self.has_failed(j));
+        let missing: Vec<_> = missing.collect();
+        let at = (self.lot >> 33) as usize % missing.len().max(1);
+        let job = (*missing.get(at)?).clone();
+        // The numbers of a usual linear congruential generator.
+        self.lot = self.lot.wrapping_mul(6_364_136_223_846_793_005);
+        self.lot = self.lot.wrapping_add(1_442_695_040_888_963_407);
+        Some(job)
     }
 
     /// The bytes of all tiles, each counted once.
@@ -517,6 +521,7 @@ mod tests {
         }
 
         fn paint(&mut self, jobs: &[Job]) {
+            self.drawn.clear();
             self.drawn = self.images.show(Surface::Under, &shows(jobs));
         }
 
@@ -560,21 +565,32 @@ mod tests {
 
     #[test]
     fn one_that_never_settles_keeps_nobody_waiting() {
-        let mut wall = Wall::new();
-        let mut order = Vec::new();
-        for n in 1..=8 {
-            wall.paint(&[job("0", (n, 1)), job("1", (n, 2)), job("2", (1, 1))]);
-            order.push(wall.running().unwrap().0);
-            assert_eq!(wall.finish(), [Surface::Under]);
-        }
-        assert_eq!(order[..4], ["0", "1", "2", "0"]);
-        let settled = wall.drawn[2].as_ref().unwrap();
-        assert_eq!(settled.size(), (1, 1));
-        for name in ["0", "1"] {
-            assert!(
-                order.iter().filter(|n| *n == name).count() >= 3,
-                "{order:?}"
-            );
+        // Two that are different each time, of which the second may be ahead of the first by one.
+        let apart = |n| [job("0", (n, 1)), job("1", (n, 2)), job("2", (1, 1))];
+        let ahead = |n| [job("0", (n, 1)), job("0", (n + 1, 1)), job("2", (1, 1))];
+        for jobs in [apart, ahead] {
+            for is_last in [false, true] {
+                let mut wall = Wall::new();
+                let mut order = Vec::new();
+                for n in 1..=40 {
+                    let mut now = jobs(n);
+                    if is_last {
+                        now.rotate_right(1);
+                    }
+                    // They go on before what was done is taken in.
+                    if wall.running().is_some() {
+                        wall.slow.finish();
+                    }
+                    wall.paint(&now);
+                    wall.images.collect();
+                    wall.paint(&now);
+                    order.extend(wall.running().map(|(name, _)| name));
+                }
+                let count = |name: &str| order.iter().filter(|n| *n == name).count();
+                assert_eq!(count("2"), 1, "{order:?}");
+                assert!(!order[20..].contains(&"2".to_owned()), "{order:?}");
+                assert!(count("0") >= 10, "{order:?}");
+            }
         }
     }
 
@@ -762,10 +778,16 @@ mod tests {
             }
             assert!(kept(&wall.images) <= 2 * KEPT);
         }
+        // They go at once, for there may be nothing else to convert.
+        wall.settle(&large("0123"));
+        assert_eq!(kept(&wall.images), DRAWN);
+        wall.paint(&[]);
+        assert_eq!(kept(&wall.images), KEPT);
+        wall.settle(&large("0123"));
+        wall.drawn.clear();
         wall.images.keep_surfaces(|_| false);
         assert!(wall.images.state.borrow().shown.is_empty());
-        wall.settle(&[job("0", (1, 1))]);
-        assert!(kept(&wall.images) <= KEPT);
+        assert_eq!(kept(&wall.images), KEPT);
     }
 
     #[test]
