@@ -171,9 +171,12 @@ fn is_shared(name: &str) -> bool {
         .is_some_and(|(what, version)| is_plain(what) && version.parse::<u32>().is_ok())
 }
 
-/// Removes `dir` when it is empty, but never the temporary directory `temp`, which is not the bar's.
+/// Removes `dir` when it is empty and surely not the temporary directory `temp`, which is not the
+/// bar's.
 fn remove_empty_unless(dir: &Path, temp: &Path) {
-    if dir.canonicalize().ok() != temp.canonicalize().ok() {
+    if let (Ok(real), Ok(temp)) = (dir.canonicalize(), temp.canonicalize())
+        && real != temp
+    {
         let _ = fs::remove_dir(dir);
     }
 }
@@ -243,10 +246,12 @@ mod tests {
     fn the_temporary_directory_stays_however_empty() {
         let tmp = tempfile::tempdir().unwrap();
         let (temp, own) = (tmp.path().join("temp"), tmp.path().join("own"));
-        for dir in [&temp, &own] {
-            fs::create_dir(dir).unwrap();
-            remove_empty_unless(dir, &own.join("../temp"));
-        }
+        fs::create_dir(&temp).unwrap();
+        fs::create_dir(&own).unwrap();
+        remove_empty_unless(&temp, &own.join("../temp"));
+        remove_empty_unless(&own, &tmp.path().join("unknown"));
+        assert!(temp.exists() && own.exists());
+        remove_empty_unless(&own, &temp);
         assert!(temp.exists() && !own.exists());
     }
 

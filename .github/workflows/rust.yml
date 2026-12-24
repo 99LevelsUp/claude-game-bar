@@ -139,7 +139,7 @@ jobs:
 
       # The tests run the built binary on the runner itself.
       - name: Test
-        run: ${{ matrix.test }} --workspace --target ${{ matrix.target }}
+        run: ${{ matrix.test }} --workspace --no-fail-fast --target ${{ matrix.target }}
 
       - name: Build release binary
         run: ${{ matrix.build }} --release --target ${{ matrix.target }} --bin claude-game-bar
