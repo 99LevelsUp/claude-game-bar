@@ -182,6 +182,35 @@ mod tests {
         assert_eq!(found, ["cpu, shrunk, cut"]);
     }
 
+    /// The blocks of `text` in the language `of`.
+    fn blocks<'a>(text: &'a str, of: &str) -> Vec<&'a str> {
+        let parts = text.split("```").skip(1).step_by(2);
+        parts.filter_map(|p| p.strip_prefix(of)).collect()
+    }
+
+    #[test]
+    fn the_examples_in_the_guide_draw() {
+        let guide = include_str!("../../../docs/skins.md").replace("\r\n", "\n");
+        let manifest = blocks(&guide, "toml\n");
+        let scripts = blocks(&guide, "luau\n");
+        assert_eq!((manifest.len(), scripts.len()), (1, 3));
+        let shows = ["USAGE", "●", "at most 4"];
+        for (script, shown) in scripts.iter().zip(shows) {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("gauges");
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("manifest.toml"), manifest[0]).unwrap();
+            std::fs::write(dir.join("skin.luau"), script).unwrap();
+            let skin = Skin::open(&dir).unwrap();
+            for (width, height) in [(58, 1), (120, 5)] {
+                let drawn = show(&skin, width, height, None);
+                assert_eq!(drawn.all_errors, [""; 0], "{script}");
+            }
+            let cells = show(&skin, 120, 5, None).cells;
+            assert!(cells.contains(shown), "{shown}: {cells}");
+        }
+    }
+
     #[test]
     fn a_downloaded_folder_is_opened_by_the_name_in_it() {
         let tmp = tempfile::tempdir().unwrap();

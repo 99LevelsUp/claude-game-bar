@@ -1,0 +1,193 @@
+# Writing a skin
+
+A skin is a folder with a manifest and a script. The script builds a tree of elements for the room it
+is given; the bar lays the tree out, draws it and keeps its values fresh.
+
+## The first one
+
+Make the folder `~/.claude/claude-game-bar/skins/<name>/`; the name has small letters, digits and
+hyphens. `manifest.toml` says what the skin is:
+
+```toml
+name = "gauges"
+version = "1.0.0"
+description = "Two gauges and the folder."
+contract = 1
+
+[vars.title]
+type = "string"
+description = "The title of the box."
+default = "USAGE"
+```
+
+and `skin.luau` draws it:
+
+```luau
+local by_use = { [0] = "green", [70] = "orange", [90] = "red" }
+
+local function gauge(name, metric)
+	return row {
+		grow = 1,
+		spacing = 1,
+		text { value = name, color = "gray" },
+		bar { value = metric, colors = by_use, grow = 1, min_ch_width = 4 },
+		text { value = metric },
+	}
+end
+
+local function both()
+	return row {
+		grow = 1,
+		spacing = 2,
+		gauge("context", metrics.context.used),
+		gauge("5h", metrics.limits.per5h),
+	}
+end
+
+local function framed()
+	return row {
+		box { header = vars.title, border = "rounded", grow = 1, both() },
+		text { value = metrics.project.folder, priority = 1 },
+	}
+end
+
+function surfaces.under(room)
+	return if room.ch_height >= 3 then framed() else both()
+end
+```
+
+`/game-bar skin use gauges` draws it. Every session that shows it takes over what you save within
+about a second. `/game-bar skin debug` says where each element is, what there was no room for, how long
+the functions took and what is wrong.
+
+`/game-bar skin dev <skin>` makes a copy of a downloaded skin to go on from; yours is drawn instead of
+the download from then on. `skins/minimal/` in this repository is a small complete skin, and
+`skins/test/` uses everything there is at least once.
+
+## Elements
+
+Every element is written `name { ... }`: named keys are properties, numbered entries are children.
+`skin-lib/types.d.luau` lists every element, property, metric and function with its meaning. Give it to
+[luau-lsp](https://github.com/JohnnyMorganz/luau-lsp) as a definitions file, and your editor completes
+and checks what you write.
+
+| Element | Shows |
+|---|---|
+| `grid` | the container: columns and rows, a border, lines between the cells, a header and a footer |
+| `row`, `column`, `box`, `stack`, `anchor` | grids for the usual cases: beside, below, framed, over each other, and with the centre exactly in the middle |
+| `text` | a value or `spans`, with colours, thresholds, an icon; too long, it wraps, scrolls or is cut |
+| `bar`, `meter` | how much, in eighths of a cell or in whole glyphs |
+| `graph`, `sparkline`, `columns` | a series |
+| `list` | a window over many items |
+
+`row`, `box` and the others are plain Luau in `skin-lib/stdlib.luau`. A component of your own is a
+function that returns an element, like `gauge` above. `styled(text, { color = "gray" })` is `text` with
+other defaults, and `responsive { [0] = narrow, [100] = wide }` picks a function by the width.
+
+**Room.** A width or height is a number of cells: `ch_width`, `min_ch_width`, `max_ch_width`, and the
+same for the height. `grow` takes a share of what is left. When there is not enough, elements shrink to
+their least size, then those with a `priority` are left out, the lowest first, and the rest is cut.
+`measured` says how large an element is. A function in a grid's cell is called with the size of the cell,
+where that does not depend on what is in it.
+
+**Colours** are `#rrggbb`, `#rrggbbaa`, a CSS name or `transparent`. The bar does not know the terminal's
+background, so on it a partly transparent colour is as good as none.
+
+## Values
+
+`value = metrics.context.used` shows the metric, and the bar keeps it fresh without running your script.
+`metrics.context.used.value` is what it is now, for a decision; it is `nil` while there is none.
+A metric is measured only while something uses it.
+
+A surface function runs again when its surface changes size, when a value it uses comes or goes, when a
+text that it read with `.value` changes, and after `refresh()`. It does not run for every new number, so
+do not compute texts from numbers: `format`, `colors`, `map`, `trend` and `history(metric, seconds)` do
+that in the element.
+
+## Time
+
+```luau
+local pulse = text { value = "●" }
+
+animate(function()
+	while true do
+		pulse.color = "red"
+		wait(0.5)
+		pulse.color = "gray"
+		wait(0.5)
+	end
+end)
+
+function surfaces.under()
+	return row { pulse, text { value = metrics.model.name } }
+end
+```
+
+Keep what moves in a variable outside the surface function, and change its properties; that is cheaper
+than a new tree. The bar draws at most ten times a second. Start an `animate` outside the surface
+function, or every run starts another one.
+
+## What a skin keeps
+
+`vars` is one table for the skin's settings and its own data. The settings are those that the manifest
+declares, each with a type (`string`, `number`, `boolean` or `table`), a description and, if you like, a
+default; the user sees them with `/game-bar skin params` and changes them with `/game-bar skin set`. Any
+other key is yours. Write into the table like into any other:
+
+```luau
+local most = text { format = "at most {value} %" }
+
+animate(function()
+	while true do
+		vars.most = math.max(vars.most or 0, metrics.context.used.value or 0)
+		most.value = vars.most
+		wait(10)
+	end
+end)
+
+function surfaces.under()
+	return row { spacing = 1, text { value = metrics.context.used }, most }
+end
+```
+
+- It is saved within a second and shared by every session of the skin, which has it a second later. A
+  skin that writes all the time is saved every ten seconds.
+- When two sessions change the same variable, the one that is saved first stands. So a counter that
+  every session raises does not add up.
+- It holds texts, finite numbers, booleans and tables of them, together at most 1 MiB and 10 000 entries.
+  What cannot be saved stays in the script, and the user is told.
+- The file `skin-data/<skin>/vars.luau` in the user directory can be edited by hand.
+- **Never keep what comes from the conversation** there, such as the titles of tasks and agents.
+
+## Files, limits and errors
+
+`require("looks")` loads `looks.luau` of the skin, and `read("note.txt")` gives the content of any of its
+files. A path never leads out of the folder. `write(path, bytes)` works only in a skin of the user's own.
+
+There is no network, no process and no other file, and no `loadstring`, `getfenv`, `setfenv` or
+`rawset`. Loading may take 200 ms, a surface function 20 ms, a coroutine 5 ms between two `wait`s, all
+scripts of one frame 30 ms, and the skin 32 MiB of memory.
+
+What fails shows its error with file and line in a row on its surface and a red `!` in the last cell. When
+nothing of the skin can be drawn, the minimal skin stands in until it can.
+
+Links and `on_click` are part of the contract, but the bar under the prompt cannot be clicked: Claude
+Code delivers no clicks there. The same holds for the surfaces `above`, `pane` and `underlay`: a skin may
+have their functions, and this version does not call them.
+
+## Publishing
+
+A repository on GitHub is a source when it has a release tagged `skins` with a package for each version
+of each skin and the index `skins.json`:
+
+```bash
+cargo xtask skins <the index as it is, or a new file> <folder>
+```
+
+Run in a checkout of this repository, it packs every skin of `skins/` whose version the index does not
+have yet; `.github/workflows/skins.yml` shows how the release is made of that. A version that was
+published never changes: a bar that has seen it refuses another package under the same version. A user
+adds the source with `/game-bar skin add <owner>/<repository>`.
+
+`contract` is the version of these rules that the skin was written for. A bar draws the skins of every
+contract it knows.
