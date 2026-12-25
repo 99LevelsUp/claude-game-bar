@@ -197,7 +197,7 @@ mod tests {
             let clock = Rc::new(Wrong(StepClock::default(), times));
             let watch = Watch::start(clock.clone(), Time::within(20 * MS));
             clock.0.wait(last * MS);
-            assert!(!watch.is_over(), "{times}");
+            assert!(!watch.is_over() && !watch.left().is_over(), "{times}");
             clock.0.wait(MS);
             assert!(watch.is_over(), "{times}");
         }
