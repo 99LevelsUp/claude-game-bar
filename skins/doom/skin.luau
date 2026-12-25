@@ -1,7 +1,7 @@
 --!strict
 -- DOOM's status bar: what the session does, in panels around the face of the marine. How much is left
 -- of the usage limits is the marine's health, and what just happened shows on the face.
--- The pictures in mugshot/ are from DOOM (1993), id Software.
+-- The pictures in mugshot/ are from Freedoom, under the license beside them.
 
 local PANEL, TITLE, TEXT, DIM = "#1c2036", "#deca80", "#b6bac8", "#7f859c"
 local GOOD, FAIR, BAD, TRACK = "#60c868", "#e0b840", "#e05440", "#343a58"
