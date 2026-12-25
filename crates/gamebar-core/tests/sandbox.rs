@@ -448,7 +448,8 @@ fn a_call_that_ended_too_late_by_itself_failed_too() {
     }
     // One that swallows the stop does not get away with it either.
     let caught = skin("pcall(function() while true do end end) return 1");
-    assert_eq!(draw(&caught).unwrap_err().kind, ErrorKind::Budget);
+    let error = in_time(|| draw(&caught)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Budget);
 }
 
 #[test]
@@ -474,7 +475,7 @@ fn a_script_runs_only_inside_a_call() {
 fn a_call_inside_a_call_does_not_lengthen_or_end_it() {
     let script = skin("while true do end");
     let under = script.surface("under").unwrap();
-    let outer = script.enter(Entry::Surface, |_| {
+    let nested = |_: &_| {
         // The inner one has the shorter time of the two, and then the rest of the outer one.
         let inner = script.enter(Entry::Resume, |_| under.call::<()>(()));
         assert!(inner.unwrap_err().message.ends_with("ran past its 5 ms"));
@@ -482,7 +483,8 @@ fn a_call_inside_a_call_does_not_lengthen_or_end_it() {
         let error = inner.unwrap_err().message;
         assert!(error.ends_with("the time of the call around it"), "{error}");
         under.call::<()>(())
-    });
+    };
+    let outer = in_time(|| script.enter(Entry::Surface, nested));
     assert_eq!(outer.unwrap_err().kind, ErrorKind::Budget);
     // The frame paid for it once: of its 30 ms something is left.
     let (script, clock) = timed("return 1");

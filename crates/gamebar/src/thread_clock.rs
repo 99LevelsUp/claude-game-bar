@@ -1,5 +1,6 @@
 //! The clocks of the running thread, for the limits of the scripts.
 
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use gamebar_core::lua::Clock;
@@ -7,6 +8,9 @@ use gamebar_core::lua::Clock;
 /// The time on the clock and the time the processor worked for the thread that asks.
 pub struct ThreadClock {
     start: Instant,
+    /// What the system told last. It stays when there is no answer, so that the time does not jump
+    /// and the limits go by the clock meanwhile.
+    worked: Cell<Duration>,
     #[cfg(windows)]
     cycles_per_ms: f64,
 }
@@ -17,7 +21,14 @@ impl Clock for ThreadClock {
     }
 
     fn worked(&self) -> Duration {
-        self.processor_time()
+        self.keep(self.processor_time())
+    }
+}
+
+impl ThreadClock {
+    fn keep(&self, told: Option<Duration>) -> Duration {
+        self.worked.set(told.unwrap_or(self.worked.get()));
+        self.worked.get()
     }
 }
 
@@ -25,20 +36,22 @@ impl Clock for ThreadClock {
 impl ThreadClock {
     #[expect(clippy::new_without_default, reason = "it reads a clock")]
     pub fn new() -> Self {
-        Self {
+        let clock = Self {
             start: Instant::now(),
-        }
+            worked: Cell::default(),
+        };
+        clock.worked();
+        clock
     }
 
-    fn processor_time(&self) -> Duration {
+    fn processor_time(&self) -> Option<Duration> {
         let mut time = libc::timespec {
             tv_sec: 0,
             tv_nsec: 0,
         };
-        // SAFETY: `time` is a valid place for the answer. If there is none it stays 0, and the time
-        // on the clock is the only limit.
-        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
-        Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+        // SAFETY: `time` is a valid place for the answer.
+        let failed = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+        (failed == 0).then(|| Duration::new(time.tv_sec as u64, time.tv_nsec as u32))
     }
 }
 
@@ -50,16 +63,18 @@ impl ThreadClock {
 impl ThreadClock {
     #[expect(clippy::new_without_default, reason = "it measures the processor")]
     pub fn new() -> Self {
-        Self {
+        let clock = Self {
             start: Instant::now(),
+            worked: Cell::default(),
             cycles_per_ms: cycles_per_ms(),
-        }
+        };
+        clock.worked();
+        clock
     }
 
-    fn processor_time(&self) -> Duration {
-        // Without an answer the time on the clock is the only limit.
-        let cycles = cycles().unwrap_or(0);
-        Duration::from_secs_f64(cycles as f64 / self.cycles_per_ms / 1000.0)
+    fn processor_time(&self) -> Option<Duration> {
+        let ms = cycles()? as f64 / self.cycles_per_ms;
+        Some(Duration::from_secs_f64(ms / 1000.0))
     }
 }
 
@@ -114,5 +129,13 @@ mod tests {
         while !is_counted() {
             assert!(clock.now() < Duration::from_secs(30));
         }
+    }
+
+    #[test]
+    fn it_stands_still_while_the_system_tells_nothing() {
+        let clock = ThreadClock::new();
+        let told = clock.keep(Some(Duration::from_secs(7)));
+        assert_eq!(clock.keep(None), told);
+        assert_eq!(clock.keep(Some(told * 2)), told * 2);
     }
 }
