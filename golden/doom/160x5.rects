@@ -1,0 +1,92 @@
+under 160x5
+  anchor 0,0 160x5
+  anchor[1] grid 0,0 73x5
+  anchor[1] grid[1] row 0,0 73x5
+  anchor[1] grid[1] row[1] project 0,0 32x5
+  anchor[1] grid[1] row[1] project[1] text 12,0 7x1
+  anchor[1] grid[1] row[1] project[2] row 1,1 30x1
+  anchor[1] grid[1] row[1] project[2] row[1] text 1,1 2x1
+  anchor[1] grid[1] row[1] project[2] row[2] text 4,1 27x1
+  anchor[1] grid[1] row[1] project[3] row 1,2 30x1
+  anchor[1] grid[1] row[1] project[3] row[1] text 1,2 2x1
+  anchor[1] grid[1] row[1] project[3] row[2] text 4,2 27x1
+  anchor[1] grid[1] row[1] project[4] row 1,3 30x1
+  anchor[1] grid[1] row[1] project[4] row[1] text 1,3 6x1
+  anchor[1] grid[1] row[1] project[4] row[2] text 8,3 6x1
+  anchor[1] grid[1] row[1] project[4] row[3] text 15,3 9x1
+  anchor[1] grid[1] row[1] project[5] text 1,4 30x1
+  anchor[1] grid[1] row[2] model 33,0 15x5
+  anchor[1] grid[1] row[2] model[1] text 38,0 5x1
+  anchor[1] grid[1] row[2] model[2] row 34,1 13x1
+  anchor[1] grid[1] row[2] model[2] row[1] text 34,1 2x1
+  anchor[1] grid[1] row[2] model[2] row[2] text 37,1 10x1
+  anchor[1] grid[1] row[2] model[3] row 34,2 13x1
+  anchor[1] grid[1] row[2] model[3] row[1] text 34,2 4x1
+  anchor[1] grid[1] row[2] model[3] row[2] text 39,2 2x1
+  anchor[1] grid[1] row[2] model[4] text 34,3 13x1
+  anchor[1] grid[1] row[2] model[5] row 34,4 13x1
+  anchor[1] grid[1] row[2] model[5] row[1] text 34,4 2x1
+  anchor[1] grid[1] row[2] model[5] row[2] text 37,4 10x1
+  anchor[1] grid[1] row[3] usage 49,0 24x5
+  anchor[1] grid[1] row[3] usage[1] text 58,0 5x1
+  anchor[1] grid[1] row[3] usage[2] row 50,1 22x1
+  anchor[1] grid[1] row[3] usage[2] row[1] text 50,1 2x1
+  anchor[1] grid[1] row[3] usage[2] row[2] bar 53,1 13x1
+  anchor[1] grid[1] row[3] usage[2] row[3] text 67,1 5x1
+  anchor[1] grid[1] row[3] usage[3] row 50,2 22x1
+  anchor[1] grid[1] row[3] usage[3] row[1] text 50,2 2x1
+  anchor[1] grid[1] row[3] usage[3] row[2] bar 53,2 13x1
+  anchor[1] grid[1] row[3] usage[3] row[3] text 67,2 5x1
+  anchor[1] grid[1] row[3] usage[4] row 50,3 22x1
+  anchor[1] grid[1] row[3] usage[4] row[1] text 50,3 2x1
+  anchor[1] grid[1] row[3] usage[4] row[2] bar 53,3 13x1
+  anchor[1] grid[1] row[3] usage[4] row[3] text 67,3 5x1
+  anchor[1] grid[1] row[3] usage[5] row 50,4 22x1
+  anchor[1] grid[1] row[3] usage[5] row[1] text 50,4 2x1
+  anchor[1] grid[1] row[3] usage[5] row[2] text 53,4 13x1
+  anchor[1] grid[1] row[3] usage[5] row[3] text 67,4 5x1
+  anchor[2] grid 74,0 12x5
+  anchor[2] grid[1] grid 74,0 12x5
+  anchor[2] grid[1] grid[1] face 75,0 10x5
+  anchor[3] grid 87,0 73x5
+  anchor[3] grid[1] row 87,0 73x5, shrunk from 7 rows
+  anchor[3] grid[1] row[1] activity 87,0 22x5
+  anchor[3] grid[1] row[1] activity[1] text 94,0 8x1
+  anchor[3] grid[1] row[1] activity[2] row 88,1 20x1
+  anchor[3] grid[1] row[1] activity[2] row[1] text 88,1 2x1
+  anchor[3] grid[1] row[1] activity[2] row[2] sparkline 91,1 17x1
+  anchor[3] grid[1] row[1] activity[3] row 88,2 20x1
+  anchor[3] grid[1] row[1] activity[3] row[1] text 88,2 2x1
+  anchor[3] grid[1] row[1] activity[3] row[2] text 91,2 2x1
+  anchor[3] grid[1] row[1] activity[3] row[3] text 94,2 2x1
+  anchor[3] grid[1] row[1] activity[3] row[4] text 97,2 5x1
+  anchor[3] grid[1] row[1] activity[4] row 88,3 20x1
+  anchor[3] grid[1] row[1] activity[4] row[1] text 88,3 2x1
+  anchor[3] grid[1] row[1] activity[4] row[2] text 91,3 17x1
+  anchor[3] grid[1] row[2] tasks 110,0 28x5, shrunk from 7 rows
+  anchor[3] grid[1] row[2] tasks[1] text 121,0 5x1
+  anchor[3] grid[1] row[2] tasks[2] list 111,1 26x4, shrunk from 6 rows
+  anchor[3] grid[1] row[2] tasks[2] list[2] row 111,1 26x1
+  anchor[3] grid[1] row[2] tasks[2] list[2] row[1] text 111,1 1x1
+  anchor[3] grid[1] row[2] tasks[2] list[2] row[2] text 113,1 24x1
+  anchor[3] grid[1] row[2] tasks[2] list[3] row 111,2 26x1
+  anchor[3] grid[1] row[2] tasks[2] list[3] row[1] text 111,2 1x1
+  anchor[3] grid[1] row[2] tasks[2] list[3] row[2] text 113,2 24x1
+  anchor[3] grid[1] row[2] tasks[2] list[4] row 111,3 26x1
+  anchor[3] grid[1] row[2] tasks[2] list[4] row[1] text 111,3 1x1
+  anchor[3] grid[1] row[2] tasks[2] list[4] row[2] text 113,3 24x1
+  anchor[3] grid[1] row[2] tasks[2] list[5] row 111,4 26x1
+  anchor[3] grid[1] row[2] tasks[2] list[5] row[1] text 111,4 1x1
+  anchor[3] grid[1] row[2] tasks[2] list[5] row[2] text 113,4 24x1
+  anchor[3] grid[1] row[3] agents 139,0 21x5
+  anchor[3] grid[1] row[3] agents[1] text 146,0 6x1
+  anchor[3] grid[1] row[3] agents[2] list 140,1 19x4
+  anchor[3] grid[1] row[3] agents[2] list[1] row 140,1 19x1
+  anchor[3] grid[1] row[3] agents[2] list[1] row[1] text 140,1 2x1
+  anchor[3] grid[1] row[3] agents[2] list[1] row[2] text 143,1 10x1
+  anchor[3] grid[1] row[3] agents[2] list[1] row[3] text 154,1 5x1
+  anchor[3] grid[1] row[3] agents[2] list[2] row 140,2 19x1
+  anchor[3] grid[1] row[3] agents[2] list[2] row[1] text 140,2 2x1
+  anchor[3] grid[1] row[3] agents[2] list[2] row[2] text 143,2 10x1
+  anchor[3] grid[1] row[3] agents[2] list[2] row[3] text 154,2 5x1
+  anchor[3] grid[1] row[4] system, dropped

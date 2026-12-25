@@ -1,4 +1,4 @@
-//! Golden frames: what the minimal and the test skin show at some sizes.
+//! Golden frames: what the skins of this repository show at some sizes.
 //!
 //! For each skin and size `golden/<skin>/` has two files. `<size>.rects` says where each element is
 //! and what there was no room for. That is a part of the contract with the skins, so a test compares
@@ -17,7 +17,7 @@ const USAGE: &str = "usage: cargo xtask golden check|show|accept|rects
   accept  makes the cells golden, once somebody looked at them
   rects   makes the places of the elements golden, after a change of the skins themselves";
 
-const SKINS: [&str; 2] = ["minimal", "test"];
+const SKINS: [&str; 3] = ["minimal", "test", "doom"];
 const SIZES: [(usize, usize); 5] = [(58, 3), (80, 5), (120, 5), (160, 5), (200, 5)];
 
 /// The top of the repository.
