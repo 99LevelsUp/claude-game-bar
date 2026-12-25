@@ -110,7 +110,13 @@ fn a_last_reading_that_cannot_be_real_teaches_nothing() {
 
 #[test]
 fn sums_that_are_never_left_behind_are_not_taken_over() {
-    for (sum5, sum7) in [(1e-100, 1e300), (300.0, 50.0), (6.0, 0.0), (-6.0, 1.0)] {
+    for (sum5, sum7) in [
+        (1e-100, 1e300),
+        (300.0, 50.0),
+        (6.0, 0.99),
+        (6.0, 0.0),
+        (-6.0, 1.0),
+    ] {
         let (h, st) = headroom(acc(20.0, 95.0, sum5, sum7), 20.0, 95.0);
         assert_eq!((h, sums(&st)), (30.0, (6.0, 1.0)), "{sum5} {sum7}");
     }

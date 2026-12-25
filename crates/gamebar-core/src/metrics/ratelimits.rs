@@ -88,7 +88,7 @@ fn climb(from: Used, to: Used) -> Option<f64> {
 fn learned_sums(state: &Value) -> (f64, f64) {
     let sum = |k: &str| state[k].as_f64().filter(|s| *s > 0.0);
     sum("sum5")
-        .zip(sum("sum7").filter(|s| *s < HALVE_AT))
+        .zip(sum("sum7").filter(|s| (START_POINTS..HALVE_AT).contains(s)))
         .unwrap_or((START_POINTS * K_START, START_POINTS))
 }
 
