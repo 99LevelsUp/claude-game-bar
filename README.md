@@ -4,9 +4,9 @@ A bar for the [Claude Code](https://docs.claude.com/en/docs/claude-code) CLI tha
 
 ## Status
 
-Version 4.0 is in development and has no release yet, so the install commands below find nothing until 4.0.0 is out. Until then the bar runs from a checkout of this repository (see [Running from a checkout](#running-from-a-checkout)).
+Version 4.0 is in beta: 4.0.0-beta.1 is out to be tried, and 4.0.0 follows when it holds up. The install commands below install the beta.
 
-4.0.0 brings the platform with one plain skin. The DOOM and Minecraft skins of 3.x come after it, as 4.0 skins of their own.
+The bar comes with one plain skin, `minimal`. The DOOM and Minecraft skins are packages of this repository, which is a source of skins from the start: `/game-bar skin use doom` or `/game-bar skin use minecraft` downloads one and draws it.
 
 claude-game-bar 3.x, the Node.js and bash status line, is discontinued. Its last release, 3.1.1, remains on npm.
 
@@ -18,16 +18,18 @@ claude-game-bar 3.x, the Node.js and bash status line, is discontinued. Its last
 
 ## Installing
 
+If you use 3.x, remove it first with its own command, `claude-game-bar uninstall`, and then with `npm uninstall -g claude-game-bar`. Otherwise its hooks and status line stay in Claude Code's settings.
+
 On Windows, in PowerShell:
 
 ```powershell
-irm https://github.com/99LevelsUp/claude-game-bar/releases/latest/download/install.ps1 | iex
+irm https://github.com/99LevelsUp/claude-game-bar/releases/download/v4.0.0-beta.1/install.ps1 | iex
 ```
 
 On Linux:
 
 ```bash
-curl -fsSL https://github.com/99LevelsUp/claude-game-bar/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/99LevelsUp/claude-game-bar/releases/download/v4.0.0-beta.1/install.sh | sh
 ```
 
 The script downloads the binary for your system, compares it with its SHA-256 and has it install itself for your user: into `~/.claude/claude-game-bar/`, with the plugin `game-bar` in Claude Code and this repository as a source of skins. When it cannot run `claude` itself, it prints the commands for you to run. The bar shows in the next session you start.

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0-beta.1] - 2026-12-25
+
 Version 4.0 is a new program: a binary written in Rust, a mod for Claude Code and skins written in
 Luau. Nothing of 3.x is taken over, neither its settings nor its skins.
 
@@ -25,6 +27,12 @@ Luau. Nothing of 3.x is taken over, neither its settings nor its skins.
 - **Install scripts and signed releases.** `install.ps1` and `install.sh` need nothing but the
   system's own tools. The binary's manifest carries the owner's signature, and a plugin that was
   updated gets the binary of its version by itself.
+- **The skins `doom` and `minecraft`**, rebuilt in Luau, are packages of their own that the bar
+  downloads when they are chosen: `/game-bar skin use doom`, `/game-bar skin use minecraft`.
+- **Images.** A skin can draw pictures and sprites from its package, scaled to the cells of the
+  terminal.
+- **Usage headroom**, the health of the DOOM face, learns the ratio of the two limits only from
+  readings that belong together, so a reset of a limit no longer bends it.
 - **Metrics measured on demand:** what no skin shows is not measured. New are the lines added and
   removed, the state of the branch's pull request and histories over time.
 
@@ -32,7 +40,7 @@ Luau. Nothing of 3.x is taken over, neither its settings nor its skins.
 
 - **claude-game-bar 3.x**, the Node.js and bash status line, with its command, its npm packages and its
   TOML skins. It is discontinued; its last release, 3.1.1, remains on npm. The DOOM and Minecraft
-  skins come back as skins of 4.0 after 4.0.0.
+  skins are packages of 4.0 now, see above.
 
 ## [3.1.1] - 2026-11-25
 

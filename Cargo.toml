@@ -5,7 +5,7 @@ members = ["crates/gamebar-core", "crates/gamebar", "crates/xtask"]
 [workspace.package]
 # A 4.0 pre-release until the first 4.0 release. From that release on this
 # equals the release tag's version.
-version = "4.0.0-alpha.0"
+version = "4.0.0-beta.1"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
