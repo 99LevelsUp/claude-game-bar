@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gamebar_core::host::FsError;
-use gamebar_core::lua::{Entry, ErrorKind, Package, Script, ScriptError, Vars};
+use gamebar_core::lua::{Clock, Entry, ErrorKind, Package, Script, ScriptError, StepClock, Vars};
 use mlua::{Value, chunk::Compiler};
 
 /// A skin's package in memory.
@@ -36,11 +36,18 @@ fn package(files: &[(&str, &[u8])]) -> Rc<Files> {
     })
 }
 
+/// A script has so many steps, on every computer.
+fn clock() -> Rc<StepClock> {
+    Rc::new(StepClock::new(Duration::from_nanos(200)))
+}
+
+fn load_with(source: &str, clock: Rc<dyn Clock>) -> Result<Script, ScriptError> {
+    let files = package(&[("skin.luau", source.as_bytes())]);
+    Script::load(files, Vars::default(), clock)
+}
+
 fn load(source: &str) -> Result<Script, ScriptError> {
-    Script::load(
-        package(&[("skin.luau", source.as_bytes())]),
-        Vars::default(),
-    )
+    load_with(source, clock())
 }
 
 fn enter(script: &Script, entry: Entry) -> Result<Value, ScriptError> {
@@ -48,7 +55,7 @@ fn enter(script: &Script, entry: Entry) -> Result<Value, ScriptError> {
     script.enter(entry, |_| under.call(()))
 }
 
-/// Calls the function under the prompt, with time enough for a busy machine.
+/// Calls the function under the prompt, with the most time there is.
 fn call(script: &Script) -> Result<Value, ScriptError> {
     enter(script, Entry::Load)
 }
@@ -62,10 +69,28 @@ fn skin(body: &str) -> Script {
     load(&format!("surfaces.under = function() {body} end")).unwrap()
 }
 
+/// A skin whose time passes only when the test says so.
+fn timed(body: &str) -> (Script, Rc<StepClock>) {
+    let clock = Rc::new(StepClock::standing());
+    let source = format!("surfaces.under = function() {body} end");
+    (load_with(&source, clock.clone()).unwrap(), clock)
+}
+
 /// What `expression` gives inside a skin.
 fn eval(expression: &str) -> Value {
     call(&skin(&format!("return {expression}"))).unwrap()
 }
+
+/// Runs `call` as a surface function of `script`.
+fn during(script: &Script, call: impl FnOnce()) -> Result<(), ErrorKind> {
+    let result = script.enter(Entry::Surface, |_| {
+        call();
+        Ok(())
+    });
+    result.map_err(|e| e.kind)
+}
+
+const MS: Duration = Duration::from_millis(1);
 
 #[test]
 fn a_script_sees_exactly_these_globals() {
@@ -207,11 +232,11 @@ fn compiled_code_is_not_run() {
     let code = Compiler::new()
         .compile("surfaces.under = function() end")
         .unwrap();
-    let skin = Script::load(package(&[("skin.luau", &code)]), Vars::default());
+    let skin = Script::load(package(&[("skin.luau", &code)]), Vars::default(), clock());
     assert!(skin.is_err());
     let code = Compiler::new().compile("return 1").unwrap();
     let files = [("skin.luau", b"require('a')".as_slice()), ("a.luau", &code)];
-    assert!(Script::load(package(&files), Vars::default()).is_err());
+    assert!(Script::load(package(&files), Vars::default(), clock()).is_err());
 }
 
 const MARK: &str = "written by the skin";
@@ -273,7 +298,7 @@ fn a_module_is_a_file_of_the_package_and_runs_once() {
         ("lib/x.luau", b"return { n = require('y') }"),
         ("y.luau", b"return 7"),
     ]);
-    let script = Script::load(files.clone(), Vars::default()).unwrap();
+    let script = Script::load(files.clone(), Vars::default(), clock()).unwrap();
     assert_eq!(call(&script).unwrap(), Value::Number(7.0));
     assert_eq!(files.reads.get(), 3);
 }
@@ -281,7 +306,7 @@ fn a_module_is_a_file_of_the_package_and_runs_once() {
 #[test]
 fn a_module_that_fails_names_itself() {
     let failing = |files: &[(&str, &[u8])]| {
-        Script::load(package(files), Vars::default())
+        Script::load(package(files), Vars::default(), clock())
             .err()
             .unwrap()
             .message
@@ -319,7 +344,7 @@ fn only_plain_paths_inside_the_package_are_read() {
         ),
         ("img/face.png", &png),
     ]);
-    let script = Script::load(files, Vars::default()).unwrap();
+    let script = Script::load(files, Vars::default(), clock()).unwrap();
     let read = call(&script).unwrap();
     assert_eq!(read.as_string().unwrap().as_bytes(), png);
     for path in [
@@ -339,7 +364,9 @@ fn only_plain_paths_inside_the_package_are_read() {
         for reader in ["read", "require", "write"] {
             let source = format!("{reader}('{path}', 'x')");
             let files = package(&[("skin.luau", source.as_bytes())]);
-            let error = Script::load(files.clone(), Vars::default()).err().unwrap();
+            let error = Script::load(files.clone(), Vars::default(), clock())
+                .err()
+                .unwrap();
             assert!(
                 error.message.contains("a path inside the skin"),
                 "{reader} {path}: {error}"
@@ -349,13 +376,13 @@ fn only_plain_paths_inside_the_package_are_read() {
     }
 }
 
-/// Fails for running over its budget, within `most` milliseconds.
-fn is_over_budget(result: Result<Value, ScriptError>, start: Instant, most: u64) -> String {
+/// Luau asks often enough for a limit to mean something.
+fn in_time<T>(run: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let result = run();
     let took = start.elapsed();
-    let error = result.unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Budget, "{error}");
-    assert!(took < Duration::from_millis(most), "{took:?}");
-    error.message
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    result
 }
 
 #[test]
@@ -370,35 +397,59 @@ fn a_loop_without_an_end_stops_at_the_deadline() {
         (1, "string.find(string.rep('a', 5000), '.-.-.-.-b')"),
         (2, "\nrepeat until false"),
     ] {
-        let script = skin(body);
-        let start = Instant::now();
-        let message = is_over_budget(draw(&script), start, 500);
+        let error = in_time(|| draw(&skin(body))).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Budget, "{error}");
         assert_eq!(
-            message,
+            error.message,
             format!("skin.luau:{line}: ran past its 20 ms"),
             "{body}"
         );
     }
-    let start = Instant::now();
-    let error = load("while true do end").err().unwrap();
+    let error = in_time(|| load("while true do end")).err().unwrap();
     assert_eq!(error.message, "skin.luau:1: ran past its 200 ms");
-    assert!(start.elapsed() >= Duration::from_millis(200));
 }
 
 #[test]
 fn a_call_that_ended_too_late_by_itself_failed_too() {
-    let script = skin("return 1");
-    let result = script.enter(Entry::Surface, |lua| {
-        let slow = lua.create_function(|_, ()| {
-            std::thread::sleep(Duration::from_millis(60));
-            Ok(1)
-        })?;
-        slow.call::<Value>(())
-    });
-    assert_eq!(result.unwrap_err().kind, ErrorKind::Budget);
+    let (script, clock) = timed("return 1");
+    let late = Err(ErrorKind::Budget);
+    assert_eq!(during(&script, || clock.work(20 * MS)), late);
+    // What others do meanwhile does not count, until it is far too long for a frame.
+    script.begin_frame();
+    assert_eq!(during(&script, || clock.wait(299 * MS)), Ok(()));
+    draw(&script).unwrap();
+    assert_eq!(during(&script, || clock.wait(MS)), late);
+    let error = draw(&script).unwrap_err().message;
+    assert_eq!(error, "ran past the frame's 300 ms on the clock");
+    for (entry, most) in [(Entry::Resume, 300), (Entry::Load, 2000)] {
+        let takes = |time| {
+            script.begin_frame();
+            let result = script.enter(entry, |_| {
+                clock.wait(time);
+                Ok(())
+            });
+            result.map_err(|e| e.message)
+        };
+        assert_eq!(takes((most - 1) * MS), Ok(()));
+        let error = format!("ran past its {most} ms on the clock");
+        assert_eq!(takes(most * MS), Err(error));
+    }
+    for (entry, most) in [(Entry::Resume, 5), (Entry::Load, 200)] {
+        let works = |time| {
+            script.begin_frame();
+            let result = script.enter(entry, |_| {
+                clock.work(time);
+                Ok(())
+            });
+            result.map_err(|e| e.message)
+        };
+        assert_eq!(works((most - 1) * MS), Ok(()));
+        assert_eq!(works(most * MS), Err(format!("ran past its {most} ms")));
+    }
     // One that swallows the stop does not get away with it either.
     let caught = skin("pcall(function() while true do end end) return 1");
-    assert_eq!(draw(&caught).unwrap_err().kind, ErrorKind::Budget);
+    let error = in_time(|| draw(&caught)).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Budget);
 }
 
 #[test]
@@ -424,8 +475,7 @@ fn a_script_runs_only_inside_a_call() {
 fn a_call_inside_a_call_does_not_lengthen_or_end_it() {
     let script = skin("while true do end");
     let under = script.surface("under").unwrap();
-    let start = Instant::now();
-    let outer = script.enter(Entry::Surface, |_| {
+    let nested = |_: &_| {
         // The inner one has the shorter time of the two, and then the rest of the outer one.
         let inner = script.enter(Entry::Resume, |_| under.call::<()>(()));
         assert!(inner.unwrap_err().message.ends_with("ran past its 5 ms"));
@@ -433,29 +483,22 @@ fn a_call_inside_a_call_does_not_lengthen_or_end_it() {
         let error = inner.unwrap_err().message;
         assert!(error.ends_with("the time of the call around it"), "{error}");
         under.call::<()>(())
-    });
-    assert_eq!(outer.unwrap_err().kind, ErrorKind::Budget);
-    assert!(start.elapsed() < Duration::from_millis(150));
-    // The frame paid for it once: of its 30 ms something is left. A busy machine may sleep longer.
-    let is_time_left = |_| {
-        script.begin_frame();
-        let _ = script.enter(Entry::Surface, |_| {
-            let _ = script.enter(Entry::Surface, |_| {
-                std::thread::sleep(Duration::from_millis(16));
-                Ok(())
-            });
-            Ok(())
-        });
-        let error = script.enter(Entry::Surface, |_| under.call::<()>(()));
-        !error.unwrap_err().message.starts_with("ran past the frame")
     };
-    assert!((0..10).any(is_time_left));
+    let outer = in_time(|| script.enter(Entry::Surface, nested));
+    assert_eq!(outer.unwrap_err().kind, ErrorKind::Budget);
+    // The frame paid for it once: of its 30 ms something is left.
+    let (script, clock) = timed("return 1");
+    script.begin_frame();
+    let inner = || during(&script, || clock.work(16 * MS)).unwrap();
+    during(&script, inner).unwrap();
+    draw(&script).unwrap();
 }
 
 #[test]
 fn a_full_memory_is_reported_however_late_it_came() {
-    let result = skin("").enter(Entry::Surface, |_| {
-        std::thread::sleep(Duration::from_millis(30));
+    let (script, clock) = timed("");
+    let result = script.enter(Entry::Surface, |_| {
+        clock.work(30 * MS);
         Err::<(), _>(mlua::Error::MemoryError("full".into()))
     });
     assert_eq!(result.unwrap_err().kind, ErrorKind::Memory);
@@ -463,28 +506,18 @@ fn a_full_memory_is_reported_however_late_it_came() {
 
 #[test]
 fn the_calls_of_one_frame_share_its_time() {
-    let script = skin("return 1");
-    // Each takes less than its own 20 ms, or more when the machine is busy.
-    let nap = || {
-        script.enter(Entry::Surface, |_| {
-            std::thread::sleep(Duration::from_millis(9));
-            Ok(())
-        })
-    };
+    let (script, clock) = timed("return 1");
     script.begin_frame();
-    let error = (0..4)
-        .find_map(|_| nap().err())
-        .expect("36 ms do not fit into 30");
-    assert_eq!(error.kind, ErrorKind::Budget);
-    while nap().is_ok() {}
+    // Each takes less than its own 20 ms, and four of them more than the frame's 30.
+    let results = [(); 4].map(|()| during(&script, || clock.work(9 * MS)).is_ok());
+    assert_eq!(results, [true, true, true, false]);
     // Nothing is left for a call after them, not even a short one.
     let error = draw(&script).unwrap_err();
     assert_eq!(error.message, "ran past the frame's 30 ms");
     // Loading is not part of a frame, and the next frame has its own time.
     call(&script).unwrap();
     script.begin_frame();
-    let next = draw(&script).map_err(|e| e.message);
-    assert_ne!(next, Err(error.message));
+    draw(&script).unwrap();
 }
 
 #[test]

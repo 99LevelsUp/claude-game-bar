@@ -20,6 +20,7 @@ pub mod settings;
 mod skin_images;
 pub mod skin_package;
 pub mod skins;
+pub mod thread_clock;
 pub mod tool;
 pub mod vars_store;
 pub mod vars_sync;

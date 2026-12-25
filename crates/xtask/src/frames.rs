@@ -7,7 +7,7 @@ use gamebar::skin_package::SkinPackage;
 use gamebar::skins::folder;
 use gamebar_core::cells::{Cells, printable};
 use gamebar_core::glyph_sets::GlyphSets;
-use gamebar_core::lua::{ErrorKind, Frame, Package, Script, ScriptError, Surface, Vars};
+use gamebar_core::lua::{Frame, Package, Script, ScriptError, StepClock, Surface, Vars};
 use gamebar_core::metrics::catalogue::CATALOGUE;
 use gamebar_core::metrics::value::MetricValue::{
     Count, Counts, Duration, Enum, Items, Money, Percent, Ratio, Series, Time,
@@ -18,8 +18,6 @@ use gamebar_core::text::JoinedEmoji;
 
 /// How many refreshes there are, a second apart. The histories and trends need more than one.
 const REFRESHES: u32 = 4;
-/// How often it is tried on a machine so busy that a script runs out of its time.
-pub const TRIES: usize = 20;
 
 /// What a skin says, as it may be printed.
 fn clean(text: &str) -> String {
@@ -76,7 +74,9 @@ impl Skin {
             params: self.manifest.params(),
             ..Vars::default()
         };
-        Script::load(self.package.clone(), vars)
+        // So many steps for each call, on every computer.
+        let clock = StepClock::new(std::time::Duration::from_nanos(200));
+        Script::load(self.package.clone(), vars, Rc::new(clock))
     }
 }
 
@@ -190,31 +190,9 @@ fn values(n: u32, without: Option<&str>) -> Values {
 
 /// What `skin` shows in a room of `width` times `height` cells, without the metric `without`.
 pub fn show(skin: &Skin, width: usize, height: usize, without: Option<&str>) -> Shown {
-    let mut furthest = Shown::default();
-    for _ in 0..TRIES {
-        match try_show(skin, width, height, without) {
-            Ok(shown) => return shown,
-            Err(shown) if shown.all_rects.len() >= furthest.all_rects.len() => furthest = shown,
-            Err(_) => {}
-        }
-    }
-    let error = "the scripts ran out of time each time they were tried";
-    furthest.all_errors.push(error.into());
-    furthest.error = Some(error.into());
-    furthest
-}
-
-/// An error is what was found until a script ran out of time, which another try may not do.
-fn try_show(
-    skin: &Skin,
-    width: usize,
-    height: usize,
-    without: Option<&str>,
-) -> Result<Shown, Shown> {
     let script = match skin.load() {
         Ok(script) => script,
-        Err(e) if e.kind == ErrorKind::Budget => return Err(Shown::default()),
-        Err(e) => return Ok(Shown::failed(e.message)),
+        Err(e) => return Shown::failed(e.message),
     };
     let line = |line: String| line + "\n";
     let mut rects = String::new();
@@ -233,13 +211,6 @@ fn try_show(
         rects = lines.map(|l| line(clean(&l))).collect();
         all_rects += &rects;
         if let Some(e) = script.error(Surface::Under) {
-            if e.kind == ErrorKind::Budget {
-                return Err(Shown {
-                    all_rects,
-                    all_errors,
-                    ..Shown::default()
-                });
-            }
             let error = clean(&e.message);
             if !all_errors.contains(&error) {
                 all_errors.push(error);
@@ -251,18 +222,18 @@ fn try_show(
         all_errors.extend(script.take_notices().iter().map(|notice| clean(notice)));
     }
     if let Some(error) = all_errors.first() {
-        return Ok(Shown {
+        return Shown {
             error: Some(error.clone()),
             all_rects,
             all_errors,
             ..Shown::default()
-        });
+        };
     }
-    Ok(Shown {
+    Shown {
         rects,
         all_rects,
         cells: cells.lines().into_iter().map(line).collect(),
         error: None,
         all_errors,
-    })
+    }
 }

@@ -10,11 +10,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::ffi::c_void;
+use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use mlua::{Lua, Table, Value};
 
+use super::clock::{Clock, Time, Watch};
 use super::element;
 use super::error::{MESSAGES, Notices};
 use super::literal::{Key, Literal};
@@ -35,7 +37,7 @@ const SHORT: usize = 100;
 const NAME: usize = 40;
 /// How long one reading, or one search for shared tables, may take; far more than what can be saved
 /// needs.
-const TIME: Duration = Duration::from_millis(50);
+const TIME: Time = Time::within(Duration::from_millis(50));
 
 /// The type of a parameter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,16 +151,16 @@ fn key_to_lua(lua: &Lua, key: &Key) -> mlua::Result<Value> {
 struct Search {
     seen: HashSet<*const c_void>,
     shared: HashSet<*const c_void>,
-    until: Instant,
+    watch: Watch,
 }
 
 impl Search {
     /// What is found; None when there is too much to tell.
-    fn run(vars: &Table) -> Option<HashSet<*const c_void>> {
+    fn run(vars: &Table, clock: Rc<dyn Clock>) -> Option<HashSet<*const c_void>> {
         let mut search = Search {
             seen: HashSet::from([vars.to_pointer()]),
             shared: HashSet::new(),
-            until: Instant::now() + TIME,
+            watch: Watch::start(clock, TIME),
         };
         // Tables that are too deep to be saved can be there too.
         search.walk(vars, 3 * LEVELS).then_some(search.shared)
@@ -170,7 +172,7 @@ impl Search {
         let gone_through = table.for_each::<Value, Value>(|key, value| {
             // A table can be a key as well.
             let is_ok = [key, value].iter().all(|value| match value {
-                _ if Instant::now() > self.until => false,
+                _ if self.watch.is_over() => false,
                 Value::Table(inner) if !self.seen.insert(inner.to_pointer()) => {
                     self.shared.insert(inner.to_pointer());
                     true
@@ -273,24 +275,24 @@ struct Reader {
     /// What this variable may still have, and all that are read.
     left: Room,
     left_for_all: Room,
-    until: Instant,
+    watch: Watch,
     /// The changes that were found.
     found: BTreeSet<Key>,
 }
 
 impl Reader {
-    fn new() -> Reader {
+    fn new(watch: Watch) -> Reader {
         Reader {
             path: Vec::new(),
             left: Room::ONE,
             left_for_all: Room::ALL,
-            until: Instant::now() + TIME,
+            watch,
             found: BTreeSet::new(),
         }
     }
 
     fn is_over(&self) -> bool {
-        self.left_for_all.entries == 0 || Instant::now() > self.until
+        self.left_for_all.entries == 0 || self.watch.is_over()
     }
 
     fn spend(&mut self, bytes: usize, entries: usize) -> Result<(), Stop> {
@@ -367,6 +369,7 @@ impl Reader {
 
 /// The variables of one Luau state.
 pub(super) struct State {
+    clock: Rc<dyn Clock>,
     /// The table that the script has.
     table: Table,
     params: Vec<Param>,
@@ -387,9 +390,10 @@ pub(super) struct State {
 
 impl State {
     /// The variables a skin starts with, and the table that holds them.
-    pub fn new(lua: &Lua, vars: Vars) -> mlua::Result<(State, Table)> {
+    pub fn new(lua: &Lua, vars: Vars, clock: Rc<dyn Clock>) -> mlua::Result<(State, Table)> {
         let table = lua.create_table()?;
         let mut state = State {
+            clock,
             table: table.clone(),
             params: vars.params,
             base: vars.stored,
@@ -552,6 +556,7 @@ impl State {
     fn read(&mut self, lua: &Lua) -> mlua::Result<(bool, bool)> {
         let mut large = Vec::new();
         let mut is_new = false;
+        let watch = Watch::start(self.clock.clone(), TIME);
         for key in self.names() {
             let value: Value = self.table.raw_get(key_to_lua(lua, &key)?)?;
             let is_large = match &value {
@@ -563,7 +568,7 @@ impl State {
                 large.push(key);
                 continue;
             }
-            self.note(&mut Reader::new(), &key, &value);
+            self.note(&mut Reader::new(watch.clone()), &key, &value);
             if value.is_nil() && !self.base.contains_key(&key) {
                 // There is nothing to remove, so its default is back at once.
                 self.changes.remove(&key);
@@ -574,7 +579,7 @@ impl State {
         let is_first_due = start.is_some();
         let start = start.map_or(0, |next| large.partition_point(|key| *key < next));
         large.rotate_left(start);
-        let mut reader = Reader::new();
+        let mut reader = Reader::new(Watch::start(self.clock.clone(), TIME));
         let mut is_all = true;
         for (i, key) in large.iter().enumerate() {
             let value: Value = self.table.raw_get(key_to_lua(lua, key)?)?;
@@ -679,7 +684,7 @@ impl State {
             return Ok(is_new);
         }
         self.unfreeze(lua)?;
-        let shared = Search::run(&self.table);
+        let shared = Search::run(&self.table, self.clock.clone());
         for key in to_put {
             self.put(lua, key, shared.as_ref())?;
         }

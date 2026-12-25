@@ -5,7 +5,7 @@ mod common;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use common::{OneFile, values};
+use common::{OneFile, clock, values};
 use gamebar_core::cells::Cells;
 use gamebar_core::glyph_sets::GlyphSets;
 use gamebar_core::lua::{
@@ -36,7 +36,7 @@ struct Session {
 impl Session {
     fn of(chosen: Option<Skin>, minimal: &str, hangs: u32) -> Session {
         Session {
-            stage: Stage::new(chosen, skin("minimal", minimal), hangs),
+            stage: Stage::new(chosen, skin("minimal", minimal), hangs, clock()),
             now: 0.0,
             surfaces: BOTH,
         }

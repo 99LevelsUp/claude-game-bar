@@ -5,15 +5,21 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gamebar_core::cells::Cells;
 use gamebar_core::glyph_sets::GlyphSets;
 use gamebar_core::host::FsError;
-use gamebar_core::lua::{Change, Frame, Package, Script, Surface, Vars};
+use gamebar_core::lua::{Change, Clock, Frame, Package, Script, StepClock, Surface, Vars};
 use gamebar_core::metrics::value::{MetricValue, Values};
 use gamebar_core::text::{JoinedEmoji, strip_ansi};
 
 pub struct OneFile(pub String);
+
+/// The clock of the tests that are not about time: a script has so many steps, on every computer.
+pub fn clock() -> Rc<StepClock> {
+    Rc::new(StepClock::new(Duration::from_nanos(200)))
+}
 
 impl Package for OneFile {
     fn read(&self, path: &str, _: usize) -> Result<Vec<u8>, FsError> {
@@ -21,6 +27,19 @@ impl Package for OneFile {
             "skin.luau" => Ok(self.0.clone().into_bytes()),
             _ => Err(FsError::NotFound),
         }
+    }
+}
+
+/// Real time, of which the processor worked for nobody: only the longest limits hold.
+struct RealTime(Instant);
+
+impl Clock for RealTime {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+
+    fn worked(&self) -> Duration {
+        Duration::ZERO
     }
 }
 
@@ -40,7 +59,16 @@ impl Skin {
     }
 
     pub fn with_vars(source: &str, vars: Vars) -> Skin {
-        let script = Script::load(Rc::new(OneFile(source.to_owned())), vars);
+        Skin::with_clock(source, vars, clock())
+    }
+
+    /// A skin that is stopped when it takes long in fact, whatever it does.
+    pub fn in_real_time(source: &str) -> Skin {
+        Skin::with_clock(source, Vars::default(), Rc::new(RealTime(Instant::now())))
+    }
+
+    fn with_clock(source: &str, vars: Vars, clock: Rc<dyn Clock>) -> Skin {
+        let script = Script::load(Rc::new(OneFile(source.to_owned())), vars, clock);
         Skin {
             script: script.unwrap_or_else(|e| panic!("{e}")),
             now: Cell::new(0.0),

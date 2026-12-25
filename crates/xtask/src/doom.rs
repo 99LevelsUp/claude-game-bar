@@ -13,7 +13,7 @@ use gamebar_core::text::strip_ansi;
 
 use crate::frames::{Skin, show};
 use crate::golden::repository;
-use crate::play::{play, tried};
+use crate::play::play;
 
 const SIZE: (usize, usize) = (80, 5);
 
@@ -49,23 +49,21 @@ fn reaction(flash: Option<&str>, health: f64) -> Values {
 
 /// The faces that are new at each quarter of a second, each with that quarter.
 fn faces(steps: &[(Values, u32)]) -> Vec<(u32, String)> {
-    tried(|| {
-        let skin = doom();
-        let package = Rc::new(Noting {
-            inner: skin.package.clone(),
-            faces: RefCell::default(),
-        });
-        let skin = Skin {
-            package: package.clone(),
-            ..skin
-        };
-        let mut faces = Vec::new();
-        play(&skin, SIZE, GlyphSets::default(), steps, |quarter, _| {
-            let new = package.faces.take().into_iter();
-            faces.extend(new.map(|face| (quarter, face)));
-        })?;
-        Some(faces)
-    })
+    let skin = doom();
+    let package = Rc::new(Noting {
+        inner: skin.package.clone(),
+        faces: RefCell::default(),
+    });
+    let skin = Skin {
+        package: package.clone(),
+        ..skin
+    };
+    let mut faces = Vec::new();
+    play(&skin, SIZE, GlyphSets::default(), steps, |quarter, _| {
+        let new = package.faces.take().into_iter();
+        faces.extend(new.map(|face| (quarter, face)));
+    });
+    faces
 }
 
 /// The one face that is drawn while the reaction is this one.
@@ -122,27 +120,19 @@ fn the_face_follows_what_happens() {
 
 #[test]
 fn a_calm_face_looks_elsewhere_every_two_seconds() {
-    let (changes, looks) = tried(|| {
-        let mut looks = BTreeSet::new();
-        let mut last = None;
-        let mut changes = Vec::new();
-        let steps = [(reaction(None, 2.0), 12)];
-        play(
-            &doom(),
-            SIZE,
-            GlyphSets::default(),
-            &steps,
-            |quarter, lines| {
-                if last.as_ref().is_some_and(|last| *last != lines) {
-                    changes.push(quarter);
-                }
-                looks.insert(lines.clone());
-                last = Some(lines);
-            },
-        )?;
-        Some((changes, looks.len()))
+    let mut looks = BTreeSet::new();
+    let mut last = None;
+    let mut changes = Vec::new();
+    let steps = [(reaction(None, 2.0), 12)];
+    let glyphs = GlyphSets::default();
+    play(&doom(), SIZE, glyphs, &steps, |quarter, lines| {
+        if last.as_ref().is_some_and(|last| *last != lines) {
+            changes.push(quarter);
+        }
+        looks.insert(lines.clone());
+        last = Some(lines);
     });
-    assert_eq!((changes.len(), looks), (5, 3), "{changes:?}");
+    assert_eq!((changes.len(), looks.len()), (5, 3), "{changes:?}");
     for (quarter, second) in changes.iter().zip([2, 4, 6, 8, 10]) {
         assert!(
             (4 * second..=4 * second + 1).contains(quarter),
@@ -176,12 +166,9 @@ fn a_count_that_comes_later_is_whole() {
         (GlyphSets::default(), ["👹", "🎯", "💢"]),
         (words, ["ag", "tk", "err"]),
     ] {
-        let lines = tried(|| {
-            let mut all = Vec::new();
-            play(&doom(), SIZE, glyphs, &steps, |_, lines| {
-                all.push(strip_ansi(&lines.join("\n")));
-            })?;
-            Some(all)
+        let mut lines = Vec::new();
+        play(&doom(), SIZE, glyphs, &steps, |_, now| {
+            lines.push(strip_ansi(&now.join("\n")));
         });
         let (before, after) = (&lines[15], &lines[31]);
         for (mark, count) in marks.into_iter().zip(["7 ", "12/34 ", "56 "]) {
