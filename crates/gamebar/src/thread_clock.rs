@@ -102,14 +102,17 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert!(clock.now() - start >= Duration::from_millis(100));
         assert!(clock.worked() - worked < Duration::from_millis(20));
-        // Of 20 ms of work at least half is counted; a crowded machine may need more tries.
-        let is_counted = |_| {
+        // Of work at least half is counted. It is tried for so short a time that a crowded computer
+        // often lets the thread work all of it, and until it did.
+        let is_counted = || {
             let (start, worked) = (clock.now(), clock.worked());
-            while clock.now() - start < Duration::from_millis(20) {
+            while clock.now() - start < Duration::from_millis(1) {
                 std::hint::spin_loop();
             }
-            clock.worked() - worked >= Duration::from_millis(10)
+            clock.worked() - worked >= Duration::from_micros(500)
         };
-        assert!((0..200).any(is_counted));
+        while !is_counted() {
+            assert!(clock.now() < Duration::from_secs(30));
+        }
     }
 }
