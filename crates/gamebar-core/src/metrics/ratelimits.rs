@@ -38,8 +38,9 @@ fn carry(old: &Value, new: &Map<String, Value>, known: &[&str]) -> Map<String, V
 //   the same usage is a bigger %-step of the smaller cap, so   k = d(p5)/d(p7) = cap7d / cap5h
 //
 // k is a stable property of the plan, so the climbs of both windows are summed and k is the ratio of
-// the sums. The two climbs must come from the same use: a step between two readings counts only when
-// both readings know both windows and neither window was reset in between. In a step over a reset
+// the sums. The two climbs must come from the same use. So a step goes from one pair of readings to
+// the next, each pair told by one session at once: the pool may put together windows seen at different
+// times. It counts only when neither window was reset in between. In a step over a reset
 // part of the climb is lost with the old window, and the 5h window resets up to 33 times as often as
 // the 7d one, so counting such steps makes k too small. With cap5h normalised to 100 health points
 // the 7d window holds k*100, so the remaining 7d budget in 5h units is (100 - p7) * k.
@@ -67,37 +68,43 @@ pub struct Used {
     pub resets_at: Option<f64>,
 }
 
+/// Are the two readings of one window, as far as their reset times tell?
+fn same_window(a: Used, b: Used) -> bool {
+    match (a.resets_at, b.resets_at) {
+        (Some(a), Some(b)) => (a - b).abs() <= SAME_WINDOW_S,
+        _ => true,
+    }
+}
+
 /// How far a window climbed from one reading to the next, or None when that cannot be told: the
 /// window was reset in between, or it is full, where use goes on but the percentage does not. When
 /// a reset time is not known, only a drop tells of a reset.
 fn climb(from: Used, to: Used) -> Option<f64> {
-    let same = match (from.resets_at, to.resets_at) {
-        (Some(a), Some(b)) => (a - b).abs() <= SAME_WINDOW_S,
-        _ => true,
-    };
-    (same && from.pct <= to.pct && to.pct < 100.0).then_some(to.pct - from.pct)
+    (same_window(from, to) && from.pct <= to.pct && to.pct < 100.0).then_some(to.pct - from.pct)
 }
 
-/// `prev` is the accumulator `{ p5, p7, r5, r7, sum5, sum7 }` or null (the last percents, when their
-/// windows reset, and the summed climbs), `five` and `seven` the readings now. Returns the headroom
-/// (0..100) and the accumulator to keep. A window that is not known counts as unused.
-pub fn rate_headroom(
-    prev: &Value,
-    five: Option<Used>,
-    seven: Option<Used>,
-) -> (f64, Map<String, Value>) {
-    let last = |pct: &str, resets_at: &str| {
-        Some(Used {
+/// The learned sums of the 5h and the 7d climbs. Sums that this never leaves behind, in a new or a
+/// damaged accumulator, are replaced by the assumed ones.
+fn learned_sums(state: &Value) -> (f64, f64) {
+    let sum = |k: &str| state[k].as_f64().filter(|s| *s > 0.0);
+    sum("sum5")
+        .zip(sum("sum7").filter(|s| *s < HALVE_AT))
+        .unwrap_or((START_POINTS * K_START, START_POINTS))
+}
+
+/// The accumulator `{ p5, p7, r5, r7, sum5, sum7 }` (the last percents, when their windows reset, and
+/// the summed climbs) after a session told `five` and `seven` at once. `prev` is the one before, or
+/// null.
+pub fn learn_ratio(prev: &Value, five: Used, seven: Used) -> Map<String, Value> {
+    let step = |pct: &str, resets_at: &str, to: Used| {
+        let from = Used {
             pct: prev[pct].as_f64().filter(|p| (0.0..=100.0).contains(p))?,
             resets_at: prev[resets_at].as_f64(),
-        })
+        };
+        climb(from, to)
     };
-    let step = |from: Option<Used>, to: Option<Used>| climb(from?, to?);
-    let sum = |k: &str| prev[k].as_f64().filter(|s| *s > 0.0);
-    let (mut sum5, mut sum7) = sum("sum5")
-        .zip(sum("sum7"))
-        .unwrap_or((START_POINTS * K_START, START_POINTS));
-    if let (Some(d5), Some(d7)) = (step(last("p5", "r5"), five), step(last("p7", "r7"), seven)) {
+    let (mut sum5, mut sum7) = learned_sums(prev);
+    if let (Some(d5), Some(d7)) = (step("p5", "r5", five), step("p7", "r7", seven)) {
         sum5 += d5;
         sum7 += d7;
         while sum7 >= HALVE_AT {
@@ -105,20 +112,24 @@ pub fn rate_headroom(
             sum7 /= 2.0;
         }
     }
-    let left = |w: Option<Used>| 100.0 - w.map_or(0.0, |w| w.pct);
-    let k = (sum5 / sum7).clamp(K_LO, K_HI);
-    let headroom = left(five).min(left(seven) * k);
-
-    let known = |v: Option<f64>| v.map_or(Value::Null, num);
-    let state = Map::from_iter([
-        ("p5".to_owned(), known(five.map(|w| w.pct))),
-        ("p7".to_owned(), known(seven.map(|w| w.pct))),
-        ("r5".to_owned(), known(five.and_then(|w| w.resets_at))),
-        ("r7".to_owned(), known(seven.and_then(|w| w.resets_at))),
+    let resets_at = |w: Used| w.resets_at.map_or(Value::Null, num);
+    Map::from_iter([
+        ("p5".to_owned(), num(five.pct)),
+        ("p7".to_owned(), num(seven.pct)),
+        ("r5".to_owned(), resets_at(five)),
+        ("r7".to_owned(), resets_at(seven)),
         ("sum5".to_owned(), num(sum5)),
         ("sum7".to_owned(), num(sum7)),
-    ]);
-    (headroom.clamp(0.0, 100.0), state)
+    ])
+}
+
+/// The headroom (0..100) by what the accumulator `state` has learned. A window that is not known
+/// counts as unused.
+pub fn rate_headroom(state: &Value, five: Option<Used>, seven: Option<Used>) -> f64 {
+    let (sum5, sum7) = learned_sums(state);
+    let k = (sum5 / sum7).clamp(K_LO, K_HI);
+    let left = |w: Option<Used>| 100.0 - w.map_or(0.0, |w| w.pct);
+    left(five).min(left(seven) * k).clamp(0.0, 100.0)
 }
 
 /// How long a file that is there but cannot be read or parsed is left alone before it is replaced:
@@ -600,18 +611,30 @@ impl Step {
         };
         let mut new_health = None;
         if let Some(input) = &self.health {
-            // The accumulator follows the merged readings, the ones every session draws.
+            // The headroom is of the merged readings, the ones every session draws.
             let rl = merged.as_ref().unwrap_or(&input.own);
             let five = reading("five_hour", rl, input.now5);
             let seven = reading("seven_day", rl, input.now7);
             if five.is_some() || seven.is_some() {
                 let prev = &doc.health;
-                let (headroom, state) = rate_headroom(prev, five, seven);
-                let state = Value::Object(carry(prev, &state, &HEALTH_FIELDS));
-                if stringify(&state) != stringify(prev) {
-                    new_health = Some(state);
+                // The session's own pair teaches the ratio when it is what the pool holds now.
+                let own = self.pool.as_ref().map_or(&input.own, |p| &p.mine);
+                let told = |k: &str, now: f64, pooled: Option<Used>| {
+                    let own = reading(k, own, now)?;
+                    pooled.filter(|p| p.pct == own.pct && same_window(*p, own))
+                };
+                if let (Some(five), Some(seven)) = (
+                    told("five_hour", input.now5, five),
+                    told("seven_day", input.now7, seven),
+                ) {
+                    let state = learn_ratio(prev, five, seven);
+                    let state = Value::Object(carry(prev, &state, &HEALTH_FIELDS));
+                    if stringify(&state) != stringify(prev) {
+                        new_health = Some(state);
+                    }
                 }
-                out.headroom = Some(headroom);
+                let state = new_health.as_ref().unwrap_or(prev);
+                out.headroom = Some(rate_headroom(state, five, seven));
             }
         }
         // A file that does not parse right now is left alone for a while, since writing over it
