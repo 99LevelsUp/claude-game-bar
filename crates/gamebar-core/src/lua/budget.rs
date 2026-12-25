@@ -112,11 +112,11 @@ impl Budget {
         };
         let allowed = own.min(rest);
         let over = |at: &str, left: Time| {
-            // On the clock it is over although there was work left.
-            let (limit, own, frame, by) = if left.worked.is_zero() || !left.passed.is_zero() {
-                (allowed.worked, own.worked, FRAME.worked, "")
-            } else {
+            let is_on_the_clock = left.passed.is_zero() && !left.worked.is_zero();
+            let (limit, own, frame, by) = if is_on_the_clock {
                 (allowed.passed, own.passed, FRAME.passed, " on the clock")
+            } else {
+                (allowed.worked, own.worked, FRAME.worked, "")
             };
             let whose = match outer {
                 _ if limit == own => format!("its {} ms{by}", own.as_millis()),
@@ -158,7 +158,7 @@ impl Budget {
     }
 
     /// Takes `time` from what is left of the frame.
-    pub fn charge(&self, time: Time) {
+    fn charge(&self, time: Time) {
         self.left.set(self.left.get().less(time));
     }
 

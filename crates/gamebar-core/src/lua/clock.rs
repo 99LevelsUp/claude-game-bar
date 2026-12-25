@@ -74,7 +74,6 @@ impl Time {
         }
     }
 
-    /// The moment it is now.
     pub fn now(clock: &dyn Clock) -> Self {
         Self {
             worked: clock.worked(),
@@ -106,7 +105,6 @@ impl Time {
         }
     }
 
-    /// Whether nothing is left of one of the two.
     pub fn is_over(self) -> bool {
         self.worked.is_zero() || self.passed.is_zero()
     }
@@ -133,12 +131,10 @@ impl Watch {
         }
     }
 
-    /// The time since it started.
     pub fn elapsed(&self) -> Time {
         self.start.elapsed(self.clock.as_ref())
     }
 
-    /// What is left of its time.
     pub fn left(&self) -> Time {
         self.allowed.less(self.elapsed())
     }

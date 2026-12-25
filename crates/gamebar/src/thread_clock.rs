@@ -61,7 +61,6 @@ impl ThreadClock {
     }
 }
 
-/// The cycles this thread has used.
 #[cfg(windows)]
 fn cycles() -> u64 {
     use windows_sys::Win32::System::Threading::GetCurrentThread;
