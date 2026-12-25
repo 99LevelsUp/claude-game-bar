@@ -7,7 +7,7 @@ use gamebar_core::text::strip_ansi;
 
 use crate::frames::{Skin, items, show, task};
 use crate::golden::repository;
-use crate::play::{play_resized, tried};
+use crate::play::play_resized;
 
 const WHITE: &str = "38;2;255;255;255";
 
@@ -21,13 +21,11 @@ fn frames(
     glyphs: GlyphSets,
     steps: &[(Values, u32)],
 ) -> Vec<Vec<String>> {
-    tried(|| {
-        let mut all = Vec::new();
-        play_resized(&minecraft(), &size, glyphs, steps, |_, lines| {
-            all.push(lines);
-        })?;
-        Some(all)
-    })
+    let mut all = Vec::new();
+    play_resized(&minecraft(), size, glyphs, steps, |_, lines| {
+        all.push(lines);
+    });
+    all
 }
 
 /// The lines, with their colours, at the end of each of `steps`.

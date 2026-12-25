@@ -38,6 +38,19 @@ impl Entry {
             Entry::Scale => 50,
         })
     }
+
+    /// On the clock a call may take as long as a whole frame: how long a busy computer lets it wait
+    /// does not depend on how much it has to do.
+    fn time(self) -> Time {
+        let own = Time::within(self.limit());
+        match self {
+            Entry::Load => own,
+            _ => Time {
+                passed: FRAME.passed,
+                ..own
+            },
+        }
+    }
 }
 
 /// The time of the running call and what is left of the frame.
@@ -90,8 +103,7 @@ impl Budget {
         entry: Entry,
         call: impl FnOnce() -> mlua::Result<T>,
     ) -> Result<T, ScriptError> {
-        let limit = entry.limit();
-        let own = Time::within(limit);
+        let own = entry.time();
         let outer = self.running.borrow().as_ref().map(Watch::left);
         let rest = match outer {
             Some(left) => left,
@@ -99,11 +111,17 @@ impl Budget {
             None => self.left.get(),
         };
         let allowed = own.min(rest);
-        let over = |at: &str| {
+        let over = |at: &str, left: Time| {
+            // On the clock it is over although there was work left.
+            let (limit, own, frame, by) = if left.worked.is_zero() || !left.passed.is_zero() {
+                (allowed.worked, own.worked, FRAME.worked, "")
+            } else {
+                (allowed.passed, own.passed, FRAME.passed, " on the clock")
+            };
             let whose = match outer {
-                _ if allowed == own => format!("its {} ms", limit.as_millis()),
+                _ if limit == own => format!("its {} ms{by}", own.as_millis()),
                 Some(_) => "the time of the call around it".to_string(),
-                None => format!("the frame's {} ms", FRAME.worked.as_millis()),
+                None => format!("the frame's {} ms{by}", frame.as_millis()),
             };
             ScriptError {
                 kind: ErrorKind::Budget,
@@ -111,9 +129,9 @@ impl Budget {
             }
         };
         // An animation that is stopped is over, so it does not start in what is left of a frame.
-        let is_cut = entry == Entry::Resume && outer.is_none() && allowed != own;
+        let is_cut = entry == Entry::Resume && outer.is_none() && allowed.worked < own.worked;
         if allowed.is_over() || is_cut {
-            return Err(over(""));
+            return Err(over("", allowed));
         }
         self.stopped_at.take();
         self.calls.set(self.calls.get() + 1);
@@ -127,8 +145,9 @@ impl Budget {
         }
         // A full memory needs more than a stop, however long the call took.
         let is_out_of_memory = matches!(&result, Err(e) if e.kind == ErrorKind::Memory);
-        if allowed.less(took).is_over() && !is_out_of_memory {
-            return Err(over(&self.stopped_at.take().unwrap_or_default()));
+        let left = allowed.less(took);
+        if left.is_over() && !is_out_of_memory {
+            return Err(over(&self.stopped_at.take().unwrap_or_default(), left));
         }
         result
     }

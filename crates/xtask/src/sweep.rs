@@ -139,7 +139,7 @@ mod tests {
             let is_it = |(height, what): &(usize, String)| *height == 1 && what.contains(part);
             assert!(found.keys().any(is_it), "{part}: {found:?}");
         }
-        // Nor does a script that runs out of time each time, be it at once.
+        // Nor does a script that runs out of time, be it at once.
         for script in [
             "surfaces.under = function()
                 animate(function() wait(1) while true do end end)
@@ -150,7 +150,10 @@ mod tests {
         ] {
             let shown = show(&self::skin(script), 58, 1, None);
             assert!(wrong(&shown.all_rects).count() > 0, "{shown:?}");
-            assert!(shown.all_errors[0].contains("out of time"), "{shown:?}");
+            assert!(
+                shown.all_errors[0].ends_with("ran past its 5 ms"),
+                "{shown:?}"
+            );
         }
     }
 

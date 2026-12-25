@@ -180,8 +180,11 @@ reads nothing. The bar draws at most ten times a second.
 
 A skin is one Luau state (`lua/mod.rs`). It has a chosen part of Luau's library, the bar's own
 (`skin-lib/stdlib.luau`), and the tables `metrics`, `vars` and `surfaces`; nothing in it reaches the
-network, a process or a file outside the skin's folder. Every call has a deadline (`lua/budget.rs`), all
-calls of a frame share one, and the state has a memory cap.
+network, a process or a file outside the skin's folder. Every call has a time limit (`lua/budget.rs`), all
+calls of a frame share one, and the state has a memory cap. A limit counts the processor's time; on
+the clock a frame and loading have ten times as much (`lua/clock.rs`). The core gets both clocks from outside: the bar's are
+in `thread_clock.rs`, and those of tests and `cargo xtask golden` count a script's steps instead, so
+that the result does not depend on the computer.
 
 - **Elements are plain tables** (`lua/element.rs`). A script changes one by writing into it, which tells
   nobody, so the bar compares the live tree once after scripts ran. The comparison reads raw tables and

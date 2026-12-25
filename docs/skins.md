@@ -214,7 +214,8 @@ writes it. To load one that you changed by hand, choose another skin and then th
 
 There is no network, no process and no other file, and no `loadstring`, `getfenv`, `setfenv` or
 `rawset`. Loading may take 200 ms, a surface function 20 ms, a coroutine 5 ms between two `wait`s, all
-scripts of one frame 30 ms, and the skin 32 MiB of memory.
+scripts of one frame 30 ms, and the skin 32 MiB of memory. What counts is the time the processor works
+for the skin, so a busy computer stops no skin. On the clock a frame may take 300 ms and loading 2 s.
 
 What fails shows its error with file and line in a row on its surface and a red `!` in the last cell. When
 nothing of the skin can be drawn, the minimal skin stands in until it can.

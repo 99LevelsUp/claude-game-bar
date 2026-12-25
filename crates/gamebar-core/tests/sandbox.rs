@@ -407,9 +407,24 @@ fn a_call_that_ended_too_late_by_itself_failed_too() {
     assert_eq!(during(&script, || clock.work(20 * MS)), late);
     // What others do meanwhile does not count, until it is far too long for a frame.
     script.begin_frame();
-    assert_eq!(during(&script, || clock.wait(199 * MS)), Ok(()));
-    script.begin_frame();
-    assert_eq!(during(&script, || clock.wait(200 * MS)), late);
+    assert_eq!(during(&script, || clock.wait(299 * MS)), Ok(()));
+    draw(&script).unwrap();
+    assert_eq!(during(&script, || clock.wait(MS)), late);
+    let error = draw(&script).unwrap_err().message;
+    assert_eq!(error, "ran past the frame's 300 ms on the clock");
+    for (entry, most) in [(Entry::Resume, 300), (Entry::Load, 2000)] {
+        let takes = |time| {
+            script.begin_frame();
+            let result = script.enter(entry, |_| {
+                clock.wait(time);
+                Ok(())
+            });
+            result.map_err(|e| e.message)
+        };
+        assert_eq!(takes((most - 1) * MS), Ok(()));
+        let error = format!("ran past its {most} ms on the clock");
+        assert_eq!(takes(most * MS), Err(error));
+    }
     // One that swallows the stop does not get away with it either.
     let caught = skin("pcall(function() while true do end end) return 1");
     assert_eq!(draw(&caught).unwrap_err().kind, ErrorKind::Budget);

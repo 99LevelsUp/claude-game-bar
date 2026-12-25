@@ -290,7 +290,6 @@ fn a_wrong_element_stays_wrong_until_it_is_mended() {
 #[test]
 fn a_tree_has_a_limit_to_its_depth_and_size() {
     let nested = |depth: usize| {
-        // Made while the skin loads: a surface function has less time than a busy machine needs.
         let skin = Skin::new(&format!(
             "local t = text {{ value = 'x' }} for _ = 2, {depth} do t = grid {{ t }} end
             surfaces.under = function() return t end"
