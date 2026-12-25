@@ -124,7 +124,7 @@ mod tests {
             while clock.now() - start < Duration::from_millis(1) {
                 std::hint::spin_loop();
             }
-            clock.worked() - worked >= Duration::from_micros(500)
+            (clock.worked() - worked) * 2 >= clock.now() - start
         };
         while !is_counted() {
             assert!(clock.now() < Duration::from_secs(30));
