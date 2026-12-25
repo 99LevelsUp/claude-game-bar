@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use gamebar::lock::FileLock;
 use gamebar::settings;
 use gamebar::skins::folder::find;
-use session::{LONG, User};
+use serde_json::Value;
+use session::{LONG, Session, User};
 use source_server::{file, skin};
 
 /// The files under `dir` with what is in them, and the folders with nothing.
@@ -92,6 +93,27 @@ fn a_downloaded_skin_is_copied_and_drawn_by_every_session() {
         let why = s.ask(&format!("dev {name}"));
         assert!(why.contains(part), "{why}");
     }
+}
+
+#[test]
+fn an_image_appears_and_changes_with_its_file() {
+    let u = User::new();
+    let script = "surfaces.under = function() return row { text { value = 'face' }, image { src = 'a.png' } } end";
+    u.own("face", "", "");
+    fs::write(u.dir().join("skins/face/skin.luau"), script).unwrap();
+    let has = |s: &Session, color: &str| {
+        let is_it = |l: &Value| l["text"].as_str().is_some_and(|t| t.contains(color));
+        s.line(LONG, |l| l["type"] == "frame" && is_it(l)).is_some()
+    };
+    let faces = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skins/test");
+    let file = u.dir().join("skins/face/a.png");
+    let mut s = u.session();
+    s.ask("use face");
+    assert!(s.shows("face"));
+    fs::copy(faces.join("calm.png"), &file).unwrap();
+    assert!(has(&s, "48;2;240;200;60"));
+    fs::copy(faces.join("hurt.png"), &file).unwrap();
+    assert!(has(&s, "48;2;210;50;40"));
 }
 
 #[test]

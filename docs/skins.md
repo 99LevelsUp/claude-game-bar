@@ -79,6 +79,7 @@ and checks what you write.
 | `bar`, `meter` | how much, in eighths of a cell or in whole glyphs |
 | `graph`, `sparkline`, `columns` | a series |
 | `list` | a window over many items |
+| `image`, `sprite` | a picture, or one frame of several |
 
 `row`, `box` and the others are plain Luau in `skin-lib/stdlib.luau`. A component of your own is a
 function that returns an element, like `gauge` above. `styled(text, { color = "gray" })` is `text` with
@@ -93,6 +94,47 @@ where that does not depend on what is in it.
 **Colours** are `#rrggbb`, `#rrggbbaa`, a CSS name or `transparent`. The bar does not know the terminal's
 background, so on it a partly transparent colour is as good as none. A cell of a terminal has two
 colours at most, one of the glyph and one behind it, whatever lies on top of what.
+
+## Images
+
+```luau
+local face = sprite {
+	frames = { calm = "calm.png", hurt = "hurt.png" },
+	frame = "calm",
+	max_ch_height = 5,
+}
+
+animate(function()
+	while true do
+		face.frame = if (metrics.context.used.value or 0) > 80 then "hurt" else "calm"
+		wait(1)
+	end
+end)
+
+function surfaces.under()
+	return row { spacing = 1, face, text { value = metrics.context.used } }
+end
+```
+
+`image { src = "logo.png" }` shows a PNG file of the skin. `sprite` shows one `frame` of its `frames`,
+which are files by number or by name, or of the equal parts of one file: `src` with `columns` and `rows`,
+counted from 1 along the rows. `frame` can also be a metric that gives the name or the number.
+
+- An image keeps its proportions. It is as wide as it has pixels, or as its height allows, and shrinks
+  when there is less room; it never grows. Give it a `ch_height` or a `max_ch_height`.
+- The frames of a sprite all take the room of the largest, and smaller ones stand in the middle of its
+  bottom edge. So the elements beside it do not move when the frame changes.
+- A cell has two colours at most, so small pictures with clear shapes and few colours look best. Where
+  a picture is transparent, what lies under it shows.
+- An image is made into cells beside the drawing, which takes a moment the first time. Until then its
+  place is empty, and a sprite shows the frame before. Keep the element outside the surface function, or
+  it starts empty each time the function runs.
+- A PNG file has 8 bits a channel and is not interlaced. It has at most 4 MiB, 4096 pixels a side and 2
+  million in all, a sprite at most 256 frames, and an element draws at most 4096 cells.
+- The images of one surface have 4 MiB together, at 256 bytes for each cell, in the order of the
+  elements. One that has no room there keeps the picture that it had, for which there are another 4 MiB,
+  or its place stays empty.
+- What cannot be drawn leaves its place empty. The user is told once, and `/game-bar skin debug` lists it.
 
 ## Values
 

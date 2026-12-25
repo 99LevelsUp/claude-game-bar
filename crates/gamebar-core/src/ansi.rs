@@ -1,28 +1,6 @@
 //! Shared low-level ANSI primitives.
 
-use crate::json::num_text;
-
 pub const RESET: &str = "\x1b[0m";
-
-/// Truecolor foreground SGR from an [r, g, b] colour.
-pub fn sgr_fg(c: [f64; 3]) -> String {
-    format!(
-        "\x1b[38;2;{};{};{}m",
-        num_text(c[0]),
-        num_text(c[1]),
-        num_text(c[2])
-    )
-}
-
-/// Truecolor background SGR from an [r, g, b] colour.
-pub fn sgr_bg(c: [f64; 3]) -> String {
-    format!(
-        "\x1b[48;2;{};{};{}m",
-        num_text(c[0]),
-        num_text(c[1]),
-        num_text(c[2])
-    )
-}
 
 /// Python's `round()`: half to even. Bar and sparkline heights were tuned against it.
 pub fn pyround(x: f64) -> f64 {
@@ -50,10 +28,5 @@ mod tests {
         assert_eq!(pyround(2.5), 2.0);
         assert_eq!(pyround(2.6), 3.0);
         assert_eq!(pyround(-0.5), -0.0);
-    }
-
-    #[test]
-    fn sgr_prints_numbers_as_javascript() {
-        assert_eq!(sgr_fg([1.0, 2.5, 255.0]), "\x1b[38;2;1;2.5;255m");
     }
 }

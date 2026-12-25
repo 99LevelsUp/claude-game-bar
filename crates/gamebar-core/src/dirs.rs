@@ -7,8 +7,6 @@ use crate::json::parse;
 
 /// Every file of a session starts with this prefix.
 pub const FILE_PREFIX: &str = "gamebar_";
-/// The disk cache of a game that draws faces from images.
-pub const FACES_PREFIX: &str = "gamebar_faces_";
 
 /// A file-system-safe session key, shared by every process so they agree on file names: the id
 /// (or "default") with every UTF-16 code unit outside `[A-Za-z0-9_-]` replaced by `_`, cut to 48

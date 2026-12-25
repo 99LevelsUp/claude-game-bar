@@ -4,8 +4,10 @@ use std::rc::Rc;
 
 use mlua::{Function, Lua, Value, chunk::ChunkMode};
 
+use super::Shared;
 use super::budget::fail;
 use crate::host::FsError;
+use crate::raster::tile::{Job, MAX_FILE, Tile, convert};
 
 /// The most bytes of one file a script gets. Its memory would not hold more.
 const MOST: usize = super::MEMORY;
@@ -13,6 +15,9 @@ const MOST: usize = super::MEMORY;
 const SOURCE: usize = 1 << 20;
 /// The longest path in bytes, so that a message about it has room for the reason.
 const PATH: usize = 200;
+
+/// The number of an image job and what came of it.
+pub type Done = (u64, Result<Tile, String>);
 
 /// The files of one skin.
 pub trait Package {
@@ -29,6 +34,34 @@ pub trait Package {
             "only a skin in development writes files".into(),
         ))
     }
+
+    /// The first `most` bytes of the file at `path`, under the same conditions, or all it has.
+    fn head(&self, path: &str, most: usize) -> Result<Vec<u8>, FsError> {
+        let mut bytes = self.read(path, MAX_FILE)?;
+        bytes.truncate(most);
+        Ok(bytes)
+    }
+
+    /// Scales an image as `job` says. None when it takes a while: then `finished` has what comes of
+    /// it, by `number`.
+    fn start(&self, number: u64, job: &Job) -> Option<Result<Tile, String>> {
+        let _ = number;
+        let file = self.read(&job.path, MAX_FILE).map_err(reason);
+        Some(file.and_then(|file| convert(&file, job)))
+    }
+
+    /// The jobs that are done since this was last asked.
+    fn finished(&self) -> Vec<Done> {
+        Vec::new()
+    }
+}
+
+/// Why a file of the skin could not be read, without its path.
+pub fn reason(e: FsError) -> String {
+    match e {
+        FsError::NotFound => "no such file in the skin".into(),
+        FsError::Other(why) => why,
+    }
 }
 
 /// Whether `path` is made of plain names. What it names on one system it names on all.
@@ -37,27 +70,20 @@ fn is_plain(path: &str) -> bool {
         && path.split('/').all(|name| !matches!(name, "" | "." | ".."))
 }
 
-fn check(lua: &Lua, path: &str) -> mlua::Result<()> {
+/// Why `path` cannot name a file of the skin; None when it can.
+pub(super) fn problem(path: &str) -> Option<String> {
     if path.len() > PATH {
-        return Err(fail(
-            lua,
-            format_args!("a path is longer than {PATH} bytes"),
-        ));
+        return Some(format!("a path is longer than {PATH} bytes"));
     }
-    if is_plain(path) {
-        return Ok(());
-    }
-    Err(fail(
-        lua,
-        format_args!("{path:?} is not a path inside the skin"),
-    ))
+    (!is_plain(path)).then(|| format!("{path:?} is not a path inside the skin"))
+}
+
+fn check(lua: &Lua, path: &str) -> mlua::Result<()> {
+    problem(path).map_or(Ok(()), |why| Err(fail(lua, why)))
 }
 
 fn failed(lua: &Lua, path: &str, e: FsError) -> mlua::Error {
-    match e {
-        FsError::NotFound => fail(lua, format_args!("{path}: no such file in the skin")),
-        FsError::Other(why) => fail(lua, format_args!("{path}: {why}")),
-    }
+    fail(lua, format_args!("{path}: {}", reason(e)))
 }
 
 fn read_file(lua: &Lua, package: &dyn Package, path: &str, most: usize) -> mlua::Result<Vec<u8>> {
@@ -82,11 +108,20 @@ pub(super) fn read(lua: &Lua, package: Rc<dyn Package>) -> mlua::Result<Function
 }
 
 /// `write(path, bytes)`: makes a string the content of a file.
-pub(super) fn write(lua: &Lua, package: Rc<dyn Package>) -> mlua::Result<Function> {
+pub(super) fn write(
+    lua: &Lua,
+    shared: &Rc<Shared>,
+    package: Rc<dyn Package>,
+) -> mlua::Result<Function> {
+    let shared = shared.clone();
     lua.create_function(move |lua, (path, bytes): (String, mlua::LuaString)| {
         check(lua, &path)?;
         let written = package.write(&path, &bytes.as_bytes());
-        written.map_err(|e| failed(lua, &path, e))
+        written.map_err(|e| failed(lua, &path, e))?;
+        if shared.context.borrow().images.note_written(&path) {
+            shared.tree.borrow_mut().forget_sizes();
+        }
+        Ok(())
     })
 }
 

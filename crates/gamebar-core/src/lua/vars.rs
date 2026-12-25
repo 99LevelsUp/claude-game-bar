@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use mlua::{Lua, Table, Value};
 
 use super::element;
-use super::error::{MESSAGES, shortened};
+use super::error::{MESSAGES, Notices};
 use super::literal::{Key, Literal};
 use super::vars_merge::{Changes, ENTRIES, MOST, Over, Stored};
 use super::{Script, Surface};
@@ -382,9 +382,7 @@ pub(super) struct State {
     lost: VecDeque<Key>,
     /// Where the last reading stopped.
     next: Option<Key>,
-    notices: Vec<String>,
-    /// The notices that need no saying again.
-    told: BTreeSet<String>,
+    notices: Notices,
 }
 
 impl State {
@@ -400,8 +398,7 @@ impl State {
             crowded: BTreeSet::new(),
             lost: VecDeque::new(),
             next: None,
-            notices: Vec::new(),
-            told: BTreeSet::new(),
+            notices: Notices::default(),
         };
         let keys: BTreeSet<Key> = state.expected().collect();
         for key in &keys {
@@ -434,15 +431,6 @@ impl State {
     pub fn go_on_from(&mut self, old: &State) {
         self.lost.clone_from(&old.lost);
         self.notices.clone_from(&old.notices);
-        self.told.clone_from(&old.told);
-    }
-
-    fn tell(&mut self, notice: String) {
-        let notice = shortened(&notice);
-        if self.told.len() < MESSAGES && !self.told.contains(notice) {
-            self.told.insert(notice.into());
-            self.notices.push(notice.into());
-        }
     }
 
     /// Says so when the file has a value of the wrong type for `key`.
@@ -452,7 +440,7 @@ impl State {
             && !kind.has(value)
         {
             let why = Refused::Kind(kind);
-            self.tell(format!(
+            self.notices.tell(&format!(
                 "vars.{} in the file is not used: {why}",
                 named(key)
             ));
@@ -496,7 +484,8 @@ impl State {
     fn refuse(&mut self, key: &Key, why: Refused) {
         self.changes.remove(key);
         self.refused.insert(key.clone());
-        self.tell(format!("vars.{} is not saved: {why}", named(key)));
+        self.notices
+            .tell(&format!("vars.{} is not saved: {why}", named(key)));
     }
 
     /// Makes the table that the script has now the one that counts. Returns whether the last one had
@@ -507,7 +496,7 @@ impl State {
             self.table = table;
             return Ok(false);
         }
-        self.tell("vars has to be a table".into());
+        self.notices.tell("vars has to be a table");
         globals.raw_set("vars", &self.table)?;
         Ok(true)
     }
@@ -549,7 +538,8 @@ impl State {
                     } else {
                         Refused::Key
                     };
-                    self.tell(format!("vars: a key is not saved: {why}"));
+                    self.notices
+                        .tell(&format!("vars: a key is not saved: {why}"));
                 }
             }
             Ok(())
@@ -650,7 +640,7 @@ impl State {
     ) -> mlua::Result<bool> {
         self.crowded = left_out.keys().cloned().collect();
         for (key, over) in left_out {
-            self.tell(format!(
+            self.notices.tell(&format!(
                 "vars.{} is not saved: all of them would be over {over}",
                 named(key)
             ));
@@ -779,8 +769,10 @@ impl Script {
         own.collect()
     }
 
-    /// What the user should know of the skin's variables, each once.
+    /// What the user should know of the skin's variables and images, each once.
     pub fn take_notices(&self) -> Vec<String> {
-        std::mem::take(&mut self.vars.borrow_mut().notices)
+        let mut notices = self.vars.borrow_mut().notices.take();
+        notices.extend(self.shared.context.borrow().images.take_notices());
+        notices
     }
 }

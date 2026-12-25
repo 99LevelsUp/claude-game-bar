@@ -116,6 +116,8 @@ pub struct Node {
     text: usize,
     /// What a list knows of its items.
     pub list: Option<Box<State>>,
+    /// Unlike that of any other element there was, also of those that are gone.
+    pub number: u64,
     measured: Option<Measured>,
     /// The width a text with a metric was laid out in, and the rows it took there.
     laid: Option<(usize, usize)>,
@@ -130,6 +132,8 @@ pub struct Tree {
     nodes: HashMap<Id, Node>,
     /// Where the lists are that a click has moved from their focus.
     scrolled: HashMap<Id, Scrolled>,
+    /// The last number of an element.
+    numbers: u64,
     walk: u64,
     /// The elements this walk has seen.
     seen: usize,
@@ -264,7 +268,9 @@ impl Tree {
             return Err(format!("{name}: there are more than {ELEMENTS} elements"));
         }
         let walk = self.walk;
+        self.numbers += 1;
         let node = self.nodes.entry(id).or_insert_with(|| Node {
+            number: self.numbers,
             _table: table.clone(),
             kind,
             parent,

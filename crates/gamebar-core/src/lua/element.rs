@@ -10,9 +10,11 @@ use std::rc::Rc;
 use mlua::{Function, Value};
 
 use super::graph::Graph;
+use super::images::Images;
 use super::level::Level;
 use super::list::List;
 use super::metrics::{Field, FieldHandle, Handle};
+use super::picture::Picture;
 use super::text::Text;
 use crate::cells::{Gradient, Link, Rgba, printable};
 use crate::glyph_sets::GlyphSets;
@@ -32,6 +34,8 @@ pub enum Kind {
     Meter,
     Graph,
     List,
+    Image,
+    Sprite,
 }
 
 /// What a change means for the surface it is on.
@@ -87,13 +91,15 @@ const LEVEL: &[Property] = &[
 ];
 
 impl Kind {
-    pub const ALL: [Kind; 6] = [
+    pub const ALL: [Kind; 8] = [
         Kind::Grid,
         Kind::Text,
         Kind::Bar,
         Kind::Meter,
         Kind::Graph,
         Kind::List,
+        Kind::Image,
+        Kind::Sprite,
     ];
 
     pub fn name(self) -> &'static str {
@@ -104,6 +110,8 @@ impl Kind {
             Kind::Meter => "meter",
             Kind::Graph => "graph",
             Kind::List => "list",
+            Kind::Image => "image",
+            Kind::Sprite => "sprite",
         }
     }
 
@@ -145,6 +153,15 @@ impl Kind {
                 ("scroll_step", Change::Size),
                 ("values", Change::Size),
             ],
+            Kind::Image => &[("src", Change::Size)],
+            // All frames have the same size.
+            Kind::Sprite => &[
+                ("columns", Change::Size),
+                ("frame", Change::Look),
+                ("frames", Change::Size),
+                ("rows", Change::Size),
+                ("src", Change::Size),
+            ],
             Kind::Bar => &[("track", Change::Look)],
             Kind::Meter => &[
                 ("count", Change::Size),
@@ -171,6 +188,11 @@ impl Kind {
     /// What a bar and a meter have in common.
     fn is_level(self) -> bool {
         matches!(self, Kind::Bar | Kind::Meter)
+    }
+
+    /// Whether it draws an image.
+    pub fn is_picture(self) -> bool {
+        matches!(self, Kind::Image | Kind::Sprite)
     }
 
     pub fn has_children(self) -> bool {
@@ -704,6 +726,7 @@ pub struct Context {
     pub histories: Rc<Histories>,
     pub joined: JoinedEmoji,
     pub glyphs: GlyphSets,
+    pub images: Rc<Images>,
 }
 
 impl Context {
@@ -808,6 +831,7 @@ pub struct Spec {
     pub level: Level,
     pub graph: Graph,
     pub list: List,
+    pub picture: Picture,
     /// The cell of its grid it asks for.
     pub cell: Wish,
     pub columns: Option<Vec<Track>>,
@@ -845,6 +869,7 @@ impl Spec {
         spec.text.check()?;
         spec.graph.check()?;
         spec.list.check()?;
+        spec.picture.check(kind)?;
         Ok(spec)
     }
 
@@ -899,6 +924,7 @@ impl Spec {
             _ if kind == Kind::Graph => self.graph.set(name, prop)?,
             _ if kind == Kind::List => self.list.set(name, prop)?,
             _ if kind.is_level() => self.level.set(name, prop)?,
+            _ if kind.is_picture() => self.picture.set(name, prop)?,
             _ => self.text.set(name, prop)?,
         }
         Ok(())
@@ -912,6 +938,7 @@ impl Spec {
             .chain(self.level.sources())
             .chain(self.graph.sources())
             .chain(self.list.source())
+            .chain(self.picture.source())
             .chain(titles)
     }
 
@@ -974,6 +1001,10 @@ impl Spec {
     /// What the content of an element without children needs along `axis`, its height in `width`
     /// cells.
     pub fn content(&self, kind: Kind, axis: usize, width: usize, context: &Context) -> Claim {
+        if kind.is_picture() {
+            let most = self.height.limit();
+            return self.picture.claim(axis, width, most, &context.images);
+        }
         let (nat, min) = match self.text.width(context) {
             _ if kind.is_level() => self.level.size(kind, axis, self.spacing, context),
             _ if kind == Kind::Graph => self.graph.size(axis, self.spacing, context),

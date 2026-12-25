@@ -1,5 +1,6 @@
 //! Why a call into a script failed, in one line for the surface it was for.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 /// What kind of failure it was.
@@ -22,6 +23,28 @@ pub(super) const MESSAGES: usize = 50;
 pub(super) fn shortened(text: &str) -> &str {
     let end = text.char_indices().nth(LONGEST);
     &text[..end.map_or(text.len(), |(i, _)| i)]
+}
+
+/// What the user should know, each once.
+#[derive(Clone, Default)]
+pub(super) struct Notices {
+    waiting: Vec<String>,
+    told: BTreeSet<String>,
+}
+
+impl Notices {
+    pub(super) fn tell(&mut self, notice: &str) {
+        let notice = shortened(notice);
+        if self.told.len() < MESSAGES && !self.told.contains(notice) {
+            self.told.insert(notice.into());
+            self.waiting.push(notice.into());
+        }
+    }
+
+    /// Those that came since this was last asked.
+    pub(super) fn take(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.waiting)
+    }
 }
 
 /// A failed call into a script.

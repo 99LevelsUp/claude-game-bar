@@ -17,6 +17,7 @@ pub mod procs;
 pub mod rates_writer;
 pub mod runtime_dir;
 pub mod settings;
+mod skin_images;
 pub mod skin_package;
 pub mod skins;
 pub mod tool;

@@ -125,6 +125,8 @@ impl Script {
             listed("  variables that another session changed first", lost),
         ];
         out.extend(vars.into_iter().flatten());
+        let failures = self.shared.context.borrow().images.failures();
+        out.extend(listed("  images that cannot be drawn", failures));
         out
     }
 }
