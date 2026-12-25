@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use gamebar::host::LiveHost;
 use gamebar::lock::FileLock;
 use gamebar::rates_writer::RatesWriter;
-use gamebar_core::json::{parse, stringify};
+use gamebar_core::json::parse;
 use gamebar_core::metrics::ratelimits::{rate_health_value, sync_rate_limits};
 use serde_json::{Value, json};
 
@@ -63,14 +63,22 @@ fn now_s() -> f64 {
 }
 
 /// The `k`-th reading of the workers' sequence: each one is a newer window than the one before,
-/// so the pool keeps the highest whatever order the processes write in, and a pass that loses no
-/// update ends on the highest with the accumulator counting every climb once.
+/// so the pool keeps the highest whatever order the processes write in.
 fn reading(base: f64, k: usize) -> Value {
     let k = k as f64;
     json!({
         "five_hour": { "used_percentage": k, "resets_at": base + 3600.0 + 61.0 * k },
         "seven_day": { "used_percentage": k / 2.0, "resets_at": base + 3.0 * 86400.0 + 61.0 * k },
     })
+}
+
+/// The `k`-th reading inside one window. A session without an id does not say when it saw a reading,
+/// and then the highest of a window wins, whatever order the processes write in.
+fn reading_in_one_window(base: f64, k: usize) -> Value {
+    let mut r = reading(base, k);
+    r["five_hour"]["resets_at"] = json!(base + 3600.0);
+    r["seven_day"]["resets_at"] = json!(base + 3.0 * 86400.0);
+    r
 }
 
 fn read(dir: &Path) -> Value {
@@ -118,33 +126,50 @@ fn say(word: &str) {
     out.flush().unwrap();
 }
 
-#[test]
-fn processes_updating_at_once_lose_no_reading() {
-    let dir = sandbox();
+/// Processes that update one new file at once, each drawing its share of the readings: named
+/// sessions, or ones without an id. The file they leave.
+fn update_at_once(dir: &Path, named: bool) -> Value {
     let base = now_s();
-    let seed = json!({
-        "v": 1.0,
-        "pool": {
-            "five_hour": { "used_percentage": 0.0, "resets_at": base + 3600.0, "at": 1.0 },
-            "seven_day": { "used_percentage": 0.0, "resets_at": base + 3.0 * 86400.0, "at": 1.0 },
-            "sessions": {},
-        },
-        "health": { "p5": 0.0, "p7": 0.0, "sum5": 0.0, "sum7": 0.0 },
-    });
-    std::fs::write(shared_file(dir.path()), stringify(&seed)).unwrap();
-
     let mut workers: Vec<Child> = (0..WORKERS)
         .map(|j| {
-            let arg = format!("{}|w{j}|{j}|{base}", dir.path().display());
+            let sid = if named {
+                format!("w{j}")
+            } else {
+                String::new()
+            };
+            let arg = format!("{}|{sid}|{j}|{base}", dir.display());
             spawn_self("rates_worker", WORKER_VAR, &arg)
         })
         .collect();
     for w in &mut workers {
         assert!(w.wait().unwrap().success(), "a worker failed");
     }
+    read(dir)
+}
 
+#[test]
+fn processes_updating_at_once_lose_no_climb() {
+    let dir = sandbox();
+    // From the first reading, which is 0, on.
+    let rates = RatesWriter::new();
+    frame(dir.path(), &rates, "", &reading_in_one_window(now_s(), 0));
+    assert!(eventually(|| shared_file(dir.path()).exists()));
+    let start = read(dir.path())["health"].clone();
+
+    let file = update_at_once(dir.path(), false);
     let top = (WORKERS * FRAMES) as f64;
-    let file = read(dir.path());
+    let health = &file["health"];
+    assert_eq!(health["p5"].as_f64(), Some(top));
+    // One pass in order climbs from 0 to the top, each step counted once.
+    let climbed = |k: &str| health[k].as_f64().unwrap() - start[k].as_f64().unwrap();
+    assert_eq!((climbed("sum5"), climbed("sum7")), (top, top / 2.0));
+}
+
+#[test]
+fn processes_updating_at_once_lose_no_reading() {
+    let dir = sandbox();
+    let file = update_at_once(dir.path(), true);
+    let top = (WORKERS * FRAMES) as f64;
     let pool = &file["pool"];
     assert_eq!(pct(pool, "five_hour"), Some(top), "the highest reading");
     assert_eq!(pct(pool, "seven_day"), Some(top / 2.0));
@@ -159,15 +184,14 @@ fn processes_updating_at_once_lose_no_reading() {
         .map(|j| ((FRAMES - 1) * WORKERS + j + 1) as f64)
         .collect();
     assert_eq!(last, want, "each session's last reading");
-    // One pass in order climbs from the seeded 0 to the top, each step counted once.
     let health = &file["health"];
     assert_eq!(health["p5"].as_f64(), Some(top));
-    assert_eq!(health["sum5"].as_f64(), Some(top));
-    assert_eq!(health["sum7"].as_f64(), Some(top / 2.0));
+    // Each reading is of a new window, so none of the climbs counts: the sums are as they start.
+    assert_eq!(health["sum5"].as_f64(), Some(6.0));
+    assert_eq!(health["sum7"].as_f64(), Some(1.0));
 }
 
-/// A worker for [`processes_updating_at_once_lose_no_reading`]: does nothing unless that test
-/// starts it, then draws its frames, each with the next reading of its share of the sequence.
+/// A worker for [`update_at_once`]: does nothing unless a test starts it, then draws its frames, each with the next reading of its share of the sequence.
 #[test]
 fn rates_worker() {
     let Some(arg) = std::env::var_os(WORKER_VAR) else {
@@ -179,9 +203,14 @@ fn rates_worker() {
     let j: usize = parts[2].parse().unwrap();
     let base: f64 = parts[3].parse().unwrap();
     let rates = RatesWriter::new();
+    let nth = if sid.is_empty() {
+        reading_in_one_window
+    } else {
+        reading
+    };
     for i in 0..FRAMES {
         // Each reading is drawn once and never again: only the writer brings it to the file.
-        frame(dir, &rates, sid, &reading(base, i * WORKERS + j + 1));
+        frame(dir, &rates, sid, &nth(base, i * WORKERS + j + 1));
         std::thread::sleep(Duration::from_millis(5));
     }
     let last = ((FRAMES - 1) * WORKERS + j + 1) as f64;
@@ -202,7 +231,7 @@ fn eventually(mut cond: impl FnMut() -> bool) -> bool {
     cond()
 }
 
-/// Does the shared file hold a session whose last 5-hour reading is `k`?
+/// Does the shared file hold a session whose last 5-hour reading is `k`, or pool one that high?
 fn pooled(dir: &Path, k: f64) -> bool {
     let Ok(text) = std::fs::read_to_string(shared_file(dir)) else {
         return false;
@@ -210,9 +239,11 @@ fn pooled(dir: &Path, k: f64) -> bool {
     let Some(file) = parse(&text) else {
         return false;
     };
-    file["pool"]["sessions"]
-        .as_object()
-        .is_some_and(|s| s.iter().any(|(_, r)| pct(r, "five_hour") == Some(k)))
+    let sessions = file["pool"]["sessions"].as_object();
+    match sessions.filter(|s| !s.is_empty()) {
+        Some(s) => s.iter().any(|(_, r)| pct(r, "five_hour") == Some(k)),
+        None => pct(&file["pool"], "five_hour") >= Some(k),
+    }
 }
 
 #[test]

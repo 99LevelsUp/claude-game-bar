@@ -4,7 +4,7 @@
 //! `values.json`. Those were recorded before the values were typed; each later change to them was
 //! worked out from the case, not from this crate's output. The other state files of a case (the face
 //! cache) are not checked here, nor is when an event set a task's status, which the recorded bar did
-//! not keep.
+//! not keep, nor what the rate health has learned, which it learned in another way.
 
 use std::path::{Path, PathBuf};
 
@@ -57,6 +57,13 @@ fn without_changed(file: &[u8]) -> Vec<u8> {
         }
     }
     stringify(&state).into_bytes()
+}
+
+/// The rate health's file as far as the recorded bar kept the same: the last percentages.
+fn last_percentages(file: &[u8]) -> Vec<u8> {
+    let state = std::str::from_utf8(file).ok().and_then(parse);
+    let state = state.expect("the rate health's file");
+    stringify(&json!({ "p5": state["p5"], "p7": state["p7"] })).into_bytes()
 }
 
 #[test]
@@ -205,12 +212,17 @@ fn collected_values_replay_the_corpus_byte_for_byte() {
             if !metrics_file(&alias) {
                 continue;
             }
-            let got = got.map(|g| without_changed(&g));
-            let want = case.after.get(&alias);
+            let same_part = if alias.contains("/gamebar_ratehealth_") {
+                last_percentages
+            } else {
+                without_changed
+            };
+            let got = got.map(|g| same_part(&g));
+            let want = case.after.get(&alias).map(|w| same_part(w));
             if want.is_some() {
                 compared += 1;
             }
-            match (want, got.as_ref()) {
+            match (want.as_ref(), got.as_ref()) {
                 (None, None) => {}
                 (Some(w), Some(g)) if w == g => {}
                 (Some(w), Some(g)) => diffs.push(format!(

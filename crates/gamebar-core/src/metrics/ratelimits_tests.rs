@@ -6,80 +6,239 @@ use super::testhost::MemHost;
 use crate::json::{parse, stringify};
 use serde_json::{Map, Value, json};
 
-fn n(v: f64) -> Option<f64> {
-    Some(v)
+/// A reading whose reset time is not known.
+fn n(pct: f64) -> Used {
+    Used {
+        pct,
+        resets_at: None,
+    }
 }
 
+/// A reading of the window that resets at `r`.
+fn at(pct: f64, r: f64) -> Used {
+    Used {
+        pct,
+        resets_at: Some(r),
+    }
+}
+
+/// The headroom after the readings are learned, and the accumulator.
 fn headroom(prev: Value, p5: f64, p7: f64) -> (f64, Map<String, Value>) {
-    rate_headroom(&prev, n(p5), n(p7))
+    let state = learn_ratio(&prev, n(p5), n(p7));
+    let room = rate_headroom(&Value::Object(state.clone()), Some(n(p5)), Some(n(p7)));
+    (room, state)
 }
 
 fn acc(p5: f64, p7: f64, sum5: f64, sum7: f64) -> Value {
     json!({ "p5": p5, "p7": p7, "sum5": sum5, "sum7": sum7 })
 }
 
+fn sums(state: &Map<String, Value>) -> (f64, f64) {
+    let sum = |k: &str| state[k].as_f64().unwrap();
+    (sum("sum5"), sum("sum7"))
+}
+
 #[test]
 fn health_is_the_distance_to_the_nearer_wall() {
-    // Cold start: the ratio is unknown, so the 5h clip alone counts.
-    let (h, st) = headroom(Value::Null, 20.0, 30.0);
-    assert_eq!(h, 80.0);
-    assert_eq!(
-        (st["sum5"].as_f64(), st["sum7"].as_f64()),
-        (Some(0.0), Some(0.0))
-    );
-    // 5h climbs 5pp while 7d climbs 1pp: k = 5.
-    let (h, st) = headroom(acc(0.0, 0.0, 0.0, 0.0), 5.0, 1.0);
-    assert_eq!(
-        (st["sum5"].as_f64(), st["sum7"].as_f64()),
-        (Some(5.0), Some(1.0))
-    );
-    assert_eq!(h, 95.0);
     // 5h binds through the cap ratio, not 7d by its raw percentage.
-    assert_eq!(headroom(acc(25.0, 82.0, 50.0, 10.0), 25.0, 82.0).0, 75.0);
+    assert_eq!(headroom(acc(25.0, 82.0, 45.0, 9.0), 25.0, 82.0).0, 75.0);
     // 7d binds when its scaled runway is smaller.
-    assert_eq!(headroom(acc(10.0, 95.0, 50.0, 10.0), 10.0, 95.0).0, 25.0);
+    assert_eq!(headroom(acc(10.0, 95.0, 45.0, 9.0), 10.0, 95.0).0, 25.0);
     // An exhausted week kills, with 5h free and whatever the ratio.
-    assert_eq!(headroom(acc(0.0, 100.0, 50.0, 10.0), 0.0, 100.0).0, 0.0);
-    assert_eq!(headroom(acc(0.0, 100.0, 0.0, 0.0), 0.0, 100.0).0, 0.0);
-    // A reset drop is skipped, a positive step kept.
-    let (_, st) = headroom(acc(90.0, 50.0, 50.0, 10.0), 5.0, 51.0);
-    assert_eq!(
-        (st["sum5"].as_f64(), st["sum7"].as_f64()),
-        (Some(50.0), Some(11.0))
-    );
+    assert_eq!(headroom(acc(0.0, 100.0, 45.0, 9.0), 0.0, 100.0).0, 0.0);
+    assert_eq!(headroom(Value::Null, 0.0, 100.0).0, 0.0);
+    assert_eq!(headroom(Value::Null, 100.0, 0.0).0, 0.0);
     // Normal use, 7d far: the 5h clip drives.
-    assert_eq!(headroom(acc(40.0, 20.0, 50.0, 10.0), 40.0, 20.0).0, 60.0);
-    // Idle holds health steady and learns nothing.
-    let a = headroom(acc(50.0, 60.0, 50.0, 10.0), 50.0, 60.0);
-    let b = headroom(Value::Object(a.1.clone()), 50.0, 60.0);
-    assert_eq!((a.0, b.0), (50.0, 50.0));
-    assert_eq!(
-        (b.1["sum5"].as_f64(), b.1["sum7"].as_f64()),
-        (Some(50.0), Some(10.0))
-    );
-    // Before enough 7d signal the 7d window is ignored.
-    assert_eq!(headroom(acc(20.0, 80.0, 0.4, 0.2), 20.0, 80.0).0, 80.0);
+    assert_eq!(headroom(acc(40.0, 20.0, 45.0, 9.0), 40.0, 20.0).0, 60.0);
     // k below 1 is floored to the physical minimum.
-    assert_eq!(headroom(acc(24.0, 34.0, 489.0, 1469.0), 24.0, 34.0).0, 66.0);
-    // Two sessions through the shared accumulator report the same health.
-    let sa = headroom(acc(0.0, 0.0, 0.0, 0.0), 8.0, 1.0);
-    let sb = headroom(Value::Object(sa.1.clone()), 8.0, 1.0);
-    assert!((sa.0 - sb.0).abs() <= 0.5);
+    assert_eq!(headroom(acc(24.0, 34.0, 4.0, 12.0), 24.0, 34.0).0, 66.0);
+}
+
+#[test]
+fn the_ratio_starts_with_a_typical_one_that_what_is_seen_outweighs() {
+    // Nothing seen yet: k = 6, so a week nearly used up shows at once.
+    let (h, st) = headroom(Value::Null, 20.0, 95.0);
+    assert_eq!((h, sums(&st)), (30.0, (6.0, 1.0)));
+    // Sums that cannot be a start are no better than none.
+    assert_eq!(headroom(acc(20.0, 95.0, 0.0, 0.0), 20.0, 95.0).0, 30.0);
+    // 5h climbs 9 points while 7d climbs 3: k = 15 / 4.
+    let (h, st) = headroom(Value::Object(st), 29.0, 98.0);
+    assert_eq!((h, sums(&st)), (7.5, (15.0, 4.0)));
+    // Idle holds health steady and learns nothing.
+    let again = headroom(Value::Object(st.clone()), 29.0, 98.0);
+    assert_eq!(again, (h, st));
+}
+
+#[test]
+fn a_step_over_a_reset_teaches_nothing() {
+    let (r5, r7) = (1_000_000.0, 1_500_000.0);
+    let start = learn_ratio(&Value::Null, at(40.0, r5), at(50.0, r7));
+    let learned = |five: Used, seven: Used| {
+        let state = learn_ratio(&Value::Object(start.clone()), five, seven);
+        // Whatever the step taught, the next one starts from this reading.
+        let last = |k: &str| state[k].as_f64();
+        assert_eq!(last("p5"), Some(five.pct));
+        assert_eq!(last("p7"), Some(seven.pct));
+        assert_eq!(last("r5"), five.resets_at);
+        assert_eq!(last("r7"), seven.resets_at);
+        sums(&state)
+    };
+    assert_eq!(learned(at(46.0, r5), at(51.0, r7)), (12.0, 2.0));
+    // A new 5h window, below and above the old reading: neither sum moves, the week's climb in
+    // the same step included.
+    assert_eq!(learned(at(5.0, r5 + 18_000.0), at(51.0, r7)), (6.0, 1.0));
+    assert_eq!(learned(at(60.0, r5 + 18_000.0), at(53.0, r7)), (6.0, 1.0));
+    // A new week.
+    assert_eq!(learned(at(60.0, r5), at(55.0, r7 + 604_800.0)), (6.0, 1.0));
+    // Use reset by hand: a drop inside the same window.
+    assert_eq!(learned(at(46.0, r5), at(2.0, r7)), (6.0, 1.0));
+    // Reset times jitter by a few seconds.
+    assert_eq!(learned(at(46.0, r5 + 60.0), at(51.0, r7)), (12.0, 2.0));
+    assert_eq!(learned(at(46.0, r5 + 61.0), at(51.0, r7)), (6.0, 1.0));
+    // Without a reset time only a drop tells.
+    assert_eq!(learned(n(46.0), at(51.0, r7)), (12.0, 2.0));
+    assert_eq!(learned(n(5.0), at(51.0, r7)), (6.0, 1.0));
+}
+
+#[test]
+fn a_last_reading_that_cannot_be_real_teaches_nothing() {
+    for (p5, p7) in [(-1000.0, 95.0), (20.0, -1.0), (101.0, 95.0)] {
+        let (h, st) = headroom(acc(p5, p7, 6.0, 1.0), 20.0, 95.0);
+        assert_eq!((h, sums(&st)), (30.0, (6.0, 1.0)), "{p5} {p7}");
+    }
+}
+
+#[test]
+fn sums_that_are_never_left_behind_are_not_taken_over() {
+    for (sum5, sum7) in [
+        (1e-100, 1e300),
+        (300.0, 50.0),
+        (6.0, 0.99),
+        (6.0, 0.0),
+        (-6.0, 1.0),
+    ] {
+        let (h, st) = headroom(acc(20.0, 95.0, sum5, sum7), 20.0, 95.0);
+        assert_eq!((h, sums(&st)), (30.0, (6.0, 1.0)), "{sum5} {sum7}");
+    }
+}
+
+#[test]
+fn a_full_window_stops_while_the_other_goes_on() {
+    let start = acc(40.0, 50.0, 6.0, 1.0);
+    assert_eq!(sums(&headroom(start.clone(), 100.0, 55.0).1), (6.0, 1.0));
+    let full = acc(100.0, 50.0, 6.0, 1.0);
+    assert_eq!(sums(&headroom(full, 100.0, 55.0).1), (6.0, 1.0));
+    assert_eq!(sums(&headroom(start, 99.0, 55.0).1), (65.0, 6.0));
+}
+
+#[test]
+fn only_a_pair_that_one_session_told_at_once_teaches() {
+    let start = |h: &mut MemHost| {
+        let wn = soon(h);
+        frame(h, "B", &rl(w(40.0, wn - 7200.0), w(90.0, wn)));
+        wn
+    };
+    // The 5h window is new. A tells only that one, B both, and an idle session looks on.
+    let play = |order: &[&str]| {
+        let mut h = pool_host();
+        let wn = start(&mut h);
+        let idle = rl(w(40.0, wn - 7200.0), w(90.0, wn));
+        let mut last = None;
+        for sid in order {
+            h.clock_ms += 5000.0;
+            let mine = match *sid {
+                "A" => json!({ "five_hour": w(4.0, wn) }),
+                "B" => rl(w(10.0, wn), w(93.0, wn)),
+                _ => idle.clone(),
+            };
+            last = frame(&mut h, sid, &mine).1;
+        }
+        let health = health_of(&h, POOL);
+        (last, sums(health.as_object().unwrap()))
+    };
+    for order in [["A", "idle", "B"], ["B", "A", "idle"], ["idle", "B", "A"]] {
+        assert_eq!(play(&order), (Some(42.0), (6.0, 1.0)), "{order:?}");
+    }
+    // An idle session's pair looks like the pool's when only the window or only the percentage is
+    // compared: after use reset by hand, and when the new window shows what the old one did.
+    for (reset_by_hand, seen, then) in [(true, 4.0, 10.0), (false, 40.0, 46.0)] {
+        let mut h = pool_host();
+        let wn = start(&mut h);
+        let r5 = wn - 7200.0;
+        let new = if reset_by_hand { r5 } else { wn };
+        for (sid, mine) in [
+            ("idle", rl(w(40.0, r5), w(90.0, wn))),
+            ("A", json!({ "five_hour": w(39.0, r5) })),
+            ("A", json!({ "five_hour": w(seen, new) })),
+            ("idle", rl(w(40.0, r5), w(90.0, wn))),
+            ("B", rl(w(then, new), w(93.0, wn))),
+        ] {
+            h.clock_ms += 5000.0;
+            frame(&mut h, sid, &mine);
+        }
+        let health = health_of(&h, POOL);
+        assert_eq!(health["p5"].as_f64(), Some(then));
+        assert_eq!(sums(health.as_object().unwrap()), (6.0, 1.0), "{seen}");
+    }
+    // Inside one window the part that A told is not lost: the next pair climbs from the last pair.
+    let mut h = pool_host();
+    let wn = start(&mut h);
+    let r5 = wn - 7200.0;
+    h.clock_ms += 5000.0;
+    frame(&mut h, "A", &json!({ "five_hour": w(46.0, r5) }));
+    assert_eq!(health_of(&h, POOL)["p5"].as_f64(), Some(40.0));
+    h.clock_ms += 5000.0;
+    frame(&mut h, "B", &rl(w(49.0, r5), w(92.0, wn)));
+    let health = health_of(&h, POOL);
+    assert_eq!(sums(health.as_object().unwrap()), (15.0, 3.0));
+    // A session that tells the week as the pool holds it, but for a second, told the pair too.
+    h.clock_ms += 5000.0;
+    frame(&mut h, "C", &rl(w(49.0, r5), w(92.0, wn + 1.0)));
+    h.clock_ms += 5000.0;
+    frame(&mut h, "B", &rl(w(52.0, r5), w(92.0, wn)));
+    let health = health_of(&h, POOL);
+    assert_eq!(sums(health.as_object().unwrap()), (18.0, 3.0));
+}
+
+#[test]
+fn old_sums_fade_so_a_new_plan_is_learned() {
+    let (_, st) = headroom(acc(10.0, 10.0, 293.0, 48.9), 17.0, 11.0);
+    assert_eq!(sums(&st), (300.0, 49.9));
+    let (_, st) = headroom(acc(10.0, 10.0, 293.0, 49.0), 17.0, 11.0);
+    assert_eq!(sums(&st), (150.0, 25.0), "halved, the ratio kept");
+    // A long climb is halved until it is done, so the same reading again changes nothing.
+    let (_, long) = headroom(acc(0.0, 0.0, 6.0, 1.0), 98.0, 99.0);
+    assert_eq!(sums(&long), (26.0, 25.0));
+    assert_eq!(headroom(Value::Object(long.clone()), 98.0, 99.0).1, long);
+    // A plan with half the ratio: within two weeks of use k is near it.
+    let mut state = Value::Object(st);
+    for _ in 0..2 {
+        state["p5"] = json!(0.0);
+        state["p7"] = json!(0.0);
+        for step in 1..=99 {
+            let p7 = f64::from(step);
+            state["p5"] = json!(0.0);
+            state = Value::Object(headroom(state, 3.0, p7).1);
+        }
+    }
+    let (s5, s7) = sums(state.as_object().unwrap());
+    assert!((s5 / s7 - 3.0).abs() < 0.2, "{}", s5 / s7);
 }
 
 #[test]
 fn one_known_window_gives_the_headroom_of_what_it_can_tell() {
-    let only = |prev: Value, p5: Option<f64>, p7: Option<f64>| rate_headroom(&prev, p5, p7).0;
-    // The 5h window missing counts as unused: the week binds through a trusted ratio (k = 5)...
-    assert_eq!(only(acc(25.0, 82.0, 50.0, 10.0), None, n(82.0)), 90.0);
-    // ...and tells nothing without one, until it is used up.
-    assert_eq!(only(acc(20.0, 80.0, 0.4, 0.2), None, n(80.0)), 100.0);
-    assert_eq!(only(Value::Null, None, n(80.0)), 100.0);
-    assert_eq!(only(Value::Null, None, n(100.0)), 0.0);
+    let only = |state: Value, five: Option<f64>, seven: Option<f64>| {
+        rate_headroom(&state, five.map(n), seven.map(n))
+    };
+    // The 5h window missing counts as unused: the week binds through the ratio, learned or not.
+    assert_eq!(only(acc(25.0, 82.0, 45.0, 9.0), None, Some(82.0)), 90.0);
+    assert_eq!(only(Value::Null, None, Some(80.0)), 100.0);
+    assert_eq!(only(Value::Null, None, Some(90.0)), 60.0);
+    assert_eq!(only(Value::Null, None, Some(100.0)), 0.0);
     // The 7d window missing: the 5h clip alone.
-    assert_eq!(only(acc(25.0, 82.0, 50.0, 10.0), n(25.0), None), 75.0);
-    assert_eq!(only(Value::Null, n(30.0), None), 70.0);
-    assert_eq!(only(Value::Null, n(100.0), None), 0.0);
+    assert_eq!(only(acc(25.0, 82.0, 45.0, 9.0), Some(25.0), None), 75.0);
+    assert_eq!(only(Value::Null, Some(30.0), None), 70.0);
+    assert_eq!(only(Value::Null, Some(100.0), None), 0.0);
 }
 
 /// The account's shared rate file when the account is not known.
@@ -119,7 +278,7 @@ fn the_accumulator_is_shared_by_every_session() {
     health(&mut h, 45.0, 30.0).unwrap();
     let st = health_of(&h, SHARED);
     assert_eq!(st["p5"].as_f64(), Some(45.0));
-    assert!(st["sum5"].as_f64().unwrap() > 0.0, "the climb is recorded");
+    assert_eq!(st["sum5"].as_f64(), Some(31.0), "the climb is recorded");
     // Another session goes on from the same file.
     health(&mut h, 50.0, 30.0).unwrap();
     assert!(health_of(&h, SHARED)["sum5"].as_f64() > st["sum5"].as_f64());
@@ -142,7 +301,7 @@ fn a_file_that_does_not_parse_is_left_alone_for_a_minute() {
     let st = health_of(&h, SHARED);
     assert_eq!(
         (st["p5"].as_f64(), st["sum5"].as_f64()),
-        (Some(45.0), Some(2.0))
+        (Some(45.0), Some(8.0))
     );
 }
 
@@ -475,7 +634,7 @@ fn fields_this_version_does_not_know_are_kept_at_every_level() {
         assert_eq!(at[field].as_str(), Some("kept"), "{field}");
     }
     assert_eq!(pct(record, "five_hour"), Some(30.0));
-    assert_eq!(doc["health"]["sum5"].as_f64(), Some(10.0));
+    assert_eq!(doc["health"]["sum5"].as_f64(), Some(16.0));
 }
 
 #[test]
@@ -493,7 +652,7 @@ fn a_file_of_a_newer_version_is_read_and_never_written() {
 }
 
 #[test]
-fn the_accumulator_follows_the_merged_readings_as_3x_folds_them() {
+fn the_accumulator_follows_the_merged_readings() {
     let mut h = pool_host();
     let wn = soon(&h);
     let r5 = wn - 3600.0;
@@ -504,14 +663,22 @@ fn the_accumulator_follows_the_merged_readings_as_3x_folds_them() {
         ("A", rl(w(22.0, r5), w(4.0, wn))),
         ("C", Value::Null),
         ("B", rl(w(30.0, r5), w(6.0, wn))),
+        ("A", rl(w(4.0, r5 + 7200.0), w(7.0, wn))),
+        ("B", rl(w(9.0, r5 + 7200.0), w(8.0, wn))),
     ];
     let mut want = Value::Null;
     for (sid, mine) in &renders {
         h.clock_ms += 5000.0;
         let (merged, headroom) = frame(&mut h, sid, mine);
-        let (room, state) =
-            rate_headroom(&want, pct(&merged, "five_hour"), pct(&merged, "seven_day"));
-        want = Value::Object(state);
+        let used = |k: &str| {
+            at(
+                pct(&merged, k).unwrap(),
+                merged[k]["resets_at"].as_f64().unwrap(),
+            )
+        };
+        let (five, seven) = (used("five_hour"), used("seven_day"));
+        want = Value::Object(learn_ratio(&want, five, seven));
+        let room = rate_headroom(&want, Some(five), Some(seven));
         assert_eq!(headroom, Some(room), "after {sid}");
         assert_eq!(
             stringify(&health_of(&h, POOL)),
@@ -519,6 +686,8 @@ fn the_accumulator_follows_the_merged_readings_as_3x_folds_them() {
             "after {sid}"
         );
     }
+    // From 10 to 30 beside 2 to 6, and from 4 to 9 beside 7 to 8 in the next window.
+    assert_eq!(sums(want.as_object().unwrap()), (31.0, 6.0));
 }
 
 #[test]
@@ -539,7 +708,8 @@ fn files_of_3x_are_not_read() {
     assert_eq!(headroom, None);
     frame(&mut h, "A", &rl(w(10.0, r5), w(2.0, wn)));
     assert_eq!(pct(&pool_of(&h, SHARED), "seven_day"), Some(2.0));
-    assert_eq!(health_of(&h, SHARED)["sum5"].as_f64(), Some(0.0));
+    let start = health_of(&h, SHARED);
+    assert_eq!(sums(start.as_object().unwrap()), (6.0, 1.0));
     for (f, text) in &old {
         assert_eq!(h.text(f).as_ref(), Some(text), "{f} is left as it was");
     }
@@ -618,7 +788,8 @@ fn a_made_up_reset_time_never_wins_the_pool() {
     assert_eq!(after["p5"].as_f64(), Some(30.0));
     assert_eq!(
         after["sum5"].as_f64(),
-        before["sum5"].as_f64().map(|s| s + 9.0)
+        before["sum5"].as_f64().map(|s| s + 9.0),
+        "only a drop tells of a reset then"
     );
 }
 
