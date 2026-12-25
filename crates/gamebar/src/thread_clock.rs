@@ -57,20 +57,21 @@ impl ThreadClock {
     }
 
     fn processor_time(&self) -> Duration {
-        Duration::from_secs_f64(cycles() as f64 / self.cycles_per_ms / 1000.0)
+        // Without an answer the time on the clock is the only limit.
+        let cycles = cycles().unwrap_or(0);
+        Duration::from_secs_f64(cycles as f64 / self.cycles_per_ms / 1000.0)
     }
 }
 
 #[cfg(windows)]
-fn cycles() -> u64 {
+fn cycles() -> Option<u64> {
     use windows_sys::Win32::System::Threading::GetCurrentThread;
     use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
 
     let mut cycles = 0;
-    // SAFETY: `cycles` is a valid place for the answer. If there is none it stays 0, and the time on
-    // the clock is the only limit.
-    unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) };
-    cycles
+    // SAFETY: `cycles` is a valid place for the answer.
+    let is_told = unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) } != 0;
+    is_told.then_some(cycles)
 }
 
 /// The most cycles there are in a millisecond in any of a few short tries. In one that is
@@ -79,12 +80,13 @@ fn cycles() -> u64 {
 fn cycles_per_ms() -> f64 {
     const TRY: Duration = Duration::from_micros(100);
 
-    let tries = (0..5).map(|_| {
-        let (start, before) = (Instant::now(), cycles());
+    let tries = (0..5).filter_map(|_| {
+        let (start, before) = (Instant::now(), cycles()?);
         while start.elapsed() < TRY {
             std::hint::spin_loop();
         }
-        cycles().saturating_sub(before) as f64 / (start.elapsed().as_secs_f64() * 1000.0)
+        let counted = cycles()?.saturating_sub(before) as f64;
+        Some(counted / (start.elapsed().as_secs_f64() * 1000.0))
     });
     tries.fold(1.0, f64::max)
 }

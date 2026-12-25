@@ -376,6 +376,15 @@ fn only_plain_paths_inside_the_package_are_read() {
     }
 }
 
+/// Luau asks often enough for a limit to mean something.
+fn in_time<T>(run: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let result = run();
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    result
+}
+
 #[test]
 fn a_loop_without_an_end_stops_at_the_deadline() {
     for (line, body) in [
@@ -388,11 +397,7 @@ fn a_loop_without_an_end_stops_at_the_deadline() {
         (1, "string.find(string.rep('a', 5000), '.-.-.-.-b')"),
         (2, "\nrepeat until false"),
     ] {
-        let start = Instant::now();
-        let error = draw(&skin(body)).unwrap_err();
-        // Luau asks often enough for the limit to mean something.
-        let took = start.elapsed();
-        assert!(took < Duration::from_secs(5), "{body}: {took:?}");
+        let error = in_time(|| draw(&skin(body))).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Budget, "{error}");
         assert_eq!(
             error.message,
@@ -400,7 +405,7 @@ fn a_loop_without_an_end_stops_at_the_deadline() {
             "{body}"
         );
     }
-    let error = load("while true do end").err().unwrap();
+    let error = in_time(|| load("while true do end")).err().unwrap();
     assert_eq!(error.message, "skin.luau:1: ran past its 200 ms");
 }
 
@@ -428,6 +433,18 @@ fn a_call_that_ended_too_late_by_itself_failed_too() {
         assert_eq!(takes((most - 1) * MS), Ok(()));
         let error = format!("ran past its {most} ms on the clock");
         assert_eq!(takes(most * MS), Err(error));
+    }
+    for (entry, most) in [(Entry::Resume, 5), (Entry::Load, 200)] {
+        let works = |time| {
+            script.begin_frame();
+            let result = script.enter(entry, |_| {
+                clock.work(time);
+                Ok(())
+            });
+            result.map_err(|e| e.message)
+        };
+        assert_eq!(works((most - 1) * MS), Ok(()));
+        assert_eq!(works(most * MS), Err(format!("ran past its {most} ms")));
     }
     // One that swallows the stop does not get away with it either.
     let caught = skin("pcall(function() while true do end end) return 1");
