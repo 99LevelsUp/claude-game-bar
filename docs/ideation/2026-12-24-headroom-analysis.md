@@ -60,7 +60,8 @@ one replaces it.
 
 ## What was built
 
-1. A step counts only when both readings know both windows and neither was reset or full.
+1. A step goes from one pair of readings to the next, each told by one session at once, and counts only
+   when neither window was reset or full.
 2. The sums start as 1 point of the 7 day window with `k` = 6. That value is a guess near the two real
    accounts, whose sums were learned in the way that reads low.
 3. Both sums are halved when the 7 day sum reaches 50 points.
@@ -87,6 +88,12 @@ Not built: a reset that counts as climbed with a start of 5 points and halving a
 24.12. It was clearly worse than this in nearly every row (`k` = 6, days 7 to 42: 11.6). Neither were
 ratios of single steps with a median: with whole percents a step of the 7 day window is nearly always
 1, so a single ratio says little, and the sums already average them.
+
+## Known limits
+
+A reset by hand that only a session without the other window reports, or none at all, is not noticed
+when the use passes the old percentage before the next pair. The ratio is then somewhat low until the
+sums fade.
 
 ## Open
 
