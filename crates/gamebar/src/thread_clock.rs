@@ -8,8 +8,8 @@ use gamebar_core::lua::Clock;
 /// The time on the clock and the time the processor worked for the thread that asks.
 pub struct ThreadClock {
     start: Instant,
-    /// What the system told last. It stays when there is no answer, so that the time does not jump
-    /// and the limits go by the clock meanwhile.
+    /// What the system told last. It stays when there is no answer; on a system that never gives one
+    /// only the limits on the clock are left.
     worked: Cell<Duration>,
     #[cfg(windows)]
     cycles_per_ms: f64,
