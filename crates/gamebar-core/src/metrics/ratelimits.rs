@@ -41,12 +41,12 @@ fn carry(old: &Value, new: &Map<String, Value>, known: &[&str]) -> Map<String, V
 // the sums. The two climbs must come from the same use: a step between two readings counts only when
 // both readings know both windows and neither window was reset in between. In a step over a reset
 // part of the climb is lost with the old window, and the 5h window resets up to 33 times as often as
-// the 7d one, so counting such steps makes k too small. With cap5h normalised to 100 health points the
-// 7d window holds k*100, so the remaining 7d budget in 5h units is (100 - p7) * k.
+// the 7d one, so counting such steps makes k too small. With cap5h normalised to 100 health points
+// the 7d window holds k*100, so the remaining 7d budget in 5h units is (100 - p7) * k.
 //
 // The sums start with a typical k that weighs as much as one seen point of the 7d window, and they
-// are halved from time to time, so a new plan is learned within weeks. A fully exhausted window
-// kills whatever k is.
+// are halved from time to time, so after a change of the plan the old one fades with use: half of it
+// with each quarter to half of a 7d window used. A fully exhausted window kills whatever k is.
 
 /// The cap ratio assumed before anything is seen: a guess near what two real accounts showed, 6.0
 /// and 7.4, learned in a way that reads somewhat low.
@@ -88,7 +88,7 @@ pub fn rate_headroom(
 ) -> (f64, Map<String, Value>) {
     let last = |pct: &str, resets_at: &str| {
         Some(Used {
-            pct: prev[pct].as_f64()?,
+            pct: prev[pct].as_f64().filter(|p| (0.0..=100.0).contains(p))?,
             resets_at: prev[resets_at].as_f64(),
         })
     };
@@ -100,18 +100,14 @@ pub fn rate_headroom(
     if let (Some(d5), Some(d7)) = (step(last("p5", "r5"), five), step(last("p7", "r7"), seven)) {
         sum5 += d5;
         sum7 += d7;
-        if sum7 >= HALVE_AT {
+        while sum7 >= HALVE_AT {
             sum5 /= 2.0;
             sum7 /= 2.0;
         }
     }
     let left = |w: Option<Used>| 100.0 - w.map_or(0.0, |w| w.pct);
-    let (left5, left7) = (left(five), left(seven));
-    let headroom = if left5 == 0.0 || left7 == 0.0 {
-        0.0
-    } else {
-        left5.min(left7 * (sum5 / sum7).clamp(K_LO, K_HI))
-    };
+    let k = (sum5 / sum7).clamp(K_LO, K_HI);
+    let headroom = left(five).min(left(seven) * k);
 
     let known = |v: Option<f64>| v.map_or(Value::Null, num);
     let state = Map::from_iter([

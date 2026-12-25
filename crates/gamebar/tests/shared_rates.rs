@@ -184,7 +184,11 @@ fn processes_updating_at_once_lose_no_reading() {
         .map(|j| ((FRAMES - 1) * WORKERS + j + 1) as f64)
         .collect();
     assert_eq!(last, want, "each session's last reading");
-    assert_eq!(file["health"]["p5"].as_f64(), Some(top));
+    let health = &file["health"];
+    assert_eq!(health["p5"].as_f64(), Some(top));
+    // Each reading is of a new window, so none of the climbs counts: the sums are as they start.
+    assert_eq!(health["sum5"].as_f64(), Some(6.0));
+    assert_eq!(health["sum7"].as_f64(), Some(1.0));
 }
 
 /// A worker for [`update_at_once`]: does nothing unless a test starts it, then draws its frames, each with the next reading of its share of the sequence.

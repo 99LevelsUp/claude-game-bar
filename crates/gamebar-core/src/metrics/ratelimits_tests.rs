@@ -98,6 +98,14 @@ fn a_step_over_a_reset_teaches_nothing() {
 }
 
 #[test]
+fn a_last_reading_that_cannot_be_real_teaches_nothing() {
+    for (p5, p7) in [(-1000.0, 95.0), (20.0, -1.0), (101.0, 95.0)] {
+        let (h, st) = headroom(acc(p5, p7, 6.0, 1.0), 20.0, 95.0);
+        assert_eq!((h, sums(&st)), (30.0, (6.0, 1.0)), "{p5} {p7}");
+    }
+}
+
+#[test]
 fn a_climb_counts_only_beside_the_other_windows() {
     let start = acc(40.0, 50.0, 6.0, 1.0);
     // One window is missing: the other's climb has no counterpart, now and in the next step.
@@ -122,6 +130,10 @@ fn old_sums_fade_so_a_new_plan_is_learned() {
     assert_eq!(sums(&st), (300.0, 49.9));
     let (_, st) = headroom(acc(10.0, 10.0, 293.0, 49.0), 17.0, 11.0);
     assert_eq!(sums(&st), (150.0, 25.0), "halved, the ratio kept");
+    // A long climb is halved until it is done, so the same reading again changes nothing.
+    let (_, long) = headroom(acc(0.0, 0.0, 6.0, 1.0), 98.0, 99.0);
+    assert_eq!(sums(&long), (26.0, 25.0));
+    assert_eq!(headroom(Value::Object(long.clone()), 98.0, 99.0).1, long);
     // A plan with half the ratio: within two weeks of use k is near it.
     let mut state = Value::Object(st);
     for _ in 0..2 {
