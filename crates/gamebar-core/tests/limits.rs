@@ -183,7 +183,7 @@ fn a_table_of_wrong_keys_is_not_read_for_nothing() {
 fn too_many_variables_hide_no_change_of_the_others() {
     for many in [
         "table.move(names, 1, 50000, 1, vars)",
-        "for i = 1, 6 do vars[string.rep('k', 800000) .. i] = true end",
+        "for _, key in long do vars[key] = true end",
     ] {
         let stored = [("a", 1.0), ("b", 1.0), ("c", 1.0)];
         let stored = stored.map(|(key, n)| (Key::from(key), Literal::Number(n)));
@@ -194,6 +194,8 @@ fn too_many_variables_hide_no_change_of_the_others() {
         let source = format!(
             "-- Made here, for a frame has little time on a slow computer.
             local names = table.create(50000, true)
+            local long = {{}}
+            for i = 1, 6 do long[i] = string.rep('k', 800000) .. i end
             surfaces.under = function()
                 vars.a = 2 vars.b = nil {many}
                 return text {{ value = 'x' }}
