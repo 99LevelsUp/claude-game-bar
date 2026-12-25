@@ -2,14 +2,16 @@
 //! go on; a call that ends by itself too late (a long library function asks nothing) fails too.
 
 use std::cell::{Cell, RefCell};
-use std::time::{Duration, Instant};
+use std::rc::Rc;
+use std::time::Duration;
 
 use mlua::{Lua, VmState};
 
+use super::clock::{Clock, Time, Watch};
 use super::error::{ErrorKind, ScriptError, shortened};
 
 /// The time all calls of one frame share. Loading a skin is not part of a frame.
-const FRAME: Duration = Duration::from_millis(30);
+const FRAME: Time = Time::within(Duration::from_millis(30));
 
 /// What the bar calls into a script for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -38,39 +40,42 @@ impl Entry {
     }
 }
 
-/// The deadline of the running call and what is left of the frame.
+/// The time of the running call and what is left of the frame.
 pub(super) struct Budget {
+    clock: Rc<dyn Clock>,
     /// None while no call runs; a script that runs all the same is stopped.
-    deadline: Cell<Option<Instant>>,
-    left: Cell<Duration>,
+    running: RefCell<Option<Watch>>,
+    left: Cell<Time>,
     calls: Cell<usize>,
     /// Where the script was when it was first stopped, as `file:line: `.
     stopped_at: RefCell<Option<String>>,
 }
 
-impl Default for Budget {
-    fn default() -> Self {
+impl Budget {
+    pub fn new(clock: Rc<dyn Clock>) -> Self {
         Self {
-            deadline: Cell::default(),
+            clock,
+            running: RefCell::default(),
             left: Cell::new(FRAME),
             calls: Cell::default(),
             stopped_at: RefCell::default(),
         }
     }
-}
 
-impl Budget {
+    pub fn clock(&self) -> &Rc<dyn Clock> {
+        &self.clock
+    }
+
     pub fn begin_frame(&self) {
         self.left.set(FRAME);
     }
 
     /// Luau's question whether to go on.
     pub fn check(&self, lua: &Lua) -> mlua::Result<VmState> {
-        let Some(deadline) = self.deadline.get() else {
-            return Err(mlua::Error::runtime("a script runs outside a call"));
-        };
-        if Instant::now() < deadline {
-            return Ok(VmState::Continue);
+        match self.running.borrow().as_ref() {
+            None => return Err(mlua::Error::runtime("a script runs outside a call")),
+            Some(watch) if !watch.is_over() => return Ok(VmState::Continue),
+            Some(_) => {}
         }
         self.stopped_at
             .borrow_mut()
@@ -78,27 +83,27 @@ impl Budget {
         Err(mlua::Error::runtime("ran past its time"))
     }
 
-    /// Runs `call` until the deadline of `entry`, of the frame or of the call around it, whichever
+    /// Runs `call` until the time of `entry`, of the frame or of the call around it is over, whichever
     /// comes first. What runs inside another call is part of that call's time.
     pub fn run<T>(
         &self,
         entry: Entry,
         call: impl FnOnce() -> mlua::Result<T>,
     ) -> Result<T, ScriptError> {
-        let start = Instant::now();
-        let outer = self.deadline.get();
         let limit = entry.limit();
+        let own = Time::within(limit);
+        let outer = self.running.borrow().as_ref().map(Watch::left);
         let rest = match outer {
-            Some(at) => at.saturating_duration_since(start),
-            None if entry == Entry::Load => limit,
+            Some(left) => left,
+            None if entry == Entry::Load => own,
             None => self.left.get(),
         };
-        let allowed = limit.min(rest);
+        let allowed = own.min(rest);
         let over = |at: &str| {
             let whose = match outer {
-                _ if allowed == limit => format!("its {} ms", limit.as_millis()),
+                _ if allowed == own => format!("its {} ms", limit.as_millis()),
                 Some(_) => "the time of the call around it".to_string(),
-                None => format!("the frame's {} ms", FRAME.as_millis()),
+                None => format!("the frame's {} ms", FRAME.worked.as_millis()),
             };
             ScriptError {
                 kind: ErrorKind::Budget,
@@ -106,22 +111,23 @@ impl Budget {
             }
         };
         // An animation that is stopped is over, so it does not start in what is left of a frame.
-        let is_cut = entry == Entry::Resume && outer.is_none() && allowed < limit;
-        if allowed.is_zero() || is_cut {
+        let is_cut = entry == Entry::Resume && outer.is_none() && allowed != own;
+        if allowed.is_over() || is_cut {
             return Err(over(""));
         }
         self.stopped_at.take();
         self.calls.set(self.calls.get() + 1);
-        self.deadline.set(Some(start + allowed));
+        let watch = Watch::start(self.clock.clone(), allowed);
+        let around = self.running.replace(Some(watch.clone()));
         let result = call().map_err(|e| ScriptError::from_lua(&e));
-        self.deadline.set(outer);
-        let took = start.elapsed();
+        self.running.replace(around);
+        let took = watch.elapsed();
         if outer.is_none() && entry != Entry::Load {
             self.charge(took);
         }
         // A full memory needs more than a stop, however long the call took.
         let is_out_of_memory = matches!(&result, Err(e) if e.kind == ErrorKind::Memory);
-        if took >= allowed && !is_out_of_memory {
+        if allowed.less(took).is_over() && !is_out_of_memory {
             return Err(over(&self.stopped_at.take().unwrap_or_default()));
         }
         result
@@ -133,8 +139,16 @@ impl Budget {
     }
 
     /// Takes `time` from what is left of the frame.
-    pub fn charge(&self, time: Duration) {
-        self.left.set(self.left.get().saturating_sub(time));
+    pub fn charge(&self, time: Time) {
+        self.left.set(self.left.get().less(time));
+    }
+
+    /// Runs `work` of the bar that the scripts pay for.
+    pub fn charged<T>(&self, work: impl FnOnce() -> T) -> T {
+        let start = Time::now(self.clock.as_ref());
+        let result = work();
+        self.charge(start.elapsed(self.clock.as_ref()));
+        result
     }
 }
 
@@ -162,14 +176,16 @@ pub(super) fn position(lua: &Lua) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::clock::StepClock;
     use super::*;
 
     #[test]
     fn an_animation_starts_only_with_all_of_its_time() {
-        let budget = Budget::default();
-        budget.charge(FRAME - Entry::Resume.limit());
+        let clock = Rc::new(StepClock::default());
+        let budget = Budget::new(clock.clone());
+        budget.charged(|| clock.work(FRAME.worked - Entry::Resume.limit()));
         assert!(budget.run(Entry::Resume, || Ok(())).is_ok());
-        budget.charge(Duration::from_nanos(1));
+        budget.charged(|| clock.work(Duration::from_nanos(1)));
         let late = budget.run(Entry::Resume, || Ok(())).unwrap_err();
         assert_eq!(late.message, "ran past the frame's 30 ms");
         assert_eq!(budget.calls(), 1);

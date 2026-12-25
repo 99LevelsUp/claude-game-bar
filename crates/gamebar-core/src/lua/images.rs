@@ -418,7 +418,7 @@ mod tests {
     use super::super::error::MESSAGES;
     use super::super::package::Done;
     use super::super::scheduler::Frame;
-    use super::super::{Change, ENTRY, Script, Vars};
+    use super::super::{Change, ENTRY, Script, StepClock, Vars};
     use super::*;
     use crate::cells::Cells;
     use crate::glyph_sets::GlyphSets;
@@ -1170,7 +1170,7 @@ mod tests {
         fn new(slow: Rc<Slow>, source: &str) -> Skin {
             let entry = (ENTRY.to_owned(), source.as_bytes().to_vec());
             slow.files.borrow_mut().extend([entry]);
-            let script = Script::load(slow.clone(), Vars::default());
+            let script = Script::load(slow.clone(), Vars::default(), Rc::new(StepClock::default()));
             Skin {
                 script: script.unwrap_or_else(|e| panic!("{e}")),
                 slow,

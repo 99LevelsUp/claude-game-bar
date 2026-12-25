@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use super::error::MESSAGES;
-use super::{Change, Frame, Package, Script, ScriptError, Surface, Vars};
+use super::{Change, Clock, Frame, Package, Script, ScriptError, Surface, Vars};
 use crate::cells::{Cells, printable};
 use crate::metrics::registry::{Owner, Registry};
 use crate::metrics::value::Values;
@@ -33,6 +33,7 @@ pub struct Skin {
 /// A skin that runs, or that waits to be started again.
 struct Player {
     skin: Skin,
+    clock: Rc<dyn Clock>,
     /// The state that last ran. When its memory is full it only draws what it last had.
     script: Option<Script>,
     /// Why it could not be loaded.
@@ -45,9 +46,10 @@ struct Player {
 }
 
 impl Player {
-    fn new(skin: Skin) -> Player {
+    fn new(skin: Skin, clock: Rc<dyn Clock>) -> Player {
         Player {
             skin,
+            clock,
             script: None,
             error: None,
             start_at: Some(f64::NEG_INFINITY),
@@ -66,7 +68,7 @@ impl Player {
         let package = self.skin.package.clone();
         let started = match &self.script {
             Some(old) => old.start_again(package),
-            None => Script::load(package, self.skin.vars.clone()),
+            None => Script::load(package, self.skin.vars.clone(), self.clock.clone()),
         };
         self.error = match started {
             Ok(script) => {
@@ -145,6 +147,7 @@ pub struct Stage {
     /// None when the minimal skin itself was chosen, or the chosen one hung.
     chosen: Option<Player>,
     minimal: Skin,
+    clock: Rc<dyn Clock>,
     /// The minimal skin while it draws.
     stand_in: Option<Player>,
     /// Why the chosen skin does not draw.
@@ -170,10 +173,11 @@ fn clean(text: &str) -> String {
 impl Stage {
     /// A stage for `chosen`, or for `minimal` alone. `hangs` says how often the session's bar was
     /// ended because it hung.
-    pub fn new(chosen: Option<Skin>, minimal: Skin, hangs: u32) -> Stage {
+    pub fn new(chosen: Option<Skin>, minimal: Skin, hangs: u32, clock: Rc<dyn Clock>) -> Stage {
         let mut stage = Stage {
             chosen: None,
             minimal,
+            clock,
             stand_in: None,
             failure: None,
             last_failure: None,
@@ -193,14 +197,14 @@ impl Stage {
                 stage.tell(&hung);
                 stage.hung = Some(hung);
             }
-            chosen => stage.chosen = chosen.map(Player::new),
+            chosen => stage.chosen = chosen.map(|skin| Player::new(skin, stage.clock.clone())),
         }
         stage
     }
 
     /// Shows `chosen` from now on, or the minimal skin alone, whatever happened to either before.
     pub fn choose(&mut self, chosen: Option<Skin>) {
-        self.chosen = chosen.map(Player::new);
+        self.chosen = chosen.map(|skin| Player::new(skin, self.clock.clone()));
         self.stand_in = None;
         self.hung = None;
         self.failure = None;
@@ -234,10 +238,10 @@ impl Stage {
             player.failure()
         });
         if self.failure.is_some() || self.chosen.is_none() {
-            let minimal = &self.minimal;
+            let (minimal, clock) = (&self.minimal, &self.clock);
             let player = self
                 .stand_in
-                .get_or_insert_with(|| Player::new(minimal.clone()));
+                .get_or_insert_with(|| Player::new(minimal.clone(), clock.clone()));
             player.frame(frame, self.values.as_ref());
             self.last_failure = player.failure();
         } else if self.stand_in.take().is_some() {

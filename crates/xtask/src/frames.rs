@@ -7,7 +7,7 @@ use gamebar::skin_package::SkinPackage;
 use gamebar::skins::folder;
 use gamebar_core::cells::{Cells, printable};
 use gamebar_core::glyph_sets::GlyphSets;
-use gamebar_core::lua::{ErrorKind, Frame, Package, Script, ScriptError, Surface, Vars};
+use gamebar_core::lua::{ErrorKind, Frame, Package, Script, ScriptError, StepClock, Surface, Vars};
 use gamebar_core::metrics::catalogue::CATALOGUE;
 use gamebar_core::metrics::value::MetricValue::{
     Count, Counts, Duration, Enum, Items, Money, Percent, Ratio, Series, Time,
@@ -76,7 +76,9 @@ impl Skin {
             params: self.manifest.params(),
             ..Vars::default()
         };
-        Script::load(self.package.clone(), vars)
+        // So many steps for each call, on every computer.
+        let clock = StepClock::new(std::time::Duration::from_nanos(200));
+        Script::load(self.package.clone(), vars, Rc::new(clock))
     }
 }
 

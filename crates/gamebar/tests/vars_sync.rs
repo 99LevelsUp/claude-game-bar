@@ -10,7 +10,7 @@ use gamebar::lock::FileLock;
 use gamebar::vars_store::VarsStore;
 use gamebar::vars_sync::VarsSync;
 use gamebar_core::host::FsError;
-use gamebar_core::lua::{Entry, Package, Script, Vars};
+use gamebar_core::lua::{Entry, Package, Script, StepClock, Vars};
 
 struct Setter;
 
@@ -46,7 +46,7 @@ impl Session {
         let wake = move || wake.send(()).unwrap_or_default();
         let sync = VarsSync::start(store, wake).unwrap();
         Session {
-            script: Script::load(Rc::new(Setter), vars).unwrap(),
+            script: Script::load(Rc::new(Setter), vars, Rc::new(StepClock::default())).unwrap(),
             sync,
             woken,
         }
@@ -193,7 +193,12 @@ fn the_last_change_is_saved_at_the_end() {
     assert_eq!(read(dir), "{x = 11,}");
 
     // Another script goes on here.
-    a.script = Script::load(Rc::new(Setter), a.script.vars()).unwrap();
+    a.script = Script::load(
+        Rc::new(Setter),
+        a.script.vars(),
+        Rc::new(StepClock::default()),
+    )
+    .unwrap();
     assert_eq!(a.get("x"), Some(11.0));
     a.set("x", 12.0);
     a.step(200.0);

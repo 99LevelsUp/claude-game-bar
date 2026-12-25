@@ -32,6 +32,7 @@ use crate::settings::SettingsFile;
 use crate::skin_package::SkinPackage;
 use crate::skins::folder::{Marker, SkinFolder, is_own};
 use crate::skins::{self, store};
+use crate::thread_clock::ThreadClock;
 use crate::vars_store::VarsStore;
 use crate::vars_sync::VarsSync;
 
@@ -257,7 +258,7 @@ impl Show {
         let playing = self.playing.get_or_insert_with(|| {
             let user_dir = PathBuf::from(user_dir(host));
             Playing {
-                stage: Stage::new(None, minimal(), 0),
+                stage: Stage::new(None, minimal(), 0, Rc::new(ThreadClock::new())),
                 start: Instant::now(),
                 settings: SettingsFile::new(user_dir.clone()),
                 user_dir,
@@ -352,7 +353,7 @@ impl Show {
             }
         });
         if is_first {
-            playing.stage = Stage::new(chosen, minimal(), hangs);
+            playing.stage = Stage::new(chosen, minimal(), hangs, Rc::new(ThreadClock::new()));
         } else {
             playing.stage.choose(chosen);
             self.is_chosen_anew = true;

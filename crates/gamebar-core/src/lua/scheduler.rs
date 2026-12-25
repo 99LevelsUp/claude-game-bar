@@ -7,7 +7,6 @@
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
-use std::time::Instant;
 
 use mlua::{Lua, Table, Value};
 
@@ -481,7 +480,10 @@ impl Script {
     /// Reads the trees that scripts may have changed: all of them, for a closure can hold an
     /// element of any surface.
     fn compare(&self) {
-        let start = Instant::now();
+        self.budget.charged(|| self.compare_all());
+    }
+
+    fn compare_all(&self) {
         self.walks.set(self.walks.get() + 1);
         self.shared.is_touched.set(false);
         let mut tree = self.shared.tree.borrow_mut();
@@ -506,7 +508,6 @@ impl Script {
             }
         }
         tree.end_walk();
-        self.budget.charge(start.elapsed());
     }
 
     /// The surfaces that have a tree, with its root.
@@ -712,10 +713,11 @@ impl Script {
                 height,
                 ..Rect::default()
             };
-            let start = Instant::now();
+            let start = self.budget.clock().now();
             let mut laid = Laid::default();
             let result = self.lay(surface, root, rect, &mut laid);
-            self.timing.borrow_mut().layout.note(start.elapsed());
+            let took = self.budget.clock().now() - start;
+            self.timing.borrow_mut().layout.note(took);
             self.with_built(surface, |b| match result {
                 Ok(()) => {
                     b.placed = Some(laid.placed);
@@ -788,9 +790,21 @@ impl Script {
         });
         self.add_reads(surface);
         let returned = result?;
+        self.budget
+            .charged(|| self.take_returned(surface, grid, number, returned, size))
+    }
 
-        // It may have reached any element there is, but may change only the one it returns.
-        let start = Instant::now();
+    /// Puts what a cell's function returned into the cell. The function may have reached any element
+    /// there is, but may change only the one it returns.
+    fn take_returned(
+        &self,
+        surface: Surface,
+        grid: Id,
+        number: usize,
+        returned: Value,
+        size: (usize, usize),
+    ) -> Result<Option<Id>, ScriptError> {
+        let shared = &self.shared;
         self.walks.set(self.walks.get() + 1);
         let mut tree = shared.tree.borrow_mut();
         let mut others = shared.missed.take();
@@ -812,7 +826,6 @@ impl Script {
         let filled = tree.fill_slot(grid, number, returned, size);
         tree.end_walk();
         shared.is_touched.set(false);
-        self.budget.charge(start.elapsed());
         filled.map_err(|e| surface.error(e))
     }
 

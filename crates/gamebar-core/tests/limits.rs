@@ -5,7 +5,7 @@ mod common;
 
 use std::rc::Rc;
 
-use common::Skin;
+use common::{Skin, clock};
 use gamebar_core::host::FsError;
 use gamebar_core::lua::{Key, Literal, Package, Script, Surface, Vars};
 
@@ -192,8 +192,7 @@ fn too_many_variables_hide_no_change_of_the_others() {
             ..Vars::default()
         };
         let source = format!(
-            "-- Made here, for a frame has little time on a slow computer.
-            local names = table.create(50000, true)
+            "local names = table.create(50000, true)
             surfaces.under = function()
                 vars.a = 2 vars.b = nil {many}
                 return text {{ value = 'x' }}
@@ -215,7 +214,7 @@ fn too_many_variables_hide_no_change_of_the_others() {
 
 /// Runs `code` in three frames of a skin and fails when they take long.
 fn quick(code: &str) -> Skin {
-    let skin = Skin::new(code);
+    let skin = Skin::in_real_time(code);
     let start = std::time::Instant::now();
     for _ in 0..3 {
         skin.frame(None);
@@ -340,7 +339,7 @@ impl Package for Large {
 #[test]
 fn a_file_that_runs_has_a_size_and_a_path_a_length() {
     let load = |source| {
-        let loaded = Script::load(Rc::new(Large(source)), Vars::default());
+        let loaded = Script::load(Rc::new(Large(source)), Vars::default(), clock());
         loaded.err().map(|e| e.message).unwrap_or_default()
     };
     assert_eq!(load("assert(#read('image') == 2 * 1024 * 1024)"), "");

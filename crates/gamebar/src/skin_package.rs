@@ -195,7 +195,7 @@ mod tests {
     use std::sync::mpsc::channel;
     use std::time::Duration;
 
-    use gamebar_core::lua::{Entry, Script, Vars};
+    use gamebar_core::lua::{Entry, Script, StepClock, Vars};
 
     use super::*;
     use crate::fsx::tests::link_dir;
@@ -213,7 +213,12 @@ mod tests {
         link_dir(&root.join("lib"), &root.join("in"));
         #[cfg(unix)]
         std::os::unix::fs::symlink("../outside/x.luau", root.join("file.luau")).unwrap();
-        Script::load(Rc::new(SkinPackage::new(root, false)), Vars::default()).map_err(|e| e.message)
+        Script::load(
+            Rc::new(SkinPackage::new(root, false)),
+            Vars::default(),
+            Rc::new(StepClock::default()),
+        )
+        .map_err(|e| e.message)
     }
 
     #[test]

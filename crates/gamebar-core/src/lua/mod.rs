@@ -7,6 +7,7 @@
 
 mod animate;
 mod budget;
+mod clock;
 mod decor;
 mod element;
 mod error;
@@ -31,11 +32,11 @@ mod vars_merge;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
-use std::time::Instant;
 
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value, chunk::Compiler};
 
 pub use budget::Entry;
+pub use clock::{Clock, StepClock};
 pub use element::{Change, Measured};
 pub use error::{ErrorKind, ScriptError};
 pub use literal::{Key, Literal, parse};
@@ -222,8 +223,12 @@ pub struct Counts {
 
 impl Script {
     /// Starts a state and runs the skin's entry file in it.
-    pub fn load(package: Rc<dyn Package>, vars: Vars) -> Result<Self, ScriptError> {
-        let script = Self::new(&package, vars).map_err(|e| ScriptError::from_lua(&e))?;
+    pub fn load(
+        package: Rc<dyn Package>,
+        vars: Vars,
+        clock: Rc<dyn Clock>,
+    ) -> Result<Self, ScriptError> {
+        let script = Self::new(&package, vars, clock).map_err(|e| ScriptError::from_lua(&e))?;
         script.run(package.as_ref())?;
         Ok(script)
     }
@@ -231,7 +236,9 @@ impl Script {
     /// Starts another state in place of this one, with its variables and the last values.
     fn start_again(&self, package: Rc<dyn Package>) -> Result<Self, ScriptError> {
         let old = self.vars.borrow();
-        let script = Self::new(&package, old.vars()).map_err(|e| ScriptError::from_lua(&e))?;
+        let clock = self.budget.clock().clone();
+        let script = Self::new(&package, old.vars(), clock);
+        let script = script.map_err(|e| ScriptError::from_lua(&e))?;
         script.vars.borrow_mut().go_on_from(&old);
         script.shared.context.replace_with(|new| Context {
             images: new.images.clone(),
@@ -248,7 +255,7 @@ impl Script {
         })
     }
 
-    fn new(package: &Rc<dyn Package>, vars: Vars) -> mlua::Result<Self> {
+    fn new(package: &Rc<dyn Package>, vars: Vars, clock: Rc<dyn Clock>) -> mlua::Result<Self> {
         let lua = Lua::new_with(libraries(), LuaOptions::default())?;
         // The compiler turns a call of a function it knows into an instruction that never looks at
         // the global. One that is only removed could still be called.
@@ -272,10 +279,10 @@ impl Script {
         // From here on the globals are the skin's own table in front of the shared ones.
         let surfaces = lua.create_table()?;
         lua.globals().raw_set("surfaces", &surfaces)?;
-        let (vars, vars_table) = vars::State::new(&lua, vars)?;
+        let (vars, vars_table) = vars::State::new(&lua, vars, clock.clone())?;
         lua.globals().raw_set("vars", &vars_table)?;
         lua.set_memory_limit(MEMORY)?;
-        let budget = Rc::new(Budget::default());
+        let budget = Rc::new(Budget::new(clock));
         let watch = budget.clone();
         lua.set_interrupt(move |lua| watch.check(lua));
         Ok(Self {
@@ -344,14 +351,14 @@ impl Script {
     ) -> Result<T, ScriptError> {
         self.shared.is_touched.set(true);
         self.shared.are_vars_touched.set(true);
-        let (start, calls) = (Instant::now(), self.budget.calls());
+        let (start, calls) = (self.budget.clock().now(), self.budget.calls());
         let result = self.budget.run(entry, || call(&self.lua));
         // One that there was no time for did not run.
         if self.budget.calls() != calls {
             let surface = self.shared.running.get();
             self.timing
                 .borrow_mut()
-                .note_call(surface, entry, start.elapsed());
+                .note_call(surface, entry, self.budget.clock().now() - start);
         }
         if matches!(&result, Err(e) if e.kind == ErrorKind::Memory) {
             self.is_full.set(true);
