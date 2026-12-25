@@ -313,6 +313,9 @@ impl Show {
         self.warnings.extend(playing.end());
         playing.chosen = None;
         playing.took = Default::default();
+        playing.builds = 0;
+        playing.frames = Default::default();
+        playing.late = 0;
         let chosen = found.skin.map(|skin| {
             let params = skin.manifest.params();
             let name = skin.manifest.name;
