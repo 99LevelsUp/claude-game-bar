@@ -1,0 +1,4 @@
+name = "minecraft"
+version = "1.0.0"
+description = "The session as a game of survival: hearts are what is left of the 5-hour limit, hunger is what is left of the context, the level is the 7-day limit, and a hotbar and a chat tell the rest. Not a product of Mojang or Microsoft."
+contract = 1

@@ -14,6 +14,10 @@ mod doom;
 mod frames;
 mod golden;
 mod measure_bar;
+#[cfg(test)]
+mod minecraft;
+#[cfg(test)]
+mod play;
 mod release;
 mod skins;
 mod sweep;

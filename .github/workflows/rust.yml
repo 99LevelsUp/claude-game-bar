@@ -46,7 +46,8 @@ jobs:
           chmod +x "$tool/luau-lsp"
           "$tool/luau-lsp" analyze --platform=standard --definitions=skin-lib/types.d.luau \
             skin-lib/stdlib.luau crates/gamebar-core/tests/fixtures/skins/sample/skin.luau \
-            skins/minimal/skin.luau skins/test/skin.luau skins/doom/skin.luau
+            skins/minimal/skin.luau skins/test/skin.luau skins/doom/skin.luau \
+            skins/minecraft/skin.luau skins/minecraft/chat.luau
 
   # The mod's own tests, with a fake bar. Claude Code runs them without an account.
   mod:

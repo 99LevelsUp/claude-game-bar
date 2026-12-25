@@ -1,0 +1,32 @@
+under 58x3
+  hud 0,0 57x3
+  hud[1] status 0,0 57x1
+  hud[1] status[1] meter 0,0 19x1
+  hud[1] status[2] meter 37,0 20x1
+  hud[2] level 0,1 57x1
+  hud[2] level[1] grid 0,1 57x1
+  hud[2] level[1] grid[1] bar 0,1 57x1
+  hud[2] level[2] grid 0,1 57x1
+  hud[2] level[2] grid[1] text 26,1 5x1
+  hud[3] hotbar 0,2 57x1
+  hud[3] hotbar[1] row 0,2 7x1, shrunk from 8 columns
+  hud[3] hotbar[1] row[1] text 0,2 2x1
+  hud[3] hotbar[1] row[2] text 3,2 4x1, shrunk from 5 columns
+  hud[3] hotbar[2] row 8,2 7x1, shrunk from 9 columns
+  hud[3] hotbar[2] row[1] text 8,2 2x1
+  hud[3] hotbar[2] row[2] text 11,2 4x1, shrunk from 6 columns
+  hud[3] hotbar[3] row 16,2 7x1, shrunk from 8 columns
+  hud[3] hotbar[3] row[1] text 16,2 2x1
+  hud[3] hotbar[3] row[2] text 19,2 4x1, shrunk from 5 columns
+  hud[3] hotbar[4] row 24,2 7x1, shrunk from 8 columns
+  hud[3] hotbar[4] row[1] text 24,2 2x1
+  hud[3] hotbar[4] row[2] text 27,2 4x1, shrunk from 5 columns
+  hud[3] hotbar[5] row 32,2 7x1, shrunk from 8 columns
+  hud[3] hotbar[5] row[1] text 32,2 2x1
+  hud[3] hotbar[5] row[2] text 35,2 4x1, shrunk from 5 columns
+  hud[3] hotbar[6] row 40,2 7x1, shrunk from 8 columns
+  hud[3] hotbar[6] row[1] text 40,2 2x1
+  hud[3] hotbar[6] row[2] text 43,2 4x1, shrunk from 5 columns
+  hud[3] hotbar[7] row 48,2 7x1, shrunk from 8 columns
+  hud[3] hotbar[7] row[1] text 48,2 2x1
+  hud[3] hotbar[7] row[2] text 51,2 4x1, shrunk from 5 columns

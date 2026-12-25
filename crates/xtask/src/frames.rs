@@ -80,7 +80,7 @@ impl Skin {
     }
 }
 
-fn items(field: &'static str, all: &[(&str, &str)]) -> MetricValue {
+pub fn items(field: &'static str, all: &[(&str, &str)]) -> MetricValue {
     let item = |(key, text): &(&str, &str)| Item {
         key: (*key).into(),
         fields: vec![(field, MetricValue::text(*text))],
@@ -98,7 +98,7 @@ fn agent(key: &str, label: &str, seconds: f64) -> Item {
     }
 }
 
-fn task(key: &str, status: &str, title: &str) -> Item {
+pub fn task(key: &str, status: &str, title: &str) -> Item {
     Item {
         key: key.into(),
         fields: vec![

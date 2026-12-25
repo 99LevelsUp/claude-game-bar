@@ -1,0 +1,43 @@
+under 120x5
+  anchor 0,0 120x5
+  anchor[1] grid 0,0 22x5
+  anchor[1] grid[1] chat 0,1 22x4, shrunk from 25 columns
+  anchor[1] grid[1] chat[1] text 0,1 22x2, shrunk from 24 columns
+  anchor[1] grid[1] chat[2] text 0,3 22x2, shrunk from 25 columns
+  anchor[2] grid 24,0 73x5
+  anchor[2] grid[1] hud 24,0 73x5
+  anchor[2] grid[1] hud[1] status 24,0 73x1
+  anchor[2] grid[1] hud[1] status[1] meter 24,0 19x1
+  anchor[2] grid[1] hud[1] status[2] meter 77,0 20x1
+  anchor[2] grid[1] hud[2] level 24,1 73x1
+  anchor[2] grid[1] hud[2] level[1] grid 24,1 73x1
+  anchor[2] grid[1] hud[2] level[1] grid[1] bar 24,1 73x1
+  anchor[2] grid[1] hud[2] level[2] grid 24,1 73x1
+  anchor[2] grid[1] hud[2] level[2] grid[1] text 58,1 5x1
+  anchor[2] grid[1] hud[3] hotbar 24,2 73x3
+  anchor[2] grid[1] hud[3] hotbar[1] row 25,3 7x1, shrunk from 8 columns
+  anchor[2] grid[1] hud[3] hotbar[1] row[1] text 25,3 2x1
+  anchor[2] grid[1] hud[3] hotbar[1] row[2] text 28,3 4x1, shrunk from 5 columns
+  anchor[2] grid[1] hud[3] hotbar[2] row 33,3 7x1, shrunk from 9 columns
+  anchor[2] grid[1] hud[3] hotbar[2] row[1] text 33,3 2x1
+  anchor[2] grid[1] hud[3] hotbar[2] row[2] text 36,3 4x1, shrunk from 6 columns
+  anchor[2] grid[1] hud[3] hotbar[3] row 41,3 7x1, shrunk from 8 columns
+  anchor[2] grid[1] hud[3] hotbar[3] row[1] text 41,3 2x1
+  anchor[2] grid[1] hud[3] hotbar[3] row[2] text 44,3 4x1, shrunk from 5 columns
+  anchor[2] grid[1] hud[3] hotbar[4] row 49,3 7x1, shrunk from 8 columns
+  anchor[2] grid[1] hud[3] hotbar[4] row[1] text 49,3 2x1
+  anchor[2] grid[1] hud[3] hotbar[4] row[2] text 52,3 4x1, shrunk from 5 columns
+  anchor[2] grid[1] hud[3] hotbar[5] row 57,3 7x1, shrunk from 8 columns
+  anchor[2] grid[1] hud[3] hotbar[5] row[1] text 57,3 2x1
+  anchor[2] grid[1] hud[3] hotbar[5] row[2] text 60,3 4x1, shrunk from 5 columns
+  anchor[2] grid[1] hud[3] hotbar[6] row 65,3 7x1, shrunk from 8 columns
+  anchor[2] grid[1] hud[3] hotbar[6] row[1] text 65,3 2x1
+  anchor[2] grid[1] hud[3] hotbar[6] row[2] text 68,3 4x1, shrunk from 5 columns
+  anchor[2] grid[1] hud[3] hotbar[7] row 73,3 7x1, shrunk from 8 columns
+  anchor[2] grid[1] hud[3] hotbar[7] row[1] text 73,3 2x1
+  anchor[2] grid[1] hud[3] hotbar[7] row[2] text 76,3 4x1, shrunk from 5 columns
+  anchor[2] grid[1] hud[3] hotbar[8] row 81,3 7x1
+  anchor[2] grid[1] hud[3] hotbar[8] row[1] text 81,3 2x1
+  anchor[2] grid[1] hud[3] hotbar[8] row[2] text 84,3 4x1
+  anchor[2] grid[1] hud[3] hotbar[9] row 89,3 7x1
+  anchor[2] grid[1] hud[3] hotbar[9] row[1] text 90,3 5x1
