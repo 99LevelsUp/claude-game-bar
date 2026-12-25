@@ -9,7 +9,8 @@ use std::time::Duration;
 /// How many times its limit something may take on the clock while the processor does other work.
 const PATIENCE: u32 = 10;
 
-/// The clocks of the thread that runs the scripts.
+/// The clocks of the thread that runs the scripts. Nothing else stops a script: with a clock that
+/// stands still it may run for ever.
 pub trait Clock {
     /// The time since a moment that stays the same.
     fn now(&self) -> Duration;
@@ -20,7 +21,6 @@ pub trait Clock {
 
 /// A clock that goes on by the same step whenever it is asked, and not between. With it a script
 /// has the same time on every computer.
-#[derive(Default)]
 pub struct StepClock {
     now: Cell<Duration>,
     worked: Cell<Duration>,
@@ -30,9 +30,15 @@ pub struct StepClock {
 impl StepClock {
     pub fn new(step: Duration) -> Self {
         Self {
+            now: Cell::default(),
+            worked: Cell::default(),
             step,
-            ..Self::default()
         }
+    }
+
+    /// A clock that stands still but for what it is told, for a script that ends by itself.
+    pub fn standing() -> Self {
+        Self::new(Duration::ZERO)
     }
 
     /// Lets `time` pass in which the processor works for the script.
@@ -81,13 +87,13 @@ impl Time {
         }
     }
 
-    /// The time since the moment `self`. The processor cannot have worked for longer than it is, so
+    /// The time from the moment `self` to `now`. The processor cannot have worked for longer than it is, so
     /// a clock that errs there makes no limit shorter than it is on the wall.
-    pub fn elapsed(self, clock: &dyn Clock) -> Self {
-        let now = Self::now(clock).less(self);
+    pub fn until(self, now: Self) -> Self {
+        let took = now.less(self);
         Self {
-            worked: now.worked.min(now.passed),
-            ..now
+            worked: took.worked.min(took.passed),
+            ..took
         }
     }
 
@@ -122,7 +128,11 @@ pub(super) struct Watch {
 
 impl Watch {
     pub fn start(clock: Rc<dyn Clock>, allowed: Time) -> Self {
-        let start = Time::now(clock.as_ref());
+        let now = Time::now(clock.as_ref());
+        Self::start_at(clock, now, allowed)
+    }
+
+    pub fn start_at(clock: Rc<dyn Clock>, start: Time, allowed: Time) -> Self {
         Self {
             look_at: Cell::new(start.passed + allowed.worked.min(allowed.passed)),
             clock,
@@ -132,11 +142,16 @@ impl Watch {
     }
 
     pub fn elapsed(&self) -> Time {
-        self.start.elapsed(self.clock.as_ref())
+        self.start.until(Time::now(self.clock.as_ref()))
     }
 
-    pub fn left(&self) -> Time {
-        self.allowed.less(self.elapsed())
+    pub fn left_at(&self, now: Time) -> Time {
+        self.allowed.less(self.start.until(now))
+    }
+
+    #[cfg(test)]
+    pub fn end(&self) -> Duration {
+        self.start.passed + self.allowed.passed
     }
 
     /// Whether its time is over. This is asked very often: the processor's time is only looked at
@@ -146,7 +161,7 @@ impl Watch {
         if now < self.look_at.get() {
             return false;
         }
-        let left = self.left();
+        let left = self.allowed.less(self.elapsed());
         self.look_at.set(now + left.worked.min(left.passed));
         left.is_over()
     }
@@ -160,7 +175,7 @@ mod tests {
 
     #[test]
     fn only_work_counts_until_it_takes_many_times_as_long() {
-        let clock = Rc::new(StepClock::default());
+        let clock = Rc::new(StepClock::standing());
         let watch = Watch::start(clock.clone(), Time::within(20 * MS));
         clock.work(19 * MS);
         clock.wait(100 * MS);
@@ -190,10 +205,14 @@ mod tests {
     #[test]
     fn a_wrong_time_of_the_processor_shortens_and_ends_nothing() {
         for (times, last) in [(0, 199), (1000, 19)] {
-            let clock = Rc::new(Wrong(StepClock::default(), times));
+            let clock = Rc::new(Wrong(StepClock::standing(), times));
             let watch = Watch::start(clock.clone(), Time::within(20 * MS));
             clock.0.wait(last * MS);
-            assert!(!watch.is_over() && !watch.left().is_over(), "{times}");
+            assert!(!watch.is_over(), "{times}");
+            assert!(
+                !watch.left_at(Time::now(clock.as_ref())).is_over(),
+                "{times}"
+            );
             clock.0.wait(MS);
             assert!(watch.is_over(), "{times}");
         }

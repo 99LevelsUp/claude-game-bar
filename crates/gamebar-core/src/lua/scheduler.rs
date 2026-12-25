@@ -716,7 +716,7 @@ impl Script {
             let start = self.budget.clock().now();
             let mut laid = Laid::default();
             let result = self.lay(surface, root, rect, &mut laid);
-            let took = self.budget.clock().now() - start;
+            let took = self.budget.clock().now().saturating_sub(start);
             self.timing.borrow_mut().layout.note(took);
             self.with_built(surface, |b| match result {
                 Ok(()) => {

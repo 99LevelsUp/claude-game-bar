@@ -84,7 +84,7 @@ fn cycles_per_ms() -> f64 {
         while start.elapsed() < TRY {
             std::hint::spin_loop();
         }
-        (cycles() - before) as f64 / (start.elapsed().as_secs_f64() * 1000.0)
+        cycles().saturating_sub(before) as f64 / (start.elapsed().as_secs_f64() * 1000.0)
     });
     tries.fold(1.0, f64::max)
 }
@@ -100,11 +100,14 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert!(clock.now() - start >= Duration::from_millis(100));
         assert!(clock.worked() - worked < Duration::from_millis(20));
-        // On a crowded machine this takes as long as it takes, and an endless loop fails the test.
-        let (start, worked) = (clock.now(), clock.worked());
-        while clock.worked() - worked < Duration::from_millis(30) {
-            std::hint::spin_loop();
-        }
-        assert!(clock.now() - start >= Duration::from_millis(25));
+        // Of 20 ms of work at least half is counted; a crowded machine may need more tries.
+        let is_counted = |_| {
+            let (start, worked) = (clock.now(), clock.worked());
+            while clock.now() - start < Duration::from_millis(20) {
+                std::hint::spin_loop();
+            }
+            clock.worked() - worked >= Duration::from_millis(10)
+        };
+        assert!((0..200).any(is_counted));
     }
 }

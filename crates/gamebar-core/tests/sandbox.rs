@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gamebar_core::host::FsError;
 use gamebar_core::lua::{Clock, Entry, ErrorKind, Package, Script, ScriptError, StepClock, Vars};
@@ -71,7 +71,7 @@ fn skin(body: &str) -> Script {
 
 /// A skin whose time passes only when the test says so.
 fn timed(body: &str) -> (Script, Rc<StepClock>) {
-    let clock = Rc::new(StepClock::default());
+    let clock = Rc::new(StepClock::standing());
     let source = format!("surfaces.under = function() {body} end");
     (load_with(&source, clock.clone()).unwrap(), clock)
 }
@@ -388,7 +388,11 @@ fn a_loop_without_an_end_stops_at_the_deadline() {
         (1, "string.find(string.rep('a', 5000), '.-.-.-.-b')"),
         (2, "\nrepeat until false"),
     ] {
+        let start = Instant::now();
         let error = draw(&skin(body)).unwrap_err();
+        // Luau asks often enough for the limit to mean something.
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(5), "{body}: {took:?}");
         assert_eq!(error.kind, ErrorKind::Budget, "{error}");
         assert_eq!(
             error.message,

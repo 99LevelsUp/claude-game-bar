@@ -46,7 +46,7 @@ impl Session {
         let wake = move || wake.send(()).unwrap_or_default();
         let sync = VarsSync::start(store, wake).unwrap();
         Session {
-            script: Script::load(Rc::new(Setter), vars, Rc::new(StepClock::default())).unwrap(),
+            script: Script::load(Rc::new(Setter), vars, Rc::new(StepClock::standing())).unwrap(),
             sync,
             woken,
         }
@@ -196,7 +196,7 @@ fn the_last_change_is_saved_at_the_end() {
     a.script = Script::load(
         Rc::new(Setter),
         a.script.vars(),
-        Rc::new(StepClock::default()),
+        Rc::new(StepClock::standing()),
     )
     .unwrap();
     assert_eq!(a.get("x"), Some(11.0));

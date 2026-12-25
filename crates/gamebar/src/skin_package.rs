@@ -216,7 +216,7 @@ mod tests {
         Script::load(
             Rc::new(SkinPackage::new(root, false)),
             Vars::default(),
-            Rc::new(StepClock::default()),
+            Rc::new(StepClock::standing()),
         )
         .map_err(|e| e.message)
     }

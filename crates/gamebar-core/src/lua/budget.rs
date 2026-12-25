@@ -104,7 +104,9 @@ impl Budget {
         call: impl FnOnce() -> mlua::Result<T>,
     ) -> Result<T, ScriptError> {
         let own = entry.time();
-        let outer = self.running.borrow().as_ref().map(Watch::left);
+        // One moment for both, so that a call inside another cannot last longer than that one.
+        let now = Time::now(self.clock.as_ref());
+        let outer = self.running.borrow().as_ref().map(|w| w.left_at(now));
         let rest = match outer {
             Some(left) => left,
             None if entry == Entry::Load => own,
@@ -135,7 +137,7 @@ impl Budget {
         }
         self.stopped_at.take();
         self.calls.set(self.calls.get() + 1);
-        let watch = Watch::start(self.clock.clone(), allowed);
+        let watch = Watch::start_at(self.clock.clone(), now, allowed);
         let around = self.running.replace(Some(watch.clone()));
         let result = call().map_err(|e| ScriptError::from_lua(&e));
         self.running.replace(around);
@@ -166,7 +168,7 @@ impl Budget {
     pub fn charged<T>(&self, work: impl FnOnce() -> T) -> T {
         let start = Time::now(self.clock.as_ref());
         let result = work();
-        self.charge(start.elapsed(self.clock.as_ref()));
+        self.charge(start.until(Time::now(self.clock.as_ref())));
         result
     }
 }
@@ -198,9 +200,40 @@ mod tests {
     use super::super::clock::StepClock;
     use super::*;
 
+    /// A clock that loses 10 ms whenever it is asked.
+    struct Slow(StepClock);
+
+    impl Clock for Slow {
+        fn now(&self) -> Duration {
+            self.0.wait(Duration::from_millis(10));
+            self.0.now()
+        }
+
+        fn worked(&self) -> Duration {
+            self.0.now()
+        }
+    }
+
+    #[test]
+    fn a_call_inside_another_ends_no_later() {
+        let budget = Budget::new(Rc::new(Slow(StepClock::standing())));
+        let end = |watch: &Option<Watch>| watch.as_ref().unwrap().end();
+        let ends = budget.run(Entry::Load, || {
+            let outer = end(&budget.running.borrow());
+            let mut inner = None;
+            let _ = budget.run(Entry::Load, || {
+                inner = Some(end(&budget.running.borrow()));
+                Ok(())
+            });
+            assert_eq!(inner, Some(outer));
+            Ok(())
+        });
+        assert!(ends.is_ok());
+    }
+
     #[test]
     fn an_animation_starts_only_with_all_of_its_time() {
-        let clock = Rc::new(StepClock::default());
+        let clock = Rc::new(StepClock::standing());
         let budget = Budget::new(clock.clone());
         budget.charged(|| clock.work(FRAME.worked - Entry::Resume.limit()));
         assert!(budget.run(Entry::Resume, || Ok(())).is_ok());

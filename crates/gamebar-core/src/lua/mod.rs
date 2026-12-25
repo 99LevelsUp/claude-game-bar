@@ -222,7 +222,7 @@ pub struct Counts {
 }
 
 impl Script {
-    /// Starts a state and runs the skin's entry file in it.
+    /// Starts a state and runs the skin's entry file in it. The limits of time go by `clock`.
     pub fn load(
         package: Rc<dyn Package>,
         vars: Vars,
@@ -356,9 +356,11 @@ impl Script {
         // One that there was no time for did not run.
         if self.budget.calls() != calls {
             let surface = self.shared.running.get();
-            self.timing
-                .borrow_mut()
-                .note_call(surface, entry, self.budget.clock().now() - start);
+            self.timing.borrow_mut().note_call(
+                surface,
+                entry,
+                self.budget.clock().now().saturating_sub(start),
+            );
         }
         if matches!(&result, Err(e) if e.kind == ErrorKind::Memory) {
             self.is_full.set(true);
