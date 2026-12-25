@@ -459,11 +459,28 @@ fn debug_tells_of_the_skin_and_of_its_variables_by_name_only() {
             return row { text { value = 'long text', min_ch_width = 90 }, text { value = 'x' } }
         end";
     fs::write(u.dir().join("skins/mine/skin.luau"), script).unwrap();
+    // Another skin that builds its surface again and again, of which nothing is told after it.
+    u.own("busy", "own", "");
+    let busy = "local n = 0
+        surfaces.under = function() return text { value = n } end
+        animate(function() while true do wait(0.1) n += 1 refresh() end end)";
+    fs::write(u.dir().join("skins/busy/skin.luau"), busy).unwrap();
+    let count = |text: &str, line: &str, before: &str| -> usize {
+        let line = text.lines().find(|l| l.contains(line)).expect(line);
+        let number = line.split(before).next().unwrap().rsplit(' ').next();
+        number.unwrap().parse().unwrap()
+    };
+    let end = Instant::now() + LONG;
     let mut s = u.session();
+    s.ask("use busy");
+    assert!(s.line(LONG, |l| l["type"] == "chosen").is_some());
+    while count(&s.ask("debug"), "when a surface was built", "x)") < 3 {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(100));
+    }
     s.ask("use mine");
     assert!(s.line(LONG, |l| l["type"] == "chosen").is_some());
     let mut text = s.ask("debug");
-    let end = Instant::now() + LONG;
     while !text.contains("token (8 bytes)") && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(100));
         text = s.ask("debug");
@@ -483,11 +500,6 @@ fn debug_tells_of_the_skin_and_of_its_variables_by_name_only() {
     assert!(!text.contains("secret"), "{text}");
 
     // One surface was built once; the frames of the seconds after that built none.
-    let count = |text: &str, line: &str, before: &str| -> usize {
-        let line = text.lines().find(|l| l.contains(line)).expect(line);
-        let number = line.split(before).next().unwrap().rsplit(' ').next();
-        number.unwrap().parse().unwrap()
-    };
     while count(&text, "when none was", "x)") < 2 && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(200));
         text = s.ask("debug");
