@@ -22,9 +22,12 @@ pub const MANIFEST: &str = "release.json";
 /// An Ed25519 public key.
 pub type Key = [u8; 32];
 
-/// The key that the owner's releases are signed with. None as long as there is none: then no binary
-/// is taken for the owner's.
-pub const OWNER: Option<Key> = None;
+/// The public half of the key that the owner's releases are signed with. With None no binary would be
+/// taken for the owner's.
+pub const OWNER: Option<Key> = Some([
+    208, 64, 116, 61, 58, 50, 195, 164, 153, 94, 162, 154, 201, 229, 134, 23, 226, 135, 255, 158,
+    211, 152, 151, 1, 181, 93, 25, 212, 46, 150, 133, 67,
+]);
 
 /// The release target that this binary runs as.
 pub const TARGET: &str = if cfg!(all(windows, target_arch = "x86_64")) {
