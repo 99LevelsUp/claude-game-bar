@@ -113,8 +113,7 @@ impl Budget {
             None => self.left.get(),
         };
         let allowed = own.min(rest);
-        let over = |at: &str, left: Time| {
-            let is_on_the_clock = left.passed.is_zero() && !left.worked.is_zero();
+        let over = |at: &str, is_on_the_clock: bool| {
             let (limit, own, frame, by) = if is_on_the_clock {
                 (allowed.passed, own.passed, FRAME.passed, " on the clock")
             } else {
@@ -130,10 +129,15 @@ impl Budget {
                 message: format!("{at}ran past {whose}"),
             }
         };
-        // An animation that is stopped is over, so it does not start in what is left of a frame.
-        let is_cut = entry == Entry::Resume && outer.is_none() && allowed.worked < own.worked;
-        if allowed.is_over() || is_cut {
-            return Err(over("", allowed));
+        // An animation that is stopped is over, so it does not start in what is left of a frame, and
+        // not either when others waited so long that a busy computer may not let it finish.
+        let needs = Time::within(entry.limit());
+        let is_cut = allowed.worked < needs.worked || allowed.passed < needs.passed;
+        if entry == Entry::Resume && outer.is_none() && is_cut {
+            return Err(over("", allowed.worked >= needs.worked));
+        }
+        if allowed.is_over() {
+            return Err(over("", !allowed.worked.is_zero()));
         }
         self.stopped_at.take();
         self.calls.set(self.calls.get() + 1);
@@ -149,7 +153,8 @@ impl Budget {
         let is_out_of_memory = matches!(&result, Err(e) if e.kind == ErrorKind::Memory);
         let left = allowed.less(took);
         if left.is_over() && !is_out_of_memory {
-            return Err(over(&self.stopped_at.take().unwrap_or_default(), left));
+            let at = self.stopped_at.take().unwrap_or_default();
+            return Err(over(&at, !left.worked.is_zero()));
         }
         result
     }
@@ -241,6 +246,16 @@ mod tests {
         let late = budget.run(Entry::Resume, || Ok(())).unwrap_err();
         assert_eq!(late.message, "ran past the frame's 30 ms");
         assert_eq!(budget.calls(), 1);
+        assert!(budget.run(Entry::Surface, || Ok(())).is_ok());
+
+        // The others only waited: 50 ms on the clock are enough, less is not.
+        budget.begin_frame();
+        budget.charged(|| clock.wait(Duration::from_millis(250)));
+        assert!(budget.run(Entry::Resume, || Ok(())).is_ok());
+        budget.charged(|| clock.wait(Duration::from_nanos(1)));
+        let late = budget.run(Entry::Resume, || Ok(())).unwrap_err();
+        assert_eq!(late.message, "ran past the frame's 300 ms on the clock");
+        assert_eq!(budget.calls(), 3);
         assert!(budget.run(Entry::Surface, || Ok(())).is_ok());
     }
 }
