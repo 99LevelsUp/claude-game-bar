@@ -1,4 +1,4 @@
 name = "doom"
-version = "1.0.0"
+version = "1.1.0"
 description = "DOOM's status bar: the session in panels around the marine, whose health is what is left of the usage limits. The faces are from DOOM (1993), id Software."
 contract = 1

@@ -18,7 +18,7 @@ claude-game-bar 3.x, the Node.js and bash status line, is discontinued. Its last
 
 ## Installing
 
-If you use 3.x, remove it first with its own command, `claude-game-bar uninstall`, and then with `npm uninstall -g claude-game-bar`. Otherwise its hooks and status line stay in Claude Code's settings.
+If you use 3.x, remove it first with its own command, `claude-game-bar uninstall`, and then with `npm uninstall -g claude-game-bar`. Otherwise its hooks and status line stay in Claude Code's settings. Where you installed it into a project, run `claude-game-bar uninstall --project` or `--local` in that project as well, before `npm uninstall`.
 
 On Windows, in PowerShell:
 
@@ -33,6 +33,8 @@ curl -fsSL https://github.com/99LevelsUp/claude-game-bar/releases/download/v4.0.
 ```
 
 The script downloads the binary for your system, compares it with its SHA-256 and has it install itself for your user: into `~/.claude/claude-game-bar/`, with the plugin `game-bar` in Claude Code and this repository as a source of skins. When it cannot run `claude` itself, it prints the commands for you to run. The bar shows in the next session you start.
+
+Claude Code warns that a hook of the plugin "may approve or rewrite every tool call". It says so of every plugin that sees tool calls. The bar sees them to show what the session does, and passes each on as it is: it approves, changes and blocks none.
 
 A newer version comes with the plugin's update: the bar downloads the binary of exactly that version, checks the owner's signature and goes on with it in the same session. It never looks for a version that the plugin does not ask for.
 
@@ -119,7 +121,7 @@ The family is then drawn as 👨👩👧 and takes the six columns the bar count
    }
    ```
 
-   A `d` in the bar's last cell says that a development build draws. The mod reads the path again every time it starts the bar, so a new build takes effect at the next start. [mod/README.md](mod/README.md) describes the mod.
+   A `d` in the bar's last cell says that a development build draws. The mod reads the path again every time it starts the bar, so a new build takes effect at the next start. Leave the option empty for a bar that the installer placed. [mod/README.md](mod/README.md) describes the mod.
 
 ## How it works
 

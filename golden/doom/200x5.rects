@@ -2,48 +2,46 @@ under 200x5
   anchor 0,0 200x5
   anchor[1] grid 0,0 93x5
   anchor[1] grid[1] row 0,0 93x5
-  anchor[1] grid[1] row[1] project 0,0 39x5
-  anchor[1] grid[1] row[1] project[1] text 16,0 7x1
-  anchor[1] grid[1] row[1] project[2] row 1,1 37x1
+  anchor[1] grid[1] row[1] project 0,0 38x5
+  anchor[1] grid[1] row[1] project[1] text 15,0 7x1
+  anchor[1] grid[1] row[1] project[2] row 1,1 36x1
   anchor[1] grid[1] row[1] project[2] row[1] text 1,1 2x1
-  anchor[1] grid[1] row[1] project[2] row[2] text 4,1 34x1
-  anchor[1] grid[1] row[1] project[3] row 1,2 37x1
+  anchor[1] grid[1] row[1] project[2] row[2] text 4,1 33x1
+  anchor[1] grid[1] row[1] project[3] row 1,2 36x1
   anchor[1] grid[1] row[1] project[3] row[1] text 1,2 2x1
-  anchor[1] grid[1] row[1] project[3] row[2] text 4,2 34x1
-  anchor[1] grid[1] row[1] project[4] row 1,3 37x1
+  anchor[1] grid[1] row[1] project[3] row[2] text 4,2 33x1
+  anchor[1] grid[1] row[1] project[4] row 1,3 36x1
   anchor[1] grid[1] row[1] project[4] row[1] text 1,3 6x1
   anchor[1] grid[1] row[1] project[4] row[2] text 8,3 6x1
   anchor[1] grid[1] row[1] project[4] row[3] text 15,3 9x1
-  anchor[1] grid[1] row[1] project[5] text 1,4 37x1
-  anchor[1] grid[1] row[2] model 40,0 18x5
+  anchor[1] grid[1] row[1] project[5] text 1,4 36x1
+  anchor[1] grid[1] row[2] model 39,0 20x5
   anchor[1] grid[1] row[2] model[1] text 46,0 5x1
-  anchor[1] grid[1] row[2] model[2] row 41,1 16x1
-  anchor[1] grid[1] row[2] model[2] row[1] text 41,1 2x1
-  anchor[1] grid[1] row[2] model[2] row[2] text 44,1 13x1
-  anchor[1] grid[1] row[2] model[3] row 41,2 16x1
-  anchor[1] grid[1] row[2] model[3] row[1] text 41,2 4x1
-  anchor[1] grid[1] row[2] model[3] row[2] text 46,2 2x1
-  anchor[1] grid[1] row[2] model[4] text 41,3 16x1
-  anchor[1] grid[1] row[2] model[5] row 41,4 16x1
-  anchor[1] grid[1] row[2] model[5] row[1] text 41,4 2x1
-  anchor[1] grid[1] row[2] model[5] row[2] text 44,4 13x1
-  anchor[1] grid[1] row[3] usage 59,0 34x5
-  anchor[1] grid[1] row[3] usage[1] text 73,0 5x1
-  anchor[1] grid[1] row[3] usage[2] row 60,1 32x1
-  anchor[1] grid[1] row[3] usage[2] row[1] text 60,1 2x1
-  anchor[1] grid[1] row[3] usage[2] row[2] bar 63,1 23x1
+  anchor[1] grid[1] row[2] model[2] row 40,1 18x1
+  anchor[1] grid[1] row[2] model[2] row[1] text 40,1 2x1
+  anchor[1] grid[1] row[2] model[2] row[2] text 43,1 8x1
+  anchor[1] grid[1] row[2] model[2] row[3] text 52,1 2x1
+  anchor[1] grid[1] row[2] model[3] text 40,2 18x1
+  anchor[1] grid[1] row[2] model[4] row 40,3 18x1
+  anchor[1] grid[1] row[2] model[4] row[1] text 40,3 2x1
+  anchor[1] grid[1] row[2] model[4] row[2] text 43,3 15x1
+  anchor[1] grid[1] row[3] usage 60,0 33x5
+  anchor[1] grid[1] row[3] usage[1] text 74,0 5x1
+  anchor[1] grid[1] row[3] usage[2] row 61,1 31x1
+  anchor[1] grid[1] row[3] usage[2] row[1] text 61,1 2x1
+  anchor[1] grid[1] row[3] usage[2] row[2] bar 64,1 22x1
   anchor[1] grid[1] row[3] usage[2] row[3] text 87,1 5x1
-  anchor[1] grid[1] row[3] usage[3] row 60,2 32x1
-  anchor[1] grid[1] row[3] usage[3] row[1] text 60,2 2x1
-  anchor[1] grid[1] row[3] usage[3] row[2] bar 63,2 23x1
+  anchor[1] grid[1] row[3] usage[3] row 61,2 31x1
+  anchor[1] grid[1] row[3] usage[3] row[1] text 61,2 2x1
+  anchor[1] grid[1] row[3] usage[3] row[2] bar 64,2 22x1
   anchor[1] grid[1] row[3] usage[3] row[3] text 87,2 5x1
-  anchor[1] grid[1] row[3] usage[4] row 60,3 32x1
-  anchor[1] grid[1] row[3] usage[4] row[1] text 60,3 2x1
-  anchor[1] grid[1] row[3] usage[4] row[2] bar 63,3 23x1
+  anchor[1] grid[1] row[3] usage[4] row 61,3 31x1
+  anchor[1] grid[1] row[3] usage[4] row[1] text 61,3 2x1
+  anchor[1] grid[1] row[3] usage[4] row[2] bar 64,3 22x1
   anchor[1] grid[1] row[3] usage[4] row[3] text 87,3 5x1
-  anchor[1] grid[1] row[3] usage[5] row 60,4 32x1
-  anchor[1] grid[1] row[3] usage[5] row[1] text 60,4 2x1
-  anchor[1] grid[1] row[3] usage[5] row[2] text 63,4 23x1
+  anchor[1] grid[1] row[3] usage[5] row 61,4 31x1
+  anchor[1] grid[1] row[3] usage[5] row[1] text 61,4 2x1
+  anchor[1] grid[1] row[3] usage[5] row[2] text 64,4 22x1
   anchor[1] grid[1] row[3] usage[5] row[3] text 87,4 5x1
   anchor[2] grid 94,0 12x5
   anchor[2] grid[1] grid 94,0 12x5

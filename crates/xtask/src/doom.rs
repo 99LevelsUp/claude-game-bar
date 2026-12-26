@@ -185,6 +185,59 @@ fn a_count_that_comes_later_is_whole() {
 }
 
 #[test]
+fn the_model_is_told_with_its_effort_as_a_picture_or_a_word() {
+    let model = Values::from_iter([
+        ("model.name", MetricValue::text("Opus 5.6")),
+        ("model.effort", MetricValue::Enum("medium".into())),
+        ("model.permission", MetricValue::Enum("auto".into())),
+    ]);
+    let words = GlyphSets::named("half,eighths").unwrap();
+    for (glyphs, wanted) in [
+        (GlyphSets::default(), ["🤖 Opus 5.6 🌓", "⏩ auto"]),
+        (words, ["Opus 5.6 medium", "auto"]),
+    ] {
+        let mut last = String::new();
+        play(
+            &doom(),
+            (110, 5),
+            glyphs,
+            &[(model.clone(), 1)],
+            |_, now| {
+                last = strip_ansi(&now.join("\n"));
+            },
+        );
+        for text in wanted {
+            assert!(last.contains(text), "{text}: {last}");
+        }
+    }
+    // In a narrow terminal the robot goes, not a part of the name.
+    let name = [("model.name", MetricValue::text("Sonnet 5.5"))];
+    let model: Values = model.into_iter().chain(name).collect();
+    let widths = [
+        (80, false),
+        (103, false),
+        (104, true),
+        (134, false),
+        (150, true),
+    ];
+    for (width, has_robot) in widths {
+        let mut last = String::new();
+        let steps = [(model.clone(), 1)];
+        play(
+            &doom(),
+            (width, 5),
+            GlyphSets::default(),
+            &steps,
+            |_, now| {
+                last = strip_ansi(&now.join("\n"));
+            },
+        );
+        assert!(last.contains("Sonnet 5.5 🌓"), "{width}: {last}");
+        assert_eq!(last.contains("🤖"), has_robot, "{width}: {last}");
+    }
+}
+
+#[test]
 fn the_face_is_whole_and_in_the_middle_wherever_there_is_room() {
     let skin = doom();
     let sizes = (58..100).chain(130..140).chain((100..=240).step_by(10));

@@ -8,7 +8,7 @@ use std::path::Path;
 use gamebar::bar::version::{Wanted, binary_name, look_up};
 use gamebar::identity::BIN_DIR;
 use gamebar::install::folders::{place, version_of};
-use gamebar::install::verify::{MANIFEST, OWNER, Release, TARGET, undamaged, verified};
+use gamebar::install::verify::{MANIFEST, Release, TARGET, undamaged, verified};
 use gamebar::install::{Record, ensure_owner_only};
 use release::{add, empty_install, key, lock, placed, release, signed};
 
@@ -159,7 +159,7 @@ fn a_binary_knows_when_it_is_not_what_was_placed() {
     let right = fs::read(&manifest).unwrap();
     undamaged(&exe).unwrap();
     verified(&exe, Some(&key())).unwrap();
-    assert!(verified(&exe, OWNER.as_ref()).is_err());
+    assert!(verified(&exe, None).is_err());
 
     let refused = |why: &str| {
         let said = undamaged(&exe).unwrap_err();
@@ -245,7 +245,7 @@ fn only_a_verified_binary_is_handed_over_to() {
 
     let exe = add(&dir, "4.1.0", b"binary");
     assert_eq!(look(), Wanted::Installed(exe.clone()));
-    let unknown = look_up("4.1.0", "4.0.0", Some(&placed(&dir)), OWNER.as_ref());
+    let unknown = look_up("4.1.0", "4.0.0", Some(&placed(&dir)), None);
     assert_eq!(unknown, Wanted::Missing);
     let manifest = exe.with_file_name(MANIFEST);
     fs::write(&manifest, signed("4.1.0", TARGET, b"binary", 8).to_json()).unwrap();
