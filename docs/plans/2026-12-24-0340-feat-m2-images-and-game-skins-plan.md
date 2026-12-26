@@ -256,9 +256,12 @@ reading headers in the thread (as `read`; U1 measures).
 
 ## S1: the settings window
 
-- **The bar owns the content.** A `reply` line may carry `window`: the tabs, and the notes and rows of
-  the open one; a row has a sample, a state and the command that changes it. The mod draws any such
-  tab, and a press sends the row's command, whose reply is the new content.
+- **The bar owns the content.** A `window` line says what the window shows: the tabs, and the notes and
+  rows of the open one; a row has a sample, a state and the command that changes it. The bar sends it
+  at the start and whenever it changes, by a press, a command, another session or a hand edit, so an
+  open window is never behind for long. The mod draws the last one, and a press only sends the row's
+  command. (The content first came with each reply; three review rounds found ways in which an open
+  window stayed old, so this was turned round.)
 - **Opening.** The pane is opened inside the hook of the command, so that it counts as asked for.
   Outside fullscreen, or when it is not placed, the reply's text is shown instead.
 - **Which sets count:** `GAMEBAR_GLYPHS`, else `[glyphs]` in `settings.toml` for this terminal, else
