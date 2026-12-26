@@ -46,10 +46,14 @@ fn pretty_model(id: &str) -> Option<String> {
         Some((id, day)) if day.len() == 8 && day.bytes().all(|b| b.is_ascii_digit()) => id,
         _ => &id,
     };
-    let (tier, version) = id.split_once('-').unwrap_or((id, ""));
-    let mut letters = tier.chars();
+    let mut parts: Vec<&str> = id.split('-').collect();
+    // Older ids have the version first: `claude-3-5-sonnet`.
+    let is_number = |part: &&&str| part.starts_with(|c: char| c.is_ascii_digit());
+    let numbers = parts.iter().take_while(is_number).count();
+    parts.rotate_left(numbers);
+    let mut letters = parts[0].chars();
     let first = letters.next()?.to_uppercase();
-    let name = format!("{first}{} {}", letters.as_str(), version.replace('-', "."));
+    let name = format!("{first}{} {}", letters.as_str(), parts[1..].join("."));
     Some(name.trim().to_owned())
 }
 
@@ -259,6 +263,10 @@ mod tests {
         assert_eq!(
             pretty_model("claude-haiku-4-5-20251001").unwrap(),
             "Haiku 4.5"
+        );
+        assert_eq!(
+            pretty_model("claude-3-5-sonnet-20241022").unwrap(),
+            "Sonnet 3.5"
         );
         assert_eq!(pretty_model("sonnet").unwrap(), "Sonnet");
         assert_eq!(pretty_model("x[a][b]").unwrap(), "X");
