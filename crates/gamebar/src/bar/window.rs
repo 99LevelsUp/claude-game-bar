@@ -8,7 +8,7 @@ use gamebar_core::glyph_sets::GlyphSets;
 use serde_json::{Value, json};
 
 /// The tabs: the name that a command has, and the title.
-pub const TABS: [(&str, &str); 1] = [(GLYPHS, "Glyphs")];
+const TABS: [(&str, &str); 1] = [(GLYPHS, "Glyphs")];
 pub const GLYPHS: &str = "glyphs";
 
 /// Some glyphs of each set that are used, as neighbours, so that gaps between them show.
@@ -123,12 +123,8 @@ mod tests {
 
     #[test]
     fn every_set_has_a_sample_of_its_own_glyphs() {
-        let all = GlyphSets::all();
-        assert!(
-            all.names()
-                .all(|set| SAMPLES.iter().any(|(s, _)| *s == set))
-        );
-        assert_eq!(all.names().count(), SAMPLES.len());
+        let sampled = SAMPLES.map(|(set, _)| set);
+        assert!(GlyphSets::all().names().eq(sampled));
         for (set, sample) in SAMPLES {
             let shapes = Shapes::of(GlyphSets::named(set).unwrap());
             let is_there = |glyph| shapes.all().iter().any(|shape| shape.glyph == glyph);

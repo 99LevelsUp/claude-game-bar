@@ -33,14 +33,9 @@ fn is_on(window: &Value, set: &str) -> bool {
 }
 
 fn told(session: &Session, within: Duration) -> bool {
-    let is_it = |l: &Value| {
-        l["text"]
-            .as_str()
-            .unwrap_or("")
-            .contains("/game-bar settings")
-    };
-    let line = session.line(within, |l| l["type"] == "warning" && is_it(l));
-    line.is_some()
+    let has = |text: &str| text.contains("/game-bar settings");
+    let is_it = |l: &Value| l["type"] == "warning" && l["text"].as_str().is_some_and(has);
+    session.line(within, is_it).is_some()
 }
 
 #[test]
@@ -49,7 +44,7 @@ fn a_choice_counts_at_once_in_every_session_of_the_terminal_and_in_no_other() {
     let mut one = user.session_with(&[VSCODE], false);
     let two = user.session_with(&[VSCODE], false);
     let other = user.session_with(&[("TERM_PROGRAM", "ghostty")], false);
-    let own = user.session_with(&[VSCODE, ("GAMEBAR_GLYPHS", "half")], false);
+    let mut own = user.session_with(&[VSCODE, ("GAMEBAR_GLYPHS", "half")], false);
     for session in [&one, &two, &other, &own] {
         assert!(session.shows("plain+half"));
     }
@@ -75,7 +70,6 @@ fn a_choice_counts_at_once_in_every_session_of_the_terminal_and_in_no_other() {
         user.session_with(&[("TERM_PROGRAM", "ghostty")], false)
             .shows("plain+half")
     );
-    let mut own = own;
     let window = own.ask_window("settings").unwrap();
     assert!(window["notes"].to_string().contains("GAMEBAR_GLYPHS"));
     own.site(70);

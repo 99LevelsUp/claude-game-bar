@@ -1,11 +1,7 @@
 // `/game-bar settings`: the window whose content the bar sends.
-import type { CommandRunResult } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
-import { type FakeChild, fakeHost, type Host, PLUGIN, settle, statusLine } from './fake'
-
-const run = ($: { command: { run: (input: never) => Promise<CommandRunResult> } }, args: string, isFullscreen = true) =>
-  $.command.run({ command: 'game-bar', args, origin: { kind: 'composer' }, presentation: { isFullscreen, columns: 116 } } as never)
+import { type FakeChild, fakeHost, greeted, type Host, PLUGIN, run, settle, statusLine } from './fake'
 
 const PANE = {
   plugin: PLUGIN,
@@ -31,19 +27,11 @@ async function reply(host: Host, child: FakeChild, more: Record<string, unknown>
   return last?.args
 }
 
-async function greeted(host: Host): Promise<FakeChild> {
-  await settle(host)
-  const child = host.child()
-  child.hello()
-  await settle(host)
-  return child
-}
-
 test('the window shows what the bar says, and a press changes it', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())
   const child = await greeted(host)
-  const asked = run($, 'settings')
+  const asked = run($, 'settings', true)
   expect(await reply(host, child, { window: windowWith(false) })).toBe('settings')
   expect((await asked).text).toContain('in their window')
   expect([...host.panes]).toEqual(['settings'])
@@ -72,13 +60,13 @@ test('without a place for the window the answer is text', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())
   const child = await greeted(host)
-  const plain = run($, 'settings', false)
+  const plain = run($, 'settings')
   await reply(host, child, { window: windowWith(false) })
   expect((await plain).text).toBe('as text')
   expect(host.panes.size).toBe(0)
 
   host.hasRoom = false
-  const narrow = run($, 'settings')
+  const narrow = run($, 'settings', true)
   await reply(host, child, { window: windowWith(false) })
   expect((await narrow).text).toBe('as text')
   expect(host.panes.size).toBe(0)

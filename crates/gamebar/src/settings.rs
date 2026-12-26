@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use gamebar_core::glyph_sets::GlyphSets;
 use gamebar_core::skin_manifest::toml;
-use toml_edit::{Array, DocumentMut, Item, Table, Value};
+use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value};
 
 use crate::files::write_atomic;
 use crate::fsx::read_file;
@@ -63,15 +63,15 @@ impl Settings {
         let text = |key: &str| doc.get(key).and_then(Item::as_str).map(str::to_owned);
         let sources = doc.get("sources").and_then(Item::as_array);
         let sources = sources.into_iter().flatten().filter_map(Value::as_str);
-        let pins = doc.get("pins").and_then(Item::as_table_like);
-        let pins = pins.into_iter().flat_map(|pins| pins.iter());
+        let entries = |key: &str| {
+            let table = doc.get(key).and_then(Item::as_table_like);
+            table.into_iter().flat_map(|table| table.iter())
+        };
         // A version that is no text pins the skin all the same.
         let pin = |(name, version): (&str, &Item)| {
             let version = version.as_str().unwrap_or_default();
             (name.to_owned(), version.to_owned())
         };
-        let glyphs = doc.get("glyphs").and_then(Item::as_table_like);
-        let glyphs = glyphs.into_iter().flat_map(|glyphs| glyphs.iter());
         let sets = |(terminal, sets): (&str, &Item)| {
             let names = sets.as_array()?.iter().filter_map(Value::as_str);
             let sets = GlyphSets::named(&names.collect::<Vec<_>>().join(" "))?;
@@ -80,9 +80,9 @@ impl Settings {
         Settings {
             skin: text("skin"),
             sources: sources.filter_map(Source::parse).collect(),
-            pins: pins.map(pin).collect(),
+            pins: entries("pins").map(pin).collect(),
             auto_update: doc.get("auto_update").and_then(Item::as_bool) != Some(false),
-            glyphs: glyphs.filter_map(sets).collect(),
+            glyphs: entries("glyphs").filter_map(sets).collect(),
         }
     }
 }
@@ -196,13 +196,18 @@ pub fn remove_source(dir: &Path, source: &Source) -> Result<(), String> {
     })
 }
 
+/// The table `key`, made anew when there is none.
+fn table_in<'a>(doc: &'a mut DocumentMut, key: &str) -> &'a mut dyn TableLike {
+    if !doc.get(key).is_some_and(Item::is_table_like) {
+        doc[key] = Item::Table(Table::new());
+    }
+    doc[key].as_table_like_mut().expect("it was put there")
+}
+
 /// Pins the skin `name` to `version`, or to none.
 pub fn pin(dir: &Path, name: &str, version: Option<&str>) -> Result<(), String> {
     change(dir, |doc| {
-        if doc.get("pins").and_then(Item::as_table_like).is_none() {
-            doc["pins"] = Item::Table(Table::new());
-        }
-        let pins = doc["pins"].as_table_like_mut().expect("it was put there");
+        let pins = table_in(doc, "pins");
         match version {
             Some(version) => pins.insert(name, Item::Value(version.into())),
             None => pins.remove(name),
@@ -219,28 +224,18 @@ pub fn choose_glyphs(
 ) -> Result<(), String> {
     let mut refused = Ok(());
     change(dir, |doc| {
-        let sets = match edit(Settings::of(doc).glyphs.get(terminal).copied()) {
-            Ok(sets) => sets,
-            Err(why) => {
-                refused = Err(why);
-                return;
-            }
-        };
-        let is_there = doc.get("glyphs").is_some_and(Item::is_table_like);
-        if !is_there && sets.is_none() {
-            return;
-        }
-        if !is_there {
-            doc["glyphs"] = Item::Table(Table::new());
-        }
-        let glyphs = doc["glyphs"].as_table_like_mut().expect("it is there");
-        match sets {
-            Some(sets) => {
+        match edit(Settings::of(doc).glyphs.get(terminal).copied()) {
+            Ok(Some(sets)) => {
                 let names: Array = sets.names().collect();
-                glyphs.insert(terminal, Item::Value(names.into()))
+                table_in(doc, "glyphs").insert(terminal, Item::Value(names.into()));
             }
-            None => glyphs.remove(terminal),
-        };
+            Ok(None) => {
+                if let Some(glyphs) = doc.get_mut("glyphs").and_then(Item::as_table_like_mut) {
+                    glyphs.remove(terminal);
+                }
+            }
+            Err(why) => refused = Err(why),
+        }
     })?;
     refused
 }
@@ -248,9 +243,7 @@ pub fn choose_glyphs(
 /// Notes in the user directory `dir` that the user is told of `what`. Answers whether this is the
 /// first time, for one session only of all that ask.
 pub fn note_told(dir: &Path, what: &str) -> bool {
-    let file = dir.join(format!("{TOLD}{what}"));
-    let mut new = fs::File::options();
-    new.write(true).create_new(true).open(file).is_ok()
+    fs::File::create_new(dir.join(format!("{TOLD}{what}"))).is_ok()
 }
 
 /// Sets the entry `key`; a comment beside its old value stays.

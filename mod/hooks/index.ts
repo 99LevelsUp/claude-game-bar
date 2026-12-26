@@ -22,7 +22,6 @@ const PROTOCOL = 1
 const FRAME = { plugin: 'game-bar', key: 'frame' } as const
 const VIEW = { plugin: 'game-bar', key: 'view' } as const
 const WINDOW = { plugin: 'game-bar', key: 'window' } as const
-/** The id of the settings window's pane. */
 const PANE = 'settings'
 
 /** No line from the child for this long draws the last frame faint. */

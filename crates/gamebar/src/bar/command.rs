@@ -190,12 +190,11 @@ impl Commands {
         };
         let run = move || {
             for one in asked {
-                let window = window(&one);
-                let (lines, window) = match window {
-                    Some(Ok(window)) => (window.lines(), Some(window)),
-                    Some(Err(why)) => (vec![why], None),
-                    None => (desk.answer(&one).unwrap_or_else(|why| vec![why]), None),
+                let answer = match window(&one) {
+                    Some(window) => window.map(|window| (window.lines(), Some(window))),
+                    None => desk.answer(&one).map(|lines| (lines, None)),
                 };
+                let (lines, window) = answer.unwrap_or_else(|why| (vec![why], None));
                 let text = &clean(&lines);
                 let window = window.as_ref();
                 let id = one.id;
@@ -251,11 +250,12 @@ fn switch_glyphs(asked: &Asked, names: &[&str], is_on: bool) -> Result<(), Strin
     let named = GlyphSets::named(&names.join(" ")).ok_or("no glyph set is named")?;
     settings::choose_glyphs(&asked.user_dir, &asked.terminal, |old| {
         let old = old.unwrap_or_default();
-        if is_on {
-            return Ok(Some(old.with(named)));
-        }
-        let left = old.without(named);
-        left.map(Some)
+        let new = if is_on {
+            Some(old.with(named))
+        } else {
+            old.without(named)
+        };
+        new.map(Some)
             .ok_or_else(|| "one glyph set has to stay: the bar draws with them".into())
     })
 }

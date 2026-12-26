@@ -1,27 +1,9 @@
 // `/game-bar`: the shim hands what was typed to the bar and shows what the bar answers.
-import type { CommandRunResult } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
-import { type FakeChild, fakeHost, type Host, liveChild, settle, statusLine } from './fake'
-
-const run = ($: { command: { run: (input: never) => Promise<CommandRunResult> } }, args: string) =>
-  $.command.run({
-    command: 'game-bar',
-    args,
-    origin: { kind: 'composer' },
-    presentation: { isFullscreen: false, columns: 116 },
-  } as never)
+import { type FakeChild, fakeHost, greeted, liveChild, run, settle, statusLine } from './fake'
 
 const commands = (child: FakeChild) => child.sent.filter(l => l.type === 'command')
-
-async function greeted(host: Host): Promise<FakeChild> {
-  await settle(host)
-  const child = host.child()
-  child.hello()
-  child.frame('bar', 116, 1)
-  await settle(host)
-  return child
-}
 
 test('the command is registered once, and runs while a turn is in flight', async ($, on) => {
   const host = fakeHost(on)
