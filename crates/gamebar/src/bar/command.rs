@@ -1,4 +1,4 @@
-//! `/game-bar skin …`: what the user asks of the bar in the chat.
+//! `/game-bar …`: what the user asks of the bar in the chat and in the settings window.
 //!
 //! The mod waits a few seconds for an answer, so a thread of its own answers: it reads and changes
 //! the settings and the files of the skins, and hands whatever needs the network to the thread that
@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use gamebar_core::cells::printable;
+use gamebar_core::glyph_sets::GlyphSets;
 use gamebar_core::lua::{Key, Literal, ParamKind, VARS_ENTRIES, VARS_LEVELS, parse};
 use gamebar_core::skin_manifest::{Declared, is_name, version_of};
 use gamebar_core::text::JoinedEmoji;
@@ -25,6 +26,7 @@ use super::Out;
 use super::keeper::{Errand, Keeper, Then};
 use super::lines::BarLine;
 use super::show::MINIMAL;
+use super::window::{GLYPHS, Window, Windows};
 use crate::fsx::real_dir;
 use crate::lock::FileLock;
 use crate::settings::{self, Settings};
@@ -51,6 +53,9 @@ const TRIES: usize = 20;
 const PAUSE: Duration = Duration::from_millis(50);
 
 const USAGE: &str = "\
+/game-bar settings [glyphs]
+/game-bar settings glyphs on|off <set>...
+/game-bar settings glyphs reset
 /game-bar skin list
 /game-bar skin use <skin>, or <owner>/<repository>/<skin>
 /game-bar skin next
@@ -73,6 +78,10 @@ pub struct Asked {
     pub user_dir: PathBuf,
     /// The skin that the session's `GAMEBAR_SKIN` names.
     pub own: Option<String>,
+    /// The name of the session's terminal.
+    pub terminal: String,
+    /// Whether the session's `GAMEBAR_GLYPHS` names its glyph sets.
+    pub has_own_glyphs: bool,
     pub at: Instant,
 }
 
@@ -171,7 +180,7 @@ pub fn is_debug(args: &str) -> bool {
 }
 
 impl Commands {
-    pub fn start(keeper: Keeper, again: Again, out: Out) -> Commands {
+    pub fn start(keeper: Keeper, again: Again, windows: Windows, out: Out) -> Commands {
         let (tell, asked) = channel::<Asked>();
         let desk = Desk {
             keeper,
@@ -181,10 +190,20 @@ impl Commands {
         };
         let run = move || {
             for one in asked {
-                let lines = desk.answer(&one).unwrap_or_else(|why| vec![why]);
-                let text = &clean(&lines);
+                let window = window(&one, &windows);
+                let has_window = matches!(window, Some(Ok(_)));
+                let answer = match window {
+                    Some(window) => window.map(|window| window.lines()),
+                    None => desk.answer(&one),
+                };
+                let text = &clean(&answer.unwrap_or_else(|why| vec![why]));
+                let id = one.id;
                 out.say(&match one.at.elapsed() < WAIT {
-                    true => BarLine::Reply { id: one.id, text },
+                    true => BarLine::Reply {
+                        id,
+                        text,
+                        has_window,
+                    },
                     // Nobody waits for the answer any more.
                     false => BarLine::Result(text),
                 });
@@ -202,6 +221,45 @@ impl Commands {
             let _ = tell.send(asked);
         }
     }
+}
+
+/// The settings window after what `asked` changes in it; None when that is about something else.
+fn window(asked: &Asked, windows: &Windows) -> Option<Result<Window, String>> {
+    let words: Vec<&str> = asked.args.split_whitespace().collect();
+    let done = match words.as_slice() {
+        ["settings"] | ["settings", GLYPHS] => Ok(()),
+        ["settings", GLYPHS, "reset"] => {
+            settings::choose_glyphs(&asked.user_dir, &asked.terminal, |_| Ok(None))
+        }
+        ["settings", GLYPHS, is @ ("on" | "off"), sets @ ..] if !sets.is_empty() => {
+            switch_glyphs(asked, sets, *is == "on")
+        }
+        _ => return None,
+    };
+    Some(done.and_then(|()| windows.tell(&asked.user_dir, &asked.terminal, asked.has_own_glyphs)))
+}
+
+fn switch_glyphs(asked: &Asked, names: &[&str], is_on: bool) -> Result<(), String> {
+    let names = names.join(",");
+    let mut each = names.split(',').filter(|name| !name.is_empty());
+    if let Some(name) = each.find(|name| GlyphSets::named(name).is_none()) {
+        let all: Vec<&str> = GlyphSets::all().names().collect();
+        return Err(format!(
+            "{name:?} is no glyph set; they are {}",
+            all.join(", ")
+        ));
+    }
+    let named = GlyphSets::named(&names).ok_or("no glyph set is named")?;
+    settings::choose_glyphs(&asked.user_dir, &asked.terminal, |old| {
+        let old = old.unwrap_or_default();
+        let new = if is_on {
+            Some(old.with(named))
+        } else {
+            old.without(named)
+        };
+        new.map(Some)
+            .ok_or_else(|| "one glyph set has to stay: the bar draws with them".into())
+    })
 }
 
 /// The names of the skins that there are, and of those that the user's sources offer.

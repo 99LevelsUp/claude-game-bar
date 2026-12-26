@@ -2,7 +2,7 @@
 // nouns, toasts, and what the status line was finally handed. Every hook here sits beneath the
 // plugin, so it answers as the engine would.
 import { mock } from 'claude-code/testing'
-import type { Child, On } from 'claude-code'
+import type { Child, CommandRunResult, On } from 'claude-code'
 
 export const PLUGIN = 'game-bar'
 export const INSTALL = '/opt/gamebar'
@@ -139,6 +139,8 @@ export function fakeHost(on: On, init: { installed?: Placed[]; statusLine?: unkn
   const toasts: { text: string | undefined; key: string | undefined }[] = []
   const registered: { name: string; immediate?: true }[] = []
   const host = {
+    panes: new Set<string>(),
+    hasRoom: true,
     clock,
     /** The commands the plugin registered. */
     registered,
@@ -261,6 +263,14 @@ export function fakeHost(on: On, init: { installed?: Placed[]; statusLine?: unkn
     toasts.push({ text: e.text, key: e.key })
     return { value: undefined } as never
   })
+  on('ui.open', ($, e) => {
+    host.panes.add(e.id)
+    return { value: host.hasRoom ? { isPlaced: true } : { isPlaced: false, reason: 'narrow' } } as never
+  })
+  on('ui.close', ($, e) => {
+    host.panes.delete(e.id)
+    return { value: undefined } as never
+  })
   on('command.register', ($, e) => {
     registered.push({ name: e.name, immediate: e.immediate })
     return { value: { command: e.name } } as never
@@ -321,4 +331,27 @@ export async function liveChild(host: Host, withinMs = 60_000): Promise<FakeChil
     await settle(host)
   }
   throw new Error(`no live child within ${withinMs} ms`)
+}
+
+/** Runs `/game-bar <args>` as the person would. */
+export const run = (
+  $: { command: { run: (input: never) => Promise<CommandRunResult> } },
+  args: string,
+  isFullscreen = false,
+) =>
+  $.command.run({
+    command: 'game-bar',
+    args,
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen, columns: 116 },
+  } as never)
+
+/** The child once it said hello and drew. */
+export async function greeted(host: Host): Promise<FakeChild> {
+  await settle(host)
+  const child = host.child()
+  child.hello()
+  child.frame('bar', 116, 1)
+  await settle(host)
+  return child
 }

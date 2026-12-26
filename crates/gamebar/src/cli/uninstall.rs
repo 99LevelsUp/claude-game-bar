@@ -44,7 +44,7 @@ pub fn uninstall(setup: &Setup, out: &mut dyn Write) -> Result<bool, String> {
     let mut gone: Vec<PathBuf> = downloaded(user_dir).into_iter().map(|d| d.path).collect();
     gone.extend(named(&skins, store::is_its_own));
     let mut files = named(user_dir, |name| {
-        [FAMILY_FILE, settings::LOCK].contains(&name)
+        [FAMILY_FILE, settings::LOCK].contains(&name) || name.starts_with(settings::TOLD)
     });
     files.extend(named(&setup.runtime_dir, is_shared));
     // The bar makes no folder of such a name, so one is somebody else's.

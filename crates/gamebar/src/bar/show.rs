@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use gamebar_core::cells::Cells;
 use gamebar_core::dirs::user_dir;
-use gamebar_core::glyph_sets::GlyphSets;
+use gamebar_core::glyph_sets::{GlyphSets, terminal};
 use gamebar_core::host::{FsError, Host, env_get};
 use gamebar_core::lua::{Change, ENTRY, Frame, Package, Skin, Stage, Surface, Vars};
 use gamebar_core::metrics::value::Values;
@@ -148,6 +148,8 @@ pub struct Show {
     /// Whether to start the skin anew though nothing changed.
     is_again: bool,
     missing: Option<String>,
+    /// Whether a skin draws that could use more glyphs.
+    could_use_more: bool,
     warnings: Vec<String>,
 }
 
@@ -183,6 +185,7 @@ impl Show {
             is_chosen_anew: false,
             is_again: false,
             missing: None,
+            could_use_more: false,
             warnings: Vec::new(),
         }
     }
@@ -201,7 +204,9 @@ impl Show {
             return Ok(Vec::new());
         };
         playing.room = room;
-        playing.glyphs = GlyphSets::of(host);
+        let terminal = terminal(host);
+        let confirmed = playing.settings.settings().glyphs.get(&terminal).copied();
+        playing.glyphs = GlyphSets::own(host).or(confirmed).unwrap_or_default();
         let mut data = input.data;
         let metrics = input.metrics;
         // The first reading changes its copy.
@@ -215,6 +220,8 @@ impl Show {
             // What a skin builds of values that it had not before, it builds at the next refresh.
             self.is_unsettled = true;
         }
+        // With an error the minimal skin may draw in the place of the chosen one.
+        self.could_use_more = playing.chosen.is_some() && !playing.stage.has_error();
         Ok(self.finish_frame())
     }
 
@@ -227,6 +234,7 @@ impl Show {
     /// There is no room to draw in: only the variables go on.
     pub fn hide(&mut self) {
         self.is_hidden = true;
+        self.could_use_more = false;
         self.keep_vars();
     }
 
@@ -423,6 +431,11 @@ impl Show {
     /// A skin that is asked for and is not there, now and then for as long as it is not.
     pub fn take_missing(&mut self) -> Option<String> {
         self.missing.take()
+    }
+
+    /// Whether a skin draws that could use more glyphs.
+    pub fn could_use_more(&self) -> bool {
+        self.could_use_more
     }
 
     /// Whether another skin was chosen since this was last asked, or the same one anew.

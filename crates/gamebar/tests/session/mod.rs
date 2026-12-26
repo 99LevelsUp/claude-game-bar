@@ -39,6 +39,8 @@ pub struct Session {
     asked: u32,
     /// The results that came while something else was waited for.
     results: RefCell<VecDeque<Value>>,
+    /// What the settings window shows.
+    window: RefCell<Option<Value>>,
 }
 
 impl User {
@@ -133,6 +135,7 @@ impl User {
             served: Some(served),
             asked: 0,
             results: RefCell::default(),
+            window: RefCell::default(),
         };
         session.send(json!({ "type": "hello", "protocol": PROTOCOL, "version": "test" }));
         session.site(80);
@@ -153,7 +156,7 @@ impl Drop for User {
 }
 
 impl Session {
-    fn send(&mut self, line: Value) {
+    pub fn send(&mut self, line: Value) {
         writeln!(self.input.as_mut().unwrap(), "{line}").unwrap();
     }
 
@@ -167,6 +170,9 @@ impl Session {
         loop {
             let left = end.saturating_duration_since(Instant::now());
             let line = self.lines.recv_timeout(left).ok()?;
+            if line["type"] == "window" {
+                *self.window.borrow_mut() = Some(line["window"].clone());
+            }
             if is_it(&line) {
                 return Some(line);
             }
@@ -178,13 +184,23 @@ impl Session {
 
     /// The answer to `/game-bar <args>`.
     pub fn ask_all(&mut self, args: &str) -> String {
+        self.reply(args)["text"].as_str().unwrap().to_owned()
+    }
+
+    /// The settings window that `/game-bar <args>` is answered with.
+    pub fn ask_window(&mut self, args: &str) -> Option<Value> {
+        let has_window = self.reply(args)["hasWindow"].as_bool().unwrap();
+        has_window.then(|| self.window.borrow().clone().expect("no window was told"))
+    }
+
+    fn reply(&mut self, args: &str) -> Value {
         self.asked += 1;
         let id = self.asked;
         self.send(json!({ "type": "command", "id": id, "args": args }));
         let reply = self.line(REPLY, |l| l["type"] == "reply");
         let reply = reply.unwrap_or_else(|| panic!("no answer to {args}"));
         assert_eq!(reply["id"], id);
-        reply["text"].as_str().unwrap().to_owned()
+        reply
     }
 
     /// The answer to `/game-bar skin <args>`.

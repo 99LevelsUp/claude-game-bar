@@ -30,6 +30,12 @@ hooks, which an organization's required plugin can keep from a user's mod. Each 
 without waiting, and a hook calls `next` once and returns its answer untouched, so a call never
 waits on the bar.
 
+The settings window (`/game-bar settings`) is a pane. What is in it comes from the child in `window`
+lines, at the start and whenever it changes, whoever changed it: tabs, notes and rows, each row with a
+sample, whether it is on, and the command that switches it. The mod draws the last one and sends a
+pressed row's command. A `reply` with `hasWindow` opens the pane; outside fullscreen, or when the pane
+finds no room, the reply's text is shown.
+
 The mod registers one command, `/game-bar`. It sends what was typed after it to the child as a
 `command` line and shows the child's `reply`; when none comes within 3 s, or no child runs, it says
 so. A `result` line, which tells later what came of a download, is shown as a toast. The answers hold

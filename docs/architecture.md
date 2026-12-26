@@ -65,7 +65,8 @@ stdout (`crates/gamebar/src/bar/lines.rs`, whose header comment shows every line
 `usage`, the settings it sees (`env`, `effort`, `outputStyle`), `event` lines and a `command` line for
 what the user wrote after `/game-bar`; the process sends `hello`, `frame` (the text and the size it
 was drawn for), `keepalive`, `notice`, `warning`, `error`, `restart`, `chosen` (another skin is drawn
-now), `reply` (the answer to a command) and `result` (what came of it later). A line of a type a side does not know is
+now), `reply` (the answer to a command), `result` (what came of it later) and `window` (what the settings
+window shows). A line of a type a side does not know is
 ignored; a change an older peer would misread takes a new protocol version. A process whose first
 line is not `hello`, or whose `hello` names another protocol version, draws no frames: the mod shows one
 notice until it reloads, unless the process hands over to another binary.
@@ -129,7 +130,9 @@ from for 30 days is removed, at most once a day; the current version stays.
   every process it started ends with it. After one that failed or ran out of time the last value
   stays; it goes after a second failure in a row or three times its frequency. Git is run without
   the file-system monitor a repository's configuration may name.
-- `/game-bar skin …` is answered by a thread of its own (`crates/gamebar/src/bar/command.rs`), which
+- What the settings window shows is made by `crates/gamebar/src/bar/window.rs`; the mod only draws it. A
+  new tab is another entry there and another command.
+- `/game-bar …` is answered by a thread of its own (`crates/gamebar/src/bar/command.rs`), which
   changes the settings, a skin's variables and its data. What needs the network it hands to the
   thread that downloads and updates skins (`crates/gamebar/src/bar/keeper.rs`), answers at once that
   it is under way, and the result comes later. So a slow source holds up neither the answer, for
@@ -222,9 +225,11 @@ What a cell shows is mixed part by part (`cells/`), and only when the lines are 
 the two colours that come closest are picked (`raster/pick.rs`).
 
 The bar counts on the glyph sets `half`, `eighths`, `box`, `braille` and `emoji`
-(`crates/gamebar-core/src/glyph_sets.rs`). `GAMEBAR_GLYPHS` replaces that list with the sets the
-terminal really draws, for example `half,eighths,box,braille,emoji,octant`; the others are
-`quadrant`, `sextant`, `octant` and `wedge`. A surface function finds them in `glyphs`, and an
+(`crates/gamebar-core/src/glyph_sets.rs`) until the user says which ones the terminal draws; the others
+are `quadrant`, `sextant`, `octant` and `wedge`. The choice is made in `/game-bar settings` and kept in
+`[glyphs]` of `settings.toml` by the terminal's name (`glyph_sets::terminal`). `GAMEBAR_GLYPHS` goes
+before it in one session. The first session that draws a skin in a terminal without a choice says
+once that there is one; an empty file `.told-glyphs-<terminal>` remembers that. A surface function finds them in `glyphs`, and an
 element that would need a missing set is drawn with a plainer one.
 
 ## Text width

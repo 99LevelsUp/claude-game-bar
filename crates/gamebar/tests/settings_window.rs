@@ -1,0 +1,196 @@
+//! `/game-bar settings`: the glyph sets of a terminal, chosen in one session and drawn in all of it.
+
+mod session;
+mod source_server;
+
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use gamebar::settings;
+use gamebar_core::glyph_sets::GlyphSets;
+use serde_json::{Value, json};
+use session::{LONG, Session, User};
+
+const VSCODE: (&str, &str) = ("TERM_PROGRAM", "vscode");
+/// It draws which of two sets the bar may use.
+const SCRIPT: &str = "surfaces.under = function(room)
+    local g = room.glyphs
+    return text { value = (if g.octant then 'fine' else 'plain') .. (if g.half then '+half' else '') }
+end";
+
+fn user() -> User {
+    let user = User::new();
+    user.own("mine", "x", "");
+    fs::write(user.dir().join("skins/mine/skin.luau"), SCRIPT).unwrap();
+    settings::change(&user.dir(), |doc| settings::put(doc, "skin", "mine")).unwrap();
+    user
+}
+
+fn is_on(window: &Value, set: &str) -> bool {
+    let rows = window["rows"].as_array().unwrap();
+    let row = rows.iter().find(|row| row["name"] == set).unwrap();
+    row["isOn"].as_bool().unwrap()
+}
+
+fn told(session: &Session, within: Duration) -> bool {
+    let has = |text: &str| text.contains("/game-bar settings");
+    let is_it = |l: &Value| l["type"] == "warning" && l["text"].as_str().is_some_and(has);
+    session.line(within, is_it).is_some()
+}
+
+#[test]
+fn a_choice_counts_at_once_in_every_session_of_the_terminal_and_in_no_other() {
+    let user = user();
+    let mut one = user.session_with(&[VSCODE], false);
+    let two = user.session_with(&[VSCODE], false);
+    let mut other = user.session_with(&[("TERM_PROGRAM", "ghostty")], false);
+    let mut own = user.session_with(&[VSCODE, ("GAMEBAR_GLYPHS", "half")], false);
+    for session in [&one, &two, &other, &own] {
+        assert!(session.shows("plain+half"));
+    }
+
+    let window = one.ask_window("settings").unwrap();
+    assert_eq!(window["tab"], "glyphs");
+    assert!(is_on(&window, "half") && !is_on(&window, "octant"));
+    let window = one.ask_window("settings glyphs on octant").unwrap();
+    assert!(is_on(&window, "half") && is_on(&window, "octant"));
+    assert!(one.shows("fine+half"));
+    assert!(two.shows("fine+half"));
+    // Until it has looked at the settings for sure, which it does every second.
+    std::thread::sleep(Duration::from_secs(2));
+    other.site(70);
+    let frame = other.line(LONG, |l| l["type"] == "frame" && l["columns"] == 70);
+    assert!(frame.unwrap()["text"].to_string().contains("plain+half"));
+
+    let window = one.ask_window("settings glyphs off half eighths").unwrap();
+    assert!(!is_on(&window, "half") && is_on(&window, "octant"));
+    assert!(two.frame_with("fine").is_some_and(|f| !f.contains("half")));
+    let settings = settings::read(&user.dir()).unwrap();
+    assert!(settings.glyphs.keys().eq(["vscode"]));
+    assert_eq!(settings.skin.as_deref(), Some("mine"));
+
+    // A later start of a session reads it too.
+    assert!(user.session_with(&[VSCODE], false).shows("fine"));
+    assert!(
+        user.session_with(&[("TERM_PROGRAM", "ghostty")], false)
+            .shows("plain+half")
+    );
+    let window = own.ask_window("settings").unwrap();
+    assert!(window["notes"].to_string().contains("GAMEBAR_GLYPHS"));
+    own.site(70);
+    assert!(own.shows("plain+half"));
+
+    let window = one.ask_window("settings glyphs reset").unwrap();
+    assert!(is_on(&window, "half") && !is_on(&window, "octant"));
+    assert!(two.shows("plain+half"));
+}
+
+#[test]
+fn an_open_window_follows_a_change_from_elsewhere() {
+    let user = user();
+    let mut one = user.session_with(&[VSCODE], false);
+    let two = user.session_with(&[VSCODE], false);
+    let shows = |is: bool| {
+        let is_it = |l: &Value| l["type"] == "window" && is_on(&l["window"], "octant") == is;
+        two.line(LONG, is_it).is_some()
+    };
+    assert!(shows(false));
+    one.ask_window("settings glyphs on octant").unwrap();
+    assert!(shows(true));
+    settings::choose_glyphs(&user.dir(), "vscode", |_| Ok(None)).unwrap();
+    assert!(shows(false));
+
+    // Also while the bar has no row to draw in.
+    let none = json!({ "type": "site", "columns": 80, "maxRows": 0 });
+    one.send(none);
+    assert!(one.line(LONG, |l| l["rows"] == 0).is_some());
+    let octant = GlyphSets::named("octant");
+    settings::choose_glyphs(&user.dir(), "vscode", |_| Ok(octant)).unwrap();
+    let is_it = |l: &Value| l["type"] == "window" && is_on(&l["window"], "octant");
+    assert!(one.line(LONG, is_it).is_some());
+}
+
+#[test]
+fn an_image_that_stays_the_same_is_drawn_with_the_new_glyphs() {
+    let user = user();
+    let folder = user.dir().join("skins/mine");
+    let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skins/test/calm.png");
+    fs::copy(image, folder.join("a.png")).unwrap();
+    let script = "surfaces.under = function() return image { src = 'a.png' } end";
+    fs::write(folder.join("skin.luau"), script).unwrap();
+    let mut session = user.session_with(&[VSCODE], false);
+    let is_drawn = |session: &Session, is_it: fn(char) -> bool| {
+        let has = |l: &Value| l["text"].as_str().is_some_and(|text| text.contains(is_it));
+        let frame = session.line(LONG, |l| l["type"] == "frame" && has(l));
+        assert!(frame.is_some());
+    };
+    is_drawn(&session, |c| ('\u{2580}'..='\u{259f}').contains(&c));
+    session.ask_window("settings glyphs on octant").unwrap();
+    is_drawn(&session, |c| ('\u{1cd00}'..='\u{1cde5}').contains(&c));
+}
+
+#[test]
+fn what_cannot_be_chosen_changes_nothing() {
+    let user = user();
+    let mut session = user.session_with(&[VSCODE], false);
+    for sets in ["octant huge", "octant,huge", "octant, huge"] {
+        let why = session.ask_all(&format!("settings glyphs on {sets}"));
+        assert!(why.contains("\"huge\" is no glyph set"), "{why}");
+    }
+    let why = session.ask_all("settings glyphs off half eighths box braille emoji");
+    assert!(why.contains("one glyph set has to stay"), "{why}");
+    session.ask_window("settings glyphs reset").unwrap();
+    let file = fs::read_to_string(user.dir().join("settings.toml")).unwrap();
+    assert!(!file.contains("glyphs"), "{file}");
+    for args in [
+        "settings glyphs on",
+        "settings huge",
+        "settings glyphs maybe half",
+    ] {
+        let text = session.ask_all(args);
+        assert!(
+            text.contains("/game-bar settings glyphs on|off <set>..."),
+            "{text}"
+        );
+        assert!(session.ask_window(args).is_none(), "{args}");
+    }
+    let text = session.ask_all("settings");
+    assert!(
+        text.contains("[x] half") && text.contains("[ ] octant"),
+        "{text}"
+    );
+}
+
+#[test]
+fn nothing_is_told_while_the_chosen_skin_does_not_draw() {
+    let user = user();
+    user.own("broken", "x", "");
+    fs::write(user.dir().join("skins/broken/skin.luau"), "error('no')").unwrap();
+    let mut session = user.session_with(&[VSCODE], false);
+    session.ask("use broken");
+    assert!(!told(&session, Duration::from_secs(5)));
+    session.ask("use mine");
+    assert!(told(&session, LONG));
+}
+
+#[test]
+fn a_terminal_without_a_choice_is_told_of_once() {
+    let user = user();
+    assert!(told(&user.session_with(&[VSCODE], false), LONG));
+    assert!(told(
+        &user.session_with(&[("TERM_PROGRAM", "ghostty")], false),
+        LONG
+    ));
+    // Long enough for it to come.
+    let silent = Duration::from_secs(5);
+    let own = [("TERM_PROGRAM", "other"), ("GAMEBAR_GLYPHS", "half")];
+    let minimal = [("TERM_PROGRAM", "third"), ("GAMEBAR_SKIN", "minimal")];
+    let chosen = [("TERM_PROGRAM", "fourth")];
+    let half = GlyphSets::named("half");
+    settings::choose_glyphs(&user.dir(), "fourth", |_| Ok(half)).unwrap();
+    let sessions =
+        [&[VSCODE][..], &own, &minimal, &chosen].map(|env| user.session_with(env, false));
+    let all = sessions.map(|one| std::thread::spawn(move || told(&one, silent)));
+    assert_eq!(all.map(|one| one.join().unwrap()), [false; 4]);
+}

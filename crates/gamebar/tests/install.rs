@@ -299,6 +299,7 @@ fn uninstall_removes_what_the_bar_made_and_keeps_what_the_user_did() {
         m.user().join("installs"),
         m.at("rt/gamebar_shared_git.v1.json"),
         m.at("rt/claude-game-bar-ratelimits-global.json.lock"),
+        m.put(".told-glyphs-vscode"),
     ];
     fs::write(&gone[7], "x").unwrap();
     fs::write(&gone[8], "x").unwrap();

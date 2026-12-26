@@ -67,6 +67,20 @@ In the chat of a session:
 
 To write a skin, see [docs/skins.md](docs/skins.md).
 
+## Settings and finer pictures
+
+`/game-bar settings` opens the settings window. Its tab **Glyphs** shows a sample of each set of glyphs that a picture can be made of. Check those that look right in your terminal; the finer ones, `octant` above all, make pictures such as the face of the `doom` skin much sharper. A choice counts for every session in that terminal, within a second or two.
+
+The same by command. In fullscreen the window opens and shows the result; elsewhere the answer is text:
+
+| Command | What it does |
+|---|---|
+| `/game-bar settings glyphs` | shows the sets; outside fullscreen as text |
+| `/game-bar settings glyphs on\|off <set>...` | says which sets the terminal draws, for example `on quadrant sextant octant wedge` |
+| `/game-bar settings glyphs reset` | forgets what you chose for this terminal |
+
+Over SSH the bar mostly knows a terminal only by its `TERM`, and within tmux only that it is tmux. A choice there counts for all such terminals alike.
+
 ## Emoji that shift the row
 
 Some emoji are several joined into one picture: a family (👨‍👩‍👧), a profession (👩‍🚀), the rainbow flag (🏳️‍🌈). The bar draws them joined and counts two columns for each. A terminal or font that does not join them shows the single emoji side by side, and everything after them in that row moves to the right.
@@ -92,7 +106,7 @@ The family is then drawn as 👨👩👧 and takes the six columns the bar count
 |---|---|
 | `GAMEBAR_SKIN` | the skin of this session |
 | `GAMEBAR_MAX_ROWS` | the most rows the bar takes; the status line gives it at most 5 |
-| `GAMEBAR_GLYPHS` | the glyph sets your terminal draws, instead of `half,eighths,box,braille,emoji`; also `quadrant`, `sextant`, `octant` and `wedge` |
+| `GAMEBAR_GLYPHS` | the glyph sets of this session, instead of those chosen in `/game-bar settings`: some of `half,eighths,box,braille,emoji,quadrant,sextant,octant,wedge` |
 | `GAMEBAR_JOINED_EMOJI` | `0` draws joined emoji apart, see above |
 
 ## Running from a checkout

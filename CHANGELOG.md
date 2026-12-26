@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `/game-bar settings` opens a settings window. In its tab Glyphs you check which glyph sets your
+  terminal draws; with the finer ones the pictures of a skin are much sharper.
+
 ### Fixed
 
 - The model has its name for people again, `Opus 5.6` and not `claude-opus-5-6`.

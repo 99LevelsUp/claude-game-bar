@@ -45,6 +45,7 @@ pub mod render;
 pub mod shared;
 pub mod show;
 pub mod version;
+mod window;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, Read, Write};
@@ -58,6 +59,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use gamebar_core::dirs::{runtime_dir, state_paths, user_dir};
+use gamebar_core::glyph_sets::{GlyphSets, terminal};
 use gamebar_core::host::{Host, env_get};
 use gamebar_core::json::text;
 use gamebar_core::metrics::catalogue::Source;
@@ -70,6 +72,7 @@ use crate::install::folders::collect;
 use crate::install::pins::Pin;
 use crate::install::verify::{self, Key};
 use crate::rates_writer::RatesWriter;
+use crate::settings::note_told;
 use crate::skins::download::Server;
 use crate::tool::ToolCommand;
 
@@ -81,6 +84,7 @@ use payload::ModSession;
 use render::{DrawnFrame, frame_text};
 use shared::{SharedSources, Tools, Wants};
 use show::Show;
+use window::Windows;
 
 /// The stack of the render thread. A skin nests its elements, and the default 2 MiB of a spawned
 /// thread leaves little room for walking them.
@@ -102,6 +106,10 @@ pub const SHARED_TTL: Duration = Duration::from_secs(4);
 
 /// How often an installed binary looks whether it still is.
 const INSTALLED: Duration = Duration::from_secs(1);
+
+/// How long a session draws before it says that glyphs can be chosen: by then it has the session's
+/// variables, and the settings for sure.
+const GLYPHS_AFTER: Duration = Duration::from_secs(3);
 
 /// The longest the render thread sleeps between looks at its timers.
 const WAKE: Duration = Duration::from_millis(250);
@@ -484,8 +492,14 @@ struct Bar {
     show: Show,
     keeper: Keeper,
     commands: Commands,
+    windows: Windows,
+    /// The second in which the settings window was last looked after.
+    window_at: f64,
     /// Whether the keeper knows the user's directory.
     is_kept: bool,
+    started: Instant,
+    /// Whether the user was told, now or before, that the terminal's glyphs can be chosen.
+    is_glyphs_told: bool,
     hangs: u32,
     /// Each runtime directory checked, and whether it is private.
     runtime_dirs: HashMap<String, bool>,
@@ -513,6 +527,7 @@ impl Bar {
     fn new(config: Config, out: Out, rendering: Rendering, show: Show, again: Again) -> Bar {
         let server = config.server.clone();
         let keeper = Keeper::start(server, config.clock, Arc::clone(&again), out.clone());
+        let windows = Windows::new(out.clone());
         Bar {
             behind: None,
             fetching: None,
@@ -534,9 +549,13 @@ impl Bar {
                 .filter(|(k, _)| FORWARDED_ENV.contains(&k.as_str()))
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
-            commands: Commands::start(keeper.clone(), again, out.clone()),
+            commands: Commands::start(keeper.clone(), again, windows.clone(), out.clone()),
+            windows,
+            window_at: 0.0,
             keeper,
             is_kept: false,
+            started: Instant::now(),
+            is_glyphs_told: false,
             config,
             out,
             rendering,
@@ -750,7 +769,12 @@ impl Bar {
     fn answer(&self, id: u32, args: String) {
         if is_debug(&args) {
             let text = &clean_to(&self.show.report(), REPORT);
-            self.out.say(&BarLine::Reply { id, text });
+            let has_window = false;
+            self.out.say(&BarLine::Reply {
+                id,
+                text,
+                has_window,
+            });
             return;
         }
         let base = Arc::clone(&self.config.base_env);
@@ -760,6 +784,8 @@ impl Bar {
             args,
             user_dir: user_dir(&mut host).into(),
             own: env_get(&host, "SKIN").filter(|name| !name.is_empty()),
+            terminal: terminal(&host),
+            has_own_glyphs: GlyphSets::own(&host).is_some(),
             at: Instant::now(),
         });
     }
@@ -873,6 +899,13 @@ impl Bar {
         let Some(payload) = payload::compose(&self.session, second as i64 * 1000) else {
             return;
         };
+        if second != self.window_at {
+            self.window_at = second;
+            // By what was read just now: another session may have chosen meanwhile.
+            if self.tell_window() {
+                self.tell_of_glyphs();
+            }
+        }
         let outcome = if rows == 0 {
             self.shared.want(Wants::default()); // what is not drawn is not measured
             self.show.hide();
@@ -914,6 +947,38 @@ impl Bar {
     fn render_failed(&mut self) -> String {
         self.show.drop_skin();
         "the render failed".to_owned()
+    }
+
+    /// Says what the settings window shows when that changed, whether or not anything is drawn. False
+    /// when the settings cannot be read.
+    fn tell_window(&self) -> bool {
+        let base = Arc::clone(&self.config.base_env);
+        let mut host = LiveHost::new(base, self.session_env());
+        let dir = user_dir(&mut host);
+        let is_overruled = GlyphSets::own(&host).is_some();
+        self.windows
+            .tell(Path::new(&dir), &terminal(&host), is_overruled)
+            .is_ok()
+    }
+
+    /// Says, once for each terminal, that its glyphs can be chosen.
+    fn tell_of_glyphs(&mut self) {
+        let is_time = self.started.elapsed() >= GLYPHS_AFTER && self.show.could_use_more();
+        if self.is_glyphs_told || !is_time {
+            return;
+        }
+        let (Some(terminal), Some(dir)) = (self.windows.undecided(), self.show.user_dir()) else {
+            return;
+        };
+        let is_first = note_told(dir, &format!("glyphs-{terminal}"));
+        self.is_glyphs_told = true;
+        if is_first {
+            self.warn_once(
+                "gamebar: the pictures of a skin can be finer when the bar knows which glyphs this \
+                 terminal draws; choose them with /game-bar settings"
+                    .to_owned(),
+            );
+        }
     }
 
     /// Says what the user should know of the skin, and when it is another one.

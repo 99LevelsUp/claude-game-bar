@@ -39,7 +39,8 @@
 //! {"type": "error", "text": "<what went wrong>"}
 //! {"type": "restart", "path": "<the binary of the version the mod wants>"}
 //! {"type": "chosen"}
-//! {"type": "reply", "id": 1, "text": "<the answer to that command>"}
+//! {"type": "reply", "id": 1, "text": "<the answer to that command>", "hasWindow": false}
+//! {"type": "window", "window": {"tab": "<name>", "tabs": [], "notes": [], "rows": []}}
 //! {"type": "result", "text": "<what came of a command that took longer>"}
 //! ```
 //!
@@ -47,15 +48,20 @@
 //! takes a process whose render does not end for a silent one. A frame carries the size it was
 //! drawn for. `restart` says that the wanted version is installed, and where; the mod does not take
 //! the path from here. The process ends right after it. `chosen` says that another skin is drawn from now on, or the same one anew, so the hangs
-//! that were counted no longer count. The shim's `hello` names the plugin's version, the version it
-//! wants, and says how often this session's process was ended because a render did not end. It names
-//! no version when the one it wants cannot run, and says so when the binary is a development build.
+//! that were counted no longer count. `window` says what the settings window shows
+//! ([`super::window`]), at the start and whenever it changes. With `hasWindow` a `reply` is what the
+//! window shows, in words for where there is none.
+//!
+//! The shim's `hello` names the plugin's version, the version it wants, and says how often this
+//! session's process was ended because a render did not end. It names no version when the one it
+//! wants cannot run, and says so when the binary is a development build.
 
 use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
 use super::render::DrawnFrame;
+use super::window::Window;
 use crate::host::FORWARDED_ENV;
 
 /// The protocol version this process speaks.
@@ -253,7 +259,11 @@ pub enum BarLine<'a> {
     Reply {
         id: u32,
         text: &'a str,
+        /// Whether the settings window shows the same.
+        has_window: bool,
     },
+    /// What the settings window shows from now on.
+    Window(&'a Window),
     /// What came of a command that was answered before it was done.
     Result(&'a str),
 }
@@ -281,7 +291,17 @@ impl BarLine<'_> {
             BarLine::Error(t) => json!({ "type": "error", "text": t }),
             BarLine::Restart(path) => json!({ "type": "restart", "path": path }),
             BarLine::Chosen => json!({ "type": "chosen" }),
-            BarLine::Reply { id, text } => json!({ "type": "reply", "id": id, "text": text }),
+            BarLine::Reply {
+                id,
+                text,
+                has_window,
+            } => json!({
+                "type": "reply",
+                "id": id,
+                "text": text,
+                "hasWindow": has_window,
+            }),
+            BarLine::Window(window) => json!({ "type": "window", "window": window.json() }),
             BarLine::Result(t) => json!({ "type": "result", "text": t }),
         };
         v.to_string()

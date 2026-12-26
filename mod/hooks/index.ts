@@ -5,10 +5,11 @@
 // on as the status line's text. It starts another child when the session's id changes, when the
 // child dies or goes silent, and when the version the mod wants was installed meanwhile. Which binary
 // that is, and whether it is the installed one, is found in `install.ts`.
-// What the user writes after `/game-bar` goes to the child as well, and its answer is shown.
+// What the user writes after `/game-bar` goes to the child as well, and its answer is shown: as text,
+// or as the settings window, whose content is the child's too.
 import type { Child, EngineInterface, Register, RenderElement, Timer } from 'claude-code'
 
-import type { GameBarFrame, GameBarLink, GameBarView } from '../types'
+import type { GameBarFrame, GameBarLink, GameBarView, GameBarWindow } from '../types'
 import { findBinary, installCommand } from './install'
 
 /** The plugin's version, as `.claude-plugin/plugin.json` names it. */
@@ -20,6 +21,8 @@ const PROTOCOL = 1
 // what a module reads and writes: not the PLUGIN constant.
 const FRAME = { plugin: 'game-bar', key: 'frame' } as const
 const VIEW = { plugin: 'game-bar', key: 'view' } as const
+const WINDOW = { plugin: 'game-bar', key: 'window' } as const
+const PANE = 'settings'
 
 /** No line from the child for this long draws the last frame faint. */
 const FAINT_MS = 5_000
@@ -53,6 +56,8 @@ const FRAME_RETRY_MS = 50
 const MAX_LINE = 1 << 22
 
 const LOST = 'claude-game-bar: the bar has not answered for 30 s; if this stays, start a new session'
+const IS_OPEN = 'claude-game-bar: the settings are in their window'
+const NO_WINDOW = 'Write /game-bar settings to see them again.'
 const NO_ANSWER = 'claude-game-bar: the bar did not answer'
 const NO_BAR = 'claude-game-bar: no bar is running in this session'
 const NO_HELLO =
@@ -63,6 +68,9 @@ const HANDOVER_FAILED =
 
 /** This load of the module: frames and views of another load are never drawn. */
 const LOAD = crypto.randomUUID()
+
+/** What the bar answers to a command. */
+type Answer = { text: string; hasWindow?: boolean }
 
 type Bar = {
   token: Child
@@ -121,8 +129,10 @@ let settingsMode: string | undefined
 let outputStyle: string | null | undefined
 let viewChain: Promise<void> = Promise.resolve()
 /** The commands that wait for an answer, by the number they were sent with. */
-const asked = new Map<number, { bar: Bar; answer: (text: string) => void }>()
+const asked = new Map<number, { bar: Bar; answer: (answer: Answer) => void }>()
 let lastAsked = 0
+/** What the settings window shows, as a child said it last. */
+let newest: GameBarWindow | undefined
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
@@ -471,7 +481,10 @@ function retire($: EngineInterface, b: Bar) {
   if (bar === b) bar = undefined
   for (const key of b.toasts) $.ui.toast(undefined, { place: 'bar', key })
   b.toasts.clear()
-  for (const one of [...asked.values()]) if (one.bar === b) one.answer(NO_ANSWER)
+  // What it said of the settings goes with it; the next child says it anew.
+  newest = undefined
+  void storeWindow($, newest)
+  for (const one of [...asked.values()]) if (one.bar === b) one.answer({ text: NO_ANSWER })
 }
 
 /**
@@ -661,7 +674,14 @@ async function onLine($: EngineInterface, b: Bar, text: string) {
       hangs = 0
       break
     case 'reply':
-      if (typeof line.id === 'number' && typeof line.text === 'string') asked.get(line.id)?.answer(line.text)
+      if (typeof line.id === 'number' && typeof line.text === 'string') {
+        asked.get(line.id)?.answer({ text: line.text, hasWindow: line.hasWindow === true })
+      }
+      break
+    case 'window':
+      if (b.greeting !== 'spoken') break
+      newest = line.window as GameBarWindow
+      await storeWindow($, newest)
       break
     case 'result':
       // Not on the bar's one line, which would cut off what to write next.
@@ -764,20 +784,50 @@ async function slowTick($: EngineInterface) {
 // ---- the command -----------------------------------------------------------------------------
 
 /** What the bar answers to `/game-bar <args>`, or why it does not. */
-async function ask($: EngineInterface, args: string): Promise<string> {
+async function ask($: EngineInterface, args: string): Promise<Answer> {
   const b = bar
-  if (!b || b.greeting === 'refused') return latched ?? (await readView($)).notice ?? NO_BAR
+  if (!b || b.greeting === 'refused') return { text: latched ?? (await readView($)).notice ?? NO_BAR }
   const id = (lastAsked += 1)
   return new Promise(resolve => {
-    const late = $.clock.after(REPLY_MS, () => answer(NO_ANSWER))
-    const answer = (text: string) => {
+    const late = $.clock.after(REPLY_MS, () => answer({ text: NO_ANSWER }))
+    const answer = (said: Answer) => {
       late.cancel()
       asked.delete(id)
-      resolve(text)
+      resolve(said)
     }
     asked.set(id, { bar: b, answer })
     send($, b, { type: 'command', id, args })
   })
+}
+
+// ---- the settings window ---------------------------------------------------------------------
+
+/** Stores what the window shows; one the host refuses is stored again while it is the newest. */
+async function storeWindow($: EngineInterface, window: GameBarWindow | undefined) {
+  try {
+    await $.state.set(WINDOW, window ? { load: LOAD, window } : null)
+  } catch {
+    $.clock.after(FRAME_RETRY_MS, () => {
+      if (newest === window) void storeWindow($, window)
+    })
+  }
+}
+
+/** Answers a command: in the window when it shows the same and there is room, else as text. */
+async function run($: EngineInterface, args: string, isFullscreen: boolean): Promise<string> {
+  const { text, hasWindow } = await ask($, args)
+  // Outside fullscreen no click reaches a window, so the text with its commands says more.
+  if (!hasWindow || !isFullscreen) return text
+  const opened = await attempt(() => $.ui.open({ id: PANE, title: 'game-bar settings' }))
+  if (opened?.isPlaced) return IS_OPEN
+  await attempt(() => $.ui.close({ id: PANE }))
+  return text
+}
+
+/** A press in the window: the bar says by itself what it shows then, but not why nothing changed. */
+async function press($: EngineInterface, command: string) {
+  const { text, hasWindow } = await ask($, command)
+  if (!hasWindow) $.ui.toast(text, { timeoutMs: RESULT_MS })
 }
 
 // ---- drawing ---------------------------------------------------------------------------------
@@ -826,13 +876,43 @@ export const register: Register = on => {
     return next({ ...e, props: { ...e.props, text: view.link === 'faint' ? faint(frame.text) : frame.text } })
   })
 
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    if (e.surface !== 'terminal') return next(e)
+    const { Box, Text, Button } = $.ui.resolve(e)
+    const { value } = await $.state.get(WINDOW)
+    if (!value || value.load !== LOAD) return h(Text, null, NO_WINDOW) as RenderElement
+    const { tab, tabs, notes, rows } = value.window
+    const button = (key: string, command: string, ...label: (string | RenderElement)[]) =>
+      h(Button, { key, plain: true, onPress: () => press($, command) }, ...label) as RenderElement
+    const titles = tabs.map(t =>
+      button(`tab-${t.name}`, t.command, h(Text, { bold: t.name === tab, inverse: t.name === tab }, ` ${t.title} `) as RenderElement),
+    )
+    const width = Math.max(0, ...rows.map(r => r.name.length))
+    const lines = rows.map(r =>
+      h(
+        Box,
+        { flexDirection: 'row' },
+        button(`${tab}-${r.name}`, r.command, `[${r.isOn ? 'x' : ' '}] ${r.name.padEnd(width)}`),
+        h(Text, null, `  ${r.sample}`),
+      ),
+    )
+    return h(
+      Box,
+      { flexDirection: 'column' },
+      h(Box, { flexDirection: 'row' }, ...titles),
+      ...notes.flatMap(note => [h(Text, null, ' '), h(Text, { dimColor: true }, note)]),
+      h(Text, null, ' '),
+      ...lines,
+    ) as RenderElement
+  })
+
   on('session.start', async ($, e, next) => {
     // Without the command the bar still draws.
     await attempt(() =>
       $.command.register({
         name: 'game-bar',
-        description: 'Choose, download and set up the skins of the bar',
-        argumentHint: 'skin list|use|next|add|remove|update|pin|unpin|params|set|forget|dev|debug',
+        description: "The bar's settings and its skins",
+        argumentHint: 'settings, skin list|use|next|add|remove|update|pin|unpin|params|set|forget|dev|debug',
         immediate: true,
       }),
     )
@@ -840,7 +920,10 @@ export const register: Register = on => {
   })
 
   // The answer holds texts of downloaded skins, so it is for the person alone, not for the model.
-  on('command.run', { command: 'game-bar' }, async ($, e) => ({ text: await ask($, e.args), isTextDisplayOnly: true as const }))
+  on('command.run', { command: 'game-bar' }, async ($, e) => ({
+    text: await run($, e.args, e.presentation.isFullscreen),
+    isTextDisplayOnly: true as const,
+  }))
 
   on('session.measure', ($, e, next) => {
     background(sendUsage($))

@@ -12,8 +12,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use gamebar_core::glyph_sets::GlyphSets;
 use gamebar_core::skin_manifest::toml;
-use toml_edit::{Array, DocumentMut, Item, Table, Value};
+use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value};
 
 use crate::files::write_atomic;
 use crate::fsx::read_file;
@@ -25,6 +26,8 @@ const FILE: &str = "settings.toml";
 pub const LOCK: &str = "settings.lock";
 /// The largest file that is read or written.
 const MOST: usize = 1024 * 1024;
+/// How the names of the files begin that say what the user was told already.
+pub const TOLD: &str = ".told-";
 /// How long a change waits for another process.
 const WAIT: Duration = Duration::from_secs(1);
 
@@ -39,6 +42,8 @@ pub struct Settings {
     pub pins: BTreeMap<String, String>,
     /// Whether newer versions of the others are installed.
     pub auto_update: bool,
+    /// The glyph sets that each terminal draws, by its name.
+    pub glyphs: BTreeMap<String, GlyphSets>,
 }
 
 impl Default for Settings {
@@ -48,6 +53,7 @@ impl Default for Settings {
             sources: Vec::new(),
             pins: BTreeMap::new(),
             auto_update: true,
+            glyphs: BTreeMap::new(),
         }
     }
 }
@@ -57,18 +63,26 @@ impl Settings {
         let text = |key: &str| doc.get(key).and_then(Item::as_str).map(str::to_owned);
         let sources = doc.get("sources").and_then(Item::as_array);
         let sources = sources.into_iter().flatten().filter_map(Value::as_str);
-        let pins = doc.get("pins").and_then(Item::as_table_like);
-        let pins = pins.into_iter().flat_map(|pins| pins.iter());
+        let entries = |key: &str| {
+            let table = doc.get(key).and_then(Item::as_table_like);
+            table.into_iter().flat_map(|table| table.iter())
+        };
         // A version that is no text pins the skin all the same.
         let pin = |(name, version): (&str, &Item)| {
             let version = version.as_str().unwrap_or_default();
             (name.to_owned(), version.to_owned())
         };
+        let sets = |(terminal, sets): (&str, &Item)| {
+            let names = sets.as_array()?.iter().filter_map(Value::as_str);
+            let sets = GlyphSets::named(&names.collect::<Vec<_>>().join(" "))?;
+            Some((terminal.to_owned(), sets))
+        };
         Settings {
             skin: text("skin"),
             sources: sources.filter_map(Source::parse).collect(),
-            pins: pins.map(pin).collect(),
+            pins: entries("pins").map(pin).collect(),
             auto_update: doc.get("auto_update").and_then(Item::as_bool) != Some(false),
+            glyphs: entries("glyphs").filter_map(sets).collect(),
         }
     }
 }
@@ -182,18 +196,54 @@ pub fn remove_source(dir: &Path, source: &Source) -> Result<(), String> {
     })
 }
 
+/// The table `key`, made anew when there is none.
+fn table_in<'a>(doc: &'a mut DocumentMut, key: &str) -> &'a mut dyn TableLike {
+    if !doc.get(key).is_some_and(Item::is_table_like) {
+        doc[key] = Item::Table(Table::new());
+    }
+    doc[key].as_table_like_mut().expect("it was put there")
+}
+
 /// Pins the skin `name` to `version`, or to none.
 pub fn pin(dir: &Path, name: &str, version: Option<&str>) -> Result<(), String> {
     change(dir, |doc| {
-        if doc.get("pins").and_then(Item::as_table_like).is_none() {
-            doc["pins"] = Item::Table(Table::new());
-        }
-        let pins = doc["pins"].as_table_like_mut().expect("it was put there");
+        let pins = table_in(doc, "pins");
         match version {
             Some(version) => pins.insert(name, Item::Value(version.into())),
             None => pins.remove(name),
         };
     })
+}
+
+/// Changes by `edit` which glyph sets `terminal` draws. That gets the sets chosen so far; when it
+/// answers None, nothing is chosen for the terminal any more.
+pub fn choose_glyphs(
+    dir: &Path,
+    terminal: &str,
+    edit: impl FnOnce(Option<GlyphSets>) -> Result<Option<GlyphSets>, String>,
+) -> Result<(), String> {
+    let mut refused = Ok(());
+    change(dir, |doc| {
+        match edit(Settings::of(doc).glyphs.get(terminal).copied()) {
+            Ok(Some(sets)) => {
+                let names: Array = sets.names().collect();
+                table_in(doc, "glyphs").insert(terminal, Item::Value(names.into()));
+            }
+            Ok(None) => {
+                if let Some(glyphs) = doc.get_mut("glyphs").and_then(Item::as_table_like_mut) {
+                    glyphs.remove(terminal);
+                }
+            }
+            Err(why) => refused = Err(why),
+        }
+    })?;
+    refused
+}
+
+/// Notes in the user directory `dir` that the user is told of `what`. Answers whether this is the
+/// first time, for one session only of all that ask.
+pub fn note_told(dir: &Path, what: &str) -> bool {
+    fs::File::create_new(dir.join(format!("{TOLD}{what}"))).is_ok()
 }
 
 /// Sets the entry `key`; a comment beside its old value stays.
