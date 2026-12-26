@@ -26,7 +26,7 @@ test('a new child is sent hello, the site, the session, the env, the usage, the 
   const ui = await $.ui.mount(statusLine(116, 5))
   await settle(host)
   const sent = host.child().sent
-  expect(sent[0]).toEqual({ type: 'hello', protocol: 1, version: '4.0.0-beta.1', hangs: 0 })
+  expect(sent[0]).toEqual({ type: 'hello', protocol: 1, version: '4.0.0-beta.2', hangs: 0 })
   expect(sent[1]).toEqual({ type: 'site', columns: 116, maxRows: 5 })
   expect(sent[2]).toEqual({
     type: 'session',

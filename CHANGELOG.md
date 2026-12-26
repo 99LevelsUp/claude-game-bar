@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0-beta.2] - 2026-12-26
+
 ### Added
 
 - `/game-bar settings` opens a settings window. In its tab Glyphs you check which glyph sets your

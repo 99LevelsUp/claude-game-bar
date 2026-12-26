@@ -169,7 +169,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "gamebar"
-version = "4.0.0-beta.1"
+version = "4.0.0-beta.2"
 dependencies = [
  "flate2",
  "gamebar-core",
@@ -189,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "gamebar-core"
-version = "4.0.0-beta.1"
+version = "4.0.0-beta.2"
 dependencies = [
  "indexmap",
  "libm",
@@ -912,7 +912,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "4.0.0-beta.1"
+version = "4.0.0-beta.2"
 dependencies = [
  "flate2",
  "gamebar",
