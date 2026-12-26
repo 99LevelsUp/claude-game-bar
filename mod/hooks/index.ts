@@ -481,6 +481,9 @@ function retire($: EngineInterface, b: Bar) {
   if (bar === b) bar = undefined
   for (const key of b.toasts) $.ui.toast(undefined, { place: 'bar', key })
   b.toasts.clear()
+  // What it said of the settings goes with it; the next child says it anew.
+  newest = undefined
+  void storeWindow($, newest)
   for (const one of [...asked.values()]) if (one.bar === b) one.answer({ text: NO_ANSWER })
 }
 
@@ -799,9 +802,9 @@ async function ask($: EngineInterface, args: string): Promise<Answer> {
 // ---- the settings window ---------------------------------------------------------------------
 
 /** Stores what the window shows; one the host refuses is stored again while it is the newest. */
-async function storeWindow($: EngineInterface, window: GameBarWindow) {
+async function storeWindow($: EngineInterface, window: GameBarWindow | undefined) {
   try {
-    await $.state.set(WINDOW, { load: LOAD, window })
+    await $.state.set(WINDOW, window ? { load: LOAD, window } : null)
   } catch {
     $.clock.after(FRAME_RETRY_MS, () => {
       if (newest === window) void storeWindow($, window)

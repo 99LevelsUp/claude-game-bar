@@ -156,7 +156,7 @@ impl Drop for User {
 }
 
 impl Session {
-    fn send(&mut self, line: Value) {
+    pub fn send(&mut self, line: Value) {
         writeln!(self.input.as_mut().unwrap(), "{line}").unwrap();
     }
 

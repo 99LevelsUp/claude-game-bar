@@ -125,9 +125,40 @@ test('without a place for the window the answer is text', async ($, on) => {
   await ui.unmount()
 })
 
+test('the window of a child that is gone is not shown', async ($, on) => {
+  const host = fakeHost(on)
+  let isRefused = false
+  on('state.set', ($, e, next) => {
+    if (e.plugin === PLUGIN && e.key === 'window' && isRefused) {
+      isRefused = false
+      return { deny: 'a render hook is drawing' } as never
+    }
+    return next(e)
+  })
+  const ui = await $.ui.mount(statusLine())
+  const child = await greeted(host)
+  const pane = await $.ui.mount(PANE)
+  child.say({ type: 'window', window: windowWith(false) })
+  await settle(host)
+  expect(await pane.find({ key: 'glyphs-octant' })).toBeTruthy()
+  isRefused = true
+  child.exit()
+  await settle(host)
+  await host.clock.advance(50)
+  await settle(host)
+  expect(await pane.find({ key: 'glyphs-octant' })).toBeFalsy()
+  expect(await pane.find({ type: 'Text', text: /\/game-bar settings/ })).toBeTruthy()
+  await pane.unmount()
+  await ui.unmount()
+})
+
 test('a window of another load of the mod says how to see it again', async ($, on) => {
   fakeHost(on)
+  on('state.get', ($, e, next) =>
+    e.plugin === PLUGIN && e.key === 'window' ? ({ value: { value: { load: 'another', window: windowWith(true) }, version: 1 } } as never) : next(e),
+  )
   const pane = await $.ui.mount(PANE)
+  expect(await pane.find({ key: 'glyphs-octant' })).toBeFalsy()
   expect(await pane.find({ type: 'Text', text: /\/game-bar settings/ })).toBeTruthy()
   await pane.unmount()
 })

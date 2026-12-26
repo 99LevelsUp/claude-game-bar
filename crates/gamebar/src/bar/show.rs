@@ -28,7 +28,6 @@ use gamebar_core::text::JoinedEmoji;
 
 use super::RenderInput;
 use super::render::rows_to_draw;
-use super::window::Glyphs;
 use crate::settings::SettingsFile;
 use crate::skin_package::SkinPackage;
 use crate::skins::folder::{Marker, SkinFolder, is_own};
@@ -149,7 +148,6 @@ pub struct Show {
     /// Whether to start the skin anew though nothing changed.
     is_again: bool,
     missing: Option<String>,
-    glyphs: Glyphs,
     /// Whether a skin draws that could use more glyphs.
     could_use_more: bool,
     warnings: Vec<String>,
@@ -187,7 +185,6 @@ impl Show {
             is_chosen_anew: false,
             is_again: false,
             missing: None,
-            glyphs: Glyphs::default(),
             could_use_more: false,
             warnings: Vec::new(),
         }
@@ -209,13 +206,7 @@ impl Show {
         playing.room = room;
         let terminal = terminal(host);
         let confirmed = playing.settings.settings().glyphs.get(&terminal).copied();
-        let own = GlyphSets::own(host);
-        playing.glyphs = own.or(confirmed).unwrap_or_default();
-        self.glyphs = Glyphs {
-            terminal,
-            confirmed,
-            is_overruled: own.is_some(),
-        };
+        playing.glyphs = GlyphSets::own(host).or(confirmed).unwrap_or_default();
         let mut data = input.data;
         let metrics = input.metrics;
         // The first reading changes its copy.
@@ -243,6 +234,7 @@ impl Show {
     /// There is no room to draw in: only the variables go on.
     pub fn hide(&mut self) {
         self.is_hidden = true;
+        self.could_use_more = false;
         self.keep_vars();
     }
 
@@ -441,15 +433,9 @@ impl Show {
         self.missing.take()
     }
 
-    /// The name of the terminal, while its glyphs are not confirmed and the skin could use more.
-    pub fn unconfirmed(&self) -> Option<&str> {
-        let is_open = self.glyphs.confirmed.is_none() && !self.glyphs.is_overruled;
-        (is_open && self.could_use_more).then_some(&self.glyphs.terminal)
-    }
-
-    /// By what the session draws its glyphs.
-    pub fn glyphs(&self) -> &Glyphs {
-        &self.glyphs
+    /// Whether a skin draws that could use more glyphs.
+    pub fn could_use_more(&self) -> bool {
+        self.could_use_more
     }
 
     /// Whether another skin was chosen since this was last asked, or the same one anew.

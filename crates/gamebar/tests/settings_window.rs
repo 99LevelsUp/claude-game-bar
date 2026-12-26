@@ -8,7 +8,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use gamebar::settings;
-use serde_json::Value;
+use gamebar_core::glyph_sets::GlyphSets;
+use serde_json::{Value, json};
 use session::{LONG, Session, User};
 
 const VSCODE: (&str, &str) = ("TERM_PROGRAM", "vscode");
@@ -99,6 +100,15 @@ fn an_open_window_follows_a_change_from_elsewhere() {
     assert!(shows(true));
     settings::choose_glyphs(&user.dir(), "vscode", |_| Ok(None)).unwrap();
     assert!(shows(false));
+
+    // Also while the bar has no row to draw in.
+    let none = json!({ "type": "site", "columns": 80, "maxRows": 0 });
+    one.send(none);
+    assert!(one.line(LONG, |l| l["rows"] == 0).is_some());
+    let octant = GlyphSets::named("octant");
+    settings::choose_glyphs(&user.dir(), "vscode", |_| Ok(octant)).unwrap();
+    let is_it = |l: &Value| l["type"] == "window" && is_on(&l["window"], "octant");
+    assert!(one.line(LONG, is_it).is_some());
 }
 
 #[test]
@@ -176,7 +186,11 @@ fn a_terminal_without_a_choice_is_told_of_once() {
     let silent = Duration::from_secs(5);
     let own = [("TERM_PROGRAM", "other"), ("GAMEBAR_GLYPHS", "half")];
     let minimal = [("TERM_PROGRAM", "third"), ("GAMEBAR_SKIN", "minimal")];
-    let sessions = [&[VSCODE][..], &own, &minimal].map(|env| user.session_with(env, false));
+    let chosen = [("TERM_PROGRAM", "fourth")];
+    let half = GlyphSets::named("half");
+    settings::choose_glyphs(&user.dir(), "fourth", |_| Ok(half)).unwrap();
+    let sessions =
+        [&[VSCODE][..], &own, &minimal, &chosen].map(|env| user.session_with(env, false));
     let all = sessions.map(|one| std::thread::spawn(move || told(&one, silent)));
-    assert_eq!(all.map(|one| one.join().unwrap()), [false; 3]);
+    assert_eq!(all.map(|one| one.join().unwrap()), [false; 4]);
 }

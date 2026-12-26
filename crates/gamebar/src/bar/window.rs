@@ -36,14 +36,14 @@ const SAMPLES: [(&str, &str); 9] = [
 ];
 
 /// What decides on the glyphs of a session.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Glyphs {
+#[derive(Clone, Debug, PartialEq)]
+struct Glyphs {
     /// The name of the session's terminal.
-    pub terminal: String,
+    terminal: String,
     /// The sets that the user chose for it.
-    pub confirmed: Option<GlyphSets>,
+    confirmed: Option<GlyphSets>,
     /// Whether the session names its sets itself.
-    pub is_overruled: bool,
+    is_overruled: bool,
 }
 
 /// Tells the mod what the settings window shows.
@@ -79,13 +79,12 @@ impl Windows {
         Ok(window)
     }
 
-    /// Whether the session draws by something else than the window says.
-    pub fn is_behind(&self, glyphs: &Glyphs) -> bool {
-        self.told
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            != Some(glyphs)
+    /// The terminal, when the window says that nothing decides on its glyphs yet.
+    pub fn undecided(&self) -> Option<String> {
+        let told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        let glyphs = told.as_ref()?;
+        let is_open = glyphs.confirmed.is_none() && !glyphs.is_overruled;
+        is_open.then(|| glyphs.terminal.clone())
     }
 }
 

@@ -896,6 +896,7 @@ impl Bar {
         let Some(payload) = payload::compose(&self.session, second as i64 * 1000) else {
             return;
         };
+        self.tell_window();
         let outcome = if rows == 0 {
             self.shared.want(Wants::default()); // what is not drawn is not measured
             self.show.hide();
@@ -939,27 +940,25 @@ impl Bar {
         "the render failed".to_owned()
     }
 
-    /// Says what the settings window shows when the session took other settings over.
+    /// Says what the settings window shows when that changed, whether or not anything is drawn.
     fn tell_window(&self) {
-        let glyphs = self.show.glyphs();
-        if let Some(dir) = self
-            .show
-            .user_dir()
-            .filter(|_| self.windows.is_behind(glyphs))
-        {
-            // Settings that cannot be read change nothing.
-            let _ = self
-                .windows
-                .tell(dir, &glyphs.terminal, glyphs.is_overruled);
-        }
+        let base = Arc::clone(&self.config.base_env);
+        let mut host = LiveHost::new(base, self.session_env());
+        let dir = user_dir(&mut host);
+        let is_overruled = GlyphSets::own(&host).is_some();
+        // Settings that cannot be read change nothing.
+        let _ = self
+            .windows
+            .tell(Path::new(&dir), &terminal(&host), is_overruled);
     }
 
     /// Says, once for each terminal, that its glyphs can be chosen.
     fn tell_of_glyphs(&mut self) {
-        if self.is_glyphs_told || self.started.elapsed() < GLYPHS_AFTER {
+        let is_time = self.started.elapsed() >= GLYPHS_AFTER && self.show.could_use_more();
+        if self.is_glyphs_told || !is_time {
             return;
         }
-        let (Some(terminal), Some(dir)) = (self.show.unconfirmed(), self.show.user_dir()) else {
+        let (Some(terminal), Some(dir)) = (self.windows.undecided(), self.show.user_dir()) else {
             return;
         };
         let is_first = note_told(dir, &format!("glyphs-{terminal}"));
@@ -982,7 +981,6 @@ impl Bar {
             self.keeper.send(Task::Start(dir.to_owned()));
             self.is_kept = true;
         }
-        self.tell_window();
         self.tell_of_glyphs();
         if let Some(name) = self.show.take_missing() {
             self.keeper.send(Task::Fetch(name));
