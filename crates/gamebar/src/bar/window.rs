@@ -119,7 +119,7 @@ impl Window {
             match confirmed {
                 Some(_) => format!("This holds for every session in this terminal ({terminal})."),
                 None => format!(
-                    "Nothing is chosen for this terminal ({terminal}) yet; the bar uses what every \
+                    "Nothing is chosen for this terminal ({terminal}) yet; checked is what every \
                      terminal should have."
                 ),
             },

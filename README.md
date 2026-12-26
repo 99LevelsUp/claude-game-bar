@@ -71,7 +71,7 @@ To write a skin, see [docs/skins.md](docs/skins.md).
 
 `/game-bar settings` opens the settings window. Its tab **Glyphs** shows a sample of each set of glyphs that a picture can be made of. Check those that look right in your terminal; the finer ones, `octant` above all, make pictures such as the face of the `doom` skin much sharper. A choice counts for every session in that terminal, within a second or two.
 
-The same without a window:
+The same by command. In fullscreen the window opens and shows the result; elsewhere the answer is text:
 
 | Command | What it does |
 |---|---|
