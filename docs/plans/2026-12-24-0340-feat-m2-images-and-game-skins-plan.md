@@ -25,7 +25,8 @@ after them.
 | D2 | the DOOM skin | SKIN-15 |
 | X1 | the chat source | EL-41 |
 | X2 | the Minecraft skin | SKIN-16 |
-| G2 | `canvas`, `marks`, the fast surfaces, clicks, the test card, fonts, replay | EL-52, EL-53, EL-60, EL-61, SURF-12, SURF-13, RAS-5, PERF-7, DEV-11 |
+| S1 | the settings window with its tab Glyphs, before 4.0.0 (owner, 26.12.2026) | EL-60, EL-62 |
+| G2 | `canvas`, `marks`, the fast surfaces, clicks, fonts, replay | EL-52, EL-53, EL-61, SURF-12, SURF-13, RAS-5, PERF-7, DEV-11 |
 
 Each PR starts from the one before. D1 changes what a metric means, so its analysis goes to the owner
 before the skin is drawn with it. This plan details G1 and D2; the others get their own section when they start. D2 does not wait
@@ -252,3 +253,18 @@ Two rounds of an external review, 23 and 18 findings. The first changed the desi
 second is worked in above. Not taken: a safe opening by handles against programs of the same user
 (see Risks); picking glyphs in the thread (it depends on everything drawn in the frame; U1 measures);
 reading headers in the thread (as `read`; U1 measures).
+
+## S1: the settings window
+
+- **The bar owns the content.** A `reply` line may carry `window`: the tabs, and the notes and rows of
+  the open one; a row has a sample, a state and the command that changes it. The mod draws any such
+  tab, and a press sends the row's command, whose reply is the new content.
+- **Opening.** The pane is opened inside the hook of the command, so that it counts as asked for.
+  Outside fullscreen, or when it is not placed, the reply's text is shown instead.
+- **Which sets count:** `GAMEBAR_GLYPHS`, else `[glyphs]` in `settings.toml` for this terminal, else
+  the baseline. Sessions see a change at their next look at the settings, within about a second.
+- **The terminal's key:** tmux, else `TERM_PROGRAM`, else Windows Terminal, else VTE, else `TERM`,
+  with `ssh-` before it over SSH. Identifiers and paths in these variables are never used.
+- **Checks:** precedence, the key, the command in a served session, the redraw of a running session,
+  the notice once per terminal; in the mod the window, a press, text outside fullscreen; each
+  sample consists of glyphs of its own set. The owner looks at it in a live session.
