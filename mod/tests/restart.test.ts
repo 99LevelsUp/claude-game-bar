@@ -86,7 +86,7 @@ test('with no version installed the status line is one notice line', async ($, o
   await settle(host)
   expect(host.children).toHaveLength(0)
   expect(await answer(host, ui)).toEqual({
-    text: 'claude-game-bar: no bar binary is set up; run: curl -fsSL https://github.com/99LevelsUp/claude-game-bar/releases/download/v4.0.0-beta.1/install.sh | sh',
+    text: 'claude-game-bar: no bar binary is set up; run: curl -fsSL https://github.com/99LevelsUp/claude-game-bar/releases/download/v4.0.0-beta.2/install.sh | sh',
   })
 
   // Once install has placed one, the next start uses it and the notice goes.
@@ -294,7 +294,7 @@ async function handover($: Parameters<TestBody>[0], on: Parameters<TestBody>[1])
   const ui = await $.ui.mount(statusLine())
   await settle(host)
   expect(host.child().argv).toEqual([old.path, 'bar'])
-  expect(host.child().sent[0]?.version).toBe('4.0.0-beta.1')
+  expect(host.child().sent[0]?.version).toBe('4.0.0-beta.2')
   host.child().hello()
   host.place(WANTED)
   host.setCurrent(WANTED, old)

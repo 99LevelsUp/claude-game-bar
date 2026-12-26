@@ -10,7 +10,7 @@ export const INSTALL = '/opt/gamebar'
 /** A version as `install` places it: the binary and its manifest in a folder named for both. */
 export type Placed = { folder: string; path: string; binary: Uint8Array; manifest: Record<string, string> }
 
-export async function release(version = '4.0.0-beta.1', body = 'the bar', target = 'x86_64-unknown-linux-musl'): Promise<Placed> {
+export async function release(version = '4.0.0-beta.2', body = 'the bar', target = 'x86_64-unknown-linux-musl'): Promise<Placed> {
   const binary = new TextEncoder().encode(body)
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', binary))
   const sha256 = Array.from(digest, b => b.toString(16).padStart(2, '0')).join('')
