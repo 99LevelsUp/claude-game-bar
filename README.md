@@ -34,6 +34,8 @@ curl -fsSL https://github.com/99LevelsUp/claude-game-bar/releases/download/v4.0.
 
 The script downloads the binary for your system, compares it with its SHA-256 and has it install itself for your user: into `~/.claude/claude-game-bar/`, with the plugin `game-bar` in Claude Code and this repository as a source of skins. When it cannot run `claude` itself, it prints the commands for you to run. The bar shows in the next session you start.
 
+Claude Code warns that a hook of the plugin "may approve or rewrite every tool call". It says so of every plugin that sees tool calls. The bar sees them to show what the session does, and passes each on as it is: it approves, changes and blocks none.
+
 A newer version comes with the plugin's update: the bar downloads the binary of exactly that version, checks the owner's signature and goes on with it in the same session. It never looks for a version that the plugin does not ask for.
 
 To remove the bar, run the binary with `uninstall`; the installer printed the command with its path, which on Windows is one for PowerShell. Your own skins, what skins keep and the settings stay.

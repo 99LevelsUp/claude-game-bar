@@ -41,7 +41,12 @@ fn strip_bracket_suffix(id: &str) -> &str {
 /// tier.
 fn pretty_model(id: &str) -> Option<String> {
     let id = strip_bracket_suffix(id).replacen("claude-", "", 1);
-    let (tier, version) = id.split_once('-').unwrap_or((&id, ""));
+    // An id may end in the day of its release.
+    let id = match id.rsplit_once('-') {
+        Some((id, day)) if day.len() == 8 && day.bytes().all(|b| b.is_ascii_digit()) => id,
+        _ => &id,
+    };
+    let (tier, version) = id.split_once('-').unwrap_or((id, ""));
     let mut letters = tier.chars();
     let first = letters.next()?.to_uppercase();
     let name = format!("{first}{} {}", letters.as_str(), version.replace('-', "."));
@@ -148,8 +153,11 @@ pub fn build_values<H: Host + ?Sized>(host: &H, data: &Value, now: f64) -> Value
 
     let display = text(&data["model"]["display_name"]);
     if !display.is_empty() {
-        let name = display.split(" (").next().unwrap_or("");
-        v.insert("model.name", MetricValue::text(name));
+        // The mod knows only the model's id, `claude-opus-5-5`.
+        let pretty = Some(display).filter(|d| d.starts_with("claude-"));
+        let pretty = pretty.and_then(pretty_model);
+        let name = pretty.unwrap_or_else(|| display.split(" (").next().unwrap_or("").to_owned());
+        v.insert("model.name", MetricValue::text(&name));
     }
     let effort = text(&data["effort"]["level"]);
     if !effort.is_empty() {
@@ -248,8 +256,27 @@ mod tests {
     fn model_ids_read_as_display_names() {
         assert_eq!(pretty_model("claude-opus-5-5[1m]").unwrap(), "Opus 5.5");
         assert_eq!(pretty_model("claude-fable-5-2").unwrap(), "Fable 5.2");
+        assert_eq!(
+            pretty_model("claude-haiku-4-5-20251001").unwrap(),
+            "Haiku 4.5"
+        );
         assert_eq!(pretty_model("sonnet").unwrap(), "Sonnet");
         assert_eq!(pretty_model("x[a][b]").unwrap(), "X");
         assert_eq!(pretty_model("-opus"), None);
+    }
+
+    #[test]
+    fn the_models_name_is_for_people_whether_it_came_as_an_id_or_not() {
+        use crate::metrics::testhost::MemHost;
+        for (given, want) in [
+            ("claude-opus-5-6", "Opus 5.6"),
+            ("claude-opus-5-6[1m]", "Opus 5.6"),
+            ("Opus 5.6 (1M context)", "Opus 5.6"),
+            ("my-own-model", "my-own-model"),
+        ] {
+            let data = json!({ "model": { "display_name": given } });
+            let v = build_values(&MemHost::new(), &data, 0.0);
+            assert_eq!(v["model.name"].as_text(), Some(want), "{given}");
+        }
     }
 }

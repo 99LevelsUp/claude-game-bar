@@ -9,6 +9,7 @@ function Install-ClaudeGameBar {
     $target = 'x86_64-pc-windows-msvc'
     $sha256 = '{{SHA256:x86_64-pc-windows-msvc}}'
     $dir = $null
+    $encoding = $null
     try {
         # A 32-bit PowerShell names the system's own architecture in the second one.
         $system = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
@@ -25,6 +26,12 @@ function Install-ClaudeGameBar {
         if (([BitConverter]::ToString($digest) -replace '-') -ne $sha256) {
             throw 'what was downloaded is not the released binary; nothing was installed'
         }
+        # What it and Claude Code print is UTF-8. Without a console there is nothing to set.
+        try {
+            $before = [Console]::OutputEncoding
+            [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+            $encoding = $before
+        } catch { }
         # What it prints is for the user, not this function's answer.
         & $exe install | Out-Host
         return $LASTEXITCODE
@@ -32,6 +39,7 @@ function Install-ClaudeGameBar {
         [Console]::Error.WriteLine("claude-game-bar: $($_.Exception.Message)")
         return 1
     } finally {
+        if ($encoding) { [Console]::OutputEncoding = $encoding }
         if ($dir) { Remove-Item -Recurse -Force -LiteralPath $dir -ErrorAction SilentlyContinue }
     }
 }

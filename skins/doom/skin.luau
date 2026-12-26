@@ -5,6 +5,7 @@
 
 local PANEL, TITLE, TEXT, DIM = "#1c2036", "#deca80", "#b6bac8", "#7f859c"
 local GOOD, FAIR, BAD, TRACK = "#60c868", "#e0b840", "#e05440", "#343a58"
+local BUSY = "#78b8e8"
 local by_use = { [0] = GOOD, [70] = FAIR, [90] = BAD }
 
 local limits, git, system, activity = metrics.limits, metrics.git, metrics.system, metrics.activity
@@ -69,6 +70,8 @@ end)
 type Lines = { Element? }
 
 local has_emoji = true
+-- Whether a name as long as "Sonnet 5.5" has room for the robot before it.
+local has_robot = true
 
 -- A picture for what follows, or a word where the terminal draws none. It gives way to nothing.
 local function mark(emoji: string, word: string): Element?
@@ -125,20 +128,34 @@ local function panel(rows: number, title: string, p: Grid, lines: Lines): Elemen
 	return column(p)
 end
 
+-- The more the model thinks, the fuller the moon.
+local EFFORTS = { low = "🌒", medium = "🌓", high = "🌔", xhigh = "🌕", max = "🌞" }
+local PERMISSIONS = {
+	plan = "📋 plan",
+	auto = "⏩ auto",
+	acceptEdits = "⏩ edits",
+	bypassPermissions = "⏩ bypass",
+}
+
 local function model(rows: number): Element
-	return panel(rows, "MODEL", { priority = MODEL, min_ch_width = 14, grow = 1 }, {
-		named("🤖", "", { value = metrics.model.name }),
+	return panel(rows, "MODEL", { priority = MODEL, min_ch_width = 15, grow = 1 }, {
 		line(
-			text { value = metrics.model.effort, color = TITLE },
-			text { value = metrics.context.size, color = DIM, priority = LEAST }
+			if has_robot then mark("🤖", "") else nil,
+			text { value = metrics.model.name, max_ch_height = 1 },
+			text { value = metrics.model.effort, map = if has_emoji then EFFORTS else nil, color = TITLE }
 		),
-		text { value = metrics.model.permission, color = DIM, max_ch_height = 1 },
+		text {
+			value = metrics.model.permission,
+			map = if has_emoji then PERMISSIONS else nil,
+			color = DIM,
+			max_ch_height = 1,
+		},
 		named("🧙", "adv", { value = metrics.model.advisor, color = DIM }),
 	})
 end
 
 local function usage(rows: number): Element
-	return panel(rows, "USAGE", { min_ch_width = 18, grow = 3 }, {
+	return panel(rows, "USAGE", { min_ch_width = 17, grow = 3 }, {
 		gauge("🧠", "ctx", metrics.context.used, used(metrics.context.used)),
 		gauge("🕔", "5h", limits.per5h, left(limits.reset5h)),
 		gauge("📅", "7d", limits.per7d, left(limits.reset7d)),
@@ -178,7 +195,8 @@ local function deeds(rows: number): Element
 			sparkline {
 				values = history(activity.tools, 60, "sum"),
 				min = 0,
-				color = GOOD,
+				style = "octant",
+				color = BUSY,
 				grow = 1,
 				min_ch_width = 6,
 				ch_height = 1,
@@ -293,9 +311,11 @@ end
 function surfaces.under(room: Room): Element?
 	has_emoji = room.glyphs.emoji == true
 	local rows = room.ch_height
+	local is_wide = room.ch_width >= 134
+	has_robot = room.ch_width >= if is_wide then 150 else 104
 	if rows < 3 then
 		return in_one_line()
-	elseif room.ch_width < 134 then
+	elseif not is_wide then
 		return around(rows, { model, usage }, { project, deeds })
 	end
 	return around(rows, { project, model, usage }, { deeds, tasks, agents, machine })

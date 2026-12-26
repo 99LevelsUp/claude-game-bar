@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The model has its name for people again, `Opus 5.6` and not `claude-opus-5-6`.
+- The skin `doom` 1.1.0 shows the effort level and the permission mode as pictures again, and the
+  tool activity in its blue. It no longer tells the size of the context window.
+- What Claude Code prints during an install on Windows is readable.
+
 ## [4.0.0-beta.1] - 2026-12-25
 
 Version 4.0 is a new program: a binary written in Rust, a mod for Claude Code and skins written in
