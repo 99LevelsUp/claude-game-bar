@@ -493,6 +493,8 @@ struct Bar {
     keeper: Keeper,
     commands: Commands,
     windows: Windows,
+    /// The second in which the settings window was last looked after.
+    window_at: f64,
     /// Whether the keeper knows the user's directory.
     is_kept: bool,
     started: Instant,
@@ -549,6 +551,7 @@ impl Bar {
                 .collect(),
             commands: Commands::start(keeper.clone(), again, windows.clone(), out.clone()),
             windows,
+            window_at: 0.0,
             keeper,
             is_kept: false,
             started: Instant::now(),
@@ -896,7 +899,13 @@ impl Bar {
         let Some(payload) = payload::compose(&self.session, second as i64 * 1000) else {
             return;
         };
-        self.tell_window();
+        if second != self.window_at {
+            self.window_at = second;
+            // By what was read just now: another session may have chosen meanwhile.
+            if self.tell_window() {
+                self.tell_of_glyphs();
+            }
+        }
         let outcome = if rows == 0 {
             self.shared.want(Wants::default()); // what is not drawn is not measured
             self.show.hide();
@@ -940,16 +949,16 @@ impl Bar {
         "the render failed".to_owned()
     }
 
-    /// Says what the settings window shows when that changed, whether or not anything is drawn.
-    fn tell_window(&self) {
+    /// Says what the settings window shows when that changed, whether or not anything is drawn. False
+    /// when the settings cannot be read.
+    fn tell_window(&self) -> bool {
         let base = Arc::clone(&self.config.base_env);
         let mut host = LiveHost::new(base, self.session_env());
         let dir = user_dir(&mut host);
         let is_overruled = GlyphSets::own(&host).is_some();
-        // Settings that cannot be read change nothing.
-        let _ = self
-            .windows
-            .tell(Path::new(&dir), &terminal(&host), is_overruled);
+        self.windows
+            .tell(Path::new(&dir), &terminal(&host), is_overruled)
+            .is_ok()
     }
 
     /// Says, once for each terminal, that its glyphs can be chosen.
@@ -981,7 +990,6 @@ impl Bar {
             self.keeper.send(Task::Start(dir.to_owned()));
             self.is_kept = true;
         }
-        self.tell_of_glyphs();
         if let Some(name) = self.show.take_missing() {
             self.keeper.send(Task::Fetch(name));
         }

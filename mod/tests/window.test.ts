@@ -152,6 +152,20 @@ test('the window of a child that is gone is not shown', async ($, on) => {
   await ui.unmount()
 })
 
+test('a child that is refused shows no window', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  const child = host.child()
+  child.say({ type: 'hello', protocol: 99, version: '9.9.9' })
+  child.say({ type: 'window', window: windowWith(false) })
+  await settle(host)
+  const pane = await $.ui.mount(PANE)
+  expect(await pane.find({ key: 'glyphs-octant' })).toBeFalsy()
+  await pane.unmount()
+  await ui.unmount()
+})
+
 test('a window of another load of the mod says how to see it again', async ($, on) => {
   fakeHost(on)
   on('state.get', ($, e, next) =>

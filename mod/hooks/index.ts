@@ -679,6 +679,7 @@ async function onLine($: EngineInterface, b: Bar, text: string) {
       }
       break
     case 'window':
+      if (b.greeting !== 'spoken') break
       newest = line.window as GameBarWindow
       await storeWindow($, newest)
       break
