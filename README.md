@@ -79,7 +79,7 @@ The same without a window:
 | `/game-bar settings glyphs on\|off <set>...` | says which sets the terminal draws, for example `on quadrant sextant octant wedge` |
 | `/game-bar settings glyphs reset` | forgets what you chose for this terminal |
 
-Over SSH the bar knows a terminal only by its `TERM`, so a choice there counts for all terminals with the same one.
+Over SSH the bar mostly knows a terminal only by its `TERM`, and within tmux only that it is tmux. A choice there counts for all such terminals alike.
 
 ## Emoji that shift the row
 

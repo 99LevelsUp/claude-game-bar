@@ -825,7 +825,11 @@ async function run($: EngineInterface, args: string, isFullscreen: boolean): Pro
 async function press($: EngineInterface, command: string) {
   const { text, window } = await ask($, command)
   if (!window) $.ui.toast(text, { timeoutMs: RESULT_MS })
-  else await storeWindow($, window)
+  else if (!(await storeWindow($, window))) {
+    // It would go on showing what is no longer so.
+    await attempt(() => $.ui.close({ id: PANE }))
+    $.ui.toast(NO_WINDOW, { timeoutMs: RESULT_MS })
+  }
 }
 
 // ---- drawing ---------------------------------------------------------------------------------

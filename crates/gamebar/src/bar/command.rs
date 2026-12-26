@@ -240,14 +240,16 @@ fn window(asked: &Asked) -> Option<Result<Window, String>> {
 }
 
 fn switch_glyphs(asked: &Asked, names: &[&str], is_on: bool) -> Result<(), String> {
-    if let Some(name) = names.iter().find(|name| GlyphSets::named(name).is_none()) {
+    let names = names.join(",");
+    let mut each = names.split(',').filter(|name| !name.is_empty());
+    if let Some(name) = each.find(|name| GlyphSets::named(name).is_none()) {
         let all: Vec<&str> = GlyphSets::all().names().collect();
         return Err(format!(
             "{name:?} is no glyph set; they are {}",
             all.join(", ")
         ));
     }
-    let named = GlyphSets::named(&names.join(" ")).ok_or("no glyph set is named")?;
+    let named = GlyphSets::named(&names).ok_or("no glyph set is named")?;
     settings::choose_glyphs(&asked.user_dir, &asked.terminal, |old| {
         let old = old.unwrap_or_default();
         let new = if is_on {

@@ -43,7 +43,7 @@ fn a_choice_counts_at_once_in_every_session_of_the_terminal_and_in_no_other() {
     let user = user();
     let mut one = user.session_with(&[VSCODE], false);
     let two = user.session_with(&[VSCODE], false);
-    let other = user.session_with(&[("TERM_PROGRAM", "ghostty")], false);
+    let mut other = user.session_with(&[("TERM_PROGRAM", "ghostty")], false);
     let mut own = user.session_with(&[VSCODE, ("GAMEBAR_GLYPHS", "half")], false);
     for session in [&one, &two, &other, &own] {
         assert!(session.shows("plain+half"));
@@ -56,6 +56,8 @@ fn a_choice_counts_at_once_in_every_session_of_the_terminal_and_in_no_other() {
     assert!(is_on(&window, "half") && is_on(&window, "octant"));
     assert!(one.shows("fine+half"));
     assert!(two.shows("fine+half"));
+    other.site(70);
+    assert!(other.shows("plain+half"));
 
     let window = one.ask_window("settings glyphs off half eighths").unwrap();
     assert!(!is_on(&window, "half") && is_on(&window, "octant"));
@@ -103,8 +105,10 @@ fn an_image_that_stays_the_same_is_drawn_with_the_new_glyphs() {
 fn what_cannot_be_chosen_changes_nothing() {
     let user = user();
     let mut session = user.session_with(&[VSCODE], false);
-    let why = session.ask_all("settings glyphs on octant huge");
-    assert!(why.contains("\"huge\" is no glyph set"), "{why}");
+    for sets in ["octant huge", "octant,huge", "octant, huge"] {
+        let why = session.ask_all(&format!("settings glyphs on {sets}"));
+        assert!(why.contains("\"huge\" is no glyph set"), "{why}");
+    }
     let why = session.ask_all("settings glyphs off half eighths box braille emoji");
     assert!(why.contains("one glyph set has to stay"), "{why}");
     session.ask_window("settings glyphs reset").unwrap();

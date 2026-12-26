@@ -83,7 +83,7 @@ impl GlyphSets {
 }
 
 /// A name for the session's terminal, by which what the user says of it is kept: small letters,
-/// digits, `.`, `_` and `-`. Over SSH only its type is known, so all terminals of a type are one.
+/// digits, `.`, `_` and `-`. Over SSH mostly only its type is known, and then all of a type are one.
 pub fn terminal<H: Host + ?Sized>(host: &H) -> String {
     let var = |name: &str| host.env(name).filter(|value| !value.is_empty());
     let is = |name: &str, what: &str| var(name).map(|_| what.to_owned());

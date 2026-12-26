@@ -56,6 +56,32 @@ test('the window shows what the bar says, and a press changes it', async ($, on)
   await ui.unmount()
 })
 
+test('a window that cannot show the change closes and says so', async ($, on) => {
+  const host = fakeHost(on)
+  let isRefused = false
+  on('state.set', ($, e, next) =>
+    isRefused && e.plugin === PLUGIN && e.key === 'window' ? ({ deny: 'a render hook is drawing' } as never) : next(e),
+  )
+  const ui = await $.ui.mount(statusLine())
+  const child = await greeted(host)
+  const asked = run($, 'settings', true)
+  await reply(host, child, { window: windowWith(false) })
+  await asked
+  const pane = await $.ui.mount(PANE)
+  isRefused = true
+  const pressed = pane.press({ key: 'glyphs-octant' })
+  await reply(host, child, { window: windowWith(true) })
+  for (let i = 0; i < 10; i++) {
+    await host.clock.advance(50)
+    await settle(host)
+  }
+  await pressed
+  expect(host.panes.size).toBe(0)
+  expect(host.toasts.at(-1)?.text).toContain('/game-bar settings')
+  await pane.unmount()
+  await ui.unmount()
+})
+
 test('without a place for the window the answer is text', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())
