@@ -52,8 +52,6 @@ const REPLY_MS = 3_000
 const RESULT_MS = 15_000
 /** How soon a frame the host refused to store is stored again. */
 const FRAME_RETRY_MS = 50
-/** How often a window the host refused to store is stored again. */
-const WINDOW_TRIES = 10
 /** A line longer than this from the child is dropped. */
 const MAX_LINE = 1 << 22
 
@@ -72,7 +70,7 @@ const HANDOVER_FAILED =
 const LOAD = crypto.randomUUID()
 
 /** What the bar answers to a command. */
-type Answer = { text: string; window?: GameBarWindow }
+type Answer = { text: string; hasWindow?: boolean }
 
 type Bar = {
   token: Child
@@ -133,8 +131,8 @@ let viewChain: Promise<void> = Promise.resolve()
 /** The commands that wait for an answer, by the number they were sent with. */
 const asked = new Map<number, { bar: Bar; answer: (answer: Answer) => void }>()
 let lastAsked = 0
-/** What the settings window is to show: a write that was refused stores this, not what it began with. */
-let newest: GameBarWindow
+/** What the settings window shows, as a child said it last. */
+let newest: GameBarWindow | undefined
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
@@ -674,8 +672,12 @@ async function onLine($: EngineInterface, b: Bar, text: string) {
       break
     case 'reply':
       if (typeof line.id === 'number' && typeof line.text === 'string') {
-        asked.get(line.id)?.answer({ text: line.text, window: (line.window ?? undefined) as GameBarWindow | undefined })
+        asked.get(line.id)?.answer({ text: line.text, hasWindow: line.hasWindow === true })
       }
+      break
+    case 'window':
+      newest = line.window as GameBarWindow
+      await storeWindow($, newest)
       break
     case 'result':
       // Not on the bar's one line, which would cut off what to write next.
@@ -796,42 +798,32 @@ async function ask($: EngineInterface, args: string): Promise<Answer> {
 
 // ---- the settings window ---------------------------------------------------------------------
 
-const closeWindow = ($: EngineInterface) => attempt(() => $.ui.close({ id: PANE }))
-
-/**
- * Stores what the window shows; the host refuses a write while a render hook draws. False when it
- * went on refusing: the window is closed then, for it would show what is no longer so.
- */
-async function storeWindow($: EngineInterface, window: GameBarWindow): Promise<boolean> {
-  newest = window
-  for (let i = 0; i < WINDOW_TRIES; i++) {
-    try {
-      await $.state.set(WINDOW, { load: LOAD, window: newest })
-      return true
-    } catch {
-      await new Promise<void>(resolve => void $.clock.after(FRAME_RETRY_MS, resolve))
-    }
+/** Stores what the window shows; one the host refuses is stored again while it is the newest. */
+async function storeWindow($: EngineInterface, window: GameBarWindow) {
+  try {
+    await $.state.set(WINDOW, { load: LOAD, window })
+  } catch {
+    $.clock.after(FRAME_RETRY_MS, () => {
+      if (newest === window) void storeWindow($, window)
+    })
   }
-  await closeWindow($)
-  return false
 }
 
-/** Answers a command: in the window when the answer has one and there is room, else as text. */
+/** Answers a command: in the window when it shows the same and there is room, else as text. */
 async function run($: EngineInterface, args: string, isFullscreen: boolean): Promise<string> {
-  const { text, window } = await ask($, args)
-  if (!window || !(await storeWindow($, window))) return text
+  const { text, hasWindow } = await ask($, args)
   // Outside fullscreen no click reaches a window, so the text with its commands says more.
-  const opened = isFullscreen && (await attempt(() => $.ui.open({ id: PANE, title: 'game-bar settings' })))
-  if (opened && opened.isPlaced) return IS_OPEN
-  await closeWindow($)
+  if (!hasWindow || !isFullscreen) return text
+  const opened = await attempt(() => $.ui.open({ id: PANE, title: 'game-bar settings' }))
+  if (opened?.isPlaced) return IS_OPEN
+  await attempt(() => $.ui.close({ id: PANE }))
   return text
 }
 
-/** A press in the window: the window as it is afterwards, or why nothing changed. */
+/** A press in the window: the bar says by itself what it shows then, but not why nothing changed. */
 async function press($: EngineInterface, command: string) {
-  const { text, window } = await ask($, command)
-  if (!window) $.ui.toast(text, { timeoutMs: RESULT_MS })
-  else if (!(await storeWindow($, window))) $.ui.toast(NO_WINDOW, { timeoutMs: RESULT_MS })
+  const { text, hasWindow } = await ask($, command)
+  if (!hasWindow) $.ui.toast(text, { timeoutMs: RESULT_MS })
 }
 
 // ---- drawing ---------------------------------------------------------------------------------

@@ -84,6 +84,7 @@ use payload::ModSession;
 use render::{DrawnFrame, frame_text};
 use shared::{SharedSources, Tools, Wants};
 use show::Show;
+use window::Windows;
 
 /// The stack of the render thread. A skin nests its elements, and the default 2 MiB of a spawned
 /// thread leaves little room for walking them.
@@ -491,6 +492,7 @@ struct Bar {
     show: Show,
     keeper: Keeper,
     commands: Commands,
+    windows: Windows,
     /// Whether the keeper knows the user's directory.
     is_kept: bool,
     started: Instant,
@@ -523,6 +525,7 @@ impl Bar {
     fn new(config: Config, out: Out, rendering: Rendering, show: Show, again: Again) -> Bar {
         let server = config.server.clone();
         let keeper = Keeper::start(server, config.clock, Arc::clone(&again), out.clone());
+        let windows = Windows::new(out.clone());
         Bar {
             behind: None,
             fetching: None,
@@ -544,7 +547,8 @@ impl Bar {
                 .filter(|(k, _)| FORWARDED_ENV.contains(&k.as_str()))
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
-            commands: Commands::start(keeper.clone(), again, out.clone()),
+            commands: Commands::start(keeper.clone(), again, windows.clone(), out.clone()),
+            windows,
             keeper,
             is_kept: false,
             started: Instant::now(),
@@ -762,8 +766,12 @@ impl Bar {
     fn answer(&self, id: u32, args: String) {
         if is_debug(&args) {
             let text = &clean_to(&self.show.report(), REPORT);
-            let window = None;
-            self.out.say(&BarLine::Reply { id, text, window });
+            let has_window = false;
+            self.out.say(&BarLine::Reply {
+                id,
+                text,
+                has_window,
+            });
             return;
         }
         let base = Arc::clone(&self.config.base_env);
@@ -931,6 +939,21 @@ impl Bar {
         "the render failed".to_owned()
     }
 
+    /// Says what the settings window shows when the session took other settings over.
+    fn tell_window(&self) {
+        let glyphs = self.show.glyphs();
+        if let Some(dir) = self
+            .show
+            .user_dir()
+            .filter(|_| self.windows.is_behind(glyphs))
+        {
+            // Settings that cannot be read change nothing.
+            let _ = self
+                .windows
+                .tell(dir, &glyphs.terminal, glyphs.is_overruled);
+        }
+    }
+
     /// Says, once for each terminal, that its glyphs can be chosen.
     fn tell_of_glyphs(&mut self) {
         if self.is_glyphs_told || self.started.elapsed() < GLYPHS_AFTER {
@@ -959,6 +982,7 @@ impl Bar {
             self.keeper.send(Task::Start(dir.to_owned()));
             self.is_kept = true;
         }
+        self.tell_window();
         self.tell_of_glyphs();
         if let Some(name) = self.show.take_missing() {
             self.keeper.send(Task::Fetch(name));

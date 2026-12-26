@@ -86,6 +86,22 @@ fn a_choice_counts_at_once_in_every_session_of_the_terminal_and_in_no_other() {
 }
 
 #[test]
+fn an_open_window_follows_a_change_from_elsewhere() {
+    let user = user();
+    let mut one = user.session_with(&[VSCODE], false);
+    let two = user.session_with(&[VSCODE], false);
+    let shows = |is: bool| {
+        let is_it = |l: &Value| l["type"] == "window" && is_on(&l["window"], "octant") == is;
+        two.line(LONG, is_it).is_some()
+    };
+    assert!(shows(false));
+    one.ask_window("settings glyphs on octant").unwrap();
+    assert!(shows(true));
+    settings::choose_glyphs(&user.dir(), "vscode", |_| Ok(None)).unwrap();
+    assert!(shows(false));
+}
+
+#[test]
 fn an_image_that_stays_the_same_is_drawn_with_the_new_glyphs() {
     let user = user();
     let folder = user.dir().join("skins/mine");

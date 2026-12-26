@@ -26,7 +26,7 @@ use super::Out;
 use super::keeper::{Errand, Keeper, Then};
 use super::lines::BarLine;
 use super::show::MINIMAL;
-use super::window::{GLYPHS, Window};
+use super::window::{GLYPHS, Window, Windows};
 use crate::fsx::real_dir;
 use crate::lock::FileLock;
 use crate::settings::{self, Settings};
@@ -180,7 +180,7 @@ pub fn is_debug(args: &str) -> bool {
 }
 
 impl Commands {
-    pub fn start(keeper: Keeper, again: Again, out: Out) -> Commands {
+    pub fn start(keeper: Keeper, again: Again, windows: Windows, out: Out) -> Commands {
         let (tell, asked) = channel::<Asked>();
         let desk = Desk {
             keeper,
@@ -190,16 +190,20 @@ impl Commands {
         };
         let run = move || {
             for one in asked {
-                let answer = match window(&one) {
-                    Some(window) => window.map(|window| (window.lines(), Some(window))),
-                    None => desk.answer(&one).map(|lines| (lines, None)),
+                let window = window(&one, &windows);
+                let has_window = matches!(window, Some(Ok(_)));
+                let answer = match window {
+                    Some(window) => window.map(|window| window.lines()),
+                    None => desk.answer(&one),
                 };
-                let (lines, window) = answer.unwrap_or_else(|why| (vec![why], None));
-                let text = &clean(&lines);
-                let window = window.as_ref();
+                let text = &clean(&answer.unwrap_or_else(|why| vec![why]));
                 let id = one.id;
                 out.say(&match one.at.elapsed() < WAIT {
-                    true => BarLine::Reply { id, text, window },
+                    true => BarLine::Reply {
+                        id,
+                        text,
+                        has_window,
+                    },
                     // Nobody waits for the answer any more.
                     false => BarLine::Result(text),
                 });
@@ -220,7 +224,7 @@ impl Commands {
 }
 
 /// The settings window after what `asked` changes in it; None when that is about something else.
-fn window(asked: &Asked) -> Option<Result<Window, String>> {
+fn window(asked: &Asked, windows: &Windows) -> Option<Result<Window, String>> {
     let words: Vec<&str> = asked.args.split_whitespace().collect();
     let done = match words.as_slice() {
         ["settings"] | ["settings", GLYPHS] => Ok(()),
@@ -232,11 +236,7 @@ fn window(asked: &Asked) -> Option<Result<Window, String>> {
         }
         _ => return None,
     };
-    let settings = done.and_then(|()| settings::read(&asked.user_dir));
-    Some(settings.map(|settings| {
-        let confirmed = settings.glyphs.get(&asked.terminal).copied();
-        Window::glyphs(&asked.terminal, confirmed, asked.has_own_glyphs)
-    }))
+    Some(done.and_then(|()| windows.tell(&asked.user_dir, &asked.terminal, asked.has_own_glyphs)))
 }
 
 fn switch_glyphs(asked: &Asked, names: &[&str], is_on: bool) -> Result<(), String> {

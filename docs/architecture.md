@@ -65,7 +65,8 @@ stdout (`crates/gamebar/src/bar/lines.rs`, whose header comment shows every line
 `usage`, the settings it sees (`env`, `effort`, `outputStyle`), `event` lines and a `command` line for
 what the user wrote after `/game-bar`; the process sends `hello`, `frame` (the text and the size it
 was drawn for), `keepalive`, `notice`, `warning`, `error`, `restart`, `chosen` (another skin is drawn
-now), `reply` (the answer to a command) and `result` (what came of it later). A line of a type a side does not know is
+now), `reply` (the answer to a command), `result` (what came of it later) and `window` (what the settings
+window shows). A line of a type a side does not know is
 ignored; a change an older peer would misread takes a new protocol version. A process whose first
 line is not `hello`, or whose `hello` names another protocol version, draws no frames: the mod shows one
 notice until it reloads, unless the process hands over to another binary.

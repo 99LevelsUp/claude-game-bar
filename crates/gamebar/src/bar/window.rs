@@ -1,11 +1,19 @@
 //! What the settings window shows: a tab for each area of the settings.
 //!
-//! The mod draws any window of this form and knows nothing of what is in it. Pressing a row sends the
-//! row's command, and the answer to that brings the window as it is then. Where there is no window,
-//! [`Window::lines`] says the same in the chat.
+//! The mod draws any window of this form and knows nothing of what is in it. It is told what the
+//! window shows whenever that changes, by whomever ([`Windows`]), so an open window is never behind
+//! for long. Pressing a row sends the row's command. Where there is no window, [`Window::lines`] says
+//! the same in the chat.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use gamebar_core::glyph_sets::GlyphSets;
 use serde_json::{Value, json};
+
+use super::Out;
+use super::lines::BarLine;
+use crate::settings;
 
 /// The tabs: the name that a command has, and the title.
 const TABS: [(&str, &str); 1] = [(GLYPHS, "Glyphs")];
@@ -27,6 +35,60 @@ const SAMPLES: [(&str, &str); 9] = [
     ("wedge", "🬼🬽🬾🬿🭀🭇🭈🭉🭊🭋"),
 ];
 
+/// What decides on the glyphs of a session.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Glyphs {
+    /// The name of the session's terminal.
+    pub terminal: String,
+    /// The sets that the user chose for it.
+    pub confirmed: Option<GlyphSets>,
+    /// Whether the session names its sets itself.
+    pub is_overruled: bool,
+}
+
+/// Tells the mod what the settings window shows.
+#[derive(Clone)]
+pub struct Windows {
+    out: Out,
+    told: Arc<Mutex<Option<Glyphs>>>,
+}
+
+impl Windows {
+    pub fn new(out: Out) -> Windows {
+        Windows {
+            out,
+            told: Arc::default(),
+        }
+    }
+
+    /// Tells the window by the settings in `dir` as they are now, when that is another one than the
+    /// last.
+    pub fn tell(&self, dir: &Path, terminal: &str, is_overruled: bool) -> Result<Window, String> {
+        // Held while the settings are read: of two threads, the later one tells the later state.
+        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        let glyphs = Glyphs {
+            terminal: terminal.to_owned(),
+            confirmed: settings::read(dir)?.glyphs.get(terminal).copied(),
+            is_overruled,
+        };
+        let window = Window::glyphs(&glyphs);
+        if told.as_ref() != Some(&glyphs) {
+            self.out.say(&BarLine::Window(&window));
+            *told = Some(glyphs);
+        }
+        Ok(window)
+    }
+
+    /// Whether the session draws by something else than the window says.
+    pub fn is_behind(&self, glyphs: &Glyphs) -> bool {
+        self.told
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            != Some(glyphs)
+    }
+}
+
 /// A line that can be switched on and off.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
@@ -46,9 +108,12 @@ pub struct Window {
 }
 
 impl Window {
-    /// The glyph sets as they are `confirmed` for `terminal`. `is_overruled` says that the session
-    /// names its sets itself.
-    pub fn glyphs(terminal: &str, confirmed: Option<GlyphSets>, is_overruled: bool) -> Window {
+    fn glyphs(glyphs: &Glyphs) -> Window {
+        let Glyphs {
+            terminal,
+            confirmed,
+            is_overruled,
+        } = glyphs;
         let mut notes = vec![
             "Check each set that looks right here: no gaps, no empty boxes, no question marks."
                 .to_owned(),
@@ -60,7 +125,7 @@ impl Window {
                 ),
             },
         ];
-        if is_overruled {
+        if *is_overruled {
             notes.push(
                 "GAMEBAR_GLYPHS names the sets of this session, so what is checked here does not \
                  count in it."
@@ -137,7 +202,14 @@ mod tests {
 
     #[test]
     fn a_row_switches_to_what_it_is_not() {
-        let window = Window::glyphs("t", GlyphSets::named("half octant"), false);
+        let of = |confirmed, is_overruled| {
+            Window::glyphs(&Glyphs {
+                terminal: "t".into(),
+                confirmed,
+                is_overruled,
+            })
+        };
+        let window = of(GlyphSets::named("half octant"), false);
         let command = |name: &str| {
             let row = window.rows.iter().find(|row| row.name == name).unwrap();
             (row.is_on, row.command.as_str())
@@ -146,7 +218,7 @@ mod tests {
         assert_eq!(command("emoji"), (false, "settings glyphs on emoji"));
         assert!(window.lines().iter().any(|l| l.starts_with("[x] octant ")));
         assert!(!window.lines().concat().contains("GAMEBAR_GLYPHS"));
-        let window = Window::glyphs("t", None, true);
+        let window = of(None, true);
         assert!(window.lines().concat().contains("GAMEBAR_GLYPHS"));
         assert!(window.rows[0].is_on && !window.rows[7].is_on);
     }

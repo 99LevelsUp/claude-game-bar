@@ -28,6 +28,7 @@ use gamebar_core::text::JoinedEmoji;
 
 use super::RenderInput;
 use super::render::rows_to_draw;
+use super::window::Glyphs;
 use crate::settings::SettingsFile;
 use crate::skin_package::SkinPackage;
 use crate::skins::folder::{Marker, SkinFolder, is_own};
@@ -148,8 +149,9 @@ pub struct Show {
     /// Whether to start the skin anew though nothing changed.
     is_again: bool,
     missing: Option<String>,
-    /// The terminal, while nobody said which glyphs it draws and a skin could use more.
-    unconfirmed: Option<String>,
+    glyphs: Glyphs,
+    /// Whether a skin draws that could use more glyphs.
+    could_use_more: bool,
     warnings: Vec<String>,
 }
 
@@ -185,7 +187,8 @@ impl Show {
             is_chosen_anew: false,
             is_again: false,
             missing: None,
-            unconfirmed: None,
+            glyphs: Glyphs::default(),
+            could_use_more: false,
             warnings: Vec::new(),
         }
     }
@@ -206,8 +209,13 @@ impl Show {
         playing.room = room;
         let terminal = terminal(host);
         let confirmed = playing.settings.settings().glyphs.get(&terminal).copied();
-        let sets = GlyphSets::own(host).or(confirmed);
-        playing.glyphs = sets.unwrap_or_default();
+        let own = GlyphSets::own(host);
+        playing.glyphs = own.or(confirmed).unwrap_or_default();
+        self.glyphs = Glyphs {
+            terminal,
+            confirmed,
+            is_overruled: own.is_some(),
+        };
         let mut data = input.data;
         let metrics = input.metrics;
         // The first reading changes its copy.
@@ -222,8 +230,7 @@ impl Show {
             self.is_unsettled = true;
         }
         // With an error the minimal skin may draw in the place of the chosen one.
-        let could_use_more = playing.chosen.is_some() && !playing.stage.has_error();
-        self.unconfirmed = (sets.is_none() && could_use_more).then_some(terminal);
+        self.could_use_more = playing.chosen.is_some() && !playing.stage.has_error();
         Ok(self.finish_frame())
     }
 
@@ -436,7 +443,13 @@ impl Show {
 
     /// The name of the terminal, while its glyphs are not confirmed and the skin could use more.
     pub fn unconfirmed(&self) -> Option<&str> {
-        self.unconfirmed.as_deref()
+        let is_open = self.glyphs.confirmed.is_none() && !self.glyphs.is_overruled;
+        (is_open && self.could_use_more).then_some(&self.glyphs.terminal)
+    }
+
+    /// By what the session draws its glyphs.
+    pub fn glyphs(&self) -> &Glyphs {
+        &self.glyphs
     }
 
     /// Whether another skin was chosen since this was last asked, or the same one anew.
