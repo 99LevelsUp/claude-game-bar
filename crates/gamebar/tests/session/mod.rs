@@ -178,13 +178,23 @@ impl Session {
 
     /// The answer to `/game-bar <args>`.
     pub fn ask_all(&mut self, args: &str) -> String {
+        self.reply(args)["text"].as_str().unwrap().to_owned()
+    }
+
+    /// The settings window that `/game-bar <args>` is answered with.
+    pub fn ask_window(&mut self, args: &str) -> Option<Value> {
+        let mut reply = self.reply(args);
+        Some(reply["window"].take()).filter(|window| !window.is_null())
+    }
+
+    fn reply(&mut self, args: &str) -> Value {
         self.asked += 1;
         let id = self.asked;
         self.send(json!({ "type": "command", "id": id, "args": args }));
         let reply = self.line(REPLY, |l| l["type"] == "reply");
         let reply = reply.unwrap_or_else(|| panic!("no answer to {args}"));
         assert_eq!(reply["id"], id);
-        reply["text"].as_str().unwrap().to_owned()
+        reply
     }
 
     /// The answer to `/game-bar skin <args>`.

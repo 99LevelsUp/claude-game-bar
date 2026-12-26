@@ -28,11 +28,30 @@ export type GameBarView = {
   notice: string | null
 }
 
+/** One line of the settings window that can be switched. */
+export type GameBarRow = {
+  name: string
+  sample: string
+  isOn: boolean
+  /** What to ask the bar to switch it, as after `/game-bar`. */
+  command: string
+}
+
+/** What the settings window shows, as the bar said it last. */
+export type GameBarWindow = {
+  /** The name of the tab that is shown. */
+  tab: string
+  tabs: { name: string; title: string; command: string }[]
+  notes: string[]
+  rows: GameBarRow[]
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'game-bar': {
       frame: GameBarFrame | null
       view: GameBarView | null
+      window: { load: string; window: GameBarWindow } | null
     }
   }
 }

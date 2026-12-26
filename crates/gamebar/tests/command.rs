@@ -529,7 +529,7 @@ fn what_is_no_command_and_no_name_is_refused_before_it_is_a_path() {
         "other",
     ] {
         let text = s.ask_all(args);
-        assert!(text.starts_with("/game-bar skin list"), "{args}: {text}");
+        assert!(text.starts_with("/game-bar settings"), "{args}: {text}");
     }
     for name in ["../victim", "..", "Doom", "a\\b", "C:x"] {
         for command in ["use", "update", "pin", "params", "forget"] {

@@ -12,6 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use gamebar_core::glyph_sets::GlyphSets;
 use gamebar_core::skin_manifest::toml;
 use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
@@ -25,6 +26,8 @@ const FILE: &str = "settings.toml";
 pub const LOCK: &str = "settings.lock";
 /// The largest file that is read or written.
 const MOST: usize = 1024 * 1024;
+/// How the names of the files begin that say what the user was told already.
+pub const TOLD: &str = ".told-";
 /// How long a change waits for another process.
 const WAIT: Duration = Duration::from_secs(1);
 
@@ -39,6 +42,8 @@ pub struct Settings {
     pub pins: BTreeMap<String, String>,
     /// Whether newer versions of the others are installed.
     pub auto_update: bool,
+    /// The glyph sets that each terminal draws, by its name.
+    pub glyphs: BTreeMap<String, GlyphSets>,
 }
 
 impl Default for Settings {
@@ -48,6 +53,7 @@ impl Default for Settings {
             sources: Vec::new(),
             pins: BTreeMap::new(),
             auto_update: true,
+            glyphs: BTreeMap::new(),
         }
     }
 }
@@ -64,11 +70,19 @@ impl Settings {
             let version = version.as_str().unwrap_or_default();
             (name.to_owned(), version.to_owned())
         };
+        let glyphs = doc.get("glyphs").and_then(Item::as_table_like);
+        let glyphs = glyphs.into_iter().flat_map(|glyphs| glyphs.iter());
+        let sets = |(terminal, sets): (&str, &Item)| {
+            let names = sets.as_array()?.iter().filter_map(Value::as_str);
+            let sets = GlyphSets::named(&names.collect::<Vec<_>>().join(" "))?;
+            Some((terminal.to_owned(), sets))
+        };
         Settings {
             skin: text("skin"),
             sources: sources.filter_map(Source::parse).collect(),
             pins: pins.map(pin).collect(),
             auto_update: doc.get("auto_update").and_then(Item::as_bool) != Some(false),
+            glyphs: glyphs.filter_map(sets).collect(),
         }
     }
 }
@@ -194,6 +208,49 @@ pub fn pin(dir: &Path, name: &str, version: Option<&str>) -> Result<(), String> 
             None => pins.remove(name),
         };
     })
+}
+
+/// Changes by `edit` which glyph sets `terminal` draws. That gets the sets chosen so far; when it
+/// answers None, nothing is chosen for the terminal any more.
+pub fn choose_glyphs(
+    dir: &Path,
+    terminal: &str,
+    edit: impl FnOnce(Option<GlyphSets>) -> Result<Option<GlyphSets>, String>,
+) -> Result<(), String> {
+    let mut refused = Ok(());
+    change(dir, |doc| {
+        let sets = match edit(Settings::of(doc).glyphs.get(terminal).copied()) {
+            Ok(sets) => sets,
+            Err(why) => {
+                refused = Err(why);
+                return;
+            }
+        };
+        let is_there = doc.get("glyphs").is_some_and(Item::is_table_like);
+        if !is_there && sets.is_none() {
+            return;
+        }
+        if !is_there {
+            doc["glyphs"] = Item::Table(Table::new());
+        }
+        let glyphs = doc["glyphs"].as_table_like_mut().expect("it is there");
+        match sets {
+            Some(sets) => {
+                let names: Array = sets.names().collect();
+                glyphs.insert(terminal, Item::Value(names.into()))
+            }
+            None => glyphs.remove(terminal),
+        };
+    })?;
+    refused
+}
+
+/// Notes in the user directory `dir` that the user is told of `what`. Answers whether this is the
+/// first time, for one session only of all that ask.
+pub fn note_told(dir: &Path, what: &str) -> bool {
+    let file = dir.join(format!("{TOLD}{what}"));
+    let mut new = fs::File::options();
+    new.write(true).create_new(true).open(file).is_ok()
 }
 
 /// Sets the entry `key`; a comment beside its old value stays.

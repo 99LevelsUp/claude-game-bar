@@ -1,8 +1,9 @@
 //! The glyph sets that the bar may draw.
 //!
 //! No program can ask a terminal which glyphs its font has. The bar counts on those that every
-//! terminal it is made for draws; `GAMEBAR_GLYPHS` names the sets there really are instead, each
-//! by itself, for one of them says nothing about another.
+//! terminal it is made for draws, until the user says for a terminal which sets there really are,
+//! each by itself, for one of them says nothing about another. `GAMEBAR_GLYPHS` names them for one
+//! session.
 
 use crate::host::{Host, env_get};
 
@@ -13,6 +14,8 @@ const SETS: [&str; 9] = [
     "half", "eighths", "box", "braille", "emoji", "quadrant", "sextant", "octant", "wedge",
 ];
 const BASELINE: usize = 5;
+/// The most letters of a terminal's name.
+const LONGEST: usize = 40;
 
 /// Some of the glyph sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,10 +29,14 @@ impl Default for GlyphSets {
 }
 
 impl GlyphSets {
-    /// The sets of the session's terminal.
-    pub fn of<H: Host + ?Sized>(host: &H) -> GlyphSets {
-        let named = env_get(host, "GLYPHS").unwrap_or_default();
-        GlyphSets::named(&named).unwrap_or_default()
+    /// Every set there is.
+    pub fn all() -> GlyphSets {
+        GlyphSets((1 << SETS.len()) - 1)
+    }
+
+    /// The sets that the session itself names; None when it names none.
+    pub fn own<H: Host + ?Sized>(host: &H) -> Option<GlyphSets> {
+        GlyphSets::named(&env_get(host, "GLYPHS")?)
     }
 
     /// The sets that `list` names, with commas or spaces between them; None when it names none.
@@ -45,6 +52,16 @@ impl GlyphSets {
     fn bit(name: &str) -> u16 {
         let at = SETS.iter().position(|set| *set == name);
         at.map_or(0, |at| 1 << at)
+    }
+
+    /// These sets and those of `other`.
+    pub fn with(self, other: GlyphSets) -> GlyphSets {
+        GlyphSets(self.0 | other.0)
+    }
+
+    /// These sets less those of `other`; None when no set is left.
+    pub fn without(self, other: GlyphSets) -> Option<GlyphSets> {
+        Some(GlyphSets(self.0 & !other.0)).filter(|left| left.0 != 0)
     }
 
     pub fn has(self, name: &str) -> bool {
@@ -65,6 +82,28 @@ impl GlyphSets {
     }
 }
 
+/// A name for the session's terminal, by which what the user says of it is kept: small letters,
+/// digits, `.`, `_` and `-`. Over SSH only its type is known, so all terminals of a type are one.
+pub fn terminal<H: Host + ?Sized>(host: &H) -> String {
+    let var = |name: &str| host.env(name).filter(|value| !value.is_empty());
+    let is = |name: &str, what: &str| var(name).map(|_| what.to_owned());
+    // Within tmux that draws, whatever is around it. An editor may have been started from another
+    // terminal, whose variables it hands on; its own name is right.
+    let name = is("TMUX", "tmux")
+        .or_else(|| var("TERM_PROGRAM"))
+        .or_else(|| is("WT_SESSION", "windows-terminal"))
+        .or_else(|| is("VTE_VERSION", "vte"))
+        .or_else(|| var("TERM"))
+        .unwrap_or_else(|| "unknown".into());
+    let is_remote = var("SSH_CONNECTION").or(var("SSH_TTY")).is_some();
+    let name = format!("{}{name}", if is_remote { "ssh-" } else { "" });
+    let plain = |c: char| match c.to_ascii_lowercase() {
+        c @ ('a'..='z' | '0'..='9' | '.' | '_' | '-') => c,
+        _ => '-',
+    };
+    name.chars().take(LONGEST).map(plain).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,9 +122,52 @@ mod tests {
         assert_eq!(named("braille"), ["braille"]);
         assert_eq!(named(" Octant,half  huge,"), ["half", "octant"]);
         let mut host = MemHost::new();
-        assert_eq!(GlyphSets::of(&host), GlyphSets::default());
+        assert_eq!(GlyphSets::own(&host), None);
         host.set_env("GAMEBAR_GLYPHS", "octant");
-        assert!(GlyphSets::of(&host).names().eq(["octant"]));
+        assert!(GlyphSets::own(&host).unwrap().names().eq(["octant"]));
+    }
+
+    #[test]
+    fn sets_are_added_and_taken_away_down_to_the_last() {
+        let of = |list: &str| GlyphSets::named(list).unwrap();
+        assert_eq!(of("half").with(of("octant half")), of("half octant"));
+        assert_eq!(
+            of("half octant").without(of("half box")),
+            Some(of("octant"))
+        );
+        assert_eq!(of("half").without(of("half")), None);
+        assert_eq!(GlyphSets::all().names().count(), SETS.len());
+    }
+
+    #[test]
+    fn a_terminal_has_one_name_in_every_session() {
+        let long = "x".repeat(100);
+        for (env, want) in [
+            (&[][..], "unknown"),
+            (&[("TERM", "xterm-256color")], "xterm-256color"),
+            (
+                &[("TERM", "xterm-kitty"), ("TERM_PROGRAM", "")],
+                "xterm-kitty",
+            ),
+            (&[("WT_SESSION", "0a-1b")], "windows-terminal"),
+            (
+                &[("WT_SESSION", "0a-1b"), ("TERM_PROGRAM", "vscode")],
+                "vscode",
+            ),
+            (&[("TERM_PROGRAM", "Apple_Terminal")], "apple_terminal"),
+            (&[("TERM_PROGRAM", "a = \"b\"\n[c]")], "a----b---c-"),
+            (&[("TERM_PROGRAM", &long)], &long[..LONGEST]),
+            (&[("VTE_VERSION", "7600"), ("TERM", "xterm")], "vte"),
+            (&[("TMUX", "/tmp/t,1,0"), ("TERM_PROGRAM", "tmux")], "tmux"),
+            (&[("SSH_CONNECTION", "1 2"), ("TERM", "xterm")], "ssh-xterm"),
+            (&[("SSH_TTY", "/dev/pts/0"), ("TERM", "xterm")], "ssh-xterm"),
+        ] {
+            let mut host = MemHost::new();
+            for (name, value) in env {
+                host.set_env(name, value);
+            }
+            assert_eq!(terminal(&host), want, "{env:?}");
+        }
     }
 
     #[test]

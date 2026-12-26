@@ -139,6 +139,10 @@ export function fakeHost(on: On, init: { installed?: Placed[]; statusLine?: unkn
   const toasts: { text: string | undefined; key: string | undefined }[] = []
   const registered: { name: string; immediate?: true }[] = []
   const host = {
+    /** The panes that are open. */
+    panes: new Set<string>(),
+    /** Whether the terminal has room for a pane. */
+    hasRoom: true,
     clock,
     /** The commands the plugin registered. */
     registered,
@@ -259,6 +263,14 @@ export function fakeHost(on: On, init: { installed?: Placed[]; statusLine?: unkn
   })
   on('ui.toast', ($, e) => {
     toasts.push({ text: e.text, key: e.key })
+    return { value: undefined } as never
+  })
+  on('ui.open', ($, e) => {
+    host.panes.add(e.id)
+    return { value: host.hasRoom ? { isPlaced: true } : { isPlaced: false, reason: 'narrow' } } as never
+  })
+  on('ui.close', ($, e) => {
+    host.panes.delete(e.id)
     return { value: undefined } as never
   })
   on('command.register', ($, e) => {

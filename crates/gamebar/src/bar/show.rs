@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use gamebar_core::cells::Cells;
 use gamebar_core::dirs::user_dir;
-use gamebar_core::glyph_sets::GlyphSets;
+use gamebar_core::glyph_sets::{GlyphSets, terminal};
 use gamebar_core::host::{FsError, Host, env_get};
 use gamebar_core::lua::{Change, ENTRY, Frame, Package, Skin, Stage, Surface, Vars};
 use gamebar_core::metrics::value::Values;
@@ -121,7 +121,7 @@ struct Playing {
     room: Room,
     glyphs: GlyphSets,
     picker: Picker,
-    drawn_for: Option<Room>,
+    drawn_for: Option<(Room, GlyphSets)>,
     lines: Vec<String>,
     /// How long the scripts with their layouts took, putting the cells together, and writing them.
     took: [Took; 3],
@@ -148,6 +148,8 @@ pub struct Show {
     /// Whether to start the skin anew though nothing changed.
     is_again: bool,
     missing: Option<String>,
+    /// The terminal, while nobody said which glyphs it draws and a skin could use more.
+    unconfirmed: Option<String>,
     warnings: Vec<String>,
 }
 
@@ -183,6 +185,7 @@ impl Show {
             is_chosen_anew: false,
             is_again: false,
             missing: None,
+            unconfirmed: None,
             warnings: Vec::new(),
         }
     }
@@ -201,7 +204,12 @@ impl Show {
             return Ok(Vec::new());
         };
         playing.room = room;
-        playing.glyphs = GlyphSets::of(host);
+        let terminal = terminal(host);
+        let confirmed = playing.settings.settings().glyphs.get(&terminal).copied();
+        let sets = GlyphSets::own(host).or(confirmed);
+        playing.glyphs = sets.unwrap_or_default();
+        let could_use_more = sets.is_none() && playing.chosen.is_some();
+        self.unconfirmed = could_use_more.then_some(terminal);
         let mut data = input.data;
         let metrics = input.metrics;
         // The first reading changes its copy.
@@ -425,6 +433,11 @@ impl Show {
         self.missing.take()
     }
 
+    /// The name of the terminal, while its glyphs are not confirmed and the skin could use more.
+    pub fn unconfirmed(&self) -> Option<&str> {
+        self.unconfirmed.as_deref()
+    }
+
     /// Whether another skin was chosen since this was last asked, or the same one anew.
     pub fn take_chosen_anew(&mut self) -> bool {
         std::mem::take(&mut self.is_chosen_anew)
@@ -484,7 +497,8 @@ impl Playing {
 
     fn draw(&mut self, is_development: bool) {
         let is_same = self.stage.take_change(Surface::Under) == Change::None;
-        if is_same && self.drawn_for == Some(self.room) {
+        let look = Some((self.room, self.glyphs));
+        if is_same && self.drawn_for == look {
             return;
         }
         let (width, height, joined) = self.room;
@@ -499,7 +513,7 @@ impl Playing {
         self.picker.use_sets(self.glyphs);
         self.lines = cells.lines_with(&mut self.picker);
         self.note(2, start);
-        self.drawn_for = Some(self.room);
+        self.drawn_for = look;
     }
 
     /// Saves the variables of the chosen skin for the last time.
