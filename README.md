@@ -18,7 +18,7 @@ claude-game-bar 3.x, the Node.js and bash status line, is discontinued. Its last
 
 ## Installing
 
-If you use 3.x, remove it first with its own command, `claude-game-bar uninstall`, and then with `npm uninstall -g claude-game-bar`. Otherwise its hooks and status line stay in Claude Code's settings.
+If you use 3.x, remove it first with its own command, `claude-game-bar uninstall`, and then with `npm uninstall -g claude-game-bar`. Otherwise its hooks and status line stay in Claude Code's settings. Where you installed it into a project, run `claude-game-bar uninstall --project` or `--local` in that project as well, before `npm uninstall`.
 
 On Windows, in PowerShell:
 
@@ -135,7 +135,7 @@ The family is then drawn as 👨👩👧 and takes the six columns the bar count
    }
    ```
 
-   A `d` in the bar's last cell says that a development build draws. The mod reads the path again every time it starts the bar, so a new build takes effect at the next start. [mod/README.md](mod/README.md) describes the mod.
+   A `d` in the bar's last cell says that a development build draws. The mod reads the path again every time it starts the bar, so a new build takes effect at the next start. Leave the option empty for a bar that the installer placed. [mod/README.md](mod/README.md) describes the mod.
 
 ## How it works
 
