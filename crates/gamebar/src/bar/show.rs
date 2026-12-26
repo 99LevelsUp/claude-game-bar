@@ -121,7 +121,7 @@ struct Playing {
     room: Room,
     glyphs: GlyphSets,
     picker: Picker,
-    drawn_for: Option<(Room, GlyphSets)>,
+    drawn_for: Option<Room>,
     lines: Vec<String>,
     /// How long the scripts with their layouts took, putting the cells together, and writing them.
     took: [Took; 3],
@@ -497,8 +497,7 @@ impl Playing {
 
     fn draw(&mut self, is_development: bool) {
         let is_same = self.stage.take_change(Surface::Under) == Change::None;
-        let look = Some((self.room, self.glyphs));
-        if is_same && self.drawn_for == look {
+        if is_same && self.drawn_for == Some(self.room) {
             return;
         }
         let (width, height, joined) = self.room;
@@ -513,7 +512,7 @@ impl Playing {
         self.picker.use_sets(self.glyphs);
         self.lines = cells.lines_with(&mut self.picker);
         self.note(2, start);
-        self.drawn_for = look;
+        self.drawn_for = Some(self.room);
     }
 
     /// Saves the variables of the chosen skin for the last time.

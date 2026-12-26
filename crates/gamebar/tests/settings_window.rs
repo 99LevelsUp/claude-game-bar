@@ -4,6 +4,7 @@ mod session;
 mod source_server;
 
 use std::fs;
+use std::path::Path;
 use std::time::Duration;
 
 use gamebar::settings;
@@ -83,6 +84,25 @@ fn a_choice_counts_at_once_in_every_session_of_the_terminal_and_in_no_other() {
     let window = one.ask_window("settings glyphs reset").unwrap();
     assert!(is_on(&window, "half") && !is_on(&window, "octant"));
     assert!(two.shows("plain+half"));
+}
+
+#[test]
+fn an_image_that_stays_the_same_is_drawn_with_the_new_glyphs() {
+    let user = user();
+    let folder = user.dir().join("skins/mine");
+    let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skins/test/calm.png");
+    fs::copy(image, folder.join("a.png")).unwrap();
+    let script = "surfaces.under = function() return image { src = 'a.png' } end";
+    fs::write(folder.join("skin.luau"), script).unwrap();
+    let mut session = user.session_with(&[VSCODE], false);
+    let is_drawn = |session: &Session, is_it: fn(char) -> bool| {
+        let has = |l: &Value| l["text"].as_str().is_some_and(|text| text.contains(is_it));
+        let frame = session.line(LONG, |l| l["type"] == "frame" && has(l));
+        assert!(frame.is_some());
+    };
+    is_drawn(&session, |c| ('\u{2580}'..='\u{259f}').contains(&c));
+    session.ask_window("settings glyphs on octant").unwrap();
+    is_drawn(&session, |c| ('\u{1cd00}'..='\u{1cde5}').contains(&c));
 }
 
 #[test]
