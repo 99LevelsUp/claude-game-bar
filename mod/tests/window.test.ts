@@ -56,7 +56,8 @@ test('the window shows what the bar says, and a press changes it', async ($, on)
   await ui.unmount()
 })
 
-test('a window that cannot show the change closes and says so', async ($, on) => {
+for (const how of ['press', 'command'])
+  test(`a window that cannot show the change of a ${how} closes`, async ($, on) => {
   const host = fakeHost(on)
   let isRefused = false
   on('state.set', ($, e, next) =>
@@ -69,15 +70,16 @@ test('a window that cannot show the change closes and says so', async ($, on) =>
   await asked
   const pane = await $.ui.mount(PANE)
   isRefused = true
-  const pressed = pane.press({ key: 'glyphs-octant' })
+  const pressed = how === 'press' ? pane.press({ key: 'glyphs-octant' }) : run($, 'settings glyphs on octant', true)
   await reply(host, child, { window: windowWith(true) })
   for (let i = 0; i < 10; i++) {
     await host.clock.advance(50)
     await settle(host)
   }
-  await pressed
+  const answer = await pressed
   expect(host.panes.size).toBe(0)
-  expect(host.toasts.at(-1)?.text).toContain('/game-bar settings')
+  if (how === 'press') expect(host.toasts.at(-1)?.text).toContain('/game-bar settings')
+  else expect(answer).toMatchObject({ text: 'as text' })
   await pane.unmount()
   await ui.unmount()
 })

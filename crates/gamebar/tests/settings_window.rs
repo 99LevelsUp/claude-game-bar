@@ -56,8 +56,11 @@ fn a_choice_counts_at_once_in_every_session_of_the_terminal_and_in_no_other() {
     assert!(is_on(&window, "half") && is_on(&window, "octant"));
     assert!(one.shows("fine+half"));
     assert!(two.shows("fine+half"));
+    // Until it has looked at the settings for sure, which it does every second.
+    std::thread::sleep(Duration::from_secs(2));
     other.site(70);
-    assert!(other.shows("plain+half"));
+    let frame = other.line(LONG, |l| l["type"] == "frame" && l["columns"] == 70);
+    assert!(frame.unwrap()["text"].to_string().contains("plain+half"));
 
     let window = one.ask_window("settings glyphs off half eighths").unwrap();
     assert!(!is_on(&window, "half") && is_on(&window, "octant"));
@@ -131,6 +134,18 @@ fn what_cannot_be_chosen_changes_nothing() {
         text.contains("[x] half") && text.contains("[ ] octant"),
         "{text}"
     );
+}
+
+#[test]
+fn nothing_is_told_while_the_chosen_skin_does_not_draw() {
+    let user = user();
+    user.own("broken", "x", "");
+    fs::write(user.dir().join("skins/broken/skin.luau"), "error('no')").unwrap();
+    let mut session = user.session_with(&[VSCODE], false);
+    session.ask("use broken");
+    assert!(!told(&session, Duration::from_secs(5)));
+    session.ask("use mine");
+    assert!(told(&session, LONG));
 }
 
 #[test]

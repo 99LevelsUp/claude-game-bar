@@ -208,8 +208,6 @@ impl Show {
         let confirmed = playing.settings.settings().glyphs.get(&terminal).copied();
         let sets = GlyphSets::own(host).or(confirmed);
         playing.glyphs = sets.unwrap_or_default();
-        let could_use_more = sets.is_none() && playing.chosen.is_some();
-        self.unconfirmed = could_use_more.then_some(terminal);
         let mut data = input.data;
         let metrics = input.metrics;
         // The first reading changes its copy.
@@ -223,6 +221,9 @@ impl Show {
             // What a skin builds of values that it had not before, it builds at the next refresh.
             self.is_unsettled = true;
         }
+        // With an error the minimal skin may draw in the place of the chosen one.
+        let could_use_more = playing.chosen.is_some() && !playing.stage.has_error();
+        self.unconfirmed = (sets.is_none() && could_use_more).then_some(terminal);
         Ok(self.finish_frame())
     }
 

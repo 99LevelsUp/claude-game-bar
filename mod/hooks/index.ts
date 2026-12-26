@@ -796,7 +796,12 @@ async function ask($: EngineInterface, args: string): Promise<Answer> {
 
 // ---- the settings window ---------------------------------------------------------------------
 
-/** Stores what the window shows; the host refuses a write while a render hook draws. */
+const closeWindow = ($: EngineInterface) => attempt(() => $.ui.close({ id: PANE }))
+
+/**
+ * Stores what the window shows; the host refuses a write while a render hook draws. False when it
+ * went on refusing: the window is closed then, for it would show what is no longer so.
+ */
 async function storeWindow($: EngineInterface, window: GameBarWindow): Promise<boolean> {
   newest = window
   for (let i = 0; i < WINDOW_TRIES; i++) {
@@ -807,17 +812,18 @@ async function storeWindow($: EngineInterface, window: GameBarWindow): Promise<b
       await new Promise<void>(resolve => void $.clock.after(FRAME_RETRY_MS, resolve))
     }
   }
+  await closeWindow($)
   return false
 }
 
 /** Answers a command: in the window when the answer has one and there is room, else as text. */
 async function run($: EngineInterface, args: string, isFullscreen: boolean): Promise<string> {
   const { text, window } = await ask($, args)
+  if (!window || !(await storeWindow($, window))) return text
   // Outside fullscreen no click reaches a window, so the text with its commands says more.
-  if (!window || !isFullscreen || !(await storeWindow($, window))) return text
-  const opened = await attempt(() => $.ui.open({ id: PANE, title: 'game-bar settings' }))
-  if (opened?.isPlaced) return IS_OPEN
-  await attempt(() => $.ui.close({ id: PANE }))
+  const opened = isFullscreen && (await attempt(() => $.ui.open({ id: PANE, title: 'game-bar settings' })))
+  if (opened && opened.isPlaced) return IS_OPEN
+  await closeWindow($)
   return text
 }
 
@@ -825,11 +831,7 @@ async function run($: EngineInterface, args: string, isFullscreen: boolean): Pro
 async function press($: EngineInterface, command: string) {
   const { text, window } = await ask($, command)
   if (!window) $.ui.toast(text, { timeoutMs: RESULT_MS })
-  else if (!(await storeWindow($, window))) {
-    // It would go on showing what is no longer so.
-    await attempt(() => $.ui.close({ id: PANE }))
-    $.ui.toast(NO_WINDOW, { timeoutMs: RESULT_MS })
-  }
+  else if (!(await storeWindow($, window))) $.ui.toast(NO_WINDOW, { timeoutMs: RESULT_MS })
 }
 
 // ---- drawing ---------------------------------------------------------------------------------
