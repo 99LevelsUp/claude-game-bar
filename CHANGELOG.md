@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0-beta.3] - 2026-12-27
+
+### Added
+
+- Ten more glyph sets in the settings window, among them lines, diagonals, triangles, circles and
+  the shapes of Powerline. Skins find them in `room.glyphs`.
+
+### Changed
+
+- The skin `doom` 1.2.0 stands in a new order: model, usage and project left of the face, activity,
+  tasks, agents and system right of it. Panels are only as wide as they need, those without tasks or
+  agents are left out, every processor has a column where there is room, and the graph of tools is
+  two rows tall.
+- A graph over a `background` draws nothing for its least number, so an idle graph is empty.
+
+### Fixed
+
+- The effort level and the advisor are known right after a start, and long tool output no longer
+  makes them vanish.
+- The skin `doom` shows the row of the context window also before the first answer, with an empty bar.
+
 ## [4.0.0-beta.2] - 2026-12-26
 
 ### Added
