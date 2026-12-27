@@ -74,7 +74,7 @@ pub struct Answer {
 
 /// How much of a transcript's end is read each time.
 const TAIL: usize = 1 << 16;
-/// How much more is read when it is searched, until the last answer is in it. Large outputs of tools
+/// How much more is read while no answer is known, until the last one is in it. Large outputs of tools
 /// may lie after it, and a session that goes on has no new answer yet.
 const LONGER_TAILS: [usize; 2] = [1 << 20, 1 << 24];
 
@@ -89,7 +89,8 @@ impl Transcript {
     }
 }
 
-/// The end of the transcript at `p`, a longer one for a `search`. A recorded render keeps only
+/// The end of the transcript at `p`, a longer one for a `search`, which is
+/// made until an answer is known. A recorded render keeps only
 /// these values, never the transcript.
 pub fn read_transcript<H: Host + ?Sized>(
     host: &mut H,

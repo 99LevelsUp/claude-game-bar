@@ -263,11 +263,15 @@ fn the_effort_is_that_of_the_last_answer_until_the_session_tells_it() {
         let v = r.collect(&mut h, &mut session.clone(), now).unwrap();
         assert_eq!(told(&v), some("medium"), "{now}");
     }
-    h.append(TRANSCRIPT, &answer("high"));
+    // From then on only the end is read.
+    h.put(TRANSCRIPT, &far.replace("medium", "low"));
     let v = r.collect(&mut h, &mut session.clone(), 103.0).unwrap();
+    assert_eq!(told(&v), some("medium"));
+    h.append(TRANSCRIPT, &answer("high"));
+    let v = r.collect(&mut h, &mut session.clone(), 104.0).unwrap();
     assert_eq!(told(&v), some("high"));
     session["effort"] = json!({ "level": "max" });
-    let v = r.collect(&mut h, &mut session, 104.0).unwrap();
+    let v = r.collect(&mut h, &mut session, 105.0).unwrap();
     assert_eq!(told(&v), some("max"));
 }
 
