@@ -52,7 +52,7 @@ fn a_surface_is_told_its_size_and_the_glyphs() {
             local names = {}
             for name in pairs(s) do names[#names + 1] = name end
             table.sort(names)
-            return text { value = `{table.concat(names, ' ')} {s.ch_width}x{s.ch_height} {s.glyphs.braille} {s.glyphs.octant}` }
+            return text { value = `{table.concat(names, ' ')} {s.ch_width}x{s.ch_height} {s.glyphs.braille} {s.glyphs.huge}` }
         end",
     );
     skin.frame(None);

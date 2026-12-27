@@ -145,14 +145,13 @@ impl Window {
             is_overruled,
         } = glyphs;
         let mut notes = vec![
-            "Check each set that looks right here: no empty boxes, no question marks, and gaps \
-             only in separated."
+            "Switch off each set that looks wrong here: empty boxes, question marks, or gaps in \
+             any but separated."
                 .to_owned(),
             match confirmed {
                 Some(_) => format!("This holds for every session in this terminal ({terminal})."),
                 None => format!(
-                    "Nothing is chosen for this terminal ({terminal}) yet; checked is what every \
-                     terminal should have."
+                    "Nothing is chosen for this terminal ({terminal}) yet, so every set is drawn."
                 ),
             },
         ];
@@ -277,6 +276,6 @@ mod tests {
         assert!(!window.lines().concat().contains("GAMEBAR_GLYPHS"));
         let window = of(None, true);
         assert!(window.lines().concat().contains("GAMEBAR_GLYPHS"));
-        assert!(window.rows[0].is_on && !window.rows[7].is_on);
+        assert!(window.rows.iter().all(|row| row.is_on));
     }
 }

@@ -46,35 +46,36 @@ fn a_choice_counts_at_once_in_every_session_of_the_terminal_and_in_no_other() {
     let two = user.session_with(&[VSCODE], false);
     let mut other = user.session_with(&[("TERM_PROGRAM", "ghostty")], false);
     let mut own = user.session_with(&[VSCODE, ("GAMEBAR_GLYPHS", "half")], false);
-    for session in [&one, &two, &other, &own] {
-        assert!(session.shows("plain+half"));
+    for session in [&one, &two, &other] {
+        assert!(session.shows("fine+half"));
     }
+    assert!(own.shows("plain+half"));
 
     let window = one.ask_window("settings").unwrap();
     assert_eq!(window["tab"], "glyphs");
-    assert!(is_on(&window, "half") && !is_on(&window, "octant"));
-    let window = one.ask_window("settings glyphs on octant").unwrap();
     assert!(is_on(&window, "half") && is_on(&window, "octant"));
-    assert!(one.shows("fine+half"));
-    assert!(two.shows("fine+half"));
+    let window = one.ask_window("settings glyphs off octant").unwrap();
+    assert!(is_on(&window, "half") && !is_on(&window, "octant"));
+    assert!(one.shows("plain+half"));
+    assert!(two.shows("plain+half"));
     // Until it has looked at the settings for sure, which it does every second.
     std::thread::sleep(Duration::from_secs(2));
     other.site(70);
     let frame = other.line(LONG, |l| l["type"] == "frame" && l["columns"] == 70);
-    assert!(frame.unwrap()["text"].to_string().contains("plain+half"));
+    assert!(frame.unwrap()["text"].to_string().contains("fine+half"));
 
     let window = one.ask_window("settings glyphs off half eighths").unwrap();
-    assert!(!is_on(&window, "half") && is_on(&window, "octant"));
-    assert!(two.frame_with("fine").is_some_and(|f| !f.contains("half")));
+    assert!(!is_on(&window, "half") && !is_on(&window, "octant"));
+    assert!(two.frame_with("plain").is_some_and(|f| !f.contains("half")));
     let settings = settings::read(&user.dir()).unwrap();
     assert!(settings.glyphs.keys().eq(["vscode"]));
     assert_eq!(settings.skin.as_deref(), Some("mine"));
 
     // A later start of a session reads it too.
-    assert!(user.session_with(&[VSCODE], false).shows("fine"));
+    assert!(user.session_with(&[VSCODE], false).shows("plain"));
     assert!(
         user.session_with(&[("TERM_PROGRAM", "ghostty")], false)
-            .shows("plain+half")
+            .shows("fine+half")
     );
     let window = own.ask_window("settings").unwrap();
     assert!(window["notes"].to_string().contains("GAMEBAR_GLYPHS"));
@@ -82,8 +83,27 @@ fn a_choice_counts_at_once_in_every_session_of_the_terminal_and_in_no_other() {
     assert!(own.shows("plain+half"));
 
     let window = one.ask_window("settings glyphs reset").unwrap();
-    assert!(is_on(&window, "half") && !is_on(&window, "octant"));
-    assert!(two.shows("plain+half"));
+    assert!(is_on(&window, "half") && is_on(&window, "octant"));
+    assert!(two.shows("fine+half"));
+}
+
+#[test]
+fn a_set_that_the_settings_do_not_name_is_on() {
+    let user = user();
+    settings::change(&user.dir(), |doc| {
+        doc["glyphs_off"]["vscode"] =
+            toml_edit::value(toml_edit::Array::from_iter(["octant", "huge"]));
+    })
+    .unwrap();
+    let mut session = user.session_with(&[VSCODE], false);
+    let window = session.ask_window("settings").unwrap();
+    let rows = window["rows"].as_array().unwrap();
+    let off = rows.iter().filter(|row| row["isOn"] == false);
+    assert!(off.map(|row| &row["name"]).eq(["octant"]));
+    // Having every set is a choice too.
+    session.ask_window("settings glyphs on octant").unwrap();
+    let sets = &settings::read(&user.dir()).unwrap().glyphs;
+    assert_eq!(sets.get("vscode"), Some(&GlyphSets::all()));
 }
 
 #[test]
@@ -95,19 +115,19 @@ fn an_open_window_follows_a_change_from_elsewhere() {
         let is_it = |l: &Value| l["type"] == "window" && is_on(&l["window"], "octant") == is;
         two.line(LONG, is_it).is_some()
     };
-    assert!(shows(false));
-    one.ask_window("settings glyphs on octant").unwrap();
     assert!(shows(true));
-    settings::choose_glyphs(&user.dir(), "vscode", |_| Ok(None)).unwrap();
+    one.ask_window("settings glyphs off octant").unwrap();
     assert!(shows(false));
+    settings::choose_glyphs(&user.dir(), "vscode", |_| Ok(None)).unwrap();
+    assert!(shows(true));
 
     // Also while the bar has no row to draw in.
     let none = json!({ "type": "site", "columns": 80, "maxRows": 0 });
     one.send(none);
     assert!(one.line(LONG, |l| l["rows"] == 0).is_some());
-    let octant = GlyphSets::named("octant");
-    settings::choose_glyphs(&user.dir(), "vscode", |_| Ok(octant)).unwrap();
-    let is_it = |l: &Value| l["type"] == "window" && is_on(&l["window"], "octant");
+    let half = GlyphSets::named("half");
+    settings::choose_glyphs(&user.dir(), "vscode", |_| Ok(half)).unwrap();
+    let is_it = |l: &Value| l["type"] == "window" && !is_on(&l["window"], "octant");
     assert!(one.line(LONG, is_it).is_some());
 }
 
@@ -125,9 +145,16 @@ fn an_image_that_stays_the_same_is_drawn_with_the_new_glyphs() {
         let frame = session.line(LONG, |l| l["type"] == "frame" && has(l));
         assert!(frame.is_some());
     };
-    is_drawn(&session, |c| ('\u{2580}'..='\u{259f}').contains(&c));
-    session.ask_window("settings glyphs on octant").unwrap();
     is_drawn(&session, |c| ('\u{1cd00}'..='\u{1cde5}').contains(&c));
+    session
+        .ask_window("settings glyphs off octant,sextant,wedge")
+        .unwrap();
+    let is_drawn_without = |l: &Value| {
+        let text = l["text"].as_str().unwrap_or_default();
+        let is_block = |c| ('\u{2580}'..='\u{259f}').contains(&c);
+        l["type"] == "frame" && text.contains(is_block) && !text.contains(|c| c > '\u{1cd00}')
+    };
+    assert!(session.line(LONG, is_drawn_without).is_some());
 }
 
 #[test]
@@ -138,7 +165,8 @@ fn what_cannot_be_chosen_changes_nothing() {
         let why = session.ask_all(&format!("settings glyphs on {sets}"));
         assert!(why.contains("\"huge\" is no glyph set"), "{why}");
     }
-    let why = session.ask_all("settings glyphs off half eighths box braille emoji");
+    let all = Vec::from_iter(GlyphSets::all().names()).join(" ");
+    let why = session.ask_all(&format!("settings glyphs off {all}"));
     assert!(why.contains("one glyph set has to stay"), "{why}");
     session.ask_window("settings glyphs reset").unwrap();
     let file = fs::read_to_string(user.dir().join("settings.toml")).unwrap();
@@ -157,7 +185,7 @@ fn what_cannot_be_chosen_changes_nothing() {
     }
     let text = session.ask_all("settings");
     assert!(
-        text.contains("[x] half") && text.contains("[ ] octant"),
+        text.contains("[x] half") && text.contains("[x] octant"),
         "{text}"
     );
 }

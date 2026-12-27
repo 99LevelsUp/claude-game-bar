@@ -974,8 +974,8 @@ impl Bar {
         self.is_glyphs_told = true;
         if is_first {
             self.warn_once(
-                "gamebar: the pictures of a skin can be finer when the bar knows which glyphs this \
-                 terminal draws; choose them with /game-bar settings"
+                "gamebar: if the bar shows empty boxes or question marks, this terminal lacks some \
+                 glyphs; switch those off in /game-bar settings"
                     .to_owned(),
             );
         }
