@@ -50,14 +50,14 @@ under 120x5
   anchor[3] grid[1] row[1] project[5] text 68,4 28x1
   anchor[3] grid[1] row[2] activity 98,0 22x5
   anchor[3] grid[1] row[2] activity[1] text 105,0 8x1
-  anchor[3] grid[1] row[2] activity[2] row 99,1 20x1
-  anchor[3] grid[1] row[2] activity[2] row[1] text 99,1 2x1
-  anchor[3] grid[1] row[2] activity[2] row[2] sparkline 102,1 17x1
-  anchor[3] grid[1] row[2] activity[3] row 99,2 20x1
-  anchor[3] grid[1] row[2] activity[3] row[1] text 99,2 2x1
-  anchor[3] grid[1] row[2] activity[3] row[2] text 102,2 2x1
-  anchor[3] grid[1] row[2] activity[3] row[3] text 105,2 2x1
-  anchor[3] grid[1] row[2] activity[3] row[4] text 108,2 5x1
-  anchor[3] grid[1] row[2] activity[4] row 99,3 20x1
-  anchor[3] grid[1] row[2] activity[4] row[1] text 99,3 2x1
-  anchor[3] grid[1] row[2] activity[4] row[2] text 102,3 17x1
+  anchor[3] grid[1] row[2] activity[2] row 99,1 20x2
+  anchor[3] grid[1] row[2] activity[2] row[1] text 99,1 2x2
+  anchor[3] grid[1] row[2] activity[2] row[2] sparkline 102,1 17x2
+  anchor[3] grid[1] row[2] activity[3] row 99,3 20x1
+  anchor[3] grid[1] row[2] activity[3] row[1] text 99,3 2x1
+  anchor[3] grid[1] row[2] activity[3] row[2] text 102,3 2x1
+  anchor[3] grid[1] row[2] activity[3] row[3] text 105,3 2x1
+  anchor[3] grid[1] row[2] activity[3] row[4] text 108,3 5x1
+  anchor[3] grid[1] row[2] activity[4] row 99,4 20x1
+  anchor[3] grid[1] row[2] activity[4] row[1] text 99,4 2x1
+  anchor[3] grid[1] row[2] activity[4] row[2] text 102,4 17x1

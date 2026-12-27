@@ -50,17 +50,17 @@ under 200x5
   anchor[3] grid[1] row 107,0 93x5, shrunk from 7 rows
   anchor[3] grid[1] row[1] activity 107,0 23x5
   anchor[3] grid[1] row[1] activity[1] text 114,0 8x1
-  anchor[3] grid[1] row[1] activity[2] row 108,1 21x1
-  anchor[3] grid[1] row[1] activity[2] row[1] text 108,1 2x1
-  anchor[3] grid[1] row[1] activity[2] row[2] sparkline 111,1 18x1
-  anchor[3] grid[1] row[1] activity[3] row 108,2 21x1
-  anchor[3] grid[1] row[1] activity[3] row[1] text 108,2 2x1
-  anchor[3] grid[1] row[1] activity[3] row[2] text 111,2 2x1
-  anchor[3] grid[1] row[1] activity[3] row[3] text 114,2 2x1
-  anchor[3] grid[1] row[1] activity[3] row[4] text 117,2 5x1
-  anchor[3] grid[1] row[1] activity[4] row 108,3 21x1
-  anchor[3] grid[1] row[1] activity[4] row[1] text 108,3 2x1
-  anchor[3] grid[1] row[1] activity[4] row[2] text 111,3 18x1
+  anchor[3] grid[1] row[1] activity[2] row 108,1 21x2
+  anchor[3] grid[1] row[1] activity[2] row[1] text 108,1 2x2
+  anchor[3] grid[1] row[1] activity[2] row[2] sparkline 111,1 18x2
+  anchor[3] grid[1] row[1] activity[3] row 108,3 21x1
+  anchor[3] grid[1] row[1] activity[3] row[1] text 108,3 2x1
+  anchor[3] grid[1] row[1] activity[3] row[2] text 111,3 2x1
+  anchor[3] grid[1] row[1] activity[3] row[3] text 114,3 2x1
+  anchor[3] grid[1] row[1] activity[3] row[4] text 117,3 5x1
+  anchor[3] grid[1] row[1] activity[4] row 108,4 21x1
+  anchor[3] grid[1] row[1] activity[4] row[1] text 108,4 2x1
+  anchor[3] grid[1] row[1] activity[4] row[2] text 111,4 18x1
   anchor[3] grid[1] row[2] tasks 131,0 27x5, shrunk from 7 rows
   anchor[3] grid[1] row[2] tasks[1] text 142,0 5x1
   anchor[3] grid[1] row[2] tasks[2] list 132,1 25x4, shrunk from 6 rows

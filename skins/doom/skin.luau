@@ -222,7 +222,8 @@ local function deeds(rows: number): Element
 				background = TRACK,
 				grow = 1,
 				min_ch_width = 6,
-				ch_height = 1,
+				-- The other two lines leave one of four rows free.
+				ch_height = if rows > 3 then 2 else 1,
 			}
 		),
 		line(
