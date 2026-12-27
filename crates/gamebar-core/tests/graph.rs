@@ -137,6 +137,9 @@ fn over_a_background_the_least_number_is_that_alone() {
     assert_eq!(bars.drawn(3, 1), " ▄█\n");
     assert!(bars.ansi(3, 1)[0].contains("48;2;1;2;3m"));
     assert_eq!(of("mode = 'bars'").drawn(3, 1), "▁▄█\n");
+    // What is only little is seen.
+    let little = format!("graph {{ mode = 'bars', values = {{ 0, 0.1, 8 }}, max = 8, {on} }}");
+    assert_eq!(drawn(&little, 3, 1), " ▁█\n");
     // A line stays one.
     let line = of(&format!("mode = 'line', {on}"));
     assert_eq!(line.drawn(3, 1), of("mode = 'line'").drawn(3, 1));

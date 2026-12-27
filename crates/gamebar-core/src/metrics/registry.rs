@@ -95,6 +95,8 @@ struct Readings {
     /// The sources whose reading is the metrics' values themselves.
     values: BTreeMap<Source, Slot<Values>>,
     transcript: Slot<session::Transcript>,
+    /// Whether the transcript was searched far back.
+    is_searched: bool,
     /// Claude Code's task files.
     tasks: Slot<Value>,
     /// Claude Code's record of each subagent, None for one it has no record of.
@@ -320,9 +322,11 @@ impl Registry {
         };
         let slot = &mut self.readings.transcript;
         let first = slot.last().is_none();
-        // The first reading looks further back, so it waits until the path is known.
-        if !transcript.is_empty() && slot.due(now, every) {
-            let read = session::read_transcript(host, transcript, first).ok();
+        if slot.due(now, every) {
+            // Once, as soon as it is there and can be read.
+            let is_search = !self.readings.is_searched && host.exists(transcript);
+            let read = session::read_transcript(host, transcript, is_search).ok();
+            self.readings.is_searched |= is_search && read.is_some();
             let read = read.map(|read| match slot.last() {
                 Some(before) => read.after(before),
                 None => read,

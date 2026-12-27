@@ -210,11 +210,7 @@ fn collected_values_replay_the_corpus_byte_for_byte() {
         let names_rate_file = host
             .env("GAMEBAR_RATELIMITS")
             .is_some_and(|f| !f.is_empty());
-        let has_transcript = !text(&data["transcript_path"]).is_empty();
         for unread in host.unread() {
-            if !has_transcript && unread.starts_with("advisor: read 0 times") {
-                continue;
-            }
             if names_rate_file && unread.starts_with("account: read 0 times") {
                 continue;
             }

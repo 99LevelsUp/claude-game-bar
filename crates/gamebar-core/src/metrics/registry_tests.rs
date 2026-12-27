@@ -236,8 +236,7 @@ fn the_effort_is_that_of_the_last_answer_until_the_session_tells_it() {
     };
     let mut h = MemHost::new();
     // Far behind what is read each time.
-    let far = answer("medium") + &(stringify(&json!({ "pad": "x".repeat(200_000) })) + "\n");
-    h.append(TRANSCRIPT, &far);
+    let far = answer("medium") + &(stringify(&json!({ "pad": "x".repeat(2_000_000) })) + "\n");
     let mut r = demanding(&["model.effort", "model.advisor"]);
     let told = |v: &Values| {
         let text = |key| v.get(key).and_then(MetricValue::as_text).map(str::to_owned);
@@ -248,13 +247,16 @@ fn the_effort_is_that_of_the_last_answer_until_the_session_tells_it() {
     let mut early = payload();
     early["effort"] = Value::Null;
     early["transcript_path"] = Value::Null;
-    let v = r.collect(&mut h, &mut early, 99.0).unwrap();
+    let v = r.collect(&mut h, &mut early, 96.0).unwrap();
     assert_eq!(told(&v), (None, None));
     let mut session = payload();
     session["effort"] = Value::Null;
-    // One that cannot be read is looked for again, as far back as the first time.
+    // One that is not there yet or cannot be read is searched as soon as it can.
+    let v = r.collect(&mut h, &mut session.clone(), 97.0).unwrap();
+    assert_eq!(told(&v), (None, None));
+    h.append(TRANSCRIPT, &far);
     h.unreadable = Some(TRANSCRIPT.into());
-    let v = r.collect(&mut h, &mut session.clone(), 99.5).unwrap();
+    let v = r.collect(&mut h, &mut session.clone(), 99.0).unwrap();
     assert_eq!(told(&v), (None, None));
     h.unreadable = None;
     for now in [101.0, 102.0] {

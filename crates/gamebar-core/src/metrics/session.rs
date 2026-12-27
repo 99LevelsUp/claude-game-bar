@@ -74,7 +74,7 @@ pub struct Answer {
 
 /// How much of a transcript's end is read each time.
 const TAIL: usize = 1 << 16;
-/// How much more is read at the first time, until the last answer is in it. Large outputs of tools
+/// How much more is read when it is searched, until the last answer is in it. Large outputs of tools
 /// may lie after it, and a session that goes on has no new answer yet.
 const LONGER_TAILS: [usize; 2] = [1 << 20, 1 << 24];
 
@@ -89,17 +89,17 @@ impl Transcript {
     }
 }
 
-/// The end of the transcript at `p`, a longer one at the `first` time. A recorded render keeps only
+/// The end of the transcript at `p`, a longer one for a `search`. A recorded render keeps only
 /// these values, never the transcript.
 pub fn read_transcript<H: Host + ?Sized>(
     host: &mut H,
     p: &str,
-    first: bool,
+    search: bool,
 ) -> Result<Transcript, String> {
     let read = observe(host, "advisor", |h| {
         let mut found = read_end(h, p, TAIL)?;
         for most in LONGER_TAILS {
-            if first && found.answer.is_none() {
+            if search && found.answer.is_none() {
                 found = read_end(h, p, most)?;
             }
         }
