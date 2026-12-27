@@ -102,7 +102,7 @@ colours at most, one of the glyph and one behind it, whatever lies on top of wha
 No program can ask a terminal which characters its font has, so the user says it in
 `/game-bar settings`. The room of a surface function has the answer: `room.glyphs.circle` is true where
 circles may be drawn. Always have something plainer for the others. The elements and the images do that
-by themselves with the first nine sets.
+by themselves with the first nine sets, and a graph of octants with `sixteenth` too.
 
 | Set | Characters |
 |---|---|

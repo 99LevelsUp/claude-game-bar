@@ -323,6 +323,24 @@ fn the_graph_of_tools_is_as_many_dots_high_as_tools_ran() {
         let heights: Vec<_> = heights.filter(|h| *h > 0).collect();
         assert_eq!(heights, wanted, "{rows}: {last:#?}");
     }
+
+    // It asks for octants: one dot and two dots, each beside an empty place.
+    let glyphs = GlyphSets::named("half,eighths,octant,sixteenth").unwrap();
+    let mut last = Vec::new();
+    play(&doom(), (220, 5), glyphs, &steps[..4], |_, now| last = now);
+    let lines: Vec<Vec<char>> = last
+        .iter()
+        .map(|l| strip_ansi(l).chars().collect())
+        .collect();
+    let at = |l: &Vec<char>| l.windows(3).position(|w| w == ['r', 'u', 'n']);
+    let x = lines.iter().find_map(at).unwrap();
+    let shown = lines.iter().flat_map(|l| l.iter().skip(x));
+    let shown = shown.filter_map(|c| match c {
+        '\u{1cea3}' | '\u{1cea0}' => Some(1),
+        '▖' | '▗' => Some(2),
+        _ => None,
+    });
+    assert_eq!(shown.collect::<Vec<_>>(), [1, 2], "{last:#?}");
 }
 
 #[test]

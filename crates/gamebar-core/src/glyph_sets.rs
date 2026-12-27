@@ -9,7 +9,8 @@ use crate::host::{Host, env_get};
 
 /// The sets there are, those that are counted on first: half blocks, blocks in eighths of a cell,
 /// the lines of box drawing, braille and emoji; then those that the bar's own pictures are made of
-/// too, the blocks of 4, 6 and 8 parts and the slanted shapes; and last those that only skins draw.
+/// too, the blocks of 4, 6 and 8 parts and the slanted shapes; and last those that only skins draw,
+/// but for `sixteenth`, which a graph of octants uses.
 /// `docs/skins.md` says which characters each one has.
 const SETS: [&str; 19] = [
     "half",
