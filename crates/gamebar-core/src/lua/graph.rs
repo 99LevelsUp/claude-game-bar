@@ -298,13 +298,14 @@ impl Graph {
     }
 
     /// Draws it into the cells `rect`. `color` and `link` are those of the element, `spacing` the
-    /// room between bars.
+    /// room between bars. Over a background of its own the least number is that alone.
     pub fn draw(
         &self,
         rect: Rect,
         level: &Level,
         (color, link): (Option<Rgba>, Option<&Link>),
         spacing: [usize; 2],
+        has_background: bool,
         context: &Context,
         cells: &mut Cells,
     ) {
@@ -335,10 +336,11 @@ impl Graph {
             .iter()
             .map(|sample| {
                 let at = sample.map(|n| level.curve.at(n, range.0, range.1));
-                // Even the least number is drawn, which tells it from a gap.
+                // On nothing even the least number is drawn, or there would be no graph to see.
+                let least = usize::from(!has_background);
                 let top = |at: f64| match mode {
                     Mode::Line => 1 + (at * (steps - 1) as f64).round() as usize,
-                    _ => ((at * (steps / grain) as f64).round() as usize).max(1) * grain,
+                    _ => ((at * (steps / grain) as f64).round() as usize).max(least) * grain,
                 };
                 let before = std::mem::replace(&mut before, at.map(top));
                 at.map(top).map(|top| match mode {

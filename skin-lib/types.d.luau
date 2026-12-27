@@ -256,6 +256,8 @@ export type Graph = {
 	name: string?,
 	align: Align?,
 	valign: Align?,
+	--- What lies behind the graph. Over it bars and an area draw nothing for the least number;
+	--- without it they draw their lowest step, or there would be nothing to see.
 	background: Color?,
 	color: Color?,
 	link: string?,
