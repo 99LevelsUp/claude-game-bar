@@ -132,7 +132,6 @@ fn read_end<H: Host + ?Sized>(host: &mut H, p: &str, most: usize) -> Result<Tran
     };
     let chunk = String::from_utf8_lossy(&bytes);
     let mut found = Transcript::default();
-    // The newest first.
     for ln in chunk.rsplit('\n') {
         let may_answer = found.answer.is_none() && ln.contains("\"assistant\"");
         let may_consult = found.consulted.is_none() && ln.contains("advisor_tool_result");
@@ -310,9 +309,7 @@ mod tests {
         let a = read("/t/a.jsonl", false);
         assert_eq!(a.answer, answer(Some("Sonnet 5.5"), "high"));
         assert_eq!(a.consulted.as_deref(), Some("2026-11-01T10:06:00.000Z"));
-        // Without an advisor the last answer has none.
         assert_eq!(read("/t/c.jsonl", false).answer, answer(None, "high"));
-        // An answer that lies further back is looked for once, and kept from then on.
         let early = read("/t/b.jsonl", true);
         assert_eq!(early.answer, answer(Some("Haiku 4.5"), "low"));
         let later = read("/t/b.jsonl", false);
