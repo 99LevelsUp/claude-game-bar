@@ -232,8 +232,13 @@ pub fn choose_glyphs(
         match edit(Settings::of(doc).glyphs.get(terminal).copied()) {
             Ok(Some(sets)) => {
                 let off = GlyphSets::all().without(sets);
-                let names: Array = off.into_iter().flat_map(GlyphSets::names).collect();
-                table_in(doc, GLYPHS_OFF).insert(terminal, Item::Value(names.into()));
+                let mut names: Array = off.into_iter().flat_map(GlyphSets::names).collect();
+                let table = table_in(doc, GLYPHS_OFF);
+                let old = table.get(terminal).and_then(Item::as_array);
+                // A newer version may have switched off a set that this one does not know.
+                let unknown = old.into_iter().flatten().filter_map(Value::as_str);
+                names.extend(unknown.filter(|name| GlyphSets::named(name).is_none()));
+                table.insert(terminal, Item::Value(names.into()));
             }
             Ok(None) => {
                 if let Some(glyphs) = doc.get_mut(GLYPHS_OFF).and_then(Item::as_table_like_mut) {

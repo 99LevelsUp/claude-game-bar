@@ -151,7 +151,7 @@ impl Window {
             match confirmed {
                 Some(_) => format!("This holds for every session in this terminal ({terminal})."),
                 None => format!(
-                    "Nothing is chosen for this terminal ({terminal}) yet, so every set is drawn."
+                    "Nothing is chosen for this terminal ({terminal}) yet; every set is on to begin with."
                 ),
             },
         ];

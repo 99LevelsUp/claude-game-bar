@@ -104,6 +104,9 @@ fn a_set_that_the_settings_do_not_name_is_on() {
     session.ask_window("settings glyphs on octant").unwrap();
     let sets = &settings::read(&user.dir()).unwrap().glyphs;
     assert_eq!(sets.get("vscode"), Some(&GlyphSets::all()));
+    // What only a newer version knows stays off for it.
+    let file = fs::read_to_string(user.dir().join("settings.toml")).unwrap();
+    assert!(file.contains("vscode = [\"huge\"]"), "{file}");
 }
 
 #[test]
@@ -152,7 +155,7 @@ fn an_image_that_stays_the_same_is_drawn_with_the_new_glyphs() {
     let is_drawn_without = |l: &Value| {
         let text = l["text"].as_str().unwrap_or_default();
         let is_block = |c| ('\u{2580}'..='\u{259f}').contains(&c);
-        l["type"] == "frame" && text.contains(is_block) && !text.contains(|c| c > '\u{1cd00}')
+        l["type"] == "frame" && text.contains(is_block) && !text.contains(|c| c >= '\u{1cd00}')
     };
     assert!(session.line(LONG, is_drawn_without).is_some());
 }
