@@ -16,7 +16,7 @@ mode: repo-grounded
 - All scripts of a skin share one Luau state on one thread. A surface function has 20 ms and all scripts of a frame 30 ms.
 - The type declarations of Claude Code's mod interface (read in version 2.1.345, while 2.1.358 is installed) name an element `Client`: a module of the plugin that is drawn on the drawing thread, has its own clock and hears the pointer in cells. The brief of the morning did not know it. Nothing about it was tried.
 - Redraws are declared as "ten a second at most, thirty in the terminal for a shown pane, expanded band and prompt hint". Not measured.
-- A text element refuses escape codes, so each run of one colour is an element of its own, and a tree may have 100,000 characters. By a rough estimate that is some 1,100 runs. A flat drawing fits into it, a detailed picture does not.
+- A text element refuses escape codes, so each run of one colour is an element of its own, and every tree, that of a `Client` too, is declared to have at most 100,000 characters. By a rough estimate that is some 1,100 runs. A flat drawing should fit into it and a detailed picture should not; neither was tried.
 - The owner wants two more elements: a gauge like a voltmeter, and clocks, both meant for the cockpit of an aeroplane (27.12.2026).
 - All glyph sets are on until the user switches one off (owner, 27.12.2026). A `Raster` still takes only some of them.
 - A dial of five rows and ten columns has about 20 x 20 dots in the finest set. It can be read, but it is coarse; in the pane it has room.
@@ -60,7 +60,7 @@ The two differences that separate these ideas most are whom they serve first and
 
 **Basis:** Quoted from `docs/spec/4.0-spec.md`: "The bar shall offer marks placed on an axis by position." The gauge and the clocks are the owner's wish of 27.12.2026. Argument: all three differ only in the form of the axis and in what stands on it, so one rule for ticks, bands and values outside the range serves them all.
 
-**Rationale:** Instruments are what most authors would draw a canvas for. As elements they take the values of metrics directly, move without a script and can be tested once for all skins.
+**Rationale:** Instruments are what most authors would draw a canvas for. As elements they take the values of metrics directly, move without a script and can be tested once for all skins. A clock reads the local time with its seconds itself, for the metric of the time has only hours and minutes; tests set that time.
 
 **Downsides:** Under the prompt a dial has some 20 x 20 dots, enough for a needle and a few ticks, not for numbers around it. The elements need arcs and slanted lines inside the bar whatever is decided about drawing by scripts.
 
@@ -74,7 +74,7 @@ The two differences that separate these ideas most are whom they serve first and
 
 **Basis:** Quoted from `docs/spec/4.0-spec.md`: "A frame whose metrics changed but whose structure did not runs no Luau." Prior art: Roblox's TweenService, where a script names the goal and the time and the engine moves the value; animation groups in World of Warcraft work the same way.
 
-**Rationale:** Today a script moves things with `animate`, a step of which may take 5 ms and runs at each frame. One such step fits into the 16 ms of a frame at 60 a second, but all scripts of a skin share one thread, so any slow call elsewhere makes the needle jump. A movement that the bar carries out does not depend on that. `animate` stays for motion that no goal and curve describes. A picture at rest also gives tests, slow machines and reduced motion one common answer.
+**Rationale:** Today a script moves things with `animate`, whose coroutine may wait between its steps and has 5 ms of processor time for each. For smooth motion it would have to run at every frame. All scripts of a skin share one thread, so any slow call elsewhere makes the needle jump. A movement that the bar carries out does not depend on that. `animate` stays for motion that no goal and curve describes. A picture at rest also gives tests, slow machines and reduced motion one common answer.
 
 **Downsides:** Movement of whole elements would lay the surface out again for each frame, so this is limited to numbers inside a drawing. It needs the kept shapes of idea 1. Under the prompt the bar draws at most ten times a second, and at that rate steady motion was seen to jerk. A wish for less motion is declared as a flag of a `Client`; whether the settings of Claude Code, which the mod reads already, hold it too has to be checked. A new goal in the middle of a movement and the time while a surface is hidden need a rule.
 
@@ -82,7 +82,7 @@ The two differences that separate these ideas most are whom they serve first and
 
 ### 4. One round of measuring chooses the carriers before anything is designed
 
-**Description:** A throwaway mod answers seven questions on the installed version of Claude Code. Do pane and band really redraw thirty times a second? How many frames a second does a `Client` show when it gets the bar's cells as text, and at what size does it meet its limit of 100,000 characters? Does a `Client` that lies over a `Raster` let the drawing show through and still hear the pointer? Do the 1024 pairs of colours hold for one `Raster` or for the whole screen? Which clicks arrive outside fullscreen, and how long does a press take to reach the bar? How many rows does a band really get, and what does folding it do? What does all of it cost on Windows and on the Raspberry Pi, and over SSH also in bytes a second and in the delay of typing? The answers decide what carries a surface: text, a `Raster`, or a `Client`.
+**Description:** A throwaway mod answers seven questions on the installed version of Claude Code. Do pane and band really redraw thirty times a second? How many frames a second does a `Client` show when it gets the bar's cells as text, and at what size does it meet its limit of 100,000 characters? Does a `Client` that lies over a `Raster` let the drawing show through and still hear the pointer? Do the 1024 pairs of colours hold for one `Raster` or for the whole screen? Which clicks arrive outside fullscreen, and how many presses reach the bar only after a newer frame was shown? Which signal tells that Claude Code, or the connection over SSH, cannot keep up? How many rows does a band really get, and what does folding it do? What does all of it cost on Windows and on the Raspberry Pi, and over SSH also in bytes a second and in the delay of typing? The answers decide what carries a surface: text, a `Raster`, or a `Client`.
 
 **Axis:** Places
 
@@ -90,41 +90,41 @@ The two differences that separate these ideas most are whom they serve first and
 
 **Rationale:** If thirty redraws a second hold for a tree of real size, flat instruments can be drawn as text, with emoji and the finest glyphs, and pressed as buttons or through a `Client`. If a `Client` reaches sixty, a `Raster` would be needed for rich pictures only. That turns the hardest part of the work around, so it should be known first. It also answers what becomes of the emoji of both game skins, which a `Raster` refuses.
 
-**Downsides:** It gives the user nothing yet, and it does not replace the measurement of whole frames with real skins that the specification asks for (PERF-7). A result holds for one version of Claude Code. A text surface has the limit of 100,000 characters, which a detailed picture exceeds.
+**Downsides:** It gives the user nothing yet, and it does not replace the measurement of whole frames with real skins that the specification asks for (PERF-7). A result holds for one version of Claude Code. Flat and detailed frames of real size have to be tried in both ways, as a redrawn tree and through a `Client`.
 
 **Complexity:** Low
 
 ### 5. The mod asks for a surface, and each surface pays for its own time
 
-**Description:** The bar tells the mod for which surfaces the skin has a function; one that then returns nothing is not opened. When a surface is really shown, the mod asks the bar for frames of that size, and it stops asking when the surface closes. Each surface has its own clock and its own share of the time. A frame counts as late when the mod asks for it later than its turn, for that includes the time Claude Code took for the last one. Then the rate halves, and it rises again when there is room. A frame that is out of date is dropped and not queued; the five rows under the prompt are always drawn first. A surface that comes back goes on where it was.
+**Description:** The bar tells the mod for which surfaces the skin has a function. When the user has switched one on (D-D), it is opened, the bar learns its size and calls the function; if that returns nothing, the surface is closed again. While a surface is shown, the mod asks the bar for frames of that size, and it stops asking when the surface closes. Each surface has its own clock and its own share of the time. The aim is that a slow machine gets fewer frames instead of an error or a prompt that lags. How the bar notices that it is time for fewer is left open until idea 4 has shown which signals there are. A frame that is out of date is dropped and not queued; the five rows under the prompt are always drawn first. A surface that comes back goes on where it was.
 
 **Axis:** Places
 
 **Basis:** Quoted from `docs/spec/4.0-spec.md`: "Each surface refreshes bindings, scrolls, lays out, composes and draws on its own clock without waiting for another surface." Quoted from `crates/gamebar/src/bar/lines.rs`: "A line of a type this side does not know is ignored, so a later version can add types".
 
-**Rationale:** Nothing is computed for a surface that is closed, so a bar with five rows costs what it costs today. The line for the five rows stays as it is, so an older mod with a newer bar, and the other way round, go on showing them and have no further surfaces. A slow Raspberry Pi gets fewer frames instead of an error.
+**Rationale:** Nothing is computed for a surface that is closed, so a bar with five rows costs what it costs today. The line for the five rows stays as it is, so an older mod with a newer bar, and the other way round, go on showing them and have no further surfaces. Fewer frames are the mildest thing that a slow Raspberry Pi can be given.
 
-**Downsides:** All surfaces share one script state on one thread. A script call that is too long still holds up every surface that needs the script, and the hard limits have to stay. The mod cannot ask for a surface that the skin does not have, so the bar has to say first what there is. A slow connection over SSH stays unseen: the declarations say that a drawing is answered when Claude Code has taken it, not when the terminal has shown it. Sessions over SSH should therefore begin at a lower rate, which idea 4 has to find. A rate below 30 needs the owner's agreement, because the specification says 30 to 60. An underlay behind a dialog may go on being drawn. Who opens a surface is owner decision D-D.
+**Downsides:** All surfaces share one script state on one thread. A script call that is too long still holds up every surface that needs the script, and the hard limits have to stay. The mod cannot ask for a surface that the skin does not have, so the bar has to say first what there is. A slow connection over SSH may stay unseen: the declarations say that a drawing is answered when Claude Code has taken it, not when the terminal has shown it. If no signal is found, only a lower fixed rate over SSH is left. Drawing at another rate than the skin asked for changes SURF-12 and is part of owner decision D-E. An underlay behind a dialog may go on being drawn. Who opens a surface is owner decision D-D.
 
 **Complexity:** High
 
 ### 6. A press names what it hit and the frame it was made on, and every action has a name
 
-**Description:** While an element draws its cells it leaves its mark in them, down to a single span of text or a shape on a canvas. A press comes back with its surface, its cell and the number of the frame that the mod showed last. The bar keeps the marks of the last few frames and finds the element, even when a newer frame was drawn while the press was on its way. A press of another skin or of a skin that was loaded again is dropped, as today's rule says. From the elements that can be pressed the bar also makes a list of named actions for the keyboard and for places where no press arrives.
+**Description:** While an element draws its cells it leaves its mark in them, down to a single span of text or a shape on a canvas. A press comes back with its surface, its cell and the number of the frame that the mod showed last. With the marks of that frame the bar finds the element and its action. Whether a press still counts when a newer frame was shown while it was on its way is owner decision D-E. A press of another skin or of a skin that was loaded again is dropped, as today's rule says. From the elements that can be pressed the bar also makes a list of named actions for the keyboard and for places where no press arrives.
 
 **Axis:** Touch
 
-**Basis:** Quoted from `docs/spec/4.0-spec.md`: "A click carries the frame it was made on; a click on an older frame than the one shown, or of another skin, is ignored." And "Clicking is never the only way to information". Argument: a press needs some time from Claude Code through the mod to the bar. When that is longer than a frame, 16 to 33 ms, the first rule drops it although the user aimed well. How long it takes is one of the questions of idea 4.
+**Basis:** Quoted from `docs/spec/4.0-spec.md`: "A click carries the frame it was made on; a click on an older frame than the one shown, or of another skin, is ignored." And "Clicking is never the only way to information". Argument: a press needs some time from Claude Code through the mod to the bar. The more frames are shown, the more often a newer one appears in that time, and the first rule then drops the press although the user aimed well. How often that happens is one of the questions of idea 4.
 
-**Rationale:** If presses take longer than a frame, quick surfaces and clicks exclude each other without it. The named actions give every author the way without a click that the specification asks for.
+**Rationale:** One way from the cell to the action serves every surface, whatever carries it. The named actions give every author the way without a click that the specification asks for.
 
-**Downsides:** It changes a rule of the specification, which is owner decision D-E. No event names the frame that the user saw; over SSH the last one shown by the mod may be newer. What can be pressed should therefore be a steady area, such as the whole gauge, and not the moving needle. A `Raster` hears no press and a `Button` reports no place, so if a `Client` cannot lie over a `Raster`, a surface drawn as a `Raster` has no clicks and only the named actions stay. A named action needs a label, which `on_click` does not have.
+**Downsides:** No event names the frame that the user saw; over SSH the last one shown by the mod may be newer. What can be pressed should therefore be a steady area, such as the whole gauge, and not the moving needle. A `Raster` hears no press and a `Button` reports no place, so if a `Client` cannot lie over a `Raster`, a surface drawn as a `Raster` has no clicks and only the named actions stay. A named action needs a label, which `on_click` does not have.
 
 **Complexity:** Medium
 
 ### 7. What is new lives where older bars never look, and publishing checks it
 
-**Description:** A skin that uses the canvas only in its functions for the band, the pane and the underlay still draws on a bar of 4.0, because that bar never calls them. A check before publishing runs the skin as an older bar would and says what would break. For the time after that, each surface is told what it can do: whether it can be pressed, how fast it is, which glyphs it takes.
+**Description:** A skin that uses the canvas only in its functions for the band, the pane and the underlay still draws on a bar of 4.0, because that bar never calls them. A check before publishing runs the skin as an older bar would, at several sizes, with few glyph sets and with metrics missing, and says what breaks. It finds what those runs reach and no more. For the time after that, each surface is told what it can do: whether it can be pressed, how fast it is, which glyphs it takes.
 
 **Axis:** Lasting
 
@@ -132,7 +132,7 @@ The two differences that separate these ideas most are whom they serve first and
 
 **Rationale:** Skins are updated within a day and bars only with their plugin, so a new skin always meets older bars. Without this rule the first skin with a canvas would leave everybody who has not updated on its last older version.
 
-**Downsides:** It protects nothing under the prompt, which every older bar draws; a skin that uses something new there has to ask `if canvas then` and draw something plainer otherwise, or name a higher contract. The trick works for one step only, until the first bar that calls these functions. It fails when a new element is called at the top of the file, in a helper that the five rows use too, or when a new property is used under the prompt; the check has to find these three. After that step a skin needs the abilities it is told or a higher contract.
+**Downsides:** It protects nothing under the prompt, which every older bar draws; a skin that uses something new there has to ask `if canvas then` and draw something plainer otherwise, or name a higher contract. The trick works for one step only, until the first bar that calls these functions. It fails when a new element is called at the top of the file, in a helper that the five rows use too, or when a new property is used under the prompt; the check looks for these three and can miss one in a branch that it does not reach. A higher contract is the sure way. After that step a skin needs the abilities it is told or a higher contract.
 
 **Complexity:** Medium
 
@@ -146,16 +146,23 @@ These are recommendations. None of them is decided.
   - An area of pixels as well: everything can be drawn, but the script has to work it out, and the bar can move nothing in it. This is what the decision of 17.12.2026 (issue #175) wanted for 4.0; the specification moved it to M3 later.
   - Recommended: the second, with the kept list of idea 1, so that pixels, the minimap and 3D are further entries in M3.
 - **D-B, one release or several.** Recommended: several, and the measuring round before all of them; it releases nothing. Its result may change the order after it, so only the measuring and the first release need a decision now.
-  - First the canvas, gauge, clocks, marks and movements under the prompt, with a small cockpit skin that uses them, and the check before publishing. Known limits: a dial of some 20 x 20 dots without numbers, at most ten steps a second, which was seen to jerk in steady motion. Idea 7 does not protect older bars here: until they update, they draw the plainer form or stay on the skin's last older version.
+  - First the canvas, gauge, clocks, marks and movements under the prompt, with a small cockpit skin that uses them, and the check before publishing. Known limits: a dial of some 20 x 20 dots without numbers, at most ten steps a second, which was seen to jerk in steady motion. Idea 7 does not protect older bars here. The cockpit skin therefore names a higher contract: it is new, so nobody loses a version of it. A published skin that adds a gauge keeps a plainer form for older bars, or leaves them on its last older version.
   - Then the pane and the band with clicks. Only here do instruments move smoothly.
   - The underlay last.
   - The other order, the pane first, shows smooth instruments at once, but nothing appears before the least certain part is done.
-- **D-C, fonts and replay.** Recommended: replay is taken up after the first release, when there are movements to test; until then tests set the clock themselves and compare single frames. Fonts wait without a date: the settings window lets the user leave a set out, and there is an open report that Windows Terminal does not load fonts installed for one user, which would have to be tried first. A terminal without emoji then keeps the plainer drawing. The specification has both in M2, so waiting is a change of it.
+- **D-C, fonts and replay.** The specification has both in M2, so waiting is a change of it.
+  - Replay now: a developer records a run, the frames come out the same on another machine, and a jerk that somebody saw can be looked at again. The least form is what DEV-11 says: the values that came in with their times, the outcome of each script call and the pictures that were ready.
+  - Replay after the first release: until then tests set the time and compare chosen frames. That shows whether a movement is right at given moments, but not what a slow script or a late picture did to it on somebody's machine.
+  - Recommended for replay: after the first release, before the fast surfaces, where such reports are to be expected.
+  - Fonts now: a terminal without emoji or fine glyphs gets them, if a free font with them is found and the terminal takes it. There is an open report that Windows Terminal does not load fonts installed for one user, which has to be tried first. Over SSH the user would have to install it on the other machine.
+  - Recommended for fonts: wait without a date. The settings window lets the user leave a set out; a terminal without emoji keeps the plainer drawing.
 - **D-D, who opens a surface.** What to know: a band may take up to half the window; whether folding it helps is not measured. Over idle, Claude Code took 8 to 9 % of a core at 30 frames asked for and 15 to 17 % at 60 (Windows, never measured on the Raspberry Pi). Skins update by themselves, so a band could appear one morning without anybody asking for it.
   - Shown by the skin: nothing to do for the user, and the surprise above.
   - Switched on by the user: the bar says once that the skin has a band or a pane, a command or the settings window switches it on, and the bar remembers it for that skin.
   - Recommended: the second, for all three surfaces.
-- **D-E, a press on a frame that is no longer the newest.** SURF-13 ignores it. Recommended: count it when the same element was there in one of the last few frames, if the measuring round shows that presses take longer than a frame; otherwise leave the rule. This is to be decided after idea 4.
+- **D-E, two rules that wait for the measuring.** They are not to be decided now; the owner only needs to know that they will come.
+  - Presses: SURF-13 ignores a press on a frame that is no longer the newest. If many honest presses are lost that way, one could count when the element, its place and its action are the same in both frames. A press whose link or function has changed in between is dropped in every case.
+  - Rate: SURF-12 draws each surface at the rate its skin asks for, from 30 to 60. If the Raspberry Pi or a connection over SSH cannot keep up, that rate becomes a wish that the bar may fall short of, and it has to be said how far.
 
 ## Left for the next step
 
@@ -178,4 +185,4 @@ The review raised questions that belong to the requirements, not to the choice b
 | 11 | A sleeping surface wakes where it was | An implementation detail, part of idea 5 |
 | 12 | A press turns a page that would turn by itself | A skin can do it with what is there, and pages hide information |
 | 13 | Dragging the bar back in time | It needs a history of every value, while only shown ones are kept |
-| 14 | A flight recorder that always runs | The specification allows a recording only on the developer's command, and the last minute alone does not replay without the state before it; the smaller form is under D-C |
+| 14 | A flight recorder that always runs | The specification allows a recording only on the developer's command, and the last minute alone does not replay without the state before it; what a recording on command would do is under D-C |
