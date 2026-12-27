@@ -54,6 +54,8 @@ end
 -- Whether agents run and whether there are tasks: a panel with nothing in it is left out. And how many
 -- processors there are.
 local has_agents, has_tasks, cores = false, false, 0
+-- Whether there is room for panels that come and go. Without it nothing asks for what they show.
+local is_wide = false
 
 -- Whether one of them is another than before.
 local function count(): boolean
@@ -72,7 +74,7 @@ animate(function()
 		for _ = 1, 8 do
 			look()
 			-- A new number alone does not build the surface again.
-			if count() then
+			if is_wide and count() then
 				refresh()
 			end
 			wait(0.25)
@@ -381,7 +383,7 @@ end
 function surfaces.under(room: Room): Element?
 	has_emoji = room.glyphs.emoji == true
 	local rows = room.ch_height
-	local is_wide = room.ch_width >= 134
+	is_wide = rows >= 3 and room.ch_width >= 134
 	has_robot = room.ch_width >= if is_wide then 150 else 104
 	if rows < 3 then
 		return in_one_line()
