@@ -140,6 +140,13 @@ fn over_a_background_the_least_number_is_that_alone() {
     // What is only little is seen.
     let little = format!("graph {{ mode = 'bars', values = {{ 0, 0.1, 8 }}, max = 8, {on} }}");
     assert_eq!(drawn(&little, 3, 1), " ▁█\n");
+    // The same for an area, whose cells hold two numbers.
+    let area = |look: &str| {
+        let tree = format!("graph {{ values = {{ 0, 0, 0.1, 8 }}, max = 8, {look} }}");
+        drawn(&tree, 2, 1)
+    };
+    assert_eq!(area(on), " ⣸\n");
+    assert_eq!(area("style = 'braille'"), "⣀⣸\n");
     // A line stays one.
     let line = of(&format!("mode = 'line', {on}"));
     assert_eq!(line.drawn(3, 1), of("mode = 'line'").drawn(3, 1));
