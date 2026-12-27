@@ -39,7 +39,10 @@ Code on a click, new metrics. The settings window (EL-60, EL-62) is done.
 - The bar never asks Claude Code for a shorter refresh interval.
 - The contract fixes the meaning of the tree and the rectangle of each element; the drawing inside may
   get better.
-- No automatic detection of what a terminal draws; the user confirms glyph sets in the settings window.
+- No automatic detection of what a terminal draws. Every glyph set is on, and the user switches off in
+  the settings window those that look wrong (27.12.2026).
+- Two more elements are wanted: a gauge like a voltmeter, and clocks, for the cockpit of an aeroplane
+  (27.12.2026).
 - Smooth animation is the long-term goal.
 - Nothing of this reaches `master` before 4.0.0 is released.
 
@@ -69,6 +72,12 @@ The installed version is 2.1.358 now, so what a design rests on has to be checke
   for (observed, Windows). Never measured on the Raspberry Pi.
 - **How it looks:** 60 is smooth everywhere; at 30 the band stutters slightly, pane and underlay do not;
   at 10 steady motion jerks (observed).
+- **Redraws without a `Raster`** are declared as ten a second at most, and thirty for a shown pane and
+  an expanded band. Not measured.
+- **`Client`**, an element found only after this brief was first written: a module of the plugin with
+  its own clock that hears the pointer in cells. It is declared for the pane, the band, beside the
+  prompt and, without pointer and keys, for the underlay. Its tree takes no `Raster` and no `Image`,
+  and what it is given may have 100,000 characters. Not tried.
 - A surface knows neither its place on the screen nor the terminal's background colour.
 - **The bar's own limits:** 20 ms for a surface function, 5 ms for a resume, 30 ms for all scripts of a
   frame, 32 MiB for a skin. A frame at 60 a second lasts 16 ms, at 30 a second 33 ms. A session costs at
