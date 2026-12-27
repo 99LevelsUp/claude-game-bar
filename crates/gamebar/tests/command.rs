@@ -94,6 +94,8 @@ fn a_declared_variable_is_set_and_a_wrong_value_changes_nothing() {
     let u = User::new();
     u.own("mine", "own", FACES);
     let mut s = u.session();
+    // What is chosen before the first frame is no change, of which nothing is told.
+    s.line(LONG, |l| l["type"] == "frame").expect("no frame");
     assert_eq!(s.ask("use mine"), "mine is the skin now");
     assert!(s.shows("own"));
     // Chosen once more, it starts anew: that is how one that hung comes back.
@@ -472,6 +474,7 @@ fn debug_tells_of_the_skin_and_of_its_variables_by_name_only() {
     };
     let end = Instant::now() + LONG;
     let mut s = u.session();
+    s.line(LONG, |l| l["type"] == "frame").expect("no frame");
     s.ask("use busy");
     assert!(s.line(LONG, |l| l["type"] == "chosen").is_some());
     while count(&s.ask("debug"), "when a surface was built", "x)") < 3 {
