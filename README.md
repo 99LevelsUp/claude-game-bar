@@ -69,7 +69,7 @@ To write a skin, see [docs/skins.md](docs/skins.md).
 
 ## Settings and finer pictures
 
-`/game-bar settings` opens the settings window. Its tab **Glyphs** shows a sample of each set of glyphs that a picture can be made of. Check those that look right in your terminal; the finer ones, `octant` above all, make pictures such as the face of the `doom` skin much sharper. A choice counts for every session in that terminal, within a second or two.
+`/game-bar settings` opens the settings window. Its tab **Glyphs** shows a sample of each set of glyphs that a skin may draw. Check those that look right in your terminal. `quadrant`, `sextant`, `octant` and `wedge` make pictures such as the face of the `doom` skin much sharper; the sets below them, such as lines, slants and circles, are for skins that ask for them. A choice counts for every session in that terminal, within a second or two.
 
 The same by command. In fullscreen the window opens and shows the result; elsewhere the answer is text:
 
@@ -106,7 +106,7 @@ The family is then drawn as 👨👩👧 and takes the six columns the bar count
 |---|---|
 | `GAMEBAR_SKIN` | the skin of this session |
 | `GAMEBAR_MAX_ROWS` | the most rows the bar takes; the status line gives it at most 5 |
-| `GAMEBAR_GLYPHS` | the glyph sets of this session, instead of those chosen in `/game-bar settings`: some of `half,eighths,box,braille,emoji,quadrant,sextant,octant,wedge` |
+| `GAMEBAR_GLYPHS` | the glyph sets of this session, instead of those chosen in `/game-bar settings`: some of `half,eighths,box,braille,emoji,quadrant,sextant,octant,wedge,line,diagonal,slant,triangle,circle,shade,separated,sixteenth,large,powerline` |
 | `GAMEBAR_JOINED_EMOJI` | `0` draws joined emoji apart, see above |
 
 ## Running from a checkout

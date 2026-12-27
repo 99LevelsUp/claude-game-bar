@@ -68,3 +68,21 @@ pub fn placed(dir: &Path) -> Placed {
         folder: "4.0.0-0123456789".into(),
     }
 }
+
+/// Starts a program that this process has just written. Another test's child may hold the file open
+/// for writing until it runs its own program, and Linux starts no such file.
+#[allow(dead_code)]
+pub fn start<T>(mut start: impl FnMut() -> std::io::Result<T>) -> T {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match start() {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && std::time::Instant::now() < end =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            started => return started.unwrap(),
+        }
+    }
+}

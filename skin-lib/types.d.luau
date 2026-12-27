@@ -49,6 +49,16 @@ export type Room = {
 		sextant: boolean?,
 		octant: boolean?,
 		wedge: boolean?,
+		line: boolean?,
+		diagonal: boolean?,
+		slant: boolean?,
+		triangle: boolean?,
+		circle: boolean?,
+		shade: boolean?,
+		separated: boolean?,
+		sixteenth: boolean?,
+		large: boolean?,
+		powerline: boolean?,
 	},
 }
 --- What a grid holds: elements, and functions that are given the size of their cell, whose column
@@ -256,6 +266,8 @@ export type Graph = {
 	name: string?,
 	align: Align?,
 	valign: Align?,
+	--- What lies behind the graph. Over it bars and an area draw nothing for the least number;
+	--- without it they draw their lowest step, or there would be nothing to see.
 	background: Color?,
 	color: Color?,
 	link: string?,

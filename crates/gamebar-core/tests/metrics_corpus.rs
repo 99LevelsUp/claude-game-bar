@@ -140,6 +140,17 @@ fn recorded_git(case: &Case) -> Option<Value> {
     }))
 }
 
+/// What the transcript said, as it is read now: the recorded bar took the advisor alone.
+fn recorded_transcript(record: &mut Value) {
+    let reads = record["observed"]["advisor"].as_array_mut();
+    let is_old = |read: &&mut Value| read["value"].as_array().is_some_and(|v| v.len() == 2);
+    for read in reads.into_iter().flatten().filter(is_old) {
+        let (advisor, consulted) = (read["value"][0].take(), read["value"][1].take());
+        let has_answer = !advisor.is_null();
+        read["value"] = json!([advisor, consulted, null, has_answer]);
+    }
+}
+
 fn recorded_item(key: &str, item: &Item) -> Value {
     let field = |name: &str| recorded("", item.get(name).expect("a field"));
     match key {
@@ -168,13 +179,16 @@ fn collected_values_replay_the_corpus_byte_for_byte() {
     let mut failures: Vec<String> = Vec::new();
     for name in &names {
         let case_dir = dir.join(name);
-        let case = Case::load(|rel| std::fs::read(case_dir.join(rel)).ok()).expect("a case");
+        let case = Case::load(|rel| std::fs::read(case_dir.join(rel)).ok());
+        let mut case = case.expect("a case");
         if case.record["observed"].get("tasks").is_none() {
             continue; // a blank or fixed-session render: no values collected
         }
         ran += 1;
+        recorded_transcript(&mut case.record);
         let mut host = CaseHost::new(&case);
         let mut data = host.expand_value(&case.record["payload"]);
+        let has_transcript = !text(&data["transcript_path"]).is_empty();
         let now = case.record["now"].as_f64().unwrap_or(0.0);
         let mut registry = Registry::new();
         for m in CATALOGUE {
@@ -199,6 +213,10 @@ fn collected_values_replay_the_corpus_byte_for_byte() {
             .is_some_and(|f| !f.is_empty());
         for unread in host.unread() {
             if names_rate_file && unread.starts_with("account: read 0 times") {
+                continue;
+            }
+            // Without a path there is no transcript to read.
+            if !has_transcript && unread.starts_with("advisor: read 0 times") {
                 continue;
             }
             if METRIC_READS

@@ -97,6 +97,33 @@ where that does not depend on what is in it.
 background, so on it a partly transparent colour is as good as none. A cell of a terminal has two
 colours at most, one of the glyph and one behind it, whatever lies on top of what.
 
+## Glyphs
+
+No program can ask a terminal which characters its font has, so the user says it in
+`/game-bar settings`. The room of a surface function has the answer: `room.glyphs.circle` is true where
+circles may be drawn. Always have something plainer for the others. The elements and the images do that
+by themselves with the first nine sets.
+
+| Set | Characters |
+|---|---|
+| `half`, `eighths` | `▀▄▌▐`, `▁`–`█` and `▉`–`▏` |
+| `box` | the lines of box drawing with the round corners, U+2500–U+2570 |
+| `braille`, `emoji` | U+2800–U+28FF; emoji |
+| `quadrant`, `sextant`, `octant` | blocks of 4, 6 and 8 parts |
+| `wedge` | cells cut by a slanted edge, U+1FB3C–U+1FB6F |
+| `line` | thin lines at each eighth of a cell and corners of them, U+1FB70–U+1FB7F |
+| `diagonal` | `╱╲╳` |
+| `slant` | shorter and longer slanted lines, U+1FBA0–U+1FBAE and U+1FBD0–U+1FBDF |
+| `triangle` | `◢◣◤◥`, and U+1FB9A and U+1FB9B |
+| `circle` | halves and quarters of a disc, U+1FBE8–U+1FBEF |
+| `shade` | `░▒▓` and half cells of shade, U+1FB8C–U+1FB90 |
+| `separated` | blocks of 4 and 6 parts with gaps, U+1CC21–U+1CC2F and U+1CE51–U+1CE8F |
+| `sixteenth` | a sixteenth of a cell, and longer pieces at its edges, U+1CE90–U+1CEAF |
+| `large` | pieces of letters that are several cells high, U+1CE1A–U+1CE50 |
+| `powerline` | pointed, round and slanted ends, U+E0B0–U+E0BF |
+
+The first five are taken as there until the user says otherwise.
+
 ## Images
 
 ```luau

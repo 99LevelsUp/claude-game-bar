@@ -237,6 +237,101 @@ fn the_model_is_told_with_its_effort_as_a_picture_or_a_word() {
     }
 }
 
+/// The last frame of these steps, without its colours.
+fn last_frame(width: usize, steps: &[(Values, u32)]) -> String {
+    let mut last = String::new();
+    play(
+        &doom(),
+        (width, 5),
+        GlyphSets::default(),
+        steps,
+        |_, now| {
+            last = strip_ansi(&now.join("\n"));
+        },
+    );
+    last
+}
+
+#[test]
+fn a_panel_with_nothing_in_it_is_left_out() {
+    let session = |agents: f64, tasks: f64| {
+        Values::from_iter([
+            ("agents.running", MetricValue::Count(agents)),
+            (
+                "tasks.progress",
+                MetricValue::Ratio {
+                    done: 0.0,
+                    total: tasks,
+                },
+            ),
+        ])
+    };
+    let titles = |steps: &[(Values, u32)]| {
+        let frame = last_frame(220, steps);
+        let titles = frame.lines().next().unwrap().split_whitespace();
+        // Between them is the top of the face.
+        let titles = titles.filter(|word| word.is_ascii());
+        titles.collect::<Vec<_>>().join(" ")
+    };
+    let all = "MODEL USAGE PROJECT ACTIVITY TASKS AGENTS SYSTEM";
+    let idle = "MODEL USAGE PROJECT ACTIVITY SYSTEM";
+    assert_eq!(titles(&[(session(0.0, 0.0), 2)]), idle);
+    // It comes and goes with a number, for which alone the surface is not built again.
+    let work = (session(1.0, 3.0), 2);
+    assert_eq!(titles(&[(session(0.0, 0.0), 2), work.clone()]), all);
+    assert_eq!(titles(&[work, (session(0.0, 0.0), 2)]), idle);
+}
+
+#[test]
+fn every_processor_has_its_column() {
+    let of = |count: usize| {
+        let cores = MetricValue::Series(vec![1.0; count]);
+        (Values::from_iter([("system.cores", cores)]), 2)
+    };
+    for (count, width) in [(4, 160), (12, 160), (32, 220), (64, 280)] {
+        // Also when there were fewer before.
+        let frame = last_frame(width, &[of(2), of(count)]);
+        let line = frame.lines().find(|l| l.contains("🔥")).unwrap();
+        assert_eq!(line.matches('█').count(), count, "{line}");
+    }
+}
+
+#[test]
+fn an_unknown_use_leaves_its_bar_empty() {
+    let mut last = Vec::new();
+    let steps = [(Values::default(), 2)];
+    play(&doom(), (120, 5), GlyphSets::default(), &steps, |_, now| {
+        last = now;
+    });
+    let line = last.iter().find(|l| l.contains("🧠")).unwrap();
+    let (_, gauge) = line.split_once("🧠").unwrap();
+    // The bar is only its track, `#343a58`, and then comes the panel again.
+    let (_, track) = gauge.split_once("48;2;52;58;88m").expect("a track");
+    let (track, rest) = track.split_once('\u{1b}').unwrap();
+    assert!(track.len() > 2 && track.chars().all(|c| c == ' '), "{line}");
+    assert!(
+        strip_ansi(&format!("\u{1b}{rest}"))
+            .trim_start()
+            .starts_with('-'),
+        "{line}"
+    );
+    // So does the skin in a single line, without a bar.
+    for rows in [1, 2] {
+        play(
+            &doom(),
+            (120, rows),
+            GlyphSets::default(),
+            &steps,
+            |_, now| {
+                last = now;
+            },
+        );
+        let line = strip_ansi(&last.join(" "));
+        let (_, used) = line.split_once("🧠").unwrap();
+        assert!(used.trim_start().starts_with('-'), "{rows}: {line}");
+    }
+}
+
 #[test]
 fn the_face_is_whole_and_in_the_middle_wherever_there_is_room() {
     let skin = doom();

@@ -64,6 +64,7 @@ pub fn paint(
             Kind::Grid | Kind::List => {}
             Kind::Text => spec.text.draw(*rect, own, spec.align, time, context, cells),
             Kind::Graph => {
+                let own = (own.0, own.1, spec.background.is_some());
                 spec.graph
                     .draw(*rect, &spec.level, own, spec.spacing, context, cells);
             }

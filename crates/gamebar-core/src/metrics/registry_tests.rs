@@ -218,13 +218,68 @@ fn a_consult_flashes_god_and_then_the_expression_shows() {
     assert_eq!(flash(&mut r, &mut h, 103.0).as_deref(), Some("god"));
     assert_eq!(flash(&mut r, &mut h, 104.0).as_deref(), Some("evl"));
     assert_eq!(flash(&mut r, &mut h, 105.0), None);
-    // One that was there before the bar is old.
+    // One that was there before the bar is old, also when the transcript's path comes later.
     let mut h = MemHost::new();
     h.append(TRANSCRIPT, &consult("t1"));
     let mut r = demanding(&["reaction.flash"]);
+    let mut early = payload();
+    early["transcript_path"] = Value::Null;
+    r.collect(&mut h, &mut early, 98.0).unwrap();
     assert_eq!(flash(&mut r, &mut h, 100.0), None);
     h.append(TRANSCRIPT, &consult("t2"));
     assert_eq!(flash(&mut r, &mut h, 101.0).as_deref(), Some("god"));
+}
+
+#[test]
+fn the_effort_is_that_of_the_last_answer_until_the_session_tells_it() {
+    let answer = |effort: &str| {
+        let line =
+            json!({ "type": "assistant", "effort": effort, "advisorModel": "claude-opus-5-5" });
+        stringify(&line) + "\n"
+    };
+    let mut h = MemHost::new();
+    // Far behind what is read each time.
+    let far = answer("medium") + &(stringify(&json!({ "pad": "x".repeat(2_000_000) })) + "\n");
+    let mut r = demanding(&["model.effort", "model.advisor"]);
+    let told = |v: &Values| {
+        let text = |key| v.get(key).and_then(MetricValue::as_text).map(str::to_owned);
+        (text("model.effort"), text("model.advisor"))
+    };
+    let some = |effort: &str| (Some(effort.to_owned()), Some("Opus 5.5".to_owned()));
+    // Before the transcript's place is known there is nothing to read.
+    let mut early = payload();
+    early["effort"] = Value::Null;
+    early["transcript_path"] = Value::Null;
+    let v = r.collect(&mut h, &mut early, 96.0).unwrap();
+    assert_eq!(told(&v), (None, None));
+    let mut session = payload();
+    session["effort"] = Value::Null;
+    // One that is not there yet or cannot be read is searched as soon as it can.
+    let v = r.collect(&mut h, &mut session.clone(), 97.0).unwrap();
+    assert_eq!(told(&v), (None, None));
+    h.append(TRANSCRIPT, &far);
+    h.unreadable = Some(TRANSCRIPT.into());
+    let v = r.collect(&mut h, &mut session.clone(), 99.0).unwrap();
+    assert_eq!(told(&v), (None, None));
+    h.unreadable = None;
+    for now in [101.0, 102.0] {
+        let v = r.collect(&mut h, &mut session.clone(), now).unwrap();
+        assert_eq!(told(&v), some("medium"), "{now}");
+    }
+    // From then on only the end is read.
+    h.put(TRANSCRIPT, &far.replace("medium", "low"));
+    let v = r.collect(&mut h, &mut session.clone(), 103.0).unwrap();
+    assert_eq!(told(&v), some("medium"));
+    h.append(TRANSCRIPT, &answer("high"));
+    let v = r.collect(&mut h, &mut session.clone(), 104.0).unwrap();
+    assert_eq!(told(&v), some("high"));
+    session["effort"] = json!({ "level": "max" });
+    let v = r.collect(&mut h, &mut session, 105.0).unwrap();
+    assert_eq!(told(&v), some("max"));
+    // It is read for the effort alone too.
+    session["effort"] = Value::Null;
+    let v = demanding(&["model.effort"]).collect(&mut h, &mut session, 106.0);
+    assert_eq!(told(&v.unwrap()), (Some("high".to_owned()), None));
 }
 
 #[test]
