@@ -1,7 +1,7 @@
 under 80x5
   anchor 0,0 80x5
   anchor[1] grid 0,0 33x5
-  anchor[1] grid[1] row 0,0 33x5, shrunk from 37 columns
+  anchor[1] grid[1] row 0,0 33x5
   anchor[1] grid[1] row[1] model 0,0 15x5
   anchor[1] grid[1] row[1] model[1] text 5,0 5x1
   anchor[1] grid[1] row[1] model[2] row 1,1 13x1
@@ -33,7 +33,7 @@ under 80x5
   anchor[2] grid[1] grid 34,0 12x5
   anchor[2] grid[1] grid[1] face 35,0 10x5
   anchor[3] grid 47,0 33x5
-  anchor[3] grid[1] row 47,0 33x5, shrunk from 50 columns
+  anchor[3] grid[1] row 47,0 33x5
   anchor[3] grid[1] row[1] project 47,0 16x5, shrunk from 29 columns
   anchor[3] grid[1] row[1] project[1] text 51,0 7x1
   anchor[3] grid[1] row[1] project[2] row 48,1 14x1

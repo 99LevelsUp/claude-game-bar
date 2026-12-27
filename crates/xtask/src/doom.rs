@@ -237,6 +237,69 @@ fn the_model_is_told_with_its_effort_as_a_picture_or_a_word() {
     }
 }
 
+/// The last frame of these steps, without its colours.
+fn last_frame(width: usize, steps: &[(Values, u32)]) -> String {
+    let mut last = String::new();
+    play(
+        &doom(),
+        (width, 5),
+        GlyphSets::default(),
+        steps,
+        |_, now| {
+            last = strip_ansi(&now.join("\n"));
+        },
+    );
+    last
+}
+
+#[test]
+fn a_panel_with_nothing_in_it_is_left_out() {
+    let session = |agents: f64, tasks: f64| {
+        Values::from_iter([
+            ("agents.running", MetricValue::Count(agents)),
+            (
+                "tasks.progress",
+                MetricValue::Ratio {
+                    done: 0.0,
+                    total: tasks,
+                },
+            ),
+        ])
+    };
+    let titles = |steps: &[(Values, u32)]| {
+        let frame = last_frame(220, steps);
+        let titles = frame.lines().next().unwrap().split_whitespace();
+        // Between them is the top of the face.
+        let titles = titles.filter(|word| word.is_ascii());
+        titles.collect::<Vec<_>>().join(" ")
+    };
+    let all = "MODEL USAGE PROJECT ACTIVITY TASKS AGENTS SYSTEM";
+    let idle = "MODEL USAGE PROJECT ACTIVITY SYSTEM";
+    assert_eq!(titles(&[(session(0.0, 0.0), 2)]), idle);
+    // It comes and goes with a number, for which alone the surface is not built again.
+    let work = (session(1.0, 3.0), 2);
+    assert_eq!(titles(&[(session(0.0, 0.0), 2), work.clone()]), all);
+    assert_eq!(titles(&[work, (session(0.0, 0.0), 2)]), idle);
+}
+
+#[test]
+fn every_processor_has_its_column() {
+    for (count, width) in [(4, 160), (12, 160), (32, 220)] {
+        let cores = MetricValue::Series(vec![1.0; count]);
+        let values = Values::from_iter([("system.cores", cores)]);
+        let frame = last_frame(width, &[(values, 2)]);
+        let line = frame.lines().find(|l| l.contains("🔥")).unwrap();
+        assert_eq!(line.matches('█').count(), count, "{line}");
+    }
+}
+
+#[test]
+fn an_unknown_use_leaves_its_bar_empty() {
+    let frame = last_frame(120, &[(Values::default(), 2)]);
+    let line = frame.lines().find(|l| l.contains("🧠")).unwrap();
+    assert!(line.contains(" -") && !line.contains('█'), "{line}");
+}
+
 #[test]
 fn the_face_is_whole_and_in_the_middle_wherever_there_is_room() {
     let skin = doom();

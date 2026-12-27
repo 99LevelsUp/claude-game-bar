@@ -10,8 +10,8 @@ local by_use = { [0] = GOOD, [70] = FAIR, [90] = BAD }
 
 local limits, git, system, activity = metrics.limits, metrics.git, metrics.system, metrics.activity
 
--- What gives way first where there is no room, the least number first.
-local LEAST, SYSTEM, AGENTS, TASKS, PROJECT, MODEL = 1, 2, 3, 4, 5, 6
+-- What a line leaves out first where there is no room.
+local LEAST = 1
 
 -- The face ---------------------------------------------------------------------------------------
 
@@ -51,12 +51,28 @@ local function look()
 	end
 end
 
+-- Whether agents run and whether there are tasks: a panel with nothing in it is left out.
+local has_agents, has_tasks = false, false
+
+-- Whether either is another than before.
+local function count(): boolean
+	local running, progress = metrics.agents.running.value, metrics.tasks.progress.value
+	local agents, tasks = running ~= nil and running > 0, progress ~= nil and progress.total > 0
+	local is_new = agents ~= has_agents or tasks ~= has_tasks
+	has_agents, has_tasks = agents, tasks
+	return is_new
+end
+
 -- An expression lasts for a second and a half, too short to wait until the surface is built again.
 animate(function()
 	local seed = 1
 	while true do
 		for _ = 1, 8 do
 			look()
+			-- A new number alone does not build the surface again.
+			if count() then
+				refresh()
+			end
 			wait(0.25)
 		end
 		seed = seed * 75 % 65537
@@ -97,13 +113,13 @@ end
 local function gauge(emoji: string, word: string, value: Metric<number>, note: Element): Element
 	return line(
 		mark(emoji, word),
-		bar { value = value, colors = by_use, track = TRACK, grow = 1, min_ch_width = 3 },
+		bar { value = value, colors = by_use, track = TRACK, fallback = 0, grow = 1, min_ch_width = 3 },
 		note
 	)
 end
 
 local function used(value: Metric<number>): Element
-	return text { value = value, colors = by_use, align = "end", ch_width = 5 }
+	return text { value = value, colors = by_use, fallback = "-", align = "end", ch_width = 5 }
 end
 
 local function left(value: Metric<number>): Element
@@ -111,13 +127,15 @@ local function left(value: Metric<number>): Element
 end
 
 -- As many of `lines` as there are rows, below the title when no line has to go for it.
-local function panel(rows: number, title: string, p: Grid, lines: Lines): Element
-	p.name = string.lower(title)
-	p.fill = PANEL
-	p.color = TEXT
-	p.padding = { ch_width = 1 }
-	p.valign = "stretch"
-	local all: any = p
+local function panel(rows: number, title: string, lines: Lines): Element
+	local all: any = {
+		name = string.lower(title),
+		fill = PANEL,
+		color = TEXT,
+		padding = { ch_width = 1 },
+		valign = "stretch",
+		grow = 1,
+	}
 	if rows > 4 then
 		table.insert(all, text { value = title, color = TITLE, align = "center" })
 		rows -= 1
@@ -125,7 +143,7 @@ local function panel(rows: number, title: string, p: Grid, lines: Lines): Elemen
 	for i = 1, math.min(rows, #lines) do
 		table.insert(all, lines[i])
 	end
-	return column(p)
+	return column(all)
 end
 
 -- The more the model thinks, the fuller the moon.
@@ -138,7 +156,7 @@ local PERMISSIONS = {
 }
 
 local function model(rows: number): Element
-	return panel(rows, "MODEL", { priority = MODEL, min_ch_width = 15, grow = 1 }, {
+	return panel(rows, "MODEL", {
 		line(
 			if has_robot then mark("🤖", "") else nil,
 			text { value = metrics.model.name, max_ch_height = 1 },
@@ -155,7 +173,7 @@ local function model(rows: number): Element
 end
 
 local function usage(rows: number): Element
-	return panel(rows, "USAGE", { min_ch_width = 17, grow = 3 }, {
+	return panel(rows, "USAGE", {
 		gauge("🧠", "ctx", metrics.context.used, used(metrics.context.used)),
 		gauge("🕔", "5h", limits.per5h, left(limits.reset5h)),
 		gauge("📅", "7d", limits.per7d, left(limits.reset7d)),
@@ -168,7 +186,7 @@ local function usage(rows: number): Element
 end
 
 local function project(rows: number): Element
-	return panel(rows, "PROJECT", { priority = PROJECT, min_ch_width = 16, grow = 2 }, {
+	return panel(rows, "PROJECT", {
 		named("📁", "dir", { value = metrics.project.folder }),
 		named("🌿", "git", { value = git.branch, scroll = true }),
 		line(
@@ -189,7 +207,7 @@ local function project(rows: number): Element
 end
 
 local function deeds(rows: number): Element
-	return panel(rows, "ACTIVITY", { min_ch_width = 16, grow = 1 }, {
+	return panel(rows, "ACTIVITY", {
 		line(
 			mark("📟", "run"),
 			sparkline {
@@ -197,6 +215,8 @@ local function deeds(rows: number): Element
 				min = 0,
 				style = "octant",
 				color = BUSY,
+				background = TRACK,
+				fallback = 0,
 				grow = 1,
 				min_ch_width = 6,
 				ch_height = 1,
@@ -224,7 +244,7 @@ local function agents(rows: number): Element
 		end,
 		grow = 1,
 	}
-	return panel(rows, "AGENTS", { priority = AGENTS, min_ch_width = 20, grow = 1 }, { all })
+	return panel(rows, "AGENTS", { all })
 end
 
 local MARKS = { completed = "✓", in_progress = "▶", pending = "·" }
@@ -242,14 +262,22 @@ local function tasks(rows: number): Element
 		focus_align = "center",
 		grow = 1,
 	}
-	return panel(rows, "TASKS", { priority = TASKS, min_ch_width = 20, grow = 2 }, { all })
+	return panel(rows, "TASKS", { all })
 end
 
 local function machine(rows: number): Element
-	return panel(rows, "SYSTEM", { priority = SYSTEM, min_ch_width = 18, grow = 1 }, {
+	return panel(rows, "SYSTEM", {
 		line(
 			mark("🔥", "cpu"),
-			columns { values = system.cores, min = 0, max = 1, color = FAIR, grow = 1, ch_height = 1 },
+			columns {
+				values = system.cores,
+				min = 0,
+				max = 1,
+				color = FAIR,
+				background = TRACK,
+				grow = 1,
+				ch_height = 1,
+			},
 			used(system.cpu)
 		),
 		gauge("💾", "ram", system.memory, used(system.memory)),
@@ -264,14 +292,55 @@ end
 
 -- The sizes --------------------------------------------------------------------------------------
 
-type Panels = { (rows: number) -> Element }
+-- A panel with the least and the most width it is good for. The one with the lowest rank goes first
+-- where there is no room for all.
+type Panel = { draw: (rows: number) -> Element, least: number, most: number, rank: number }
+type Panels = { Panel }
 
--- A function, for it gets all the room that the face leaves on its side, and asks for none.
-local function side(rows: number, panels: Panels): (Room) -> Element
-	return function(_: Room): Element
-		local p: any = { spacing = { ch_width = 1 }, valign = "stretch" }
-		for _, panel_of in panels do
-			table.insert(p, panel_of(rows))
+local MODEL: Panel = { draw = model, least = 15, most = 20, rank = 5 }
+local USAGE: Panel = { draw = usage, least = 17, most = 32, rank = 6 }
+local PROJECT: Panel = { draw = project, least = 16, most = 30, rank = 4 }
+local ACTIVITY: Panel = { draw = deeds, least = 16, most = 24, rank = 6 }
+local TASKS: Panel = { draw = tasks, least = 20, most = 36, rank = 3 }
+local AGENTS: Panel = { draw = agents, least = 20, most = 30, rank = 2 }
+
+-- A column for each processor, and beside them the picture, the total and the edges.
+local function system_panel(): Panel
+	local cores = #(system.cores.value or {})
+	local others = if has_emoji then 11 else 12
+	local least, most = math.clamp(cores, 7, 12), math.clamp(cores, 7, 32)
+	return { draw = machine, least = least + others, most = most + others, rank = 1 }
+end
+
+-- Takes out the panels that have no room in `width`, and gives the most width that the others need.
+local function fit(panels: Panels, width: number): number
+	while true do
+		local least, most, lowest = -1, -1, 1
+		for i, panel in panels do
+			least += panel.least + 1
+			most += panel.most + 1
+			if panel.rank < panels[lowest].rank then
+				lowest = i
+			end
+		end
+		if least <= width or #panels == 1 then
+			return math.min(most, width)
+		end
+		table.remove(panels, lowest)
+	end
+end
+
+-- A function, for it gets all the room that the face leaves on its side, and asks for none. The panels
+-- stand by the face, and what they do not need of a wide terminal stays free.
+local function side(rows: number, align: Align, all: Panels): (Room) -> Element
+	return function(room: Room): Element
+		local panels = table.clone(all)
+		local p: any = { spacing = { ch_width = 1 }, align = align, valign = "stretch" }
+		p.ch_width = fit(panels, room.ch_width)
+		for _, panel in panels do
+			local element: any = panel.draw(rows)
+			element.min_ch_width, element.max_ch_width = panel.least, panel.most
+			table.insert(p, element)
 		end
 		return row(p)
 	end
@@ -281,9 +350,9 @@ local function around(rows: number, before: Panels, after: Panels): Element
 	face.max_ch_height = rows
 	return anchor {
 		spacing = { ch_width = 1 },
-		left = side(rows, before),
+		left = side(rows, "end", before),
 		center = grid { fill = "#000000", valign = "stretch", padding = { ch_width = 1 }, face },
-		right = side(rows, after),
+		right = side(rows, "start", after),
 	}
 end
 
@@ -316,7 +385,16 @@ function surfaces.under(room: Room): Element?
 	if rows < 3 then
 		return in_one_line()
 	elseif not is_wide then
-		return around(rows, { model, usage }, { project, deeds })
+		return around(rows, { MODEL, USAGE }, { PROJECT, ACTIVITY })
 	end
-	return around(rows, { project, model, usage }, { deeds, tasks, agents, machine })
+	count()
+	local after: Panels = { ACTIVITY }
+	if has_tasks then
+		table.insert(after, TASKS)
+	end
+	if has_agents then
+		table.insert(after, AGENTS)
+	end
+	table.insert(after, system_panel())
+	return around(rows, { MODEL, USAGE, PROJECT }, after)
 end
