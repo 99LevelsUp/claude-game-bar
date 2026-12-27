@@ -103,7 +103,7 @@ const BRAILLE: [[u8; 4]; 2] = [[0x40, 0x04, 0x02, 0x01], [0x80, 0x20, 0x10, 0x08
 const OCTANT: [[u8; 4]; 2] = [[0x40, 0x10, 0x04, 0x01], [0x80, 0x20, 0x08, 0x02]];
 
 /// The octant patterns that Unicode has elsewhere, in their order. A single eighth in a corner is
-/// drawn as a quarter: fonts seldom have it.
+/// drawn as a quarter here: it belongs to the set `sixteenth`, see [`CORNERS`].
 const ELSEWHERE: [(u8, char); 26] = [
     (0, ' '),
     (1, '▘'),
@@ -133,7 +133,18 @@ const ELSEWHERE: [(u8, char); 26] = [
     (255, '█'),
 ];
 
-fn octant(pattern: u8) -> char {
+/// The single eighths in the corners as they are.
+const CORNERS: [(u8, char); 4] = [
+    (1, '\u{1cea8}'),
+    (2, '\u{1ceab}'),
+    (64, '\u{1cea3}'),
+    (128, '\u{1cea0}'),
+];
+
+fn octant(pattern: u8, has_corners: bool) -> char {
+    if has_corners && let Some((_, corner)) = CORNERS.iter().find(|(p, _)| *p == pattern) {
+        return *corner;
+    }
     match ELSEWHERE.binary_search_by_key(&pattern, |(p, _)| *p) {
         Ok(at) => ELSEWHERE[at].1,
         // The others follow one another without them.
@@ -330,6 +341,7 @@ impl Graph {
             Style::Block => context.glyphs.grain(),
             _ => 1,
         };
+        let has_corners = context.glyphs.has("sixteenth");
         let mut before = None;
         let filled: Vec<Option<(usize, usize)>> = samples
             .iter()
@@ -385,7 +397,7 @@ impl Graph {
                     },
                     Style::Octant => match pattern(OCTANT) {
                         0 => String::new(),
-                        pattern => octant(pattern).into(),
+                        pattern => octant(pattern, has_corners).into(),
                     },
                 };
                 if !glyph.is_empty() {
@@ -413,14 +425,22 @@ mod tests {
         for (left, line) in filled.iter().enumerate() {
             for (right, want) in line.chars().enumerate() {
                 let pattern = dots((0, left), 0, OCTANT[0]) + dots((0, right), 0, OCTANT[1]);
-                assert_eq!(octant(pattern), want, "{left} {right}");
+                assert_eq!(octant(pattern, false), want, "{left} {right}");
             }
         }
-        assert_eq!((octant(4), octant(254)), ('\u{1cd00}', '\u{1cde5}'));
-        for pattern in 0..=255 {
-            let glyph = octant(pattern).to_string();
+        let ends = (octant(4, false), octant(254, false));
+        assert_eq!(ends, ('\u{1cd00}', '\u{1cde5}'));
+        for (pattern, has_corners) in (0..=255).flat_map(|p| [(p, false), (p, true)]) {
+            let glyph = octant(pattern, has_corners).to_string();
             assert_eq!(crate::text::vlen(&glyph), 1, "{pattern}");
         }
+    }
+
+    #[test]
+    fn one_eighth_is_lower_than_two_where_the_terminal_draws_it() {
+        let one_and_two = |has_corners| [64, 80, 128, 160].map(|p| octant(p, has_corners));
+        assert_eq!(one_and_two(true), ['\u{1cea3}', '▖', '\u{1cea0}', '▗']);
+        assert_eq!(one_and_two(false), ['▖', '▖', '▗', '▗']);
     }
 
     #[test]
