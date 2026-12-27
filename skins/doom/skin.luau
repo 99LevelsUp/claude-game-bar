@@ -359,7 +359,7 @@ local function in_one_line(): Element
 	local function short(emoji: string, word: string, value: Metric<number>, resets: Metric<number>?): Element
 		return line(
 			mark(emoji, word),
-			text { value = value, colors = by_use },
+			text { value = value, colors = by_use, fallback = "-" },
 			if resets then text { value = resets, color = DIM, max_ch_height = 1, priority = LEAST } else nil
 		)
 	end

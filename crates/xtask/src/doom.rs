@@ -312,6 +312,21 @@ fn an_unknown_use_leaves_its_bar_empty() {
             .starts_with('-'),
         "{line}"
     );
+    // So does the skin in a single line, without a bar.
+    for rows in [1, 2] {
+        play(
+            &doom(),
+            (120, rows),
+            GlyphSets::default(),
+            &steps,
+            |_, now| {
+                last = now;
+            },
+        );
+        let line = strip_ansi(&last.join(" "));
+        let (_, used) = line.split_once("🧠").unwrap();
+        assert!(used.trim_start().starts_with('-'), "{rows}: {line}");
+    }
 }
 
 #[test]
