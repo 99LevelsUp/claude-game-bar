@@ -225,8 +225,9 @@ What a cell shows is mixed part by part (`cells/`), and only when the lines are 
 the two colours that come closest are picked (`raster/pick.rs`).
 
 The bar counts on the glyph sets `half`, `eighths`, `box`, `braille` and `emoji`
-(`crates/gamebar-core/src/glyph_sets.rs`) until the user says which ones the terminal draws; the others
-are `quadrant`, `sextant`, `octant` and `wedge`. The choice is made in `/game-bar settings` and kept in
+(`crates/gamebar-core/src/glyph_sets.rs`) until the user says which ones the terminal draws. Of the
+others `quadrant`, `sextant`, `octant` and `wedge` refine pictures; the rest are there for skins to
+ask for, listed in `docs/skins.md`. The choice is made in `/game-bar settings` and kept in
 `[glyphs]` of `settings.toml` by the terminal's name (`glyph_sets::terminal`). `GAMEBAR_GLYPHS` goes
 before it in one session. The first session that draws a skin in a terminal without a choice says
 once that there is one; an empty file `.told-glyphs-<terminal>` remembers that. A surface function finds them in `glyphs`, and an

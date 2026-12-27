@@ -20,7 +20,7 @@ const TABS: [(&str, &str); 1] = [(GLYPHS, "Glyphs")];
 pub const GLYPHS: &str = "glyphs";
 
 /// Some glyphs of each set that are used, as neighbours, so that gaps between them show.
-const SAMPLES: [(&str, &str); 9] = [
+const SAMPLES: [(&str, &str); 19] = [
     ("half", "▀▄▌▐▀▄▌▐"),
     ("eighths", "▁▂▃▄▅▆▇▉▊▋▌▍▎▏"),
     ("box", "┌─┬─┐╔═╦═╗╭─╮┏━┓"),
@@ -33,6 +33,37 @@ const SAMPLES: [(&str, &str); 9] = [
         "\u{1cd48}\u{1cd96}\u{1cdbb}\u{1cdc0}\u{1cdcb}\u{1cdd3}\u{1cdd5}\u{1cde1}\u{1cde4}\u{1cde5}",
     ),
     ("wedge", "🬼🬽🬾🬿🭀🭇🭈🭉🭊🭋"),
+    (
+        "line",
+        "\u{1fb7d}\u{1fb76}\u{1fb76}\u{1fb7e}\u{1fb70}\u{1fb71}\u{1fb72}\u{1fb73}\u{1fb74}\u{1fb75}\u{1fb7c}\u{1fb7b}\u{1fb7b}\u{1fb7f}",
+    ),
+    ("diagonal", "╱╲╱╲╳╳"),
+    (
+        "slant",
+        "\u{1fba3}\u{1fba2}\u{1fba0}\u{1fba1}\u{1fbae}\u{1fbd0}\u{1fbd1}\u{1fbd2}\u{1fbd3}",
+    ),
+    ("triangle", "◢◣◥◤◢◤\u{1fb9a}\u{1fb9b}"),
+    (
+        "circle",
+        "\u{1fbee}\u{1fbed}\u{1fbe9}\u{1fbeb}\u{1fbef}\u{1fbec}\u{1fbe8}\u{1fbea}",
+    ),
+    ("shade", "░▒▓\u{1fb8c}\u{1fb8d}\u{1fb8e}\u{1fb8f}\u{1fb90}"),
+    (
+        "separated",
+        "\u{1cc21}\u{1cc22}\u{1cc26}\u{1cc29}\u{1cc2f}\u{1ce51}\u{1ce60}\u{1ce7a}\u{1ce8f}",
+    ),
+    (
+        "sixteenth",
+        "\u{1ce90}\u{1ce95}\u{1ce9a}\u{1ce9f}\u{1cea3}\u{1cea0}\u{1cea8}\u{1ceab}",
+    ),
+    (
+        "large",
+        "\u{1ce1a}\u{1ce1c}\u{1ce24}\u{1ce29}\u{1ce2f}\u{1ce32}\u{1ce33}\u{1ce3e}\u{1ce3c}\u{1ce43}",
+    ),
+    (
+        "powerline",
+        "\u{e0b0}\u{e0b1}\u{e0b2}\u{e0b3}\u{e0b4}\u{e0b5}\u{e0b6}\u{e0b7}\u{e0b8}\u{e0ba}\u{e0bc}\u{e0be}",
+    ),
 ];
 
 /// What decides on the glyphs of a session.
@@ -181,7 +212,9 @@ impl Window {
 
 #[cfg(test)]
 mod tests {
+    use gamebar_core::cells::printable;
     use gamebar_core::raster::shapes::Shapes;
+    use gamebar_core::text::{JoinedEmoji, vlen};
 
     use super::*;
 
@@ -192,10 +225,34 @@ mod tests {
         for (set, sample) in SAMPLES {
             let shapes = Shapes::of(GlyphSets::named(set).unwrap());
             let is_there = |glyph| shapes.all().iter().any(|shape| shape.glyph == glyph);
-            // The others have no shapes.
-            if !["box", "braille", "emoji"].contains(&set) {
-                assert!(sample.chars().all(is_there), "{set}");
+            let is_its_own = |glyph: char| match set {
+                "box" => ('\u{2500}'..='\u{2570}').contains(&glyph),
+                "braille" => ('\u{2800}'..='\u{28ff}').contains(&glyph),
+                "emoji" => glyph > '\u{1f300}',
+                "line" => ('\u{1fb70}'..='\u{1fb7f}').contains(&glyph),
+                "diagonal" => ('\u{2571}'..='\u{2573}').contains(&glyph),
+                "slant" => {
+                    ('\u{1fba0}'..='\u{1fbae}').contains(&glyph)
+                        || ('\u{1fbd0}'..='\u{1fbdf}').contains(&glyph)
+                }
+                "triangle" => "◢◣◤◥\u{1fb9a}\u{1fb9b}".contains(glyph),
+                "circle" => ('\u{1fbe8}'..='\u{1fbef}').contains(&glyph),
+                "shade" => "░▒▓".contains(glyph) || ('\u{1fb8c}'..='\u{1fb90}').contains(&glyph),
+                "separated" => {
+                    ('\u{1cc21}'..='\u{1cc2f}').contains(&glyph)
+                        || ('\u{1ce51}'..='\u{1ce8f}').contains(&glyph)
+                }
+                "sixteenth" => ('\u{1ce90}'..='\u{1ceaf}').contains(&glyph),
+                "large" => ('\u{1ce1a}'..='\u{1ce50}').contains(&glyph),
+                "powerline" => ('\u{e0b0}'..='\u{e0bf}').contains(&glyph),
+                _ => is_there(glyph),
+            };
+            assert!(sample.chars().all(is_its_own), "{set}");
+            // The bar counts one column for each and lets it through to the terminal.
+            if set != "emoji" {
+                assert_eq!(vlen(sample), sample.chars().count(), "{set}");
             }
+            assert_eq!(printable(sample, JoinedEmoji::Together), sample, "{set}");
         }
     }
 

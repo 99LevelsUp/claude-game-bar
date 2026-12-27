@@ -49,6 +49,16 @@ export type Room = {
 		sextant: boolean?,
 		octant: boolean?,
 		wedge: boolean?,
+		line: boolean?,
+		diagonal: boolean?,
+		slant: boolean?,
+		triangle: boolean?,
+		circle: boolean?,
+		shade: boolean?,
+		separated: boolean?,
+		sixteenth: boolean?,
+		large: boolean?,
+		powerline: boolean?,
 	},
 }
 --- What a grid holds: elements, and functions that are given the size of their cell, whose column

@@ -8,10 +8,29 @@
 use crate::host::{Host, env_get};
 
 /// The sets there are, those that are counted on first: half blocks, blocks in eighths of a cell,
-/// the lines of box drawing, braille and emoji; then the blocks of 4, 6 and 8 parts and the slanted
-/// shapes of the symbols for legacy computing.
-const SETS: [&str; 9] = [
-    "half", "eighths", "box", "braille", "emoji", "quadrant", "sextant", "octant", "wedge",
+/// the lines of box drawing, braille and emoji; then those that the bar's own pictures are made of
+/// too, the blocks of 4, 6 and 8 parts and the slanted shapes; and last those that only skins draw.
+/// `docs/skins.md` says which characters each one has.
+const SETS: [&str; 19] = [
+    "half",
+    "eighths",
+    "box",
+    "braille",
+    "emoji",
+    "quadrant",
+    "sextant",
+    "octant",
+    "wedge",
+    "line",
+    "diagonal",
+    "slant",
+    "triangle",
+    "circle",
+    "shade",
+    "separated",
+    "sixteenth",
+    "large",
+    "powerline",
 ];
 const BASELINE: usize = 5;
 /// The most letters of a terminal's name.
@@ -19,7 +38,7 @@ const LONGEST: usize = 40;
 
 /// Some of the glyph sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GlyphSets(u16);
+pub struct GlyphSets(u32);
 
 impl Default for GlyphSets {
     /// The sets that every terminal is taken to have.
@@ -49,7 +68,7 @@ impl GlyphSets {
     }
 
     /// The bit of the set `name`; 0 when there is no such set.
-    fn bit(name: &str) -> u16 {
+    fn bit(name: &str) -> u32 {
         let at = SETS.iter().position(|set| *set == name);
         at.map_or(0, |at| 1 << at)
     }
