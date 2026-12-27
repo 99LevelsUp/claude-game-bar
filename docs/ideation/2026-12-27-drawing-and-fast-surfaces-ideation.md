@@ -40,21 +40,21 @@ The two differences that separate these ideas most are whom they serve first and
 
 ### 1. A canvas is an object with its own coordinates, and places are windows onto it
 
-**Description:** A script makes a canvas of a size it chooses and draws into it in its own units, not in cells. An element in the tree shows the canvas or a part of it. The same instrument can so stand small under the prompt and large in the pane, a minimap is a part that moves, and a 3D view is one more thing that draws into it. The canvas ends as the same 8 x 8 parts for each cell that an image has, so any angle of a line is possible, and the glyphs are chosen for each surface as late as today. Shapes with a level or upright edge may snap to the grid of the glyphs, so that they stay sharp.
+**Description:** A script makes a canvas of a size it chooses and draws into it in its own units, not in cells. The canvas keeps what was drawn as an ordered list of limited length: shapes with their numbers, images from `load`, and later an area of pixels or a 3D view as one more kind of entry. An element in the tree shows the canvas or a part of it, and the bar turns the list into the same 8 x 8 parts for each cell that an image has, for each place at its own size. The same instrument can so stand small under the prompt and large in the pane, any angle of a line is possible, and the glyphs are chosen as late as today. Because the shapes are kept, the bar can move a needle (idea 3) and tell what was pressed (idea 6). Shapes with a level or upright edge may snap to the grid of the glyphs, so that they stay sharp.
 
 **Axis:** Making pictures
 
 **Basis:** Quoted from `docs/spec/4.0-spec.md`: "The canvas is fixed in form in M2 so that M3 only adds drawing methods." And "one element cannot sit in two surfaces", so something other than the element has to be shared. In `crates/gamebar-core/src/cells/compose.rs` `draw_tile` takes any tile, not only one from a file.
 
-**Rationale:** The form that is fixed now decides whether the minimap and 3D are additions or a second start. An object with views carries both; an element that is drawn into carries neither.
+**Rationale:** The form that is fixed now decides whether the minimap and 3D are additions or a second start. The choice between a list that is kept and parts that are painted once is the most costly one in this document: once a line is painted, no number of it is left to move and nothing says that it was the needle. A list serves both uses, for a painted area can be an entry of it, but not the other way round.
 
-**Downsides:** Single line glyphs exist for a few slopes only; every other line is made of dots and looks coarser. In a `Raster` the finest sets are missing, so the same canvas looks rougher there. Free drawing belongs to M3 in the specification, which is owner decision D-A.
+**Downsides:** Single line glyphs exist for a few slopes only; every other line is made of dots and looks coarser. In a `Raster` the finest sets are missing, so the same canvas looks rougher there. The bar paints outside the time that scripts are allowed, so the size of a canvas, the length of its list and the painting need limits of their own; an image has at most 4,096 cells today, and a pane of 100 x 50 has more. Free drawing belongs to M3 in the specification, which is owner decision D-A.
 
 **Complexity:** High
 
 ### 2. Gauge, clock and marks share one scale
 
-**Description:** A scale turns a value into a place: along a straight line or along an arc from one angle to another, with a least and a greatest value and bands of colour. `marks` puts marks on a straight scale. A gauge is an arc with a needle. A clock is a full circle with two or three needles. The author states the scale and what to show on it and draws nothing.
+**Description:** A scale turns a value into a place: along a straight line or along an arc from one angle to another, with a least and a greatest value and bands of colour. `marks` puts marks on a straight scale. A gauge is an arc with a needle. A clock is a full circle with two or three needles, and its scale starts again at the end: from second 59 the needle goes on to 0 and not back. The author states the scale and what to show on it and draws nothing.
 
 **Axis:** Making pictures
 
@@ -74,51 +74,51 @@ The two differences that separate these ideas most are whom they serve first and
 
 **Basis:** Quoted from `docs/spec/4.0-spec.md`: "A frame whose metrics changed but whose structure did not runs no Luau." Prior art: Roblox's TweenService, where a script names the goal and the time and the engine moves the value; animation groups in World of Warcraft work the same way.
 
-**Rationale:** At 60 frames a second a frame lasts 16 ms, while a surface function alone may take 20 ms. Smooth motion is therefore safe only when no script stands in its way. A picture at rest also gives tests, slow machines and reduced motion one common answer.
+**Rationale:** Today a script moves things with `animate`, a step of which may take 5 ms and runs at each frame. One such step fits into the 16 ms of a frame at 60 a second, but all scripts of a skin share one thread, so any slow call elsewhere makes the needle jump. A movement that the bar carries out does not depend on that. `animate` stays for motion that no goal and curve describes. A picture at rest also gives tests, slow machines and reduced motion one common answer.
 
-**Downsides:** Movement of whole elements would lay the surface out again for each frame, so this is limited to numbers inside a drawing. The mod learns that motion is not wanted only within a `Client`, so that signal needs a way to the bar.
+**Downsides:** Movement of whole elements would lay the surface out again for each frame, so this is limited to numbers inside a drawing. It needs the kept shapes of idea 1. Under the prompt the bar draws at most ten times a second, and at that rate steady motion was seen to jerk. A wish for less motion is declared as a flag of a `Client`; whether the settings of Claude Code, which the mod reads already, hold it too has to be checked. A new goal in the middle of a movement and the time while a surface is hidden need a rule.
 
 **Complexity:** Medium
 
 ### 4. One round of measuring chooses the carriers before anything is designed
 
-**Description:** A throwaway mod answers five questions on the installed version of Claude Code. Do pane and band really redraw thirty times a second? Does a `Client` that lies over a `Raster` let the drawing show through and still hear the pointer? Do the 1024 pairs of colours hold for one `Raster` or for the whole screen? Which clicks arrive outside fullscreen? What does all of it cost on Windows and on the Raspberry Pi over SSH? The answers decide what carries a surface: text, a `Raster`, or a `Client`.
+**Description:** A throwaway mod answers seven questions on the installed version of Claude Code. Do pane and band really redraw thirty times a second? How many frames a second does a `Client` show when it gets the bar's cells as text, and at what size does it meet its limit of 100,000 characters? Does a `Client` that lies over a `Raster` let the drawing show through and still hear the pointer? Do the 1024 pairs of colours hold for one `Raster` or for the whole screen? Which clicks arrive outside fullscreen, and how long does a press take to reach the bar? How many rows does a band really get, and what does folding it do? What does all of it cost on Windows and on the Raspberry Pi, and over SSH also in bytes a second and in the delay of typing? The answers decide what carries a surface: text, a `Raster`, or a `Client`.
 
 **Axis:** Places
 
 **Basis:** Quoted from the declarations of the mod interface: "A redraw: ten a second at most, thirty in the terminal for a shown pane, expanded band and prompt hint". The brief demands that every claim about Claude Code is observed on the current version first.
 
-**Rationale:** If thirty redraws a second hold, flat instruments can be drawn as text, with emoji and the finest glyphs, and pressed as buttons or through a `Client`. A `Raster` would then be needed only for more than thirty frames and for rich pictures. That turns the hardest part of the work around, so it should be known first.
+**Rationale:** If thirty redraws a second hold for a tree of real size, flat instruments can be drawn as text, with emoji and the finest glyphs, and pressed as buttons or through a `Client`. If a `Client` reaches sixty, a `Raster` would be needed for rich pictures only. That turns the hardest part of the work around, so it should be known first. It also answers what becomes of the emoji of both game skins, which a `Raster` refuses.
 
-**Downsides:** It gives the user nothing yet. A result holds for one version of Claude Code. A text surface has the limit of 100,000 characters, which a detailed picture exceeds.
+**Downsides:** It gives the user nothing yet, and it does not replace the measurement of whole frames with real skins that the specification asks for (PERF-7). A result holds for one version of Claude Code. A text surface has the limit of 100,000 characters, which a detailed picture exceeds.
 
 **Complexity:** Low
 
 ### 5. The mod asks for a surface, and each surface pays for its own time
 
-**Description:** The bar tells the mod which surfaces the skin has. When one is really shown, the mod asks the bar for frames of that size, and it stops asking when the surface closes. Each surface has its own clock and its own share of the time. When its frames are late, its rate halves, and it rises again when there is room; the five rows under the prompt are always drawn first. A surface that comes back goes on where it was.
+**Description:** The bar tells the mod for which surfaces the skin has a function; one that then returns nothing is not opened. When a surface is really shown, the mod asks the bar for frames of that size, and it stops asking when the surface closes. Each surface has its own clock and its own share of the time. A frame counts as late when the mod asks for it later than its turn, for that includes the time Claude Code took for the last one. Then the rate halves, and it rises again when there is room. A frame that is out of date is dropped and not queued; the five rows under the prompt are always drawn first. A surface that comes back goes on where it was.
 
 **Axis:** Places
 
 **Basis:** Quoted from `docs/spec/4.0-spec.md`: "Each surface refreshes bindings, scrolls, lays out, composes and draws on its own clock without waiting for another surface." Quoted from `crates/gamebar/src/bar/lines.rs`: "A line of a type this side does not know is ignored, so a later version can add types".
 
-**Rationale:** Nothing is computed that nobody sees, so a bar with five rows costs what it costs today. An older mod and a newer bar, and the other way round, go on working. A slow Raspberry Pi gets fewer frames instead of an error.
+**Rationale:** Nothing is computed for a surface that is closed, so a bar with five rows costs what it costs today. The line for the five rows stays as it is, so an older mod with a newer bar, and the other way round, go on showing them and have no further surfaces. A slow Raspberry Pi gets fewer frames instead of an error.
 
-**Downsides:** All surfaces share one script state on one thread. A script call that is too long still holds up every surface that needs the script, and the hard limits have to stay. The mod cannot ask for a surface that the skin does not have, so the bar has to say first what there is. Who opens a pane is owner decision D-D.
+**Downsides:** All surfaces share one script state on one thread. A script call that is too long still holds up every surface that needs the script, and the hard limits have to stay. The mod cannot ask for a surface that the skin does not have, so the bar has to say first what there is. A slow connection over SSH stays unseen: the declarations say that a drawing is answered when Claude Code has taken it, not when the terminal has shown it. Sessions over SSH should therefore begin at a lower rate, which idea 4 has to find. A rate below 30 needs the owner's agreement, because the specification says 30 to 60. An underlay behind a dialog may go on being drawn. Who opens a surface is owner decision D-D.
 
 **Complexity:** High
 
 ### 6. A press names what it hit and the frame it was made on, and every action has a name
 
-**Description:** While an element draws its cells it leaves its mark in them, down to a single span of text or a needle. A press comes back with its cell and the number of the frame that the user saw. The bar keeps the marks of the last few frames and finds the element, even when the drawing has moved on meanwhile. From the elements that can be pressed the bar also makes a list of named actions for the keyboard and for places where no press arrives.
+**Description:** While an element draws its cells it leaves its mark in them, down to a single span of text or a shape on a canvas. A press comes back with its surface, its cell and the number of the frame that the mod showed last. The bar keeps the marks of the last few frames and finds the element, even when a newer frame was drawn while the press was on its way. A press of another skin or of a skin that was loaded again is dropped, as today's rule says. From the elements that can be pressed the bar also makes a list of named actions for the keyboard and for places where no press arrives.
 
 **Axis:** Touch
 
-**Basis:** Quoted from `docs/spec/4.0-spec.md`: "A click carries the frame it was made on; a click on an older frame than the one shown, or of another skin, is ignored." And "Clicking is never the only way to information". Argument: at 30 to 60 frames a second the shown frame is nearly always newer than the one the finger answered, so the first rule would drop many presses.
+**Basis:** Quoted from `docs/spec/4.0-spec.md`: "A click carries the frame it was made on; a click on an older frame than the one shown, or of another skin, is ignored." And "Clicking is never the only way to information". Argument: a press needs some time from Claude Code through the mod to the bar. When that is longer than a frame, 16 to 33 ms, the first rule drops it although the user aimed well. How long it takes is one of the questions of idea 4.
 
-**Rationale:** Without it, quick surfaces and clicks exclude each other. With it an author writes `on_click` and does not think of the surface.
+**Rationale:** If presses take longer than a frame, quick surfaces and clicks exclude each other without it. The named actions give every author the way without a click that the specification asks for.
 
-**Downsides:** It changes a rule of the specification, so the owner has to agree. A `Raster` hears no press and a `Button` reports no place, so finding the cell depends on the second question of idea 4. A named action needs a label, which `on_click` does not have.
+**Downsides:** It changes a rule of the specification, which is owner decision D-E. No event names the frame that the user saw; over SSH the last one shown by the mod may be newer. What can be pressed should therefore be a steady area, such as the whole gauge, and not the moving needle. A `Raster` hears no press and a `Button` reports no place, so if a `Client` cannot lie over a `Raster`, a surface drawn as a `Raster` has no clicks and only the named actions stay. A named action needs a label, which `on_click` does not have.
 
 **Complexity:** Medium
 
@@ -132,7 +132,7 @@ The two differences that separate these ideas most are whom they serve first and
 
 **Rationale:** Skins are updated within a day and bars only with their plugin, so a new skin always meets older bars. Without this rule the first skin with a canvas would leave everybody who has not updated on its last older version.
 
-**Downsides:** The trick works for one step only, until the first bar that calls these functions. It fails when a new element is called at the top of the file, in a helper that the five rows use too, or when a new property is used under the prompt; the check has to find these three. After that step a skin needs the abilities it is told or a higher contract.
+**Downsides:** It protects nothing under the prompt, which every older bar draws; a skin that uses something new there has to ask `if canvas then` and draw something plainer otherwise, or name a higher contract. The trick works for one step only, until the first bar that calls these functions. It fails when a new element is called at the top of the file, in a helper that the five rows use too, or when a new property is used under the prompt; the check has to find these three. After that step a skin needs the abilities it is told or a higher contract.
 
 **Complexity:** Medium
 
@@ -140,10 +140,26 @@ The two differences that separate these ideas most are whom they serve first and
 
 These are recommendations. None of them is decided.
 
-- **D-A, free drawing now or later.** Recommended: a small part now, that is lines, arcs, rectangles and filled shapes on the canvas, with images by `load`. The gauge and the clocks need arcs and slanted lines in the bar anyway, and the form of the canvas is proved only by something that draws into it. Single pixels, the minimap and 3D stay in M3. The other way is `load` alone: less work, but then the canvas does nothing that `image` does not do already.
-- **D-B, one release or several.** Recommended: several. First the canvas, the gauge, the clocks and movements under the prompt, which need nothing new from Claude Code. Then the band and the pane with clicks. The underlay last. One large release would hold the instruments back until the least certain part is done.
-- **D-C, fonts and replay.** Recommended: both wait. The settings window lets the user leave a set out, and fonts installed for one user often do not load in Windows Terminal. Replay from a recording on the developer's command is worth building once there are movements to test. Both are in M2 in the specification, so waiting is a change of it.
-- **D-D, who opens a surface.** Recommended: the band shows when the skin has one, because it takes little room and Claude Code lets the user fold it. A pane opens only by the user's command, which the bar then remembers. The underlay is off until the user switches it on. All three get a switch in the settings window.
+- **D-A, free drawing now or later.** The gauge and the clocks need arcs and slanted lines inside the bar in every case, so they do not decide this. The question is what a script may draw itself.
+  - `load` alone: images on a canvas, shown in several places or in part. Least work. An author cannot draw an instrument that the bar does not have.
+  - Lines, arcs, rectangles and filled shapes: an author draws an artificial horizon, which the brief names as the measure of a good result and which no element of idea 2 covers.
+  - An area of pixels as well: everything can be drawn, but the script has to work it out, and the bar can move nothing in it. This is what the decision of 17.12.2026 (issue #175) wanted for 4.0; the specification moved it to M3 later.
+  - Recommended: the second, with the kept list of idea 1, so that pixels, the minimap and 3D are further entries in M3.
+- **D-B, one release or several.** Recommended: several, and the measuring round before all of them; it releases nothing. Its result may change the order after it, so only the measuring and the first release need a decision now.
+  - First the canvas, gauge, clocks, marks and movements under the prompt, with a small cockpit skin that uses them, and the check before publishing. Known limits: a dial of some 20 x 20 dots without numbers, at most ten steps a second, which was seen to jerk in steady motion. Idea 7 does not protect older bars here: until they update, they draw the plainer form or stay on the skin's last older version.
+  - Then the pane and the band with clicks. Only here do instruments move smoothly.
+  - The underlay last.
+  - The other order, the pane first, shows smooth instruments at once, but nothing appears before the least certain part is done.
+- **D-C, fonts and replay.** Recommended: replay is taken up after the first release, when there are movements to test; until then tests set the clock themselves and compare single frames. Fonts wait without a date: the settings window lets the user leave a set out, and there is an open report that Windows Terminal does not load fonts installed for one user, which would have to be tried first. A terminal without emoji then keeps the plainer drawing. The specification has both in M2, so waiting is a change of it.
+- **D-D, who opens a surface.** What to know: a band may take up to half the window; whether folding it helps is not measured. Over idle, Claude Code took 8 to 9 % of a core at 30 frames asked for and 15 to 17 % at 60 (Windows, never measured on the Raspberry Pi). Skins update by themselves, so a band could appear one morning without anybody asking for it.
+  - Shown by the skin: nothing to do for the user, and the surprise above.
+  - Switched on by the user: the bar says once that the skin has a band or a pane, a command or the settings window switches it on, and the bar remembers it for that skin.
+  - Recommended: the second, for all three surfaces.
+- **D-E, a press on a frame that is no longer the newest.** SURF-13 ignores it. Recommended: count it when the same element was there in one of the last few frames, if the measuring round shows that presses take longer than a frame; otherwise leave the rule. This is to be decided after idea 4.
+
+## Left for the next step
+
+The review raised questions that belong to the requirements, not to the choice between ideas: the coordinates of a canvas, its scaling and what clearing means; limits for its size, its list and the painting; what a movement does when its goal changes or its surface was hidden; how two versions of mod and bar agree on surfaces; what happens to a character that a `Raster` refuses and to colours beyond its palette; budgets of memory and time for fast surfaces, above all on the Raspberry Pi.
 
 ## Rejection Summary
 
@@ -152,13 +168,13 @@ These are recommendations. None of them is decided.
 | 1 | Rank glyph sets as sharp and soft and choose the outline by it | It contradicts the rule that sets are no ladder, and the blurred graph that prompted it is not drawn by the picker; snapping of level edges went into idea 1 |
 | 2 | A drawing must not lie: zero is empty, the greatest value distinct | True, but a rule and a repair of the graph, not a direction |
 | 3 | Thirty-two inks for each canvas | It holds only without transparency, smoothing and images, and the scope of the limit is unknown; it is a question of idea 4 |
-| 4 | An icon as a small canvas instead of a font | One or two cells give a handful of dots in the sets a `Raster` takes |
+| 4 | An icon as a small canvas instead of a font | One or two cells give a handful of dots in the sets a `Raster` takes; what becomes of the emoji is a question of idea 4 |
 | 5 | Real pixels through `Image` from shared memory | Refuted: not on Windows and not over SSH, so neither of the machines in use would show it |
-| 6 | A strip of pictures by value, drawn ahead | 64 full pictures of a pane take about 44 MB against a budget of about 8; sprites cover the small case |
+| 6 | A strip of pictures by value, drawn ahead | Idea 3 draws a needle from its value, so nothing has to be drawn ahead; for a whole pane 64 pictures take about 44 MB, for a small dial under 1 MB, so it stays possible as a cache |
 | 7 | The picture at rest as a contract of its own | Part of idea 3 |
 | 8 | One generic `Client` as player and glass over a `Raster` | Undeclared whether it can lie over a `Raster`; it is a question of idea 4, not yet a design |
 | 9 | A roll of changes that the mod plays alone | Any new value voids it, it puts motion into the thin mod, and the cost lies in Claude Code, not in the bar |
-| 10 | Each fast element has a small form that the user pulls out | It doubles the author's work, and the status line takes no button; weighed under D-D |
+| 10 | Each fast element has a small form that the user pulls out | It doubles the author's work, and the status line takes no button; so it is no rule for every skin |
 | 11 | A sleeping surface wakes where it was | An implementation detail, part of idea 5 |
 | 12 | A press turns a page that would turn by itself | A skin can do it with what is there, and pages hide information |
 | 13 | Dragging the bar back in time | It needs a history of every value, while only shown ones are kept |
