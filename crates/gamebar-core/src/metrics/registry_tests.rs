@@ -273,6 +273,10 @@ fn the_effort_is_that_of_the_last_answer_until_the_session_tells_it() {
     session["effort"] = json!({ "level": "max" });
     let v = r.collect(&mut h, &mut session, 105.0).unwrap();
     assert_eq!(told(&v), some("max"));
+    // It is read for the effort alone too.
+    session["effort"] = Value::Null;
+    let v = demanding(&["model.effort"]).collect(&mut h, &mut session, 106.0);
+    assert_eq!(told(&v.unwrap()), (Some("high".to_owned()), None));
 }
 
 #[test]
