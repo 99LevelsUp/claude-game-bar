@@ -453,13 +453,13 @@ fn the_binary_installs_nothing_that_is_not_released_and_uninstalls() {
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
     }
     let run = |command: &str| -> Output {
-        Command::new(&exe)
+        let mut program = Command::new(&exe);
+        program
             .arg(command)
             .env("GAMEBAR_USER_DIR", m.user())
             .env("GAMEBAR_RUNTIME_DIR", m.at("rt"))
-            .env("PATH", m.at("path"))
-            .output()
-            .unwrap()
+            .env("PATH", m.at("path"));
+        release::start(|| program.output())
     };
     let out = run("install");
     assert_eq!(out.status.code(), Some(1));
@@ -488,14 +488,14 @@ fn an_installed_binary_uninstalls_itself() {
     let exe = dir.join(BIN_DIR).join(folder).join(binary_name());
     fs::create_dir(m.at("tmp")).unwrap();
     // Another user directory of the environment does not lead it to another install.
-    let out = Command::new(exe)
+    let mut program = Command::new(exe);
+    program
         .arg("uninstall")
         .env("GAMEBAR_USER_DIR", m.at("elsewhere"))
         .env("GAMEBAR_RUNTIME_DIR", m.at("rt"))
         .env("PATH", m.at("path"))
-        .env("TMP", m.at("tmp"))
-        .output()
-        .unwrap();
+        .env("TMP", m.at("tmp"));
+    let out = release::start(|| program.output());
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert!(!m.user().join("installs").exists());
     assert!(m.user().join("settings.toml").exists());

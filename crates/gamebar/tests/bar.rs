@@ -151,7 +151,7 @@ struct Bar {
 
 impl Bar {
     fn start(mut cmd: Command) -> Bar {
-        let mut child = cmd.spawn().unwrap();
+        let mut child = release::start(|| cmd.spawn());
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().unwrap();
         let (tx, lines) = mpsc::channel();
