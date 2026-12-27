@@ -297,6 +297,35 @@ fn every_processor_has_its_column() {
 }
 
 #[test]
+fn the_graph_of_tools_is_as_many_dots_high_as_tools_ran() {
+    let tools = [1, 2, 3, 4, 5, 6, 8, 12, 16, 40];
+    let ran = |n: i32| Values::from_iter([("activity.tools", MetricValue::Count(n.into()))]);
+    let steps = tools.iter().flat_map(|n| [(ran(*n), 1), (ran(0), 3)]);
+    let steps: Vec<_> = steps.collect();
+    // Braille, whose dots can be counted.
+    let glyphs = GlyphSets::named("half,eighths,braille").unwrap();
+    for (rows, wanted) in [
+        (3, vec![1, 2, 2, 3, 3, 3, 4, 4, 4, 4]),
+        (5, vec![1, 2, 3, 4, 4, 5, 6, 7, 8, 8]),
+    ] {
+        let mut last = Vec::new();
+        play(&doom(), (220, rows), glyphs, &steps, |_, now| last = now);
+        let lines: Vec<Vec<char>> = last
+            .iter()
+            .map(|l| strip_ansi(l).chars().collect())
+            .collect();
+        let height = |x: usize, half: u32| -> u32 {
+            let cells = lines.iter().filter_map(|l| l.get(x));
+            let dots = cells.filter(|c| ('\u{2800}'..='\u{28ff}').contains(*c));
+            dots.map(|c| (*c as u32 & half).count_ones()).sum()
+        };
+        let heights = (0..220).flat_map(|x| [height(x, 0x47), height(x, 0xb8)]);
+        let heights: Vec<_> = heights.filter(|h| *h > 0).collect();
+        assert_eq!(heights, wanted, "{rows}: {last:#?}");
+    }
+}
+
+#[test]
 fn an_unknown_use_leaves_its_bar_empty() {
     let mut last = Vec::new();
     let steps = [(Values::default(), 2)];

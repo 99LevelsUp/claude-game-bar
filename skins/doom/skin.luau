@@ -210,20 +210,41 @@ local function project(rows: number): Element
 	})
 end
 
+-- A scale on which `reached[i]` tools and more are i dots high, and none are none.
+local function dots(reached: { number }): (number) -> number
+	local most = reached[#reached]
+	return function(x: number): number
+		local tools, height = math.floor(x * most + 0.5), 0
+		for i, least in reached do
+			if tools >= least then
+				height = i
+			end
+		end
+		return height / #reached
+	end
+end
+
+-- Four dots in a row. The first ones are exact, the higher ones stand for more and more.
+local LOW, HIGH = { 1, 2, 4, 8 }, { 1, 2, 3, 4, 6, 8, 12, 16 }
+local by_low, by_high = dots(LOW), dots(HIGH)
+
 local function deeds(rows: number): Element
+	-- The other two lines leave one of four rows free.
+	local is_high = rows > 3
 	return panel(rows, "ACTIVITY", {
 		line(
 			mark("📟", "run"),
 			sparkline {
 				values = history(activity.tools, 60, "sum"),
 				min = 0,
+				max = if is_high then HIGH[#HIGH] else LOW[#LOW],
+				scale = if is_high then by_high else by_low,
 				style = "octant",
 				color = BUSY,
 				background = TRACK,
 				grow = 1,
 				min_ch_width = 6,
-				-- The other two lines leave one of four rows free.
-				ch_height = if rows > 3 then 2 else 1,
+				ch_height = if is_high then 2 else 1,
 			}
 		),
 		line(
