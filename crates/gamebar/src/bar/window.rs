@@ -145,7 +145,8 @@ impl Window {
             is_overruled,
         } = glyphs;
         let mut notes = vec![
-            "Check each set that looks right here: no gaps, no empty boxes, no question marks."
+            "Check each set that looks right here: no empty boxes, no question marks, and gaps \
+             only in separated."
                 .to_owned(),
             match confirmed {
                 Some(_) => format!("This holds for every session in this terminal ({terminal})."),
