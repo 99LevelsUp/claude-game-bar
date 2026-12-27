@@ -228,6 +228,43 @@ fn a_consult_flashes_god_and_then_the_expression_shows() {
 }
 
 #[test]
+fn the_effort_is_that_of_the_last_answer_until_the_session_tells_it() {
+    let answer = |effort: &str| {
+        let line =
+            json!({ "type": "assistant", "effort": effort, "advisorModel": "claude-opus-5-5" });
+        stringify(&line) + "\n"
+    };
+    let mut h = MemHost::new();
+    // Far behind what is read each time.
+    let far = answer("medium") + &(stringify(&json!({ "pad": "x".repeat(200_000) })) + "\n");
+    h.append(TRANSCRIPT, &far);
+    let mut r = demanding(&["model.effort", "model.advisor"]);
+    let told = |v: &Values| {
+        let text = |key| v.get(key).and_then(MetricValue::as_text).map(str::to_owned);
+        (text("model.effort"), text("model.advisor"))
+    };
+    let some = |effort: &str| (Some(effort.to_owned()), Some("Opus 5.5".to_owned()));
+    // Before the transcript's place is known there is nothing to read.
+    let mut early = payload();
+    early["effort"] = Value::Null;
+    early["transcript_path"] = Value::Null;
+    let v = r.collect(&mut h, &mut early, 99.0).unwrap();
+    assert_eq!(told(&v), (None, None));
+    let mut session = payload();
+    session["effort"] = Value::Null;
+    for now in [100.0, 101.0] {
+        let v = r.collect(&mut h, &mut session.clone(), now).unwrap();
+        assert_eq!(told(&v), some("medium"), "{now}");
+    }
+    h.append(TRANSCRIPT, &answer("high"));
+    let v = r.collect(&mut h, &mut session.clone(), 102.0).unwrap();
+    assert_eq!(told(&v), some("high"));
+    session["effort"] = json!({ "level": "max" });
+    let v = r.collect(&mut h, &mut session, 103.0).unwrap();
+    assert_eq!(told(&v), some("max"));
+}
+
+#[test]
 fn a_subagent_keeps_its_key_when_its_label_changes() {
     let mut h = MemHost::new();
     let mut r = demanding(&["agents.list"]);

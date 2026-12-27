@@ -92,10 +92,13 @@ const fn git(key: &'static str, name: &'static str, kind: Kind) -> Metric {
 /// Every metric, in the catalogue's order.
 pub const CATALOGUE: &[Metric] = &[
     m("model.name", "Model", Kind::Text),
-    m(
+    read(
         "model.effort",
         "Effort level (low, medium, high, xhigh, max)",
         Kind::Enum,
+        &[Source::Transcript],
+        1.0,
+        1.0,
     ),
     m("context.size", "Context window size", Kind::Text),
     m("model.style", "Output style", Kind::Text),

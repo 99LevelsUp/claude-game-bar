@@ -94,7 +94,7 @@ impl<T> Slot<T> {
 struct Readings {
     /// The sources whose reading is the metrics' values themselves.
     values: BTreeMap<Source, Slot<Values>>,
-    transcript: Slot<session::Advisor>,
+    transcript: Slot<session::Transcript>,
     /// Claude Code's task files.
     tasks: Slot<Value>,
     /// Claude Code's record of each subagent, None for one it has no record of.
@@ -305,7 +305,8 @@ impl Registry {
         }
     }
 
-    /// Sets the advisor's model and returns until when its consult flashes.
+    /// Sets the advisor's model, and the effort until the session tells it with a request, and
+    /// returns until when a consult flashes.
     fn read_transcript<H: Host + ?Sized>(
         &mut self,
         host: &mut H,
@@ -319,13 +320,25 @@ impl Registry {
         };
         let slot = &mut self.readings.transcript;
         let first = slot.last().is_none();
-        if slot.due(now, every) {
-            slot.record(now, session::advisor_info(host, transcript).ok());
+        // The first reading looks further back, so it waits until the path is known.
+        if !transcript.is_empty() && slot.due(now, every) {
+            let read = session::read_transcript(host, transcript, first).ok();
+            let read = read.map(|read| match slot.last() {
+                Some(before) => read.after(before),
+                None => read,
+            });
+            slot.record(now, read);
         }
-        if let Some(model) = slot.fresh(now, every).and_then(|a| a.model.clone()) {
-            values.insert("model.advisor", MetricValue::text(model));
+        if let Some(answer) = slot.fresh(now, every).and_then(|t| t.answer.clone()) {
+            if let Some(model) = answer.advisor {
+                values.insert("model.advisor", MetricValue::text(model));
+            }
+            if let Some(effort) = answer.effort {
+                let effort = MetricValue::Enum(effort);
+                values.entry("model.effort").or_insert(effort);
+            }
         }
-        let consulted = slot.last().and_then(|a| a.consulted.as_deref());
+        let consulted = slot.last().and_then(|t| t.consulted.as_deref());
         session::god_flash(host, sid, consulted, first, now)
     }
 
