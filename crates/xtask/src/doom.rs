@@ -284,7 +284,7 @@ fn a_panel_with_nothing_in_it_is_left_out() {
 
 #[test]
 fn every_processor_has_its_column() {
-    for (count, width) in [(4, 160), (12, 160), (32, 220)] {
+    for (count, width) in [(4, 160), (12, 160), (32, 220), (64, 280)] {
         let cores = MetricValue::Series(vec![1.0; count]);
         let values = Values::from_iter([("system.cores", cores)]);
         let frame = last_frame(width, &[(values, 2)]);
@@ -295,9 +295,23 @@ fn every_processor_has_its_column() {
 
 #[test]
 fn an_unknown_use_leaves_its_bar_empty() {
-    let frame = last_frame(120, &[(Values::default(), 2)]);
-    let line = frame.lines().find(|l| l.contains("🧠")).unwrap();
-    assert!(line.contains(" -") && !line.contains('█'), "{line}");
+    let mut last = Vec::new();
+    let steps = [(Values::default(), 2)];
+    play(&doom(), (120, 5), GlyphSets::default(), &steps, |_, now| {
+        last = now;
+    });
+    let line = last.iter().find(|l| l.contains("🧠")).unwrap();
+    let (_, gauge) = line.split_once("🧠").unwrap();
+    // The bar is only its track, `#343a58`, and then comes the panel again.
+    let (_, track) = gauge.split_once("48;2;52;58;88m").expect("a track");
+    let (track, rest) = track.split_once('\u{1b}').unwrap();
+    assert!(track.len() > 2 && track.chars().all(|c| c == ' '), "{line}");
+    assert!(
+        strip_ansi(&format!("\u{1b}{rest}"))
+            .trim_start()
+            .starts_with('-'),
+        "{line}"
+    );
 }
 
 #[test]

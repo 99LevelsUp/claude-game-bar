@@ -216,7 +216,6 @@ local function deeds(rows: number): Element
 				style = "octant",
 				color = BUSY,
 				background = TRACK,
-				fallback = 0,
 				grow = 1,
 				min_ch_width = 6,
 				ch_height = 1,
@@ -304,12 +303,12 @@ local ACTIVITY: Panel = { draw = deeds, least = 16, most = 24, rank = 6 }
 local TASKS: Panel = { draw = tasks, least = 20, most = 36, rank = 3 }
 local AGENTS: Panel = { draw = agents, least = 20, most = 30, rank = 2 }
 
--- A column for each processor, and beside them the picture, the total and the edges.
+-- A column for each processor, and beside them the picture, the total and the edges. Where there is
+-- no room for more than twelve, neighbours share a column.
 local function system_panel(): Panel
-	local cores = #(system.cores.value or {})
+	local cores = math.max(#(system.cores.value or {}), 7)
 	local others = if has_emoji then 11 else 12
-	local least, most = math.clamp(cores, 7, 12), math.clamp(cores, 7, 32)
-	return { draw = machine, least = least + others, most = most + others, rank = 1 }
+	return { draw = machine, least = math.min(cores, 12) + others, most = cores + others, rank = 1 }
 end
 
 -- Takes out the panels that have no room in `width`, and gives the most width that the others need.
