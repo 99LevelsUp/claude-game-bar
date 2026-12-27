@@ -284,10 +284,13 @@ fn a_panel_with_nothing_in_it_is_left_out() {
 
 #[test]
 fn every_processor_has_its_column() {
-    for (count, width) in [(4, 160), (12, 160), (32, 220), (64, 280)] {
+    let of = |count: usize| {
         let cores = MetricValue::Series(vec![1.0; count]);
-        let values = Values::from_iter([("system.cores", cores)]);
-        let frame = last_frame(width, &[(values, 2)]);
+        (Values::from_iter([("system.cores", cores)]), 2)
+    };
+    for (count, width) in [(4, 160), (12, 160), (32, 220), (64, 280)] {
+        // Also when there were fewer before.
+        let frame = last_frame(width, &[of(2), of(count)]);
         let line = frame.lines().find(|l| l.contains("🔥")).unwrap();
         assert_eq!(line.matches('█').count(), count, "{line}");
     }

@@ -51,15 +51,17 @@ local function look()
 	end
 end
 
--- Whether agents run and whether there are tasks: a panel with nothing in it is left out.
-local has_agents, has_tasks = false, false
+-- Whether agents run and whether there are tasks: a panel with nothing in it is left out. And how many
+-- processors there are.
+local has_agents, has_tasks, cores = false, false, 0
 
--- Whether either is another than before.
+-- Whether one of them is another than before.
 local function count(): boolean
 	local running, progress = metrics.agents.running.value, metrics.tasks.progress.value
 	local agents, tasks = running ~= nil and running > 0, progress ~= nil and progress.total > 0
-	local is_new = agents ~= has_agents or tasks ~= has_tasks
-	has_agents, has_tasks = agents, tasks
+	local processors = #(system.cores.value or {})
+	local is_new = agents ~= has_agents or tasks ~= has_tasks or processors ~= cores
+	has_agents, has_tasks, cores = agents, tasks, processors
 	return is_new
 end
 
@@ -306,9 +308,9 @@ local AGENTS: Panel = { draw = agents, least = 20, most = 30, rank = 2 }
 -- A column for each processor, and beside them the picture, the total and the edges. Where there is
 -- no room for more than twelve, neighbours share a column.
 local function system_panel(): Panel
-	local cores = math.max(#(system.cores.value or {}), 7)
+	local columns = math.max(cores, 7)
 	local others = if has_emoji then 11 else 12
-	return { draw = machine, least = math.min(cores, 12) + others, most = cores + others, rank = 1 }
+	return { draw = machine, least = math.min(columns, 12) + others, most = columns + others, rank = 1 }
 end
 
 -- Takes out the panels that have no room in `width`, and gives the most width that the others need.
