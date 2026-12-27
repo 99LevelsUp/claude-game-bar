@@ -320,7 +320,8 @@ impl Registry {
         };
         let slot = &mut self.readings.transcript;
         let first = slot.last().is_none();
-        if slot.due(now, every) {
+        // What is found once the path is known counts as the first reading.
+        if !transcript.is_empty() && slot.due(now, every) {
             let search = slot.last().is_none_or(|t| t.answer.is_none());
             let read = session::read_transcript(host, transcript, search).ok();
             let read = read.map(|read| match slot.last() {

@@ -218,10 +218,13 @@ fn a_consult_flashes_god_and_then_the_expression_shows() {
     assert_eq!(flash(&mut r, &mut h, 103.0).as_deref(), Some("god"));
     assert_eq!(flash(&mut r, &mut h, 104.0).as_deref(), Some("evl"));
     assert_eq!(flash(&mut r, &mut h, 105.0), None);
-    // One that was there before the bar is old.
+    // One that was there before the bar is old, also when the transcript's path comes later.
     let mut h = MemHost::new();
     h.append(TRANSCRIPT, &consult("t1"));
     let mut r = demanding(&["reaction.flash"]);
+    let mut early = payload();
+    early["transcript_path"] = Value::Null;
+    r.collect(&mut h, &mut early, 98.0).unwrap();
     assert_eq!(flash(&mut r, &mut h, 100.0), None);
     h.append(TRANSCRIPT, &consult("t2"));
     assert_eq!(flash(&mut r, &mut h, 101.0).as_deref(), Some("god"));

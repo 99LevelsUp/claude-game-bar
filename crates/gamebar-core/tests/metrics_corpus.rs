@@ -188,6 +188,7 @@ fn collected_values_replay_the_corpus_byte_for_byte() {
         recorded_transcript(&mut case.record);
         let mut host = CaseHost::new(&case);
         let mut data = host.expand_value(&case.record["payload"]);
+        let has_transcript = !text(&data["transcript_path"]).is_empty();
         let now = case.record["now"].as_f64().unwrap_or(0.0);
         let mut registry = Registry::new();
         for m in CATALOGUE {
@@ -212,6 +213,10 @@ fn collected_values_replay_the_corpus_byte_for_byte() {
             .is_some_and(|f| !f.is_empty());
         for unread in host.unread() {
             if names_rate_file && unread.starts_with("account: read 0 times") {
+                continue;
+            }
+            // Without a path there is no transcript to read.
+            if !has_transcript && unread.starts_with("advisor: read 0 times") {
                 continue;
             }
             if METRIC_READS
