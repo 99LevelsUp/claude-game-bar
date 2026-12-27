@@ -143,7 +143,8 @@ fn recorded_git(case: &Case) -> Option<Value> {
 /// What the transcript said, as it is read now: the recorded bar took the advisor alone.
 fn recorded_transcript(record: &mut Value) {
     let reads = record["observed"]["advisor"].as_array_mut();
-    for read in reads.into_iter().flatten() {
+    let is_old = |read: &&mut Value| read["value"].as_array().is_some_and(|v| v.len() == 2);
+    for read in reads.into_iter().flatten().filter(is_old) {
         let (advisor, consulted) = (read["value"][0].take(), read["value"][1].take());
         let has_answer = !advisor.is_null();
         read["value"] = json!([advisor, consulted, null, has_answer]);

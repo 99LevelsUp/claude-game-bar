@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 
 use crate::ansi::pyround;
 use crate::dirs::{read_json, session_paths};
-use crate::host::{Host, observe};
+use crate::host::{FsError, Host, observe};
 use crate::json::{num, num_text, parse, stringify, text};
 
 use super::value::{MetricValue, Values, put};
@@ -97,10 +97,10 @@ pub fn read_transcript<H: Host + ?Sized>(
     first: bool,
 ) -> Result<Transcript, String> {
     let read = observe(host, "advisor", |h| {
-        let mut found = read_end(h, p, TAIL);
+        let mut found = read_end(h, p, TAIL)?;
         for most in LONGER_TAILS {
             if first && found.answer.is_none() {
-                found = read_end(h, p, most);
+                found = read_end(h, p, most)?;
             }
         }
         let has_answer = found.answer.is_some();
@@ -123,8 +123,12 @@ pub fn read_transcript<H: Host + ?Sized>(
     })
 }
 
-fn read_end<H: Host + ?Sized>(host: &mut H, p: &str, most: usize) -> Transcript {
-    let bytes = host.read_tail(p, most).unwrap_or_default();
+fn read_end<H: Host + ?Sized>(host: &mut H, p: &str, most: usize) -> Result<Transcript, String> {
+    let bytes = match host.read_tail(p, most) {
+        // A new session has none yet.
+        Err(FsError::NotFound) => Vec::new(),
+        read => read.map_err(|e| e.to_string())?,
+    };
     let chunk = String::from_utf8_lossy(&bytes);
     let mut found = Transcript::default();
     // The newest first.
@@ -151,7 +155,7 @@ fn read_end<H: Host + ?Sized>(host: &mut H, p: &str, most: usize) -> Transcript 
             found.consulted = o["timestamp"].as_str().map(str::to_owned);
         }
     }
-    found
+    Ok(found)
 }
 
 /// Until when the god face shows: a consult seen for the first time starts a flash of `GOD_FLASH`

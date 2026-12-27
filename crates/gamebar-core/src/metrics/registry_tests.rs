@@ -252,15 +252,20 @@ fn the_effort_is_that_of_the_last_answer_until_the_session_tells_it() {
     assert_eq!(told(&v), (None, None));
     let mut session = payload();
     session["effort"] = Value::Null;
-    for now in [100.0, 101.0] {
+    // One that cannot be read is looked for again, as far back as the first time.
+    h.unreadable = Some(TRANSCRIPT.into());
+    let v = r.collect(&mut h, &mut session.clone(), 99.5).unwrap();
+    assert_eq!(told(&v), (None, None));
+    h.unreadable = None;
+    for now in [101.0, 102.0] {
         let v = r.collect(&mut h, &mut session.clone(), now).unwrap();
         assert_eq!(told(&v), some("medium"), "{now}");
     }
     h.append(TRANSCRIPT, &answer("high"));
-    let v = r.collect(&mut h, &mut session.clone(), 102.0).unwrap();
+    let v = r.collect(&mut h, &mut session.clone(), 103.0).unwrap();
     assert_eq!(told(&v), some("high"));
     session["effort"] = json!({ "level": "max" });
-    let v = r.collect(&mut h, &mut session, 103.0).unwrap();
+    let v = r.collect(&mut h, &mut session, 104.0).unwrap();
     assert_eq!(told(&v), some("max"));
 }
 

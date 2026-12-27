@@ -24,6 +24,8 @@ pub struct MemHost {
     /// A file another process writes between a render's read and its update: written (path,
     /// text) as the next `update_shared` starts.
     pub before_update: Option<(String, String)>,
+    /// A file that is there and cannot be read.
+    pub unreadable: Option<String>,
     /// The outside reads made, by name, in order.
     pub observed: Vec<String>,
 }
@@ -42,6 +44,7 @@ impl MemHost {
             tick: 1_000_000.0,
             writes: 0,
             before_update: None,
+            unreadable: None,
             observed: Vec::new(),
         }
     }
@@ -122,6 +125,9 @@ impl Host for MemHost {
         Err(format!("no canned reading for {name}"))
     }
     fn read(&mut self, path: &str) -> Result<Vec<u8>, FsError> {
+        if self.unreadable.as_deref() == Some(path) {
+            return Err(FsError::Other("no access".into()));
+        }
         self.files
             .get(path)
             .map(|f| f.0.clone())
