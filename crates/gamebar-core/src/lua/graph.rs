@@ -303,9 +303,8 @@ impl Graph {
         &self,
         rect: Rect,
         level: &Level,
-        (color, link): (Option<Rgba>, Option<&Link>),
+        (color, link, has_background): (Option<Rgba>, Option<&Link>, bool),
         spacing: [usize; 2],
-        has_background: bool,
         context: &Context,
         cells: &mut Cells,
     ) {

@@ -64,16 +64,9 @@ pub fn paint(
             Kind::Grid | Kind::List => {}
             Kind::Text => spec.text.draw(*rect, own, spec.align, time, context, cells),
             Kind::Graph => {
-                let has_background = spec.background.is_some();
-                spec.graph.draw(
-                    *rect,
-                    &spec.level,
-                    own,
-                    spec.spacing,
-                    has_background,
-                    context,
-                    cells,
-                );
+                let own = (own.0, own.1, spec.background.is_some());
+                spec.graph
+                    .draw(*rect, &spec.level, own, spec.spacing, context, cells);
             }
             Kind::Image | Kind::Sprite => {
                 if let Some(tile) = tile {
