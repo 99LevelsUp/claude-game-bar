@@ -205,7 +205,8 @@ fn a_function_is_told_the_glyph_sets() {
             return text { value = table.concat(names, ' ') }
         end, column_defs = { '*' }, row_defs = { '*' } }",
     );
-    assert_eq!(show(&skin, 60, 1), "box braille eighths emoji half");
+    skin.glyphs.set(sets("half eighths"));
+    assert_eq!(show(&skin, 60, 1), "eighths half");
     skin.glyphs.set(sets("braille"));
     // Other sets build the surface again.
     assert_eq!(show(&skin, 60, 1), "braille");

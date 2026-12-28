@@ -224,14 +224,19 @@ An image is scaled to a tile of 8 x 8 parts for each cell (`crates/gamebar-core/
 What a cell shows is mixed part by part (`cells/`), and only when the lines are written the glyph and
 the two colours that come closest are picked (`raster/pick.rs`).
 
-The bar counts on the glyph sets `half`, `eighths`, `box`, `braille` and `emoji`
-(`crates/gamebar-core/src/glyph_sets.rs`) until the user says which ones the terminal draws. Of the
-others `quadrant`, `sextant`, `octant` and `wedge` refine pictures; the rest are there for skins to
-ask for, listed in `docs/skins.md`. The choice is made in `/game-bar settings` and kept in
-`[glyphs]` of `settings.toml` by the terminal's name (`glyph_sets::terminal`). `GAMEBAR_GLYPHS` goes
-before it in one session. The first session that draws a skin in a terminal without a choice says
-once that there is one; an empty file `.told-glyphs-<terminal>` remembers that. A surface function finds them in `glyphs`, and an
-element that would need a missing set is drawn with a plainer one.
+The bar counts on every glyph set (`crates/gamebar-core/src/glyph_sets.rs`) until the user switches
+off those that the terminal draws wrong. Pictures are made of `half`, `eighths`, `quadrant`,
+`sextant`, `octant` and `wedge`; the later ones are there for skins to ask for, listed in
+`docs/skins.md`. In pictures they would bring next to nothing: measured over the mugshots of the
+tests, lines, sixteenths, triangles and circles together take less than 1 % off the error, while the
+six sets take 11 % (16 rows) to 28 % (3 rows) off that of `half` and `eighths`.
+
+The choice is made in `/game-bar settings`. The sets that are switched off are kept in
+`[glyphs_off]` of `settings.toml` by the terminal's name (`glyph_sets::terminal`), so a set that a
+later version adds is on. `GAMEBAR_GLYPHS` goes before it in one session. The first session that
+draws a skin in a terminal without a choice says once where to switch sets off; an empty file
+`.told-glyphs-<terminal>` remembers that. A surface function finds the sets in `glyphs`, and an
+element that would need a missing one is drawn with a plainer one.
 
 ## Text width
 

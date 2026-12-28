@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Every glyph set is on until you switch it off for a terminal in `/game-bar settings`. Before, only
+  five were, and pictures stayed coarse until you had chosen the others. What was chosen in a beta
+  is not taken over.
+
 ### Fixed
 
 - The graph of tools in the skin `doom` 1.2.1 is empty for no tool, one dot high for one and two for

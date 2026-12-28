@@ -1,16 +1,15 @@
 //! The glyph sets that the bar may draw.
 //!
-//! No program can ask a terminal which glyphs its font has. The bar counts on those that every
-//! terminal it is made for draws, until the user says for a terminal which sets there really are,
-//! each by itself, for one of them says nothing about another. `GAMEBAR_GLYPHS` names them for one
-//! session.
+//! No program can ask a terminal which glyphs its font has. The bar counts on every set until the
+//! user switches off for a terminal those that look wrong there, each by itself, for one of them
+//! says nothing about another. `GAMEBAR_GLYPHS` names them for one session.
 
 use crate::host::{Host, env_get};
 
-/// The sets there are, those that are counted on first: half blocks, blocks in eighths of a cell,
-/// the lines of box drawing, braille and emoji; then those that the bar's own pictures are made of
-/// too, the blocks of 4, 6 and 8 parts and the slanted shapes; and last those that only skins draw,
-/// but for `sixteenth`, which a graph of octants uses.
+/// The sets there are: first those that nearly every terminal draws, half blocks, blocks in eighths
+/// of a cell, the lines of box drawing, braille and emoji; then those that the bar's own pictures
+/// are made of too, the blocks of 4, 6 and 8 parts and the slanted shapes; and last those that only
+/// skins draw, but for `sixteenth`, which a graph of octants uses.
 /// `docs/skins.md` says which characters each one has.
 const SETS: [&str; 19] = [
     "half",
@@ -33,7 +32,6 @@ const SETS: [&str; 19] = [
     "large",
     "powerline",
 ];
-const BASELINE: usize = 5;
 /// The most letters of a terminal's name.
 const LONGEST: usize = 40;
 
@@ -42,9 +40,9 @@ const LONGEST: usize = 40;
 pub struct GlyphSets(u32);
 
 impl Default for GlyphSets {
-    /// The sets that every terminal is taken to have.
+    /// Those of a terminal that the user said nothing about: every one.
     fn default() -> GlyphSets {
-        GlyphSets((1 << BASELINE) - 1)
+        GlyphSets::all()
     }
 }
 
@@ -136,9 +134,8 @@ mod tests {
 
     #[test]
     fn only_the_named_sets_are_there() {
-        let baseline = ["half", "eighths", "box", "braille", "emoji"];
-        assert_eq!(named(""), baseline);
-        assert_eq!(named("huge"), baseline);
+        assert_eq!(named(""), SETS);
+        assert_eq!(named("huge"), SETS);
         assert_eq!(named("braille"), ["braille"]);
         assert_eq!(named(" Octant,half  huge,"), ["half", "octant"]);
         let mut host = MemHost::new();
