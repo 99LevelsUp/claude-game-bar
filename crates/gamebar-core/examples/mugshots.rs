@@ -1,7 +1,7 @@
 //! Shows the mugshots of the tests at some heights, and how long they take.
 //!
-//! `mugshots [file.html]`: with a file, draws them there with the sets that every terminal has and
-//! with all of them.
+//! `mugshots [file.html]`: with a file, draws them there with the sets that nearly every terminal
+//! has and with all of them.
 
 use std::fmt::Write;
 use std::hint::black_box;
@@ -15,6 +15,7 @@ use gamebar_core::raster::shapes::shape;
 use gamebar_core::raster::tile::{Job, Tile, convert, fit};
 
 const ROWS: [usize; 3] = [3, 5, 16];
+const PLAIN: &str = "half,eighths";
 const ALL: &str = "half,eighths,quadrant,sextant,wedge,octant";
 
 fn tile(file: &[u8], rows: usize) -> Tile {
@@ -80,7 +81,7 @@ fn main() {
         let start = Instant::now();
         let tiles: Vec<_> = files.iter().map(|file| tile(file, rows)).collect();
         let converted = start.elapsed() / files.len() as u32;
-        for (name, sets) in [("baseline", ""), ("all sets", ALL)] {
+        for (name, sets) in [("plain", PLAIN), ("all sets", ALL)] {
             let mut picker = Picker::default();
             picker.use_sets(GlyphSets::named(sets).unwrap_or_default());
             let mut pass = |tile: &Tile| {
@@ -107,7 +108,10 @@ fn main() {
         "<!DOCTYPE html><meta charset=utf-8><style>body{background:#101010;color:#ccc;font:14px \
          sans-serif}svg{margin:0 20px 12px 0}</style>",
     );
-    for (name, sets) in [("What every terminal has", ""), ("All block sets", ALL)] {
+    for (name, sets) in [
+        ("What nearly every terminal has", PLAIN),
+        ("All block sets", ALL),
+    ] {
         let _ = write!(html, "<h2>{name}</h2>");
         let mut picker = Picker::default();
         picker.use_sets(GlyphSets::named(sets).unwrap_or_default());

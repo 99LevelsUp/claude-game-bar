@@ -24,6 +24,8 @@ use crate::skins::source::Source;
 const FILE: &str = "settings.toml";
 /// The lock of whoever changes them.
 pub const LOCK: &str = "settings.lock";
+/// The table of the glyph sets that are switched off, by the terminal's name.
+const GLYPHS_OFF: &str = "glyphs_off";
 /// The largest file that is read or written.
 const MOST: usize = 1024 * 1024;
 /// How the names of the files begin that say what the user was told already.
@@ -42,7 +44,8 @@ pub struct Settings {
     pub pins: BTreeMap<String, String>,
     /// Whether newer versions of the others are installed.
     pub auto_update: bool,
-    /// The glyph sets that each terminal draws, by its name.
+    /// The glyph sets that each terminal draws, by its name. The file names those that are
+    /// switched off, so a set that a later version adds is on.
     pub glyphs: BTreeMap<String, GlyphSets>,
 }
 
@@ -72,17 +75,19 @@ impl Settings {
             let version = version.as_str().unwrap_or_default();
             (name.to_owned(), version.to_owned())
         };
-        let sets = |(terminal, sets): (&str, &Item)| {
-            let names = sets.as_array()?.iter().filter_map(Value::as_str);
-            let sets = GlyphSets::named(&names.collect::<Vec<_>>().join(" "))?;
-            Some((terminal.to_owned(), sets))
+        let sets = |(terminal, off): (&str, &Item)| {
+            let names = off.as_array()?.iter().filter_map(Value::as_str);
+            let off = GlyphSets::named(&names.collect::<Vec<_>>().join(" "));
+            let all = GlyphSets::all();
+            let left = off.map_or(Some(all), |off| all.without(off))?;
+            Some((terminal.to_owned(), left))
         };
         Settings {
             skin: text("skin"),
             sources: sources.filter_map(Source::parse).collect(),
             pins: entries("pins").map(pin).collect(),
             auto_update: doc.get("auto_update").and_then(Item::as_bool) != Some(false),
-            glyphs: entries("glyphs").filter_map(sets).collect(),
+            glyphs: entries(GLYPHS_OFF).filter_map(sets).collect(),
         }
     }
 }
@@ -226,11 +231,17 @@ pub fn choose_glyphs(
     change(dir, |doc| {
         match edit(Settings::of(doc).glyphs.get(terminal).copied()) {
             Ok(Some(sets)) => {
-                let names: Array = sets.names().collect();
-                table_in(doc, "glyphs").insert(terminal, Item::Value(names.into()));
+                let off = GlyphSets::all().without(sets);
+                let mut names: Array = off.into_iter().flat_map(GlyphSets::names).collect();
+                let table = table_in(doc, GLYPHS_OFF);
+                let old = table.get(terminal).and_then(Item::as_array);
+                // A newer version may have switched off a set that this one does not know.
+                let unknown = old.into_iter().flatten().filter_map(Value::as_str);
+                names.extend(unknown.filter(|name| GlyphSets::named(name).is_none()));
+                table.insert(terminal, Item::Value(names.into()));
             }
             Ok(None) => {
-                if let Some(glyphs) = doc.get_mut("glyphs").and_then(Item::as_table_like_mut) {
+                if let Some(glyphs) = doc.get_mut(GLYPHS_OFF).and_then(Item::as_table_like_mut) {
                     glyphs.remove(terminal);
                 }
             }
