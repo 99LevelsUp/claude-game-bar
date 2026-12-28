@@ -102,7 +102,8 @@ colours at most, one of the glyph and one behind it, whatever lies on top of wha
 No program can ask a terminal which characters its font has, so every set counts as there until the
 user switches it off in `/game-bar settings`. The room of a surface function has the answer:
 `room.glyphs.circle` is true where circles may be drawn. Always have something plainer for the others.
-The elements and the images do that by themselves with the first nine sets.
+The elements and the images do that by themselves with the first nine sets, and a graph of octants
+with `sixteenth` too.
 
 | Set | Characters |
 |---|---|
@@ -118,7 +119,7 @@ The elements and the images do that by themselves with the first nine sets.
 | `circle` | halves and quarters of a disc, U+1FBE8–U+1FBEF |
 | `shade` | `░▒▓` and half cells of shade, U+1FB8C–U+1FB90 |
 | `separated` | blocks of 4 and 6 parts with gaps, U+1CC21–U+1CC2F and U+1CE51–U+1CE8F |
-| `sixteenth` | a sixteenth of a cell, and longer pieces at its edges, U+1CE90–U+1CEAF |
+| `sixteenth` | a sixteenth of a cell, and longer pieces at its edges, U+1CE90–U+1CEAF; a graph of octants draws a single dot with it, and without it as two |
 | `large` | pieces of letters that are several cells high, U+1CE1A–U+1CE50 |
 | `powerline` | pointed, round and slanted ends, U+E0B0–U+E0BF |
 

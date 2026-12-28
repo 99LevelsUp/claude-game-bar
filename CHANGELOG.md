@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   five were, and pictures stayed coarse until you had chosen the others. What was chosen in a beta
   is not taken over.
 
+### Fixed
+
+- The graph of tools in the skin `doom` 1.2.1 is empty for no tool, one dot high for one and two for
+  two (a single one needs the glyph set `sixteenth`, see below). Up to four tools are exact, and sixteen or more fill its eight dots.
+- A graph of octants draws a single dot beside an empty place as one dot where the glyph set
+  `sixteenth` is on. It was always as high as two.
+
 ## [4.0.0-beta.3] - 2026-12-27
 
 ### Added
