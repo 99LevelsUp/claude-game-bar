@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0-beta.4] - 2026-12-28
+
 ### Changed
 
 - Every glyph set is on until you switch it off for a terminal in `/game-bar settings`. Before, only
