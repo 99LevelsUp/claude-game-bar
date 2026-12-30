@@ -288,7 +288,7 @@ end
 
 local by_width = responsive { [0] = low, [80] = wide }
 surfaces.under = function(room: Room): Element?
-	if vars.show == "graphs" then
+	if vars.graphs then
 		return graphs
 	end
 	return if room.ch_height < 5 then low(room) else by_width(room)

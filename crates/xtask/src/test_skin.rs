@@ -9,21 +9,21 @@ use crate::frames::Skin;
 use crate::golden::repository;
 use crate::play::play;
 
-/// The skin as it is after `/game-bar skin set test show <page>`.
-fn showing(page: &str) -> Skin {
+/// The skin as it is after `/game-bar skin set test graphs <is_on>`.
+fn with_graphs(is_on: bool) -> Skin {
     let mut skin = Skin::open(&repository().join("skins/test")).unwrap();
     let mut vars = skin.manifest.vars.iter_mut();
-    let show = vars.find(|v| v.param.name == "show").unwrap();
-    show.param.default = Some(Literal::from(page));
+    let graphs = vars.find(|v| v.param.name == "graphs").unwrap();
+    graphs.param.default = Some(Literal::Flag(is_on));
     skin
 }
 
 /// Its frames of `seconds`, without their colours.
-fn frames(page: &str, size: (usize, usize), seconds: u32) -> Vec<Vec<String>> {
+fn frames(is_on: bool, size: (usize, usize), seconds: u32) -> Vec<Vec<String>> {
     let mut frames = Vec::new();
     let steps = [(Values::default(), seconds)];
     play(
-        &showing(page),
+        &with_graphs(is_on),
         size,
         GlyphSets::default(),
         &steps,
@@ -49,7 +49,7 @@ fn heights(lines: &[Vec<char>]) -> Vec<u32> {
 #[test]
 fn numbers_run_through_the_graphs_from_nothing_to_the_top() {
     // One round is 38 numbers, two a second.
-    let frames = frames("graphs", (120, 5), 19);
+    let frames = frames(true, (120, 5), 19);
     let last = frames.last().unwrap();
     for title in ["octant", "braille", "block"] {
         assert!(last[0].contains(title), "{last:#?}");
@@ -67,13 +67,14 @@ fn numbers_run_through_the_graphs_from_nothing_to_the_top() {
 #[test]
 fn the_graphs_fit_every_room() {
     for size in [(20, 1), (58, 3), (80, 5), (300, 9)] {
-        let frames = frames("graphs", size, 40);
+        let frames = frames(true, size, 40);
         assert!(frames.last().unwrap()[0].contains("octant"), "{size:?}");
     }
 }
 
 #[test]
-fn any_other_page_is_the_whole_skin() {
-    assert_eq!(frames("all", (200, 5), 2), frames("something", (200, 5), 2));
-    assert!(frames("all", (200, 5), 2) != frames("graphs", (200, 5), 2));
+fn the_graphs_take_the_place_of_the_rest() {
+    let [without, with] = [false, true].map(|is_on| frames(is_on, (200, 5), 2).pop().unwrap());
+    assert!(without.concat().contains("clicks 0"), "{without:#?}");
+    assert!(!with.concat().contains("clicks"), "{with:#?}");
 }

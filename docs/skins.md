@@ -62,7 +62,7 @@ the functions took and what is wrong.
 
 `/game-bar skin dev <skin>` makes a copy of a downloaded skin to go on from; yours is drawn instead of
 the download from then on. `skins/minimal/` in this repository is a small complete skin, and
-`skins/test/` uses everything there is at least once, and after `/game-bar skin set test show graphs`
+`skins/test/` uses everything there is at least once, and after `/game-bar skin set test graphs true`
 it runs made-up numbers through graphs of each style instead. `skins/doom/` is a large one, with a picture that
 changes, from DOOM (1993), id Software, and panels that give way to it. `skins/minecraft/` has a chat that
 is made of what changes in the metrics, and a slot that moves to what just happened.

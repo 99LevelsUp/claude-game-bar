@@ -3,10 +3,10 @@ version = "1.1.0"
 description = "Every element, property and metric at once. For checking the bar, not for looking at it."
 contract = 1
 
-[vars.show]
-type = "string"
-description = "What it shows: all, or graphs with made-up numbers that run through them."
-default = "all"
+[vars.graphs]
+type = "boolean"
+description = "Shows graphs alone, with made-up numbers that run through them."
+default = false
 
 [vars.title]
 type = "string"

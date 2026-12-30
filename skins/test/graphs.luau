@@ -64,7 +64,7 @@ local page = grid {
 animate(function()
 	local at, values = 0, {} :: { number }
 	while true do
-		if vars.show == "graphs" then
+		if vars.graphs then
 			at = at % #round + 1
 			table.insert(values, round[at])
 			if #values > KEPT then
