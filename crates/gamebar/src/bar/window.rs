@@ -6,18 +6,37 @@
 //! the same in the chat.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use gamebar_core::cells::printable;
 use gamebar_core::glyph_sets::GlyphSets;
+use gamebar_core::lua::{Key, Literal, ParamKind, Stored};
+use gamebar_core::skin_manifest::Declared;
+use gamebar_core::text::JoinedEmoji;
+use semver::Version;
 use serde_json::{Value, json};
 
 use super::Out;
 use super::lines::BarLine;
 use crate::settings;
+use crate::skins::data_folder;
+use crate::vars_store::VarsStore;
 
-/// The tabs: the name that a command has, and the title.
-const TABS: [(&str, &str); 1] = [(GLYPHS, "Glyphs")];
+/// A tab: the name that a command has, and the title.
+type Tab = (&'static str, &'static str);
 pub const GLYPHS: &str = "glyphs";
+/// The tab of the skin that is drawn, which is there only when something can be set in it.
+pub const SKIN: &str = "skin";
+
+const NOTHING: &str = "the skin that is drawn has nothing to set";
+
+/// The most settings of a skin that the window shows, and characters of a description and a value.
+const ROWS: usize = 50;
+const DESCRIPTION: usize = 300;
+const VALUE: usize = 200;
+/// From this many looks in a row on, a file counts as one that cannot be read: an editor may be in
+/// the middle of saving at a single one.
+const UNREADABLE: u32 = 2;
 
 /// Some glyphs of each set that are used, as neighbours, so that gaps between them show.
 const SAMPLES: [(&str, &str); 19] = [
@@ -77,55 +96,176 @@ struct Glyphs {
     is_overruled: bool,
 }
 
+/// What can be set in a skin.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settable {
+    pub name: String,
+    pub version: Version,
+    pub vars: Vec<Declared>,
+}
+
+/// The skin that is drawn, and what is set in it.
+struct Drawn {
+    skin: Arc<Settable>,
+    /// Its file, once the window has shown it.
+    file: Option<File>,
+}
+
+/// The file with what is set in a skin.
+struct File {
+    store: VarsStore,
+    /// What it said when that was last known.
+    values: Arc<Stored>,
+    /// How many looks in a row could not tell what is in it.
+    failed: u32,
+}
+
+impl Drawn {
+    fn window(&mut self, dir: &Path) -> Window {
+        let file = match &mut self.file {
+            Some(file) => {
+                file.failed += 1;
+                if let Some(now) = file.store.now() {
+                    file.values = now;
+                    file.failed = 0;
+                }
+                file
+            }
+            none => {
+                let (store, values, warning) = VarsStore::open(data_folder(dir, &self.skin.name));
+                let failed = if warning.is_some() { UNREADABLE } else { 0 };
+                none.insert(File {
+                    store,
+                    values,
+                    failed,
+                })
+            }
+        };
+        let mut window = Window::skin(&self.skin, &file.values);
+        if file.failed >= UNREADABLE {
+            let note = "What is saved cannot be read now, so this may not be what is set.";
+            window.notes.push(note.into());
+        }
+        window
+    }
+}
+
+/// What the window was last told, and what that is by.
+struct Told {
+    tab: &'static str,
+    drawn: Option<Drawn>,
+    glyphs: Option<Glyphs>,
+    window: Option<Window>,
+}
+
 /// Tells the mod what the settings window shows.
 #[derive(Clone)]
 pub struct Windows {
     out: Out,
-    told: Arc<Mutex<Option<Glyphs>>>,
+    told: Arc<Mutex<Told>>,
 }
 
 impl Windows {
     pub fn new(out: Out) -> Windows {
+        let told = Told {
+            tab: GLYPHS,
+            drawn: None,
+            glyphs: None,
+            window: None,
+        };
         Windows {
             out,
-            told: Arc::default(),
+            told: Arc::new(Mutex::new(told)),
         }
+    }
+
+    fn told(&self) -> MutexGuard<'_, Told> {
+        self.told.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `skin` is drawn now; None for one without a manifest. Says whether another one was before.
+    pub fn draws(&self, skin: Option<&Arc<Settable>>) -> bool {
+        let skin = skin.filter(|skin| !skin.vars.is_empty());
+        let mut told = self.told();
+        if told.drawn.as_ref().map(|d| &d.skin) == skin {
+            return false;
+        }
+        told.drawn = skin.map(|skin| Drawn {
+            skin: skin.clone(),
+            file: None,
+        });
+        if skin.is_none() {
+            told.tab = GLYPHS;
+        }
+        true
+    }
+
+    /// The name of the skin that is drawn, when something can be set in it.
+    pub fn skin(&self) -> Result<String, String> {
+        let told = self.told();
+        let name = told.drawn.as_ref().map(|d| d.skin.name.clone());
+        name.ok_or_else(|| NOTHING.into())
+    }
+
+    /// Shows the tab `tab` from now on.
+    pub fn open(&self, tab: &'static str) -> Result<(), String> {
+        let mut told = self.told();
+        if tab == SKIN && told.drawn.is_none() {
+            return Err(NOTHING.into());
+        }
+        told.tab = tab;
+        Ok(())
     }
 
     /// Tells the window by the settings in `dir` as they are now, when that is another one than the
     /// last.
     pub fn tell(&self, dir: &Path, terminal: &str, is_overruled: bool) -> Result<Window, String> {
         // Held while the settings are read: of two threads, the later one tells the later state.
-        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut told = self.told();
         let glyphs = Glyphs {
             terminal: terminal.to_owned(),
             confirmed: settings::read(dir)?.glyphs.get(terminal).copied(),
             is_overruled,
         };
-        let window = Window::glyphs(&glyphs);
-        if told.as_ref() != Some(&glyphs) {
+        let is_skin = told.tab == SKIN;
+        let window = match &mut told.drawn {
+            Some(drawn) if is_skin => drawn.window(dir),
+            drawn => Window::glyphs(&glyphs, drawn.is_some()),
+        };
+        told.glyphs = Some(glyphs);
+        if told.window.as_ref() != Some(&window) {
             self.out.say(&BarLine::Window(&window));
-            *told = Some(glyphs);
+            told.window = Some(window.clone());
         }
         Ok(window)
     }
 
-    /// The terminal, when the window says that nothing decides on its glyphs yet.
+    /// The terminal, when nothing decides on its glyphs yet.
     pub fn undecided(&self) -> Option<String> {
-        let told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
-        let glyphs = told.as_ref()?;
+        let told = self.told();
+        let glyphs = told.glyphs.as_ref()?;
         let is_open = glyphs.confirmed.is_none() && !glyphs.is_overruled;
         is_open.then(|| glyphs.terminal.clone())
     }
 }
 
-/// A line that can be switched on and off.
+/// How a line is changed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Control {
+    /// Its command switches it, on or off as it is not now.
+    Switch(bool),
+    /// Its command takes what is written into the field, which holds this now.
+    Field(String),
+    /// Not in the window.
+    Fixed,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
-    pub name: &'static str,
-    pub sample: &'static str,
-    pub is_on: bool,
-    /// What to write after `/game-bar` to switch it.
+    pub name: String,
+    pub sample: String,
+    pub control: Control,
+    /// What to write after `/game-bar` to change it.
     pub command: String,
 }
 
@@ -133,12 +273,51 @@ pub struct Row {
 pub struct Window {
     /// The name of the tab that is shown.
     pub tab: &'static str,
+    pub tabs: Vec<Tab>,
     pub notes: Vec<String>,
     pub rows: Vec<Row>,
+    /// What to write after `/game-bar` to change any of the rows.
+    pub change: String,
+}
+
+/// The tabs there are.
+fn tabs(has_skin: bool) -> Vec<Tab> {
+    let skin = has_skin.then_some((SKIN, "Skin"));
+    [(GLYPHS, "Glyphs")].into_iter().chain(skin).collect()
+}
+
+/// `text` of a skin as one line that may be shown, with at most `most` characters.
+fn shown(text: &str, most: usize) -> String {
+    let text = text.replace(char::is_whitespace, " ");
+    let text = printable(&text, JoinedEmoji::Together);
+    if text.chars().count() <= most {
+        return text.into();
+    }
+    text.chars().take(most - 1).chain(['…']).collect()
+}
+
+/// `value` as it is written into a field and read back from there.
+fn field(value: Option<&Literal>) -> Option<String> {
+    let text = match value {
+        None => String::new(),
+        Some(value @ Literal::Text(text)) => match std::str::from_utf8(text) {
+            // What starts with a quote is read as one in quotes.
+            Ok(text)
+                if text.trim() == text
+                    && !text.starts_with(['"', '\''])
+                    && shown(text, usize::MAX) == text =>
+            {
+                text.into()
+            }
+            _ => value.write(),
+        },
+        Some(value) => value.write(),
+    };
+    (shown(&text, VALUE) == text).then_some(text)
 }
 
 impl Window {
-    fn glyphs(glyphs: &Glyphs) -> Window {
+    fn glyphs(glyphs: &Glyphs, has_skin: bool) -> Window {
         let Glyphs {
             terminal,
             confirmed,
@@ -163,37 +342,101 @@ impl Window {
             );
         }
         let sets = confirmed.unwrap_or_default();
-        let row = |(name, sample)| {
+        let row = |(name, sample): (&str, &str)| {
             let is_on = sets.has(name);
             let then = if is_on { "off" } else { "on" };
             Row {
-                name,
-                sample,
-                is_on,
+                name: name.into(),
+                sample: sample.into(),
+                control: Control::Switch(is_on),
                 command: format!("settings {GLYPHS} {then} {name}"),
             }
         };
         Window {
             tab: GLYPHS,
+            tabs: tabs(has_skin),
             notes,
             rows: SAMPLES.map(row).into(),
+            change: format!("settings {GLYPHS} on|off <set>..."),
+        }
+    }
+
+    fn skin(skin: &Settable, values: &Stored) -> Window {
+        let Settable {
+            name,
+            version,
+            vars,
+        } = skin;
+        let mut notes = vec![format!(
+            "The settings of the skin {name} {version}. They hold for every session that draws it."
+        )];
+        if vars.len() > ROWS {
+            let more = vars.len() - ROWS;
+            notes.push(format!("And {more} more: /game-bar skin params {name}"));
+        }
+        let row = |declared: &Declared| {
+            let param = &declared.param;
+            let is_right = |value: &&Literal| param.kind.has(value);
+            let value = values.get(&Key::from(param.name.as_str())).filter(is_right);
+            let default = param.default.as_ref();
+            let mut sample = shown(&declared.description, DESCRIPTION);
+            if let Some(default) = default.filter(|_| value.is_some_and(|v| Some(v) != default)) {
+                let default = shown(&default.write(), VALUE);
+                sample.push_str(&format!(" ({default} by default)"));
+            }
+            let value = value.or(default);
+            if value.is_none() {
+                sample.push_str(" (not set)");
+            }
+            // With the skin: another one may be drawn when the command comes.
+            let mut command = format!("settings {SKIN} {name}/{}", param.name);
+            let control = if param.kind == ParamKind::Flag {
+                let is_on = value == Some(&Literal::Flag(true));
+                command.push_str(if is_on { " false" } else { " true" });
+                Control::Switch(is_on)
+            } else if let Some(text) = field(value) {
+                Control::Field(text)
+            } else {
+                sample.push_str(&format!(
+                    " (not to be changed here: /game-bar skin params {name})"
+                ));
+                Control::Fixed
+            };
+            Row {
+                name: param.name.clone(),
+                sample,
+                control,
+                command,
+            }
+        };
+        Window {
+            tab: SKIN,
+            tabs: tabs(true),
+            notes,
+            rows: vars.iter().take(ROWS).map(row).collect(),
+            change: format!("settings {SKIN} {name}/<variable> <value>"),
         }
     }
 
     /// The window as the mod takes it.
     pub fn json(&self) -> Value {
-        let tab = |(name, title)| json!({ "name": name, "title": title, "command": format!("settings {name}") });
+        let tab = |(name, title): &Tab| json!({ "name": name, "title": title, "command": format!("settings {name}") });
         let row = |row: &Row| {
-            json!({
+            let mut line = json!({
                 "name": row.name,
                 "sample": row.sample,
-                "isOn": row.is_on,
                 "command": row.command,
-            })
+            });
+            match &row.control {
+                Control::Switch(is_on) => line["isOn"] = json!(is_on),
+                Control::Field(text) => line["value"] = json!(text),
+                Control::Fixed => {}
+            }
+            line
         };
         json!({
             "tab": self.tab,
-            "tabs": TABS.map(tab),
+            "tabs": self.tabs.iter().map(tab).collect::<Vec<_>>(),
             "notes": self.notes,
             "rows": self.rows.iter().map(row).collect::<Vec<_>>(),
         })
@@ -201,21 +444,37 @@ impl Window {
 
     /// The window in lines of text, with what to write to change something.
     pub fn lines(&self) -> Vec<String> {
-        let mark = |row: &Row| if row.is_on { 'x' } else { ' ' };
-        let row = |row: &Row| format!("[{}] {:<9} {}", mark(row), row.name, row.sample);
+        let width = self.rows.iter().map(|row| row.name.len()).max();
+        let width = width.unwrap_or_default();
+        let row = |Row {
+                       name,
+                       sample,
+                       control,
+                       ..
+                   }: &Row| match control {
+            Control::Switch(is_on) => {
+                let mark = if *is_on { 'x' } else { ' ' };
+                format!("[{mark}] {name:<width$} {sample}")
+            }
+            Control::Field(text) => format!("{name} = {text}: {sample}"),
+            Control::Fixed => format!("{name}: {sample}"),
+        };
         let mut out = self.notes.clone();
         out.extend(self.rows.iter().map(row));
-        out.push(format!("/game-bar settings {} on|off <set>...", self.tab));
+        out.push(format!("/game-bar {}", self.change));
+        let others = self.tabs.iter().filter(|(name, _)| *name != self.tab);
+        out.extend(others.map(|(name, _)| format!("/game-bar settings {name}")));
         out
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gamebar_core::cells::printable;
     use gamebar_core::raster::shapes::Shapes;
-    use gamebar_core::text::{JoinedEmoji, vlen};
+    use gamebar_core::skin_manifest::Manifest;
+    use gamebar_core::text::vlen;
 
+    use super::super::command::value_of;
     use super::*;
 
     #[test]
@@ -259,23 +518,127 @@ mod tests {
     #[test]
     fn a_row_switches_to_what_it_is_not() {
         let of = |confirmed, is_overruled| {
-            Window::glyphs(&Glyphs {
+            let glyphs = Glyphs {
                 terminal: "t".into(),
                 confirmed,
                 is_overruled,
-            })
+            };
+            Window::glyphs(&glyphs, false)
         };
         let window = of(GlyphSets::named("half octant"), false);
         let command = |name: &str| {
             let row = window.rows.iter().find(|row| row.name == name).unwrap();
-            (row.is_on, row.command.as_str())
+            (row.control.clone(), row.command.as_str())
         };
-        assert_eq!(command("octant"), (true, "settings glyphs off octant"));
-        assert_eq!(command("emoji"), (false, "settings glyphs on emoji"));
+        assert_eq!(
+            command("octant"),
+            (Control::Switch(true), "settings glyphs off octant")
+        );
+        assert_eq!(
+            command("emoji"),
+            (Control::Switch(false), "settings glyphs on emoji")
+        );
         assert!(window.lines().iter().any(|l| l.starts_with("[x] octant ")));
         assert!(!window.lines().concat().contains("GAMEBAR_GLYPHS"));
         let window = of(None, true);
         assert!(window.lines().concat().contains("GAMEBAR_GLYPHS"));
-        assert!(window.rows.iter().all(|row| row.is_on));
+        let is_on = |row: &Row| row.control == Control::Switch(true);
+        assert!(window.rows.iter().all(is_on));
+    }
+
+    fn settings(vars: &str, values: &[(&str, Literal)]) -> Window {
+        let manifest =
+            format!("name = 'a'\nversion = '1.2.3'\ndescription = 'x'\ncontract = 1\n{vars}");
+        let manifest = Manifest::parse(&manifest).unwrap();
+        let skin = Settable {
+            name: manifest.name,
+            version: manifest.version,
+            vars: manifest.vars,
+        };
+        let values = values.iter().map(|(k, v)| (Key::from(*k), v.clone()));
+        Window::skin(&skin, &values.collect())
+    }
+
+    #[test]
+    fn a_skins_settings_are_switched_or_written() {
+        let vars = "[vars.wide]\ntype = 'boolean'\ndescription = 'Wide.'\ndefault = true\n\
+                    [vars.most]\ntype = 'number'\ndescription = 'Most.'\ndefault = 5\n\
+                    [vars.title]\ntype = 'string'\ndescription = 'Title.'\n";
+        let window = settings(vars, &[]);
+        let row = |window: &Window, n: usize| {
+            let Row {
+                control,
+                sample,
+                command,
+                ..
+            } = window.rows[n].clone();
+            (control, sample, command)
+        };
+        let is = |control, sample: &str, command: &str| (control, sample.into(), command.into());
+        let on = is(Control::Switch(true), "Wide.", "settings skin a/wide false");
+        assert_eq!(row(&window, 0), on);
+        let five = is(Control::Field("5".into()), "Most.", "settings skin a/most");
+        assert_eq!(row(&window, 1), five);
+        let none = is(
+            Control::Field(String::new()),
+            "Title. (not set)",
+            "settings skin a/title",
+        );
+        assert_eq!(row(&window, 2), none);
+
+        // One of another type counts as not there.
+        let values = [
+            ("wide", Literal::Flag(false)),
+            ("most", Literal::from("many")),
+            ("title", Literal::from("so it is")),
+        ];
+        let window = settings(vars, &values);
+        let off = is(
+            Control::Switch(false),
+            "Wide. (true by default)",
+            "settings skin a/wide true",
+        );
+        assert_eq!(row(&window, 0), off);
+        assert_eq!(row(&window, 1), five);
+        assert_eq!(row(&window, 2).0, Control::Field("so it is".into()));
+        let lines = window.lines();
+        assert!(
+            lines.contains(&"title = so it is: Title.".into()),
+            "{lines:#?}"
+        );
+        assert!(lines.contains(&"/game-bar settings glyphs".into()));
+    }
+
+    #[test]
+    fn a_skins_text_is_shown_as_one_line_without_escapes() {
+        let vars = format!(
+            "[vars.a]\ntype = 'string'\ndescription = \"one\\ntwo \\u001b[31mred{}\"\n",
+            "x".repeat(5000)
+        );
+        let of = |text: &str| {
+            let row = settings(&vars, &[("a", text.into())]).rows.remove(0);
+            assert!(row.sample.starts_with("one two "), "{}", row.sample);
+            assert!(!row.sample.contains(char::is_control));
+            assert!(row.sample.chars().count() < DESCRIPTION + 100);
+            row.control
+        };
+        for text in ["'a", "\"", " a ", "a\nb", "\u{1b}[31m"] {
+            let Control::Field(field) = of(text) else {
+                panic!("{text:?} has no field");
+            };
+            assert!(!field.contains(char::is_control), "{field:?}");
+            assert_eq!(value_of(ParamKind::Text, &field), Ok(text.into()));
+        }
+        // A cut value would be saved as it is cut.
+        assert_eq!(of(&"x".repeat(VALUE + 1)), Control::Fixed);
+        assert_ne!(of(&"x".repeat(VALUE)), Control::Fixed);
+    }
+
+    #[test]
+    fn a_skin_with_very_many_settings_shows_the_first_ones() {
+        let one = |n: usize| format!("[vars.v{n}]\ntype = 'number'\ndescription = 'x'\n");
+        let window = settings(&(0..ROWS + 3).map(one).collect::<String>(), &[]);
+        assert_eq!(window.rows.len(), ROWS);
+        assert!(window.notes[1].contains("3 more: /game-bar skin params a"));
     }
 }

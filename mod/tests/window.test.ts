@@ -1,6 +1,7 @@
 // `/game-bar settings`: the window whose content the bar sends.
 import { expect, test } from 'claude-code/testing'
 
+import type { GameBarWindow } from '../types'
 import { type FakeChild, fakeHost, greeted, type Host, PLUGIN, run, settle, statusLine } from './fake'
 
 const PANE = {
@@ -19,7 +20,7 @@ const windowWith = (isOn: boolean) => ({
 })
 
 /** Answers the newest command that the bar was sent: with a window, or with why there is none. */
-async function reply(host: Host, child: FakeChild, answer: ReturnType<typeof windowWith> | string) {
+async function reply(host: Host, child: FakeChild, answer: GameBarWindow | string) {
   await settle(host)
   const last = child.sent.filter(l => l.type === 'command').at(-1)
   const hasWindow = typeof answer !== 'string'
@@ -55,6 +56,75 @@ test('the window shows what the bar says, and a press changes it', async ($, on)
   expect(host.toasts.at(-1)?.text).toBe('one has to stay')
   expect((await pane.find({ key: 'glyphs-octant' }))?.text).toContain('[x] octant')
   await pane.unmount()
+  await ui.unmount()
+})
+
+const skinWindow = (title: string, skin = 'test') => ({
+  tab: 'skin',
+  tabs: [
+    { name: 'glyphs', title: 'Glyphs', command: 'settings glyphs' },
+    { name: 'skin', title: 'Skin', command: 'settings skin' },
+  ],
+  notes: ['The settings of the skin test.'],
+  rows: [
+    { name: 'graphs', sample: 'Shows graphs alone.', isOn: false, command: 'settings skin test/graphs true' },
+    { name: 'title', sample: 'What it says.', value: title, command: `settings skin ${skin}/title` },
+    { name: 'long', sample: 'Too long.', command: 'settings skin test/long' },
+  ],
+})
+
+test('a field sends what is written into it, and a line that is neither can only be read', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  const child = await greeted(host)
+  const pane = await $.ui.mount(PANE)
+  child.say({ type: 'window', window: skinWindow('old') })
+  await settle(host)
+  expect((await pane.find({ key: 'skin-graphs' }))?.text).toContain('[ ] graphs')
+  expect(await pane.find({ type: 'Text', text: /What it says/ })).toBeTruthy()
+  expect(await pane.find({ key: 'skin-long' })).toBeFalsy()
+  expect(await pane.find({ type: 'Text', text: /Too long/ })).toBeTruthy()
+
+  for (const [text, sent] of [
+    ['two  words', 'settings skin test/title two  words'],
+    [' ', 'settings skin test/title ""'],
+  ] as const) {
+    const written = pane.input({ key: 'settings skin test/title', text })
+    expect(await reply(host, child, skinWindow(text))).toBe(sent)
+    await written
+  }
+  const refused = pane.input({ key: 'settings skin test/title', text: 'x' })
+  await reply(host, child, 'title stays as it is')
+  await refused
+  expect(host.toasts.at(-1)?.text).toBe('title stays as it is')
+
+  // The field of another skin is another field, though its setting has the same name.
+  child.say({ type: 'window', window: skinWindow('its', 'other') })
+  await settle(host)
+  expect(await pane.find({ key: 'settings skin test/title' })).toBeFalsy()
+  expect(await pane.find({ key: 'settings skin other/title' })).toBeTruthy()
+  await pane.unmount()
+  await ui.unmount()
+})
+
+test('the tab that is shown stands in a frame on a line as wide as the window', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  const child = await greeted(host)
+  child.say({ type: 'window', window: skinWindow('x') })
+  await settle(host)
+  const pane = await $.ui.mount(PANE)
+  expect(await pane.find({ type: 'Text', text: /^ {11}╭──────╮$/ })).toBeTruthy()
+  expect(await pane.find({ type: 'Text', text: /^─{11}╯ {6}╰─{31}$/ })).toBeTruthy()
+  const pressed = pane.press({ key: 'tab-glyphs' })
+  expect(await reply(host, child, windowWith(true))).toBe('settings glyphs')
+  await pressed
+  expect(await pane.find({ type: 'Text', text: /^ ╭────────╮$/ })).toBeTruthy()
+  await pane.unmount()
+
+  const narrow = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 5 } })
+  expect(await narrow.find({ type: 'Text', text: /^─╯ {3}$/ })).toBeTruthy()
+  await narrow.unmount()
   await ui.unmount()
 })
 

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The settings window has a tab `Skin` with what can be set in the skin that is drawn: switches for
+  yes and no, fields for numbers and texts. It is there only when the skin has settings.
+  `/game-bar settings skin <variable> <value>` does the same.
+
+### Changed
+
+- The tabs of the settings window look like tabs: the one that is shown stands in a frame on a line
+  across the window.
+
 ## [4.0.0-beta.4] - 2026-12-28
 
 ### Changed

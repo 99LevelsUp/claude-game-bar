@@ -878,28 +878,44 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
     if (e.surface !== 'terminal') return next(e)
-    const { Box, Text, Button } = $.ui.resolve(e)
+    const { Box, Text, Button, Input } = $.ui.resolve(e)
     const { value } = await $.state.get(WINDOW)
     if (!value || value.load !== LOAD) return h(Text, null, NO_WINDOW) as RenderElement
     const { tab, tabs, notes, rows } = value.window
     const button = (key: string, command: string, ...label: (string | RenderElement)[]) =>
       h(Button, { key, plain: true, onPress: () => press($, command) }, ...label) as RenderElement
-    const titles = tabs.map(t =>
-      button(`tab-${t.name}`, t.command, h(Text, { bold: t.name === tab, inverse: t.name === tab }, ` ${t.title} `) as RenderElement),
-    )
+    // The tab that is shown stands in a frame that is open to what is below it.
+    const edge = (left: string, middle: string, right: string, other: string) =>
+      tabs.map(t => (t.name === tab ? left + middle.repeat(t.title.length + 2) + right : other.repeat(t.title.length + 4))).join('')
+    const columns = Math.max(0, e.props.bodyColumns)
+    const titles = tabs.flatMap(t => {
+      const side = h(Text, null, t.name === tab ? '│' : ' ') as RenderElement
+      return [side, button(`tab-${t.name}`, t.command, h(Text, { bold: t.name === tab }, ` ${t.title} `) as RenderElement), side]
+    })
     const width = Math.max(0, ...rows.map(r => r.name.length))
-    const lines = rows.map(r =>
-      h(
+    const lines = rows.map(r => {
+      const key = `${tab}-${r.name}`
+      const name = r.name.padEnd(width)
+      if (r.value === undefined) {
+        const label = r.isOn === undefined ? h(Text, null, name) : button(key, r.command, `[${r.isOn ? 'x' : ' '}] ${name}`)
+        return h(Box, { flexDirection: 'row' }, label, h(Text, null, `  ${r.sample}`))
+      }
+      // Quotes make an empty text a value of its own.
+      const onSubmit = (text: string) => press($, `${r.command} ${text.trim() === '' ? '""' : text}`)
+      return h(
         Box,
-        { flexDirection: 'row' },
-        button(`${tab}-${r.name}`, r.command, `[${r.isOn ? 'x' : ' '}] ${r.name.padEnd(width)}`),
-        h(Text, null, `  ${r.sample}`),
-      ),
-    )
+        { flexDirection: 'column' },
+        // By its command, which names the skin: what is half written for one is not another's.
+        h(Input, { key: r.command, label: `${name} `, value: r.value, submitLabel: 'set', onSubmit }),
+        h(Text, { dimColor: true }, `  ${r.sample}`),
+      )
+    })
     return h(
       Box,
       { flexDirection: 'column' },
-      h(Box, { flexDirection: 'row' }, ...titles),
+      h(Text, null, ` ${edge('╭', '─', '╮', ' ')}`.slice(0, columns)),
+      h(Box, { flexDirection: 'row' }, h(Text, null, ' '), ...titles),
+      h(Text, null, `─${edge('╯', ' ', '╰', '─')}`.padEnd(columns, '─').slice(0, columns)),
       ...notes.flatMap(note => [h(Text, null, ' '), h(Text, { dimColor: true }, note)]),
       h(Text, null, ' '),
       ...lines,

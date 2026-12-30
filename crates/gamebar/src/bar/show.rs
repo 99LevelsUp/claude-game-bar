@@ -28,6 +28,7 @@ use gamebar_core::text::JoinedEmoji;
 
 use super::RenderInput;
 use super::render::rows_to_draw;
+use super::window::Settable;
 use crate::settings::SettingsFile;
 use crate::skin_package::SkinPackage;
 use crate::skins::folder::{Marker, SkinFolder, is_own};
@@ -70,7 +71,7 @@ type Room = (usize, usize, JoinedEmoji);
 
 /// The skin that was chosen.
 struct Chosen {
-    name: String,
+    settable: Arc<Settable>,
     path: PathBuf,
     package: Rc<SkinPackage>,
     /// Where it is from; None for the user's own.
@@ -87,7 +88,7 @@ impl Chosen {
         // is there.
         Marker::read(&self.path).as_ref() != Some(marker)
             || !store::note_use(&self.path)
-            || is_own(user_dir, &self.name)
+            || is_own(user_dir, &self.settable.name)
     }
 }
 
@@ -327,7 +328,12 @@ impl Show {
         playing.late = 0;
         let chosen = found.skin.map(|skin| {
             let params = skin.manifest.params();
-            let name = skin.manifest.name;
+            let settable = Arc::new(Settable {
+                name: skin.manifest.name,
+                version: skin.manifest.version,
+                vars: skin.manifest.vars,
+            });
+            let name = settable.name.clone();
             let dir = skins::data_folder(&playing.user_dir, &name);
             let (store, stored, warning) = VarsStore::open(dir);
             self.warnings.extend(warning);
@@ -345,7 +351,7 @@ impl Show {
             let package = SkinPackage::new(skin.path.clone(), skin.marker.is_none());
             let package = Rc::new(package.with_loader(Arc::clone(&self.wake)));
             playing.chosen = Some(Chosen {
-                name: name.clone(),
+                settable,
                 path: skin.path,
                 package: package.clone(),
                 marker: skin.marker,
@@ -421,6 +427,13 @@ impl Show {
         {
             playing.late += 1;
         }
+    }
+
+    /// What can be set in the skin that was chosen; None for the minimal one. Also while the chosen
+    /// one fails and the minimal one draws in its place: a setting may be what it fails by.
+    pub fn settable(&self) -> Option<&Arc<Settable>> {
+        let chosen = self.playing.as_ref()?.chosen.as_ref()?;
+        Some(&chosen.settable)
     }
 
     /// The user's directory, once the session has drawn.

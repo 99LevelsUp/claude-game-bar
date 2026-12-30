@@ -69,7 +69,9 @@ To write a skin, see [docs/skins.md](docs/skins.md).
 
 ## Settings and finer pictures
 
-`/game-bar settings` opens the settings window. Its tab **Glyphs** shows a sample of each set of glyphs that a skin may draw. All of them are on; switch off those that look wrong in your terminal, such as empty boxes or question marks. `quadrant`, `sextant`, `octant` and `wedge` make pictures such as the face of the `doom` skin much sharper; the sets below them, such as lines, slants and circles, are for skins that ask for them. A choice counts for every session in that terminal, within a second or two.
+`/game-bar settings` opens the settings window. Its tab **Skin** is there when something can be set in the skin that is drawn: press a line to switch it on or off, or write into a field and press Enter. It holds for every session that draws the skin.
+
+The tab **Glyphs** is the same for every skin. It shows a sample of each set of glyphs that a skin may draw. All of them are on; switch off those that look wrong in your terminal, such as empty boxes or question marks. `quadrant`, `sextant`, `octant` and `wedge` make pictures such as the face of the `doom` skin much sharper; the sets below them, such as lines, slants and circles, are for skins that ask for them. A choice counts for every session in that terminal, within a second or two.
 
 The same by command. In fullscreen the window opens and shows the result; elsewhere the answer is text:
 
@@ -78,6 +80,8 @@ The same by command. In fullscreen the window opens and shows the result; elsewh
 | `/game-bar settings glyphs` | shows the sets; outside fullscreen as text |
 | `/game-bar settings glyphs on\|off <set>...` | switches sets on or off, for example `off octant wedge` |
 | `/game-bar settings glyphs reset` | forgets what you chose for this terminal |
+| `/game-bar settings skin` | shows what can be set in the skin that is drawn; outside fullscreen as text |
+| `/game-bar settings skin <variable> <value>` | sets it, for example `graphs true` in the skin `test` |
 
 Over SSH the bar mostly knows a terminal only by its `TERM`, and within tmux only that it is tmux. A choice there counts for all such terminals alike.
 

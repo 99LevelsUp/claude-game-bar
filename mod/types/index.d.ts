@@ -28,12 +28,15 @@ export type GameBarView = {
   notice: string | null
 }
 
-/** One line of the settings window that can be switched. */
+/** One line of the settings window: a switch, a field to write into, or neither. */
 export type GameBarRow = {
   name: string
   sample: string
-  isOn: boolean
-  /** What to ask the bar to switch it, as after `/game-bar`. */
+  /** Whether the switch is on; only a switch has it. */
+  isOn?: boolean
+  /** What the field holds; only a field has it. */
+  value?: string
+  /** What to ask the bar to change it, as after `/game-bar`; what a field holds goes after it. */
   command: string
 }
 
