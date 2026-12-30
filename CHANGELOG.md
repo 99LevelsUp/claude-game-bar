@@ -12,11 +12,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The settings window has a tab `Skin` with what can be set in the skin that is drawn: switches for
   yes and no, fields for numbers and texts. It is there only when the skin has settings.
   `/game-bar settings skin <variable> <value>` does the same.
+- Ten more glyph sets in the settings window: shapes such as `■◐⬢`, arrows such as `→⟶⭢`, and signs
+  such as `★♚✔➤⏸①⅛`. Skins find them in `room.glyphs`.
 
 ### Changed
 
 - The tabs of the settings window look like tabs: the one that is shown stands in a frame on a line
   across the window.
+
+### Fixed
+
+- The shapes and arrows of U+1F780–U+1F7DF and U+1F800–U+1F8FF count as one column wide, as terminals
+  draw them. They were counted as two, which moved everything after them.
 
 ## [4.0.0-beta.4] - 2026-12-28
 

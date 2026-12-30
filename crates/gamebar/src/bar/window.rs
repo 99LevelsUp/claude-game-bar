@@ -39,7 +39,7 @@ const VALUE: usize = 200;
 const UNREADABLE: u32 = 2;
 
 /// Some glyphs of each set that are used, as neighbours, so that gaps between them show.
-const SAMPLES: [(&str, &str); 19] = [
+const SAMPLES: [(&str, &str); 29] = [
     ("half", "▀▄▌▐▀▄▌▐"),
     ("eighths", "▁▂▃▄▅▆▇▉▊▋▌▍▎▏"),
     ("box", "┌─┬─┐╔═╦═╗╭─╮┏━┓"),
@@ -83,6 +83,22 @@ const SAMPLES: [(&str, &str); 19] = [
         "powerline",
         "\u{e0b0}\u{e0b1}\u{e0b2}\u{e0b3}\u{e0b4}\u{e0b5}\u{e0b6}\u{e0b7}\u{e0b8}\u{e0ba}\u{e0bc}\u{e0be}",
     ),
+    ("shape", "■□▣▲△▼◆◇◈○◎●◐◑◔◕⬒⬖⬟⬢"),
+    (
+        "shape_extended",
+        "\u{1f780}\u{1f782}\u{1f784}\u{1f78a}\u{1f796}\u{1f7a1}\u{1f7b2}\u{1f7c6}\u{1f7d0}",
+    ),
+    ("arrow", "←↑→↓↖↗↘↙↰↱↶↷↺↻⇄⇐⇒⇠⇢⇦⇨"),
+    ("arrow_long", "⟰⟱⟲⟳⟵⟶⟸⟹⟿⤙⤚⤳⤶⤷⤹⤺⥀⥁⥢⥤"),
+    (
+        "arrow_heavy",
+        "⬀⬁⬂⬃⭠⭡⭢⭣⮌⮎⮐⮕\u{1f800}\u{1f802}\u{1f814}\u{1f816}\u{1f844}\u{1f846}\u{1f850}\u{1f852}\u{1f8a0}\u{1f8a1}",
+    ),
+    ("symbol", "★☆☀☁☂☎☑☒☠☢☯♔♚♠♣♥♦♪♫⚀⚅⚑⚔⚙⚠"),
+    ("dingbat", "✂✎✓✔✗✘✚✦✧✪✶✻❄❖❤❶❷➊➔➜➤➳➾"),
+    ("technical", "⌂⌘⌥⌫⌨⎇⎈⎋⏎⏏⏱⏴⏵⏸⏹⏺⏻⏾"),
+    ("enclosed", "①②③⑩⑳⑴⒈ⒶⒷⓐⓑ⓪⓵⓿"),
+    ("number", "⁰⁴⁹⁺⁻₀₁₉⅓⅔⅛⅜⅝⅞ⅠⅣⅩⅰⅳⅹ"),
 ];
 
 /// What decides on the glyphs of a session.
@@ -504,6 +520,29 @@ mod tests {
                 "sixteenth" => ('\u{1ce90}'..='\u{1ceaf}').contains(&glyph),
                 "large" => ('\u{1ce1a}'..='\u{1ce50}').contains(&glyph),
                 "powerline" => ('\u{e0b0}'..='\u{e0bf}').contains(&glyph),
+                "shape" => {
+                    ('\u{25a0}'..='\u{25ff}').contains(&glyph) && !"◢◣◤◥".contains(glyph)
+                        || ('\u{2b12}'..='\u{2b2f}').contains(&glyph)
+                }
+                "shape_extended" => ('\u{1f780}'..='\u{1f7d4}').contains(&glyph),
+                "arrow" => ('\u{2190}'..='\u{21ff}').contains(&glyph),
+                "arrow_long" => {
+                    ('\u{27f0}'..='\u{27ff}').contains(&glyph)
+                        || ('\u{2900}'..='\u{297f}').contains(&glyph)
+                }
+                "arrow_heavy" => {
+                    ('\u{2b00}'..='\u{2b11}').contains(&glyph)
+                        || ('\u{2b30}'..='\u{2bb8}').contains(&glyph)
+                        || ('\u{1f800}'..='\u{1f8b1}').contains(&glyph)
+                }
+                "symbol" => ('\u{2600}'..='\u{26ff}').contains(&glyph),
+                "dingbat" => ('\u{2700}'..='\u{27bf}').contains(&glyph),
+                "technical" => ('\u{2300}'..='\u{23ff}').contains(&glyph),
+                "enclosed" => ('\u{2460}'..='\u{24ff}').contains(&glyph),
+                "number" => {
+                    ('\u{2070}'..='\u{209c}').contains(&glyph)
+                        || ('\u{2150}'..='\u{218b}').contains(&glyph)
+                }
                 _ => is_there(glyph),
             };
             assert!(sample.chars().all(is_its_own), "{set}");

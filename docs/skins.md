@@ -122,6 +122,19 @@ with `sixteenth` too.
 | `sixteenth` | a sixteenth of a cell, and longer pieces at its edges, U+1CE90–U+1CEAF; a graph of octants draws a single dot with it, and without it as two |
 | `large` | pieces of letters that are several cells high, U+1CE1A–U+1CE50 |
 | `powerline` | pointed, round and slanted ends, U+E0B0–U+E0BF |
+| `shape` | squares, circles, diamonds and other shapes such as `■◐◆⬢`, U+25A0–U+25FF without those of `triangle`, and U+2B12–U+2B2F |
+| `shape_extended` | rarer ones: small and outlined shapes, crosses and stars, U+1F780–U+1F7D4 |
+| `arrow` | `←↑→↓` and the others of U+2190–U+21FF |
+| `arrow_long` | long, curved and double ones such as `⟶⤳⥁`, U+27F0–U+27FF and U+2900–U+297F |
+| `arrow_heavy` | triangle-headed and wide ones such as `⭢⮕`, the arrows of U+2B00–U+2BB8 and U+1F800–U+1F8B1 |
+| `symbol` | stars, weather, chess, cards, dice, notes and signs such as `★☁♚♠⚅♪⚙`, U+2600–U+26FF |
+| `dingbat` | ticks, crosses, stars, filled numbers and ornate arrows such as `✔✘✦❶➤`, U+2700–U+27BF |
+| `technical` | keys and the signs of a player such as `⌘⏎⏵⏸⏻`, U+2300–U+23FF |
+| `enclosed` | numbers and letters in circles and brackets such as `①Ⓐ`, U+2460–U+24FF |
+| `number` | raised and lowered digits, fractions and Roman numerals such as `⁴₁⅛Ⅳ`, U+2070–U+209C and U+2150–U+218B |
+
+The bar counts two columns for those of them that are emoji by themselves, such as `⚡✅⏩⬛`, and one
+for the others. Coloured circles and squares such as `🟠🟩` are emoji.
 
 Nearly every terminal draws the first five. Images are made of `half`, `eighths`, `quadrant`,
 `sextant`, `octant` and `wedge` alone.

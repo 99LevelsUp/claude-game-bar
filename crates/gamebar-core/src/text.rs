@@ -1,6 +1,7 @@
 //! Text primitives for the bar: display width, OSC 8 hyperlinks, the scroll window for long lists,
 //! and the marquee that fits long text into its column budget. Symbols that are emoji by default and
-//! East Asian writing are wide, as Unicode has them; of the pictographs, all are.
+//! East Asian writing are wide, as Unicode has them; of the pictographs, all are but the plain shapes
+//! and arrows among them.
 //!
 //! What is measured or cut here is what [`crate::cells::printable`] returned: that alone decides
 //! which emoji are joined, and a joiner it would take out is not looked for again.
@@ -62,7 +63,9 @@ fn char_width(ch: char) -> usize {
 /// The pictographs, and the symbols before them that are emoji without asking for it.
 fn is_wide_emoji(cp: u32) -> bool {
     matches!(cp,
-        0x1f300..=0x1faff
+        0x1f300..=0x1f77f
+        | 0x1f7e0..=0x1f7ff
+        | 0x1f900..=0x1faff
         | 0x231a..=0x231b
         | 0x23e9..=0x23ec
         | 0x23f0
@@ -374,11 +377,13 @@ mod tests {
         assert_eq!(vlen("😀"), 2);
         assert_eq!(vlen("✅"), 2);
         assert_eq!(vlen("█"), 1);
-        for emoji in "⌚⏩⏳⚡☕⛔⭐⭕✨❓❗⬛⬜⚪⚽♈🆗🃏".chars() {
+        for emoji in "⌚⏩⏳⚡☕⛔⭐⭕✨❓❗⬛⬜⚪⚽♈🆗🃏🟠🟩🟰🤖".chars()
+        {
             assert_eq!(vlen(&emoji.to_string()), 2, "{emoji}");
         }
         // Symbols that are emoji only in their emoji form.
-        for symbol in "✈❤♀♂⚕⚖☀☎✔■▲●→".chars() {
+        for symbol in "✈❤♀♂⚕⚖☀☎✔■▲●→➤⟶⤳⬅\u{1f780}\u{1f7d4}\u{1f800}\u{1f846}\u{1f8b1}".chars()
+        {
             assert_eq!(vlen(&symbol.to_string()), 1, "{symbol}");
         }
         assert_eq!(vlen("\x1b]8;;http://x\x1b\\ab\x1b]8;;\x1b\\"), 2);
