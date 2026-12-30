@@ -1,6 +1,7 @@
 // `/game-bar settings`: the window whose content the bar sends.
 import { expect, test } from 'claude-code/testing'
 
+import type { GameBarWindow } from '../types'
 import { type FakeChild, fakeHost, greeted, type Host, PLUGIN, run, settle, statusLine } from './fake'
 
 const PANE = {
@@ -19,7 +20,7 @@ const windowWith = (isOn: boolean) => ({
 })
 
 /** Answers the newest command that the bar was sent: with a window, or with why there is none. */
-async function reply(host: Host, child: FakeChild, answer: ReturnType<typeof windowWith> | string) {
+async function reply(host: Host, child: FakeChild, answer: GameBarWindow | string) {
   await settle(host)
   const last = child.sent.filter(l => l.type === 'command').at(-1)
   const hasWindow = typeof answer !== 'string'

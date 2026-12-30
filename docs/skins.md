@@ -208,7 +208,8 @@ function, or every run starts another one.
 declares, each with a type (`string`, `number`, `boolean` or `table`), a description and, if you like, a
 default; the user sees them with `/game-bar skin params` and changes them with `/game-bar skin set`, or in
 the tab **Skin** of `/game-bar settings`: a boolean is a switch there, anything else a field. That
-tab has the first 50 settings, and a value of over 200 characters is changed by command only. The
+tab has the first 50 settings, and a value of over 200 characters, or one with
+characters that a line cannot show, is changed by command only. The
 description stands beside it, so make it one short sentence. Any other key is yours. Write into the table like into any other:
 
 ```luau

@@ -222,7 +222,10 @@ fn has_tabs(session: &Session, names: &[&str]) -> Value {
 fn the_skin_that_is_drawn_has_a_tab_when_it_has_settings() {
     let user = user_with_settings();
     let mut session = user.session_with(&[VSCODE], false);
-    assert_eq!(has_tabs(&session, &["glyphs", "skin"])["tab"], "glyphs");
+    // The first window there is has it: the window is told after the skin is chosen.
+    let window = session.line(LONG, |l| l["type"] == "window").unwrap()["window"].clone();
+    assert_eq!(tabs(&window), ["glyphs", "skin"]);
+    assert_eq!(window["tab"], "glyphs");
     let window = session.ask_window("settings skin").unwrap();
     assert_eq!(window["tab"], "skin");
     let first = session.ask_window("settings").unwrap();
