@@ -225,6 +225,13 @@ fn the_skin_that_is_drawn_has_a_tab_when_it_has_settings() {
     assert_eq!(has_tabs(&session, &["glyphs", "skin"])["tab"], "glyphs");
     let window = session.ask_window("settings skin").unwrap();
     assert_eq!(window["tab"], "skin");
+    let first = session.ask_window("settings").unwrap();
+    assert_eq!(first["tab"], "glyphs");
+    assert_eq!(tabs(&first), ["glyphs", "skin"]);
+    session.ask_window("settings skin").unwrap();
+    // Nothing changes, so nothing is told, though it looks every second.
+    let is_window = |l: &Value| l["type"] == "window";
+    assert!(session.line(Duration::from_secs(3), is_window).is_none());
     assert_eq!(window["rows"][0]["isOn"], false);
     assert_eq!(window["rows"][1]["value"], "none");
 
@@ -234,6 +241,26 @@ fn the_skin_that_is_drawn_has_a_tab_when_it_has_settings() {
     assert!(session.ask_window("settings skin").is_none());
     let why = session.ask_all("settings skin wide true");
     assert!(why.contains("has nothing to set"), "{why}");
+
+    // What was pressed for a skin that is not drawn any more changes no other.
+    user.own(
+        "third",
+        "x",
+        "[vars.wide]\ntype = 'boolean'\ndescription = 'x'\n",
+    );
+    session.ask("use third");
+    has_tabs(&session, &["glyphs", "skin"]);
+    let why = session.ask_all("settings skin set/wide true");
+    assert!(why.contains("set is not drawn any more"), "{why}");
+    for skin in ["set", "third"] {
+        assert!(
+            session
+                .ask(&format!("params {skin}"))
+                .contains("wide = not set")
+        );
+    }
+    session.ask("use mine");
+    has_tabs(&session, &["glyphs"]);
 
     session.ask("use set");
     assert_eq!(has_tabs(&session, &["glyphs", "skin"])["tab"], "glyphs");
@@ -254,6 +281,59 @@ fn the_tab_is_of_the_skin_that_the_session_draws() {
 }
 
 #[test]
+fn a_setting_that_the_skin_fails_by_can_be_taken_back() {
+    let user = user_with_settings();
+    let script = "surfaces.under = function()
+        if vars.wide then error('too wide') end
+        return text { value = 'narrow' }
+    end";
+    fs::write(user.dir().join("skins/set/skin.luau"), script).unwrap();
+    let mut session = user.session_with(&[VSCODE], false);
+    assert!(session.shows("narrow"));
+    has_tabs(&session, &["glyphs", "skin"]);
+    session.ask_window("settings skin set/wide true").unwrap();
+    let has = |l: &Value| {
+        l["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("too wide"))
+    };
+    assert!(
+        session
+            .line(LONG, |l| l["type"] == "warning" && has(l))
+            .is_some()
+    );
+    let window = session.ask_window("settings skin").unwrap();
+    assert_eq!(window["rows"][0]["command"], "settings skin set/wide false");
+    session.ask_window("settings skin set/wide false").unwrap();
+    assert!(session.shows("narrow"));
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_told() {
+    let user = user_with_settings();
+    let mut session = user.session_with(&[VSCODE], false);
+    has_tabs(&session, &["glyphs", "skin"]);
+    let note = "cannot be read now";
+    let window = session.ask_window("settings skin title mine").unwrap();
+    assert!(!window["notes"].to_string().contains(note));
+    let file = user.dir().join("skin-data/set/vars.luau");
+    assert!(file.is_file());
+    fs::write(&file, "{ title = ").unwrap();
+    let is_it = |l: &Value| l["window"]["notes"].to_string().contains(note);
+    let line = session
+        .line(LONG, |l| l["type"] == "window" && is_it(l))
+        .unwrap();
+    assert_eq!(line["window"]["rows"][1]["value"], "mine");
+    fs::write(&file, "{ title = 'new' }").unwrap();
+    let is_new = |l: &Value| l["window"]["rows"][1]["value"] == "new" && !is_it(l);
+    assert!(
+        session
+            .line(LONG, |l| l["type"] == "window" && is_new(l))
+            .is_some()
+    );
+}
+
+#[test]
 fn a_setting_of_the_skin_counts_at_once_and_the_tab_follows_it() {
     let user = user_with_settings();
     let mut one = user.session_with(&[VSCODE], false);
@@ -264,7 +344,7 @@ fn a_setting_of_the_skin_counts_at_once_and_the_tab_follows_it() {
 
     let window = one.ask_window("settings skin wide true").unwrap();
     assert_eq!(window["rows"][0]["isOn"], true);
-    assert_eq!(window["rows"][0]["command"], "settings skin wide false");
+    assert_eq!(window["rows"][0]["command"], "settings skin set/wide false");
     assert!(one.shows("none/true/"));
     let window = one.ask_window("settings skin title  a  b ").unwrap();
     assert_eq!(window["rows"][1]["value"], "a  b");

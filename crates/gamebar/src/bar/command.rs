@@ -257,11 +257,18 @@ fn window(asked: &Asked, windows: &Windows) -> Option<Result<Window, String>> {
     Some(done.and_then(|()| windows.tell(&asked.user_dir, &asked.terminal, asked.has_own_glyphs)))
 }
 
-/// Sets `variable` of the skin that is drawn to what stands after it.
+/// Sets `variable` of the skin that is drawn to what stands after it. As `<skin>/<variable>` it is
+/// refused when another skin is drawn by now.
 fn set_drawn(asked: &Asked, windows: &Windows, variable: &str) -> Result<(), String> {
     let dir = asked.user_dir.as_path();
     let settings = settings::read(dir)?;
-    set(dir, &settings, &windows.skin()?, variable, asked.after(3))?;
+    let skin = windows.skin()?;
+    let variable = match variable.split_once('/') {
+        Some((name, _)) if name != skin => return Err(format!("{name} is not drawn any more")),
+        Some((_, variable)) => variable,
+        None => variable,
+    };
+    set(dir, &settings, &skin, variable, asked.after(3))?;
     Ok(())
 }
 

@@ -899,13 +899,6 @@ impl Bar {
         let Some(payload) = payload::compose(&self.session, second as i64 * 1000) else {
             return;
         };
-        if second != self.window_at {
-            self.window_at = second;
-            // By what was read just now: another session may have chosen meanwhile.
-            if self.tell_window() {
-                self.tell_of_glyphs();
-            }
-        }
         let outcome = if rows == 0 {
             self.shared.want(Wants::default()); // what is not drawn is not measured
             self.show.hide();
@@ -918,6 +911,13 @@ impl Bar {
             self.draw(payload, columns, rows, second)
         };
         self.send(outcome);
+        if self.windows.draws(self.show.settable()) || second != self.window_at {
+            self.window_at = second;
+            // By what was read just now: another session may have chosen meanwhile.
+            if self.tell_window() {
+                self.tell_of_glyphs();
+            }
+        }
     }
 
     /// Goes on with what moves in the skin and sends what changed.
@@ -956,7 +956,6 @@ impl Bar {
         let mut host = LiveHost::new(base, self.session_env());
         let dir = user_dir(&mut host);
         let is_overruled = GlyphSets::own(&host).is_some();
-        self.windows.draws(self.show.settable());
         self.windows
             .tell(Path::new(&dir), &terminal(&host), is_overruled)
             .is_ok()

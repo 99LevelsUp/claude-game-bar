@@ -28,10 +28,15 @@ pub const GLYPHS: &str = "glyphs";
 /// The tab of the skin that is drawn, which is there only when something can be set in it.
 pub const SKIN: &str = "skin";
 
+const NOTHING: &str = "the skin that is drawn has nothing to set";
+
 /// The most settings of a skin that the window shows, and characters of a description and a value.
 const ROWS: usize = 50;
 const DESCRIPTION: usize = 300;
 const VALUE: usize = 200;
+/// From this many looks in a row on, a file counts as one that cannot be read: an editor may be in
+/// the middle of saving at a single one.
+const UNREADABLE: u32 = 2;
 
 /// Some glyphs of each set that are used, as neighbours, so that gaps between them show.
 const SAMPLES: [(&str, &str); 19] = [
@@ -102,22 +107,46 @@ pub struct Settable {
 /// The skin that is drawn, and what is set in it.
 struct Drawn {
     skin: Arc<Settable>,
-    /// Its file and what that said last, once the window has shown it.
-    values: Option<(VarsStore, Arc<Stored>)>,
+    /// Its file, once the window has shown it.
+    file: Option<File>,
+}
+
+/// The file with what is set in a skin.
+struct File {
+    store: VarsStore,
+    /// What it said when that was last known.
+    values: Arc<Stored>,
+    /// How many looks in a row could not tell what is in it.
+    failed: u32,
 }
 
 impl Drawn {
-    fn values(&mut self, dir: &Path) -> Arc<Stored> {
-        if let Some((store, last)) = &mut self.values {
-            // While nobody can tell what is in the file, the last values stay.
-            if let Some(now) = store.now() {
-                *last = now;
+    fn window(&mut self, dir: &Path) -> Window {
+        let file = match &mut self.file {
+            Some(file) => {
+                file.failed += 1;
+                if let Some(now) = file.store.now() {
+                    file.values = now;
+                    file.failed = 0;
+                }
+                file
             }
-            return last.clone();
+            none => {
+                let (store, values, warning) = VarsStore::open(data_folder(dir, &self.skin.name));
+                let failed = if warning.is_some() { UNREADABLE } else { 0 };
+                none.insert(File {
+                    store,
+                    values,
+                    failed,
+                })
+            }
+        };
+        let mut window = Window::skin(&self.skin, &file.values);
+        if file.failed >= UNREADABLE {
+            let note = "What is saved cannot be read now, so this may not be what is set.";
+            window.notes.push(note.into());
         }
-        let (store, now, _) = VarsStore::open(data_folder(dir, &self.skin.name));
-        self.values = Some((store, now.clone()));
-        now
+        window
     }
 }
 
@@ -154,35 +183,37 @@ impl Windows {
         self.told.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `skin` is drawn now; None for one without a manifest.
-    pub fn draws(&self, skin: Option<&Arc<Settable>>) {
+    /// `skin` is drawn now; None for one without a manifest. Says whether another one was before.
+    pub fn draws(&self, skin: Option<&Arc<Settable>>) -> bool {
         let skin = skin.filter(|skin| !skin.vars.is_empty());
         let mut told = self.told();
         if told.drawn.as_ref().map(|d| &d.skin) == skin {
-            return;
+            return false;
         }
         told.drawn = skin.map(|skin| Drawn {
             skin: skin.clone(),
-            values: None,
+            file: None,
         });
         if skin.is_none() {
             told.tab = GLYPHS;
         }
+        true
     }
 
     /// The name of the skin that is drawn, when something can be set in it.
     pub fn skin(&self) -> Result<String, String> {
         let told = self.told();
         let name = told.drawn.as_ref().map(|d| d.skin.name.clone());
-        name.ok_or_else(|| "the skin that is drawn has nothing to set".into())
+        name.ok_or_else(|| NOTHING.into())
     }
 
     /// Shows the tab `tab` from now on.
     pub fn open(&self, tab: &'static str) -> Result<(), String> {
-        if tab == SKIN {
-            self.skin()?;
+        let mut told = self.told();
+        if tab == SKIN && told.drawn.is_none() {
+            return Err(NOTHING.into());
         }
-        self.told().tab = tab;
+        told.tab = tab;
         Ok(())
     }
 
@@ -198,10 +229,7 @@ impl Windows {
         };
         let is_skin = told.tab == SKIN;
         let window = match &mut told.drawn {
-            Some(drawn) if is_skin => {
-                let values = drawn.values(dir);
-                Window::skin(&drawn.skin, &values)
-            }
+            Some(drawn) if is_skin => drawn.window(dir),
             drawn => Window::glyphs(&glyphs, drawn.is_some()),
         };
         told.glyphs = Some(glyphs);
@@ -275,7 +303,7 @@ fn field(value: Option<&Literal>) -> Option<String> {
             Ok(text)
                 if text.trim() == text
                     && !text.starts_with(['"', '\''])
-                    && !text.contains(char::is_control) =>
+                    && shown(text, usize::MAX) == text =>
             {
                 text.into()
             }
@@ -354,7 +382,11 @@ impl Window {
                 sample.push_str(&format!(" ({default} by default)"));
             }
             let value = value.or(default);
-            let mut command = format!("settings {SKIN} {}", param.name);
+            if value.is_none() {
+                sample.push_str(" (not set)");
+            }
+            // With the skin: another one may be drawn when the command comes.
+            let mut command = format!("settings {SKIN} {name}/{}", param.name);
             let control = if param.kind == ParamKind::Flag {
                 let is_on = value == Some(&Literal::Flag(true));
                 command.push_str(if is_on { " false" } else { " true" });
@@ -363,7 +395,7 @@ impl Window {
                 Control::Field(text)
             } else {
                 sample.push_str(&format!(
-                    " (too long for this window: /game-bar skin params {name})"
+                    " (not to be changed here: /game-bar skin params {name})"
                 ));
                 Control::Fixed
             };
@@ -544,14 +576,14 @@ mod tests {
             (control, sample, command)
         };
         let is = |control, sample: &str, command: &str| (control, sample.into(), command.into());
-        let on = is(Control::Switch(true), "Wide.", "settings skin wide false");
+        let on = is(Control::Switch(true), "Wide.", "settings skin a/wide false");
         assert_eq!(row(&window, 0), on);
-        let five = is(Control::Field("5".into()), "Most.", "settings skin most");
+        let five = is(Control::Field("5".into()), "Most.", "settings skin a/most");
         assert_eq!(row(&window, 1), five);
         let none = is(
             Control::Field(String::new()),
-            "Title.",
-            "settings skin title",
+            "Title. (not set)",
+            "settings skin a/title",
         );
         assert_eq!(row(&window, 2), none);
 
@@ -565,7 +597,7 @@ mod tests {
         let off = is(
             Control::Switch(false),
             "Wide. (true by default)",
-            "settings skin wide true",
+            "settings skin a/wide true",
         );
         assert_eq!(row(&window, 0), off);
         assert_eq!(row(&window, 1), five);

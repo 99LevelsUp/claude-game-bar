@@ -429,7 +429,8 @@ impl Show {
         }
     }
 
-    /// What can be set in the skin that was chosen; None for the minimal one.
+    /// What can be set in the skin that was chosen; None for the minimal one. Also while the chosen
+    /// one fails and the minimal one draws in its place: a setting may be what it fails by.
     pub fn settable(&self) -> Option<&Arc<Settable>> {
         let chosen = self.playing.as_ref()?.chosen.as_ref()?;
         Some(&chosen.settable)
