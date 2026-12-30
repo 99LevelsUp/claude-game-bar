@@ -26,7 +26,7 @@ use super::Out;
 use super::keeper::{Errand, Keeper, Then};
 use super::lines::BarLine;
 use super::show::MINIMAL;
-use super::window::{GLYPHS, Window, Windows};
+use super::window::{GLYPHS, SKIN, Window, Windows};
 use crate::fsx::real_dir;
 use crate::lock::FileLock;
 use crate::settings::{self, Settings};
@@ -53,9 +53,10 @@ const TRIES: usize = 20;
 const PAUSE: Duration = Duration::from_millis(50);
 
 const USAGE: &str = "\
-/game-bar settings [glyphs]
+/game-bar settings [glyphs|skin]
 /game-bar settings glyphs on|off <set>...
 /game-bar settings glyphs reset
+/game-bar settings skin <variable> <value>
 /game-bar skin list
 /game-bar skin use <skin>, or <owner>/<repository>/<skin>
 /game-bar skin next
@@ -83,6 +84,18 @@ pub struct Asked {
     /// Whether the session's `GAMEBAR_GLYPHS` names its glyph sets.
     pub has_own_glyphs: bool,
     pub at: Instant,
+}
+
+impl Asked {
+    /// What stands after the first `words` words, as it was written, with its spaces.
+    fn after(&self, words: usize) -> &str {
+        let mut rest = self.args.trim();
+        for _ in 0..words {
+            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            rest = rest[end..].trim_start();
+        }
+        rest
+    }
 }
 
 /// Lets the session look at once which skin it shows.
@@ -227,16 +240,29 @@ impl Commands {
 fn window(asked: &Asked, windows: &Windows) -> Option<Result<Window, String>> {
     let words: Vec<&str> = asked.args.split_whitespace().collect();
     let done = match words.as_slice() {
-        ["settings"] | ["settings", GLYPHS] => Ok(()),
+        ["settings"] | ["settings", GLYPHS] => windows.open(GLYPHS),
         ["settings", GLYPHS, "reset"] => {
             settings::choose_glyphs(&asked.user_dir, &asked.terminal, |_| Ok(None))
+                .and_then(|()| windows.open(GLYPHS))
         }
         ["settings", GLYPHS, is @ ("on" | "off"), sets @ ..] if !sets.is_empty() => {
-            switch_glyphs(asked, sets, *is == "on")
+            switch_glyphs(asked, sets, *is == "on").and_then(|()| windows.open(GLYPHS))
+        }
+        ["settings", SKIN] => windows.open(SKIN),
+        ["settings", SKIN, variable, _, ..] => {
+            set_drawn(asked, windows, variable).and_then(|()| windows.open(SKIN))
         }
         _ => return None,
     };
     Some(done.and_then(|()| windows.tell(&asked.user_dir, &asked.terminal, asked.has_own_glyphs)))
+}
+
+/// Sets `variable` of the skin that is drawn to what stands after it.
+fn set_drawn(asked: &Asked, windows: &Windows, variable: &str) -> Result<(), String> {
+    let dir = asked.user_dir.as_path();
+    let settings = settings::read(dir)?;
+    set(dir, &settings, &windows.skin()?, variable, asked.after(3))?;
+    Ok(())
 }
 
 fn switch_glyphs(asked: &Asked, names: &[&str], is_on: bool) -> Result<(), String> {
@@ -344,7 +370,7 @@ fn from_source(
 }
 
 /// What `text` is as a variable of the kind `kind`, or what is wrong with it.
-fn value_of(kind: ParamKind, text: &str) -> Result<Literal, String> {
+pub fn value_of(kind: ParamKind, text: &str) -> Result<Literal, String> {
     let wrong = || format!("it must be {}", kind.name());
     let value = match kind {
         ParamKind::Number => {
@@ -452,15 +478,7 @@ impl Desk {
                 params(dir, &settings, name)
             }
             ["params", name] => params(dir, &settings, name),
-            ["set", name, variable, _, ..] => {
-                // The value goes as it was written, with its spaces.
-                let mut rest = asked.args.trim();
-                for _ in 0..4 {
-                    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-                    rest = rest[end..].trim_start();
-                }
-                set(dir, &settings, name, variable, rest)
-            }
+            ["set", name, variable, _, ..] => set(dir, &settings, name, variable, asked.after(4)),
             ["dev", name] => self.dev(asked, &settings, name),
             ["forget", name] => forget(dir, &settings, name),
             _ => usage(),

@@ -189,6 +189,11 @@ impl VarsStore {
         }
     }
 
+    /// What is in the file now; None when nobody can tell.
+    pub fn now(&mut self) -> Option<Arc<Stored>> {
+        self.look(true).ok()
+    }
+
     /// Puts `changes` to `base` into the file, when it `can_write`, and finds what others changed.
     pub fn exchange(&mut self, base: &Arc<Stored>, changes: &Changes, can_write: bool) -> Answer {
         let file = match self.look(true) {

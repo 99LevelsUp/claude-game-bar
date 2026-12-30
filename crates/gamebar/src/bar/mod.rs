@@ -956,6 +956,7 @@ impl Bar {
         let mut host = LiveHost::new(base, self.session_env());
         let dir = user_dir(&mut host);
         let is_overruled = GlyphSets::own(&host).is_some();
+        self.windows.draws(self.show.settable());
         self.windows
             .tell(Path::new(&dir), &terminal(&host), is_overruled)
             .is_ok()

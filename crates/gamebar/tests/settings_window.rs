@@ -193,6 +193,103 @@ fn what_cannot_be_chosen_changes_nothing() {
     );
 }
 
+fn tabs(window: &Value) -> Vec<&str> {
+    let tabs = window["tabs"].as_array().unwrap();
+    tabs.iter().map(|t| t["name"].as_str().unwrap()).collect()
+}
+
+/// A user with the skin `set`, which has settings and is drawn, and `mine`, which has none.
+fn user_with_settings() -> User {
+    let user = user();
+    let vars = "[vars.wide]\ntype = 'boolean'\ndescription = 'Wide.'\n\
+                [vars.title]\ntype = 'string'\ndescription = 'Title.'\ndefault = 'none'\n";
+    user.own("set", "x", vars);
+    let script = "surfaces.under = function()
+        return text { value = `{vars.title}/{vars.wide}/` }
+    end";
+    fs::write(user.dir().join("skins/set/skin.luau"), script).unwrap();
+    settings::change(&user.dir(), |doc| settings::put(doc, "skin", "set")).unwrap();
+    user
+}
+
+fn has_tabs(session: &Session, names: &[&str]) -> Value {
+    let is_it = |l: &Value| l["type"] == "window" && tabs(&l["window"]) == names;
+    let line = session.line(LONG, is_it);
+    line.unwrap_or_else(|| panic!("no window with {names:?}"))["window"].clone()
+}
+
+#[test]
+fn the_skin_that_is_drawn_has_a_tab_when_it_has_settings() {
+    let user = user_with_settings();
+    let mut session = user.session_with(&[VSCODE], false);
+    assert_eq!(has_tabs(&session, &["glyphs", "skin"])["tab"], "glyphs");
+    let window = session.ask_window("settings skin").unwrap();
+    assert_eq!(window["tab"], "skin");
+    assert_eq!(window["rows"][0]["isOn"], false);
+    assert_eq!(window["rows"][1]["value"], "none");
+
+    // The other skin has nothing to set: the tab is gone, and nobody can open it.
+    session.ask("use mine");
+    assert_eq!(has_tabs(&session, &["glyphs"])["tab"], "glyphs");
+    assert!(session.ask_window("settings skin").is_none());
+    let why = session.ask_all("settings skin wide true");
+    assert!(why.contains("has nothing to set"), "{why}");
+
+    session.ask("use set");
+    assert_eq!(has_tabs(&session, &["glyphs", "skin"])["tab"], "glyphs");
+}
+
+#[test]
+fn the_tab_is_of_the_skin_that_the_session_draws() {
+    let user = user_with_settings();
+    // Its own variable names one that is not there, so the one in the settings is drawn.
+    let mut session = user.session_with(&[VSCODE, ("GAMEBAR_SKIN", "gone")], false);
+    has_tabs(&session, &["glyphs", "skin"]);
+    let window = session.ask_window("settings skin").unwrap();
+    assert!(window["notes"].to_string().contains("the skin set 0.1.0"));
+    let mut other = user.session_with(&[VSCODE, ("GAMEBAR_SKIN", "mine")], false);
+    assert!(other.shows("fine+half"));
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(other.ask_window("settings skin").is_none());
+}
+
+#[test]
+fn a_setting_of_the_skin_counts_at_once_and_the_tab_follows_it() {
+    let user = user_with_settings();
+    let mut one = user.session_with(&[VSCODE], false);
+    let mut two = user.session_with(&[VSCODE], false);
+    has_tabs(&one, &["glyphs", "skin"]);
+    has_tabs(&two, &["glyphs", "skin"]);
+    two.ask_window("settings skin").unwrap();
+
+    let window = one.ask_window("settings skin wide true").unwrap();
+    assert_eq!(window["rows"][0]["isOn"], true);
+    assert_eq!(window["rows"][0]["command"], "settings skin wide false");
+    assert!(one.shows("none/true/"));
+    let window = one.ask_window("settings skin title  a  b ").unwrap();
+    assert_eq!(window["rows"][1]["value"], "a  b");
+    assert!(two.shows("a  b/true/"));
+    let window = one.ask_window("settings skin title \"\"").unwrap();
+    assert_eq!(window["rows"][1]["value"], "");
+
+    // What another session sets is in an open window too, and the tab stays the one that is shown.
+    one.ask("set set title there");
+    let is_it = |l: &Value| l["type"] == "window" && l["window"]["rows"][1]["value"] == "there";
+    let line = two.line(LONG, is_it).unwrap();
+    assert_eq!(line["window"]["tab"], "skin");
+
+    let why = one.ask_all("settings skin wide maybe");
+    assert!(why.contains("wide stays as it is"), "{why}");
+    let why = one.ask_all("settings skin tall true");
+    assert!(why.contains("no variable \"tall\""), "{why}");
+    let text = one.ask_all("settings skin");
+    assert!(
+        text.contains("[x] wide") && text.contains("title = there: Title."),
+        "{text}"
+    );
+    assert!(text.contains("/game-bar settings skin <variable> <value>"));
+}
+
 #[test]
 fn nothing_is_told_while_the_chosen_skin_does_not_draw() {
     let user = user();
