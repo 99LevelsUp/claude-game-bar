@@ -3,6 +3,7 @@
 -- does shows in the golden frames. A test fails when one of them is missing here. It is no pattern
 -- for a skin that is to be looked at.
 
+local graphs = require("graphs")
 local looks = require("looks")
 local note = read("note.txt")
 local limits, git, system = metrics.limits, metrics.git, metrics.system
@@ -287,5 +288,8 @@ end
 
 local by_width = responsive { [0] = low, [80] = wide }
 surfaces.under = function(room: Room): Element?
+	if vars.graphs then
+		return graphs
+	end
 	return if room.ch_height < 5 then low(room) else by_width(room)
 end
