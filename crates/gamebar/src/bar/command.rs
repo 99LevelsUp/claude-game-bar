@@ -250,7 +250,10 @@ fn window(asked: &Asked, windows: &Windows) -> Option<Result<Window, String>> {
         }
         ["settings", SKIN] => windows.open(SKIN),
         ["settings", SKIN, variable, _, ..] => {
-            set_drawn(asked, windows, variable).and_then(|()| windows.open(SKIN))
+            set_drawn(asked, windows, variable).map(|()| {
+                // It is saved, also when a skin without settings is drawn by now.
+                let _ = windows.open(SKIN);
+            })
         }
         _ => return None,
     };

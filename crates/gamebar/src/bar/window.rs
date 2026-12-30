@@ -276,6 +276,8 @@ pub struct Window {
     pub tabs: Vec<Tab>,
     pub notes: Vec<String>,
     pub rows: Vec<Row>,
+    /// What to write after `/game-bar` to change any of the rows.
+    pub change: String,
 }
 
 /// The tabs there are.
@@ -355,6 +357,7 @@ impl Window {
             tabs: tabs(has_skin),
             notes,
             rows: SAMPLES.map(row).into(),
+            change: format!("settings {GLYPHS} on|off <set>..."),
         }
     }
 
@@ -411,6 +414,7 @@ impl Window {
             tabs: tabs(true),
             notes,
             rows: vars.iter().take(ROWS).map(row).collect(),
+            change: format!("settings {SKIN} {name}/<variable> <value>"),
         }
     }
 
@@ -457,12 +461,7 @@ impl Window {
         };
         let mut out = self.notes.clone();
         out.extend(self.rows.iter().map(row));
-        let change = if self.tab == SKIN {
-            "<variable> <value>"
-        } else {
-            "on|off <set>..."
-        };
-        out.push(format!("/game-bar settings {} {change}", self.tab));
+        out.push(format!("/game-bar {}", self.change));
         let others = self.tabs.iter().filter(|(name, _)| *name != self.tab);
         out.extend(others.map(|(name, _)| format!("/game-bar settings {name}")));
         out

@@ -367,7 +367,7 @@ fn a_setting_of_the_skin_counts_at_once_and_the_tab_follows_it() {
         text.contains("[x] wide") && text.contains("title = there: Title."),
         "{text}"
     );
-    assert!(text.contains("/game-bar settings skin <variable> <value>"));
+    assert!(text.contains("/game-bar settings skin set/<variable> <value>"));
 }
 
 #[test]

@@ -66,9 +66,9 @@ const skinWindow = (title: string) => ({
   ],
   notes: ['The settings of the skin test.'],
   rows: [
-    { name: 'graphs', sample: 'Shows graphs alone.', isOn: false, command: 'settings skin graphs true' },
-    { name: 'title', sample: 'What it says.', value: title, command: 'settings skin title' },
-    { name: 'long', sample: 'Too long.', command: 'settings skin long' },
+    { name: 'graphs', sample: 'Shows graphs alone.', isOn: false, command: 'settings skin test/graphs true' },
+    { name: 'title', sample: 'What it says.', value: title, command: 'settings skin test/title' },
+    { name: 'long', sample: 'Too long.', command: 'settings skin test/long' },
   ],
 })
 
@@ -85,8 +85,8 @@ test('a field sends what is written into it, and a line that is neither can only
   expect(await pane.find({ type: 'Text', text: /Too long/ })).toBeTruthy()
 
   for (const [text, sent] of [
-    ['two  words', 'settings skin title two  words'],
-    [' ', 'settings skin title ""'],
+    ['two  words', 'settings skin test/title two  words'],
+    [' ', 'settings skin test/title ""'],
   ] as const) {
     const written = pane.input({ key: 'skin-title', text })
     expect(await reply(host, child, skinWindow(text))).toBe(sent)
