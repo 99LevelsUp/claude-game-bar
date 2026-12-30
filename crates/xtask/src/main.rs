@@ -21,6 +21,8 @@ mod play;
 mod release;
 mod skins;
 mod sweep;
+#[cfg(test)]
+mod test_skin;
 
 const USAGE: &str = "usage: cargo xtask measure|golden|sweep|skins|release [options]
   measure  per-session bar processes' cost; `cargo xtask measure --help` lists its options
