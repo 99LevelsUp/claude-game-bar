@@ -110,7 +110,7 @@ The family is then drawn as 👨👩👧 and takes the six columns the bar count
 |---|---|
 | `GAMEBAR_SKIN` | the skin of this session |
 | `GAMEBAR_MAX_ROWS` | the most rows the bar takes; the status line gives it at most 5 |
-| `GAMEBAR_GLYPHS` | the glyph sets of this session, instead of those chosen in `/game-bar settings`: some of `half,eighths,box,braille,emoji,quadrant,sextant,octant,wedge,line,diagonal,slant,triangle,circle,shade,separated,sixteenth,large,powerline` |
+| `GAMEBAR_GLYPHS` | the glyph sets of this session, instead of those chosen in `/game-bar settings`: some of `half,eighths,box,braille,emoji,quadrant,sextant,octant,wedge,line,diagonal,slant,triangle,circle,shade,separated,sixteenth,large,powerline,shape,shape_extended,arrow,arrow_long,arrow_heavy,symbol,dingbat,technical,enclosed,number` |
 | `GAMEBAR_JOINED_EMOJI` | `0` draws joined emoji apart, see above |
 
 ## Running from a checkout

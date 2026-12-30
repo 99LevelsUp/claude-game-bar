@@ -11,7 +11,7 @@ use crate::host::{Host, env_get};
 /// are made of too, the blocks of 4, 6 and 8 parts and the slanted shapes; and last those that only
 /// skins draw, but for `sixteenth`, which a graph of octants uses.
 /// `docs/skins.md` says which characters each one has.
-const SETS: [&str; 19] = [
+const SETS: [&str; 29] = [
     "half",
     "eighths",
     "box",
@@ -31,6 +31,16 @@ const SETS: [&str; 19] = [
     "sixteenth",
     "large",
     "powerline",
+    "shape",
+    "shape_extended",
+    "arrow",
+    "arrow_long",
+    "arrow_heavy",
+    "symbol",
+    "dingbat",
+    "technical",
+    "enclosed",
+    "number",
 ];
 /// The most letters of a terminal's name.
 const LONGEST: usize = 40;
