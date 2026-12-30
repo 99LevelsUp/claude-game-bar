@@ -59,7 +59,7 @@ test('the window shows what the bar says, and a press changes it', async ($, on)
   await ui.unmount()
 })
 
-const skinWindow = (title: string) => ({
+const skinWindow = (title: string, skin = 'test') => ({
   tab: 'skin',
   tabs: [
     { name: 'glyphs', title: 'Glyphs', command: 'settings glyphs' },
@@ -68,7 +68,7 @@ const skinWindow = (title: string) => ({
   notes: ['The settings of the skin test.'],
   rows: [
     { name: 'graphs', sample: 'Shows graphs alone.', isOn: false, command: 'settings skin test/graphs true' },
-    { name: 'title', sample: 'What it says.', value: title, command: 'settings skin test/title' },
+    { name: 'title', sample: 'What it says.', value: title, command: `settings skin ${skin}/title` },
     { name: 'long', sample: 'Too long.', command: 'settings skin test/long' },
   ],
 })
@@ -89,14 +89,20 @@ test('a field sends what is written into it, and a line that is neither can only
     ['two  words', 'settings skin test/title two  words'],
     [' ', 'settings skin test/title ""'],
   ] as const) {
-    const written = pane.input({ key: 'skin-title', text })
+    const written = pane.input({ key: 'settings skin test/title', text })
     expect(await reply(host, child, skinWindow(text))).toBe(sent)
     await written
   }
-  const refused = pane.input({ key: 'skin-title', text: 'x' })
+  const refused = pane.input({ key: 'settings skin test/title', text: 'x' })
   await reply(host, child, 'title stays as it is')
   await refused
   expect(host.toasts.at(-1)?.text).toBe('title stays as it is')
+
+  // The field of another skin is another field, though its setting has the same name.
+  child.say({ type: 'window', window: skinWindow('its', 'other') })
+  await settle(host)
+  expect(await pane.find({ key: 'settings skin test/title' })).toBeFalsy()
+  expect(await pane.find({ key: 'settings skin other/title' })).toBeTruthy()
   await pane.unmount()
   await ui.unmount()
 })

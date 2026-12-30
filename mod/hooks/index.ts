@@ -905,7 +905,8 @@ export const register: Register = on => {
       return h(
         Box,
         { flexDirection: 'column' },
-        h(Input, { key, label: `${name} `, value: r.value, submitLabel: 'set', onSubmit }),
+        // By its command, which names the skin: what is half written for one is not another's.
+        h(Input, { key: r.command, label: `${name} `, value: r.value, submitLabel: 'set', onSubmit }),
         h(Text, { dimColor: true }, `  ${r.sample}`),
       )
     })

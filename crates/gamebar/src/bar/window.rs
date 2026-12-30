@@ -300,7 +300,7 @@ fn shown(text: &str, most: usize) -> String {
 fn field(value: Option<&Literal>) -> Option<String> {
     let text = match value {
         None => String::new(),
-        Some(Literal::Text(text)) => match std::str::from_utf8(text) {
+        Some(value @ Literal::Text(text)) => match std::str::from_utf8(text) {
             // What starts with a quote is read as one in quotes.
             Ok(text)
                 if text.trim() == text
@@ -309,7 +309,7 @@ fn field(value: Option<&Literal>) -> Option<String> {
             {
                 text.into()
             }
-            _ => Literal::Text(text.clone()).write(),
+            _ => value.write(),
         },
         Some(value) => value.write(),
     };
