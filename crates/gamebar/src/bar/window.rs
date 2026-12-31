@@ -38,50 +38,53 @@ const VALUE: usize = 200;
 /// the middle of saving at a single one.
 const UNREADABLE: u32 = 2;
 
-/// Some glyphs of each set that are used. Those that make pictures and lines are neighbours, so that
-/// gaps between them show; the signs stand apart, for many fonts draw them wider than a cell.
+/// Some glyphs of each set, apart from one another, for many fonts draw them wider than a cell. Only
+/// the lines of `box` join.
 const SAMPLES: [(&str, &str); 29] = [
-    ("half", "▀▄▌▐▀▄▌▐"),
-    ("eighths", "▁▂▃▄▅▆▇▉▊▋▌▍▎▏"),
-    ("shade", "░▒▓\u{1fb8c}\u{1fb8d}\u{1fb8e}\u{1fb8f}\u{1fb90}"),
-    ("box", "┌─┬─┐╔═╦═╗╭─╮┏━┓"),
-    ("braille", "⠁⠃⠇⡇⣇⣧⣷⣿"),
-    ("quadrant", "▖▗▘▝▙▛▜▟▚▞"),
-    ("sextant", "🬀🬂🬎🬓🬦🬭🬹🬻"),
+    ("half", "▀ ▄ ▌ ▐"),
+    ("eighths", "▁ ▂ ▃ ▄ ▅ ▆ ▇ ▉ ▊ ▋ ▌ ▍ ▎ ▏"),
+    (
+        "shade",
+        "░ ▒ ▓ \u{1fb8c} \u{1fb8d} \u{1fb8e} \u{1fb8f} \u{1fb90}",
+    ),
+    ("box", "┌─┬─┐ ╔═╦═╗ ╭─╮ ┏━┓"),
+    ("braille", "⠁ ⠃ ⠇ ⡇ ⣇ ⣧ ⣷ ⣿"),
+    ("quadrant", "▖ ▗ ▘ ▝ ▙ ▛ ▜ ▟ ▚ ▞"),
+    ("sextant", "🬀 🬂 🬎 🬓 🬦 🬭 🬹 🬻"),
     (
         "octant",
-        "\u{1cd48}\u{1cd96}\u{1cdbb}\u{1cdc0}\u{1cdcb}\u{1cdd3}\u{1cdd5}\u{1cde1}\u{1cde4}\u{1cde5}",
+        "\u{1cd48} \u{1cd96} \u{1cdbb} \u{1cdc0} \u{1cdcb} \u{1cdd3} \u{1cdd5} \u{1cde1} \u{1cde4} \u{1cde5}",
     ),
-    ("wedge", "🬼🬽🬾🬿🭀🭇🭈🭉🭊🭋"),
-    ("triangle", "◢◣◥◤◢◤\u{1fb9a}\u{1fb9b}"),
-    ("diagonal", "╱╲╱╲╳╳"),
+    ("wedge", "🬼 🬽 🬾 🬿 🭀 🭇 🭈 🭉 🭊 🭋"),
+    ("triangle", "◢ ◣ ◥ ◤ \u{1fb9a} \u{1fb9b}"),
+    ("diagonal", "╱ ╲ ╳"),
     (
         "line",
-        "\u{1fb7d}\u{1fb76}\u{1fb76}\u{1fb7e}\u{1fb70}\u{1fb71}\u{1fb72}\u{1fb73}\u{1fb74}\u{1fb75}\u{1fb7c}\u{1fb7b}\u{1fb7b}\u{1fb7f}",
+        "\u{1fb7d} \u{1fb76} \u{1fb7e} \u{1fb70} \u{1fb71} \u{1fb72} \u{1fb73} \u{1fb74} \u{1fb75} \u{1fb7c} \u{1fb7b} \u{1fb7f}",
     ),
     (
         "slant",
-        "\u{1fba3}\u{1fba2}\u{1fba0}\u{1fba1}\u{1fbae}\u{1fbd0}\u{1fbd1}\u{1fbd2}\u{1fbd3}",
+        "\u{1fba3} \u{1fba2} \u{1fba0} \u{1fba1} \u{1fbae} \u{1fbd0} \u{1fbd1} \u{1fbd2} \u{1fbd3}",
     ),
     (
         "circle",
-        "\u{1fbee}\u{1fbed}\u{1fbe9}\u{1fbeb}\u{1fbef}\u{1fbec}\u{1fbe8}\u{1fbea}",
+        "\u{1fbee} \u{1fbed} \u{1fbe9} \u{1fbeb} \u{1fbef} \u{1fbec} \u{1fbe8} \u{1fbea}",
     ),
     (
         "separated",
-        "\u{1cc21}\u{1cc22}\u{1cc26}\u{1cc29}\u{1cc2f}\u{1ce51}\u{1ce60}\u{1ce7a}\u{1ce8f}",
+        "\u{1cc21} \u{1cc22} \u{1cc26} \u{1cc29} \u{1cc2f} \u{1ce51} \u{1ce60} \u{1ce7a} \u{1ce8f}",
     ),
     (
         "sixteenth",
-        "\u{1ce90}\u{1ce95}\u{1ce9a}\u{1ce9f}\u{1cea3}\u{1cea0}\u{1cea8}\u{1ceab}",
+        "\u{1ce90} \u{1ce95} \u{1ce9a} \u{1ce9f} \u{1cea3} \u{1cea0} \u{1cea8} \u{1ceab}",
     ),
     (
         "large",
-        "\u{1ce1a}\u{1ce1c}\u{1ce24}\u{1ce29}\u{1ce2f}\u{1ce32}\u{1ce33}\u{1ce3e}\u{1ce3c}\u{1ce43}",
+        "\u{1ce1a} \u{1ce1c} \u{1ce24} \u{1ce29} \u{1ce2f} \u{1ce32} \u{1ce33} \u{1ce3e} \u{1ce3c} \u{1ce43}",
     ),
     (
         "powerline",
-        "\u{e0b0}\u{e0b1}\u{e0b2}\u{e0b3}\u{e0b4}\u{e0b5}\u{e0b6}\u{e0b7}\u{e0b8}\u{e0ba}\u{e0bc}\u{e0be}",
+        "\u{e0b0} \u{e0b1} \u{e0b2} \u{e0b3} \u{e0b4} \u{e0b5} \u{e0b6} \u{e0b7} \u{e0b8} \u{e0ba} \u{e0bc} \u{e0be}",
     ),
     ("shape", "■ □ ▣ ▲ ▼ ◆ ◇ ◈ ○ ◎ ● ◐ ◔ ⬒ ⬢"),
     (
@@ -95,9 +98,9 @@ const SAMPLES: [(&str, &str); 29] = [
         "⬀ ⬁ ⬂ ⬃ ⭠ ⭡ ⭢ ⭣ ⮌ ⮎ ⮐ ⮕ \u{1f800} \u{1f814} \u{1f850}",
     ),
     ("number", "⁰ ⁴ ⁹ ⁺ ₀ ₁ ₉ ⅓ ⅔ ⅛ ⅞ Ⅰ Ⅳ Ⅹ ⅳ"),
-    ("enclosed", "① ② ③ ⑩ ⑳ ⑴ ⒈ Ⓐ Ⓑ ⓐ ⓑ ⓪ ⓵ ⓿"),
+    ("enclosed", "⓪ ① ② ⑩ ⑳ ⓿ ❶ ❷ ❿ ➀ ➊ ⑴ ⒈ Ⓐ ⓐ"),
     ("symbol", "★ ☆ ☀ ☁ ☎ ☑ ☠ ☯ ♔ ♚ ♠ ♥ ♫ ⚅ ⚔"),
-    ("dingbat", "✂ ✎ ✓ ✔ ✗ ✚ ✦ ✪ ✶ ❄ ❤ ❶ ➔ ➤ ➾"),
+    ("dingbat", "✂ ✎ ✓ ✔ ✗ ✘ ✚ ✦ ✪ ✶ ❄ ❤ ➔ ➤ ➾"),
     ("technical", "⌂ ⌘ ⌥ ⌫ ⌨ ⎇ ⎈ ⎋ ⏎ ⏏ ⏱ ⏴ ⏸ ⏺ ⏾"),
     ("emoji", "🤖 🧠 🔥 🎯 💰 🌓"),
 ];
@@ -341,8 +344,7 @@ impl Window {
             is_overruled,
         } = glyphs;
         let mut notes = vec![
-            "Switch off each set that looks wrong here: empty boxes, question marks, or gaps in \
-             lines and pictures (separated has them on purpose)."
+            "Switch off each set that looks wrong here, such as empty boxes or question marks."
                 .to_owned(),
             match confirmed {
                 Some(_) => format!("This holds for every session in this terminal ({terminal})."),
@@ -487,6 +489,8 @@ impl Window {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use gamebar_core::raster::shapes::Shapes;
     use gamebar_core::skin_manifest::Manifest;
     use gamebar_core::text::vlen;
@@ -537,9 +541,15 @@ mod tests {
                         || ('\u{1f800}'..='\u{1f8b1}').contains(&glyph)
                 }
                 "symbol" => ('\u{2600}'..='\u{26ff}').contains(&glyph),
-                "dingbat" => ('\u{2700}'..='\u{27bf}').contains(&glyph),
+                "dingbat" => {
+                    ('\u{2700}'..='\u{27bf}').contains(&glyph)
+                        && !('\u{2776}'..='\u{2793}').contains(&glyph)
+                }
                 "technical" => ('\u{2300}'..='\u{23ff}').contains(&glyph),
-                "enclosed" => ('\u{2460}'..='\u{24ff}').contains(&glyph),
+                "enclosed" => {
+                    ('\u{2460}'..='\u{24ff}').contains(&glyph)
+                        || ('\u{2776}'..='\u{2793}').contains(&glyph)
+                }
                 "number" => {
                     ('\u{2070}'..='\u{209c}').contains(&glyph)
                         || ('\u{2150}'..='\u{218b}').contains(&glyph)
@@ -548,14 +558,12 @@ mod tests {
             };
             let glyphs = || sample.chars().filter(|glyph| *glyph != ' ');
             assert!(glyphs().all(is_its_own), "{set}");
-            // From the shapes on they are signs, which a terminal may draw wider than a cell.
-            let is_sign = sampled
-                .iter()
-                .skip_while(|s| **s != "shape")
-                .any(|s| *s == set);
-            let all: Vec<String> = glyphs().map(String::from).collect();
-            let between = if is_sign { " " } else { "" };
-            assert_eq!(sample, all.join(between), "{set}");
+            if set != "box" {
+                let all: Vec<String> = glyphs().map(String::from).collect();
+                assert_eq!(sample, all.join(" "), "{set}");
+                let once: BTreeSet<&String> = all.iter().collect();
+                assert_eq!(once.len(), all.len(), "{set}");
+            }
             // With the names of the sets that fits in a window of 50 columns.
             assert!(vlen(sample) < 30, "{set}");
             // The bar counts one column for each and lets it through to the terminal.

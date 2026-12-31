@@ -130,9 +130,9 @@ The elements and the images do that by themselves with `half`, `eighths`, `box`,
 | `arrow_long` | long, curved and double ones such as `⟶⤳⥁`, U+27F0–U+27FF and U+2900–U+297F |
 | `arrow_heavy` | triangle-headed and wide ones such as `⭢⮕`, the arrows of U+2B00–U+2BB8 and U+1F800–U+1F8B1 |
 | `number` | raised and lowered digits, fractions and Roman numerals such as `⁴₁⅛Ⅳ`, U+2070–U+209C and U+2150–U+218B |
-| `enclosed` | numbers and letters in circles and brackets such as `①Ⓐ`, U+2460–U+24FF |
+| `enclosed` | numbers and letters in circles, filled ones too, and in brackets such as `①❶Ⓐ⑴`, U+2460–U+24FF and U+2776–U+2793 |
 | `symbol` | stars, weather, chess, cards, dice, notes and signs such as `★☁♚♠⚅♪⚙`, U+2600–U+26FF |
-| `dingbat` | ticks, crosses, stars, filled numbers and ornate arrows such as `✔✘✦❶➤`, U+2700–U+27BF |
+| `dingbat` | ticks, crosses, stars and ornate arrows such as `✔✘✦➤`, U+2700–U+27BF without the numbers of `enclosed` |
 | `technical` | keys and the signs of a player such as `⌘⏎⏵⏸⏻`, U+2300–U+23FF |
 | `emoji` | emoji, the coloured pictures |
 
