@@ -272,17 +272,110 @@ local function wide(room: Room): Element?
 	}
 end
 
-local function low(_: Room): Element?
-	return anchor {
-		left = column {
-			text { value = metrics.model.name },
-			text { value = metrics.context.used, colors = by_use, trend = true },
-			text { value = metrics.project.folder },
+-- Where there is little room: a card like the test pictures of television. The gauges are real, the
+-- graphs are made up.
+local PINK, ORANGE, YELLOW, GREEN = "#ff5fa2", "#ff9f43", "#ffd93d", "#5fdc7a"
+local CYAN, BLUE, VIOLET = "#3dd6d0", "#5aa9ff", "#b57bff"
+
+local wave = {}
+for i = 1, 400 do
+	wave[i] = 6.5 + 4 * math.sin(i / 2.6) + 1.5 * math.sin(i / 1.1)
+end
+
+local function gauges(room: Room): Element
+	local signs = if room.glyphs.emoji then { "🧠", "🕔", "📅" } else { "c", "5", "7" }
+	local line = if room.glyphs.box then "━" else "-"
+	return column {
+		ch_width = 17,
+		row {
+			spacing = 1,
+			text { value = signs[1] },
+			bar { value = metrics.context.used, color = { PINK, YELLOW }, track = "#3a2a44", grow = 1, ch_height = 1 },
+			text { value = metrics.context.used, color = PINK, trend = true, align = "end", ch_width = 5 },
 		},
-		center = box { ch_height = 3, header = "5h", text { value = limits.per5h } },
-		right = function(cell: Room): Element?
-			return bar { value = limits.per7d, ch_width = cell.ch_width // 2, ch_height = 2, align = "end" }
-		end,
+		row {
+			spacing = 1,
+			text { value = signs[2] },
+			meter {
+				value = limits.per5h,
+				count = 4,
+				spacing = 1,
+				glyphs = { full = "■", half = "◧", empty = "□" },
+				color = { ORANGE, YELLOW },
+				grow = 1,
+			},
+			text { value = limits.reset5h, color = ORANGE, align = "end", ch_width = 5 },
+		},
+		row {
+			spacing = 1,
+			text { value = signs[3] },
+			stack {
+				grow = 1,
+				text { value = string.rep(line, 8), color = "#2c4a5a" },
+				meter {
+					value = limits.per7d,
+					count = 8,
+					glyphs = { full = line, half = line, empty = " " },
+					color = { CYAN, VIOLET },
+				},
+			},
+			text { value = limits.reset7d, color = CYAN, align = "end", ch_width = 5 },
+		},
+	}
+end
+
+local function stripes(first: Color, second: Color): Element
+	return row {
+		grid { fill = first, ch_width = 2, valign = "stretch" },
+		grid { fill = second, ch_width = 2, valign = "stretch" },
+	}
+end
+
+local function low(room: Room): Element?
+	return row {
+		spacing = 1,
+		ch_height = 3,
+		gauges(room),
+		graph {
+			values = wave,
+			mode = "area",
+			style = "braille",
+			min = 0,
+			max = 12,
+			min_ch_width = 9,
+			ch_height = 3,
+			grow = 1,
+			priority = 3,
+			colors = { [0] = BLUE, [4] = CYAN, [6] = GREEN, [8] = YELLOW, [10] = PINK },
+		},
+		columns {
+			values = { 3, 6, 8, 5, 2, 7, 4 },
+			max = 8,
+			ch_height = 3,
+			priority = 2,
+			colors = {
+				[0] = VIOLET,
+				[3] = PINK,
+				[4] = BLUE,
+				[5] = YELLOW,
+				[6] = ORANGE,
+				[7] = CYAN,
+				[8] = GREEN,
+			},
+		},
+		column {
+			ch_width = 12,
+			priority = 1,
+			bar { value = 100, color = { "#181818", "#f2f2f2" }, ch_height = 1 },
+			anchor {
+				ch_height = 2,
+				left = stripes("#f2f2f2", YELLOW),
+				center = stripes(CYAN, GREEN),
+				right = function(_: Room): Element?
+					return stripes(PINK, BLUE)
+				end,
+			},
+		},
 	}
 end
 
