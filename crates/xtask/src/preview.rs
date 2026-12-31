@@ -9,9 +9,10 @@ use crate::golden::{SKINS, repository};
 
 /// The columns and lines of a preview.
 pub const SIZE: (usize, usize) = (48, 3);
-/// The glyph sets that nearly every terminal draws: whoever looks at a preview did not choose theirs
-/// yet.
-const SETS: &str = "half,eighths,shade,box,braille,quadrant,emoji";
+/// The glyph sets that the usual terminals draw today: whoever looks at a preview did not choose
+/// theirs yet. Sextants and wedges are of one Unicode block, and terminals add them together.
+/// Octants are newer and missing in many fonts.
+const SETS: &str = "half,eighths,shade,box,braille,quadrant,sextant,wedge,emoji";
 
 const USAGE: &str = "usage: cargo xtask preview [<glyph set>,…]
   prints the previews of the skins, drawn with the common glyph sets or with those named";
@@ -58,8 +59,8 @@ mod tests {
             assert!(text.contains(|c: char| !c.is_whitespace()), "{name}");
             assert_eq!(text.lines().count(), SIZE.1, "{name}");
             assert!(text.lines().all(|line| vlen(line) == SIZE.0), "{name}");
-            let is_fine = |c| matches!(c, '\u{1cc00}'..='\u{1ceff}' | '\u{1fb00}'..='\u{1fbff}');
-            assert!(!text.contains(is_fine), "{name}: {text}");
+            let is_rare = |c| matches!(c, '\u{1cc00}'..='\u{1ceff}' | '\u{1fb70}'..='\u{1fbff}');
+            assert!(!text.contains(is_rare), "{name}: {text}");
         }
     }
 }
