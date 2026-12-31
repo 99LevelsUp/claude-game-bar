@@ -1,12 +1,12 @@
--- The skin that is always there. It draws in the terminal's own text colour, so it can be read on any
--- background, and adds only colours of a middling brightness.
+-- The skin that is always there, in one row whatever room there is. It draws in the terminal's own text
+-- colour, so it can be read on any background, and adds only colours of a middling brightness.
 
 local dim = "#8a8f98"
 local by_use = { [0] = "#4f9d69", [70] = "#c58a1c", [90] = "#d1495b" }
 local limits = metrics.limits
 
--- What gives way first where there is no room; the rest is never shortened for it.
-local FOLDER, RESET = 1, 2
+-- What gives way first where there is no room; the gauges always stay.
+local FOLDER, MODEL = 1, 2
 
 local function whole(element)
 	element.min_ch_width = element.measured.ch_width
@@ -21,6 +21,7 @@ local function model()
 			{ value = metrics.model.name },
 			{ value = metrics.model.effort, format = " {value}", color = dim },
 		},
+		priority = MODEL,
 	})
 end
 
@@ -35,56 +36,46 @@ local function folder()
 	}
 end
 
-local function used(metric)
-	return whole(text { value = metric, colors = by_use })
-end
-
-local function reset(metric)
-	return metric and whole(text { value = metric, color = dim, priority = RESET })
-end
-
-local function usage()
-	return {
-		{ "context", metrics.context.used },
-		{ "5h", limits.per5h, limits.reset5h },
-		{ "7d", limits.per7d, limits.reset7d },
-	}
-end
-
-local function line()
-	-- All in one row, so that the folder gives way before any reset does.
-	local parts = { spacing = { ch_width = 1 }, model() }
-	for _, one in usage() do
-		if one[2].value then
-			table.insert(parts, whole(text { value = ` {one[1]}`, color = dim }))
-			table.insert(parts, used(one[2]))
-			table.insert(parts, reset(one[3]))
-		end
-	end
-	table.insert(parts, folder())
-	return row(parts)
-end
-
-local function gauge(name, metric, resets)
+-- How much of `metric` is used, and beside it what `note` says.
+local function gauge(name, metric, note)
 	return metric.value
 		and row {
 			grow = 1,
+			max_ch_width = 30,
 			spacing = { ch_width = 1 },
 			whole(text { value = name, color = dim }),
-			bar { value = metric, colors = by_use, track = "#8a8f9840", grow = 1, min_ch_width = 3 },
-			used(metric),
-			reset(resets),
+			bar {
+				value = metric,
+				colors = by_use,
+				track = "#8a8f9840",
+				grow = 1,
+				min_ch_width = 2,
+				ch_height = 1,
+			},
+			note,
 		}
 end
 
-local function lines()
-	local gauges = { spacing = { ch_width = 3 } }
-	for _, one in usage() do
-		table.insert(gauges, gauge(one[1], one[2], one[3]))
-	end
-	return column { row { spacing = { ch_width = 2 }, model(), folder() }, row(gauges) }
+local function percent(metric)
+	return whole(text { value = metric, colors = by_use })
+end
+
+-- When a limit starts anew, which says more than how much of it is used: that the bar shows.
+local function resets(metric)
+	return metric.value and whole(text { value = metric })
 end
 
 function surfaces.under(room)
-	return if room.ch_height > 1 then lines() else line()
+	-- A picture, or a word where the terminal draws none.
+	local function mark(emoji, word)
+		return if room.glyphs.emoji then emoji else word
+	end
+	return row {
+		spacing = { ch_width = 2 },
+		model(),
+		gauge(mark("🧠", "ctx"), metrics.context.used, percent(metrics.context.used)),
+		gauge(mark("🕔", "5h"), limits.per5h, resets(limits.reset5h)),
+		gauge(mark("📅", "7d"), limits.per7d, resets(limits.reset7d)),
+		folder(),
+	}
 end

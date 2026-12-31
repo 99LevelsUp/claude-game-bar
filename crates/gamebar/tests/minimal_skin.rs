@@ -128,27 +128,40 @@ fn write_settings(user: &Path, text: &str) {
 }
 
 #[test]
-fn the_minimal_skin_fits_every_size() {
+fn the_minimal_skin_is_one_line_at_every_size() {
     let mut s = Session::new();
-    for (columns, rows, height) in [(58, 1, 1), (80, 1, 1), (80, 3, 2), (200, 5, 2)] {
+    for (columns, rows) in [
+        (36, 3),
+        (48, 3),
+        (58, 1),
+        (58, 3),
+        (80, 1),
+        (80, 3),
+        (120, 3),
+        (200, 5),
+    ] {
         let lines = s.ansi(columns, rows);
         let text = plain(&lines).join("\n");
         println!("{columns}x{rows}\n{text}");
-        assert_eq!(lines.len(), height, "{text}");
+        assert_eq!(lines.len(), 1, "{text}");
         assert!(lines.iter().all(|l| vlen(l) <= columns as usize), "{text}");
-        for part in [
-            "Opus 5.5", "high", "context", "40%", "5h", "30%", "7d", "75%",
-        ] {
+        for part in ["🧠", "40%", "🕔", "2h13m", "📅", "2d07h"] {
             assert!(text.contains(part), "{part} at {columns}x{rows}\n{text}");
         }
-        // The folder gives way first, then a reset, and nothing is cut.
+        // The folder gives way first, then the model, and nothing is cut.
+        assert_eq!(text.contains("Opus 5.5 high"), columns > 48, "{text}");
         assert_eq!(text.contains("project"), columns > 58, "{text}");
-        assert!(text.contains("2h13m") || text.contains("2d7h"), "{text}");
         assert!(!text.contains('…'), "{text}");
     }
     assert_eq!(s.show.take_warnings(), Vec::<String>::new());
     // Nothing was needed of the user's folder, and nothing was put there.
     assert!(!s.user().exists());
+
+    s.set("GAMEBAR_GLYPHS", "half");
+    let text = s.drawn(80, 3).join("\n");
+    for word in ["ctx ", "5h ", "7d "] {
+        assert!(text.contains(word), "{text}");
+    }
 }
 
 #[test]
@@ -158,7 +171,7 @@ fn what_is_not_known_is_left_out() {
     for rows in [1, 3] {
         let text = s.drawn(80, rows).join("\n");
         assert!(text.contains("Opus 5.5"), "{text}");
-        assert!(!text.contains("5h") && !text.contains("7d"), "{text}");
+        assert!(!text.contains(['🧠', '🕔', '📅']), "{text}");
         assert!(!text.contains('%'), "{text}");
     }
 }
@@ -260,9 +273,9 @@ fn a_skin_that_fails_gives_way_to_the_minimal_one_with_a_mark() {
     s.skin("broken", "local x = nil + 1");
     s.set("GAMEBAR_SKIN", "broken");
     let lines = s.drawn(80, 3);
-    assert_eq!(lines.len(), 2);
+    assert_eq!(lines.len(), 1);
     assert!(lines[0].starts_with("Opus 5.5"), "{lines:?}");
-    assert!(lines[1].ends_with('!'), "{lines:?}");
+    assert!(lines[0].ends_with('!'), "{lines:?}");
     let warnings = s.show.take_warnings();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("broken"), "{warnings:?}");

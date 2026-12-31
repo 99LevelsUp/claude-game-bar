@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wider than a cell and so over one another. The sets are sorted: first the plain ones for pictures,
   then the finer ones, and last the signs and emoji. The numbers in filled circles, `❶` to `➓`, belong
   to `enclosed` with the others, no longer to `dingbat`.
+- The skin `minimal` is one line at every size, with `🧠`, `🕔` and `📅` for the context and the two
+  limits. A limit has its reset beside the bar in place of the percentage. Where there is little room
+  the skin shows those three alone; the model and the folder come with the width.
+- Days are written with two digits for the hours: `2d07h`, as `1h04m` has two for the minutes.
 
 ## [4.0.0-beta.5] - 2026-12-31
 

@@ -99,7 +99,7 @@ fn duration(v: f64, compact: bool) -> String {
         [0, 0, m, _] => format!("{m}m"),
         [0, h, m, _] if h < 10 => format!("{h}h{m:02}m"),
         [0, h, _, _] => format!("{h}h"),
-        [d, h, _, _] if d < 10 => format!("{d}d{h}h"),
+        [d, h, _, _] if d < 10 => format!("{d}d{h:02}h"),
         [d, _, _, _] => format!("{}d", d.min(999)),
     }
 }
@@ -218,8 +218,8 @@ mod tests {
             (Duration(6540.0), "1h49m", "2h"),
             (Duration(3840.0), "1h04m", "1h"),
             (Duration(39600.0), "11h", "11h"),
-            (Duration(90000.0), "1d1h", "1d"),
-            (Duration(273600.0), "3d4h", "3d"),
+            (Duration(90000.0), "1d01h", "1d"),
+            (Duration(273600.0), "3d04h", "3d"),
             (Duration(950400.0), "11d", "11d"),
             (Time(51780.0), "14:23", "14:23"),
             (ratio(2.0, 5.0), "2/5", "2"),

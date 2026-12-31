@@ -8,10 +8,10 @@ use crate::frames::{Shown, Skin, show_with};
 use crate::golden::{SKINS, repository};
 
 /// The columns and lines of a preview.
-pub const SIZE: (usize, usize) = (36, 3);
-/// The glyph sets that nearly every terminal draws in one colour: whoever looks at a preview did not
-/// choose theirs yet.
-const SETS: &str = "half,eighths,shade,box,braille,quadrant";
+pub const SIZE: (usize, usize) = (48, 3);
+/// The glyph sets that nearly every terminal draws: whoever looks at a preview did not choose theirs
+/// yet.
+const SETS: &str = "half,eighths,shade,box,braille,quadrant,emoji";
 
 const USAGE: &str = "usage: cargo xtask preview
   prints the previews of the skins";
@@ -52,12 +52,8 @@ mod tests {
             assert!(text.contains(|c: char| !c.is_whitespace()), "{name}");
             assert_eq!(text.lines().count(), SIZE.1, "{name}");
             assert!(text.lines().all(|line| vlen(line) == SIZE.0), "{name}");
-            // Those of the finer sets are all beyond the plane that every font starts with.
-            assert!(
-                text.chars()
-                    .all(|c| c < '\u{1f000}' && !('\u{1cc00}'..='\u{1ceff}').contains(&c)),
-                "{name}: {text}"
-            );
+            let is_fine = |c| matches!(c, '\u{1cc00}'..='\u{1ceff}' | '\u{1fb00}'..='\u{1fbff}');
+            assert!(!text.contains(is_fine), "{name}: {text}");
         }
     }
 }
