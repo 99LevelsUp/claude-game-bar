@@ -13,12 +13,16 @@ pub const SIZE: (usize, usize) = (48, 3);
 /// yet.
 const SETS: &str = "half,eighths,shade,box,braille,quadrant,emoji";
 
-const USAGE: &str = "usage: cargo xtask preview
-  prints the previews of the skins";
+const USAGE: &str = "usage: cargo xtask preview [<glyph set>,…]
+  prints the previews of the skins, drawn with the common glyph sets or with those named";
 
-/// The preview of `skin`.
-pub fn preview(skin: &Skin) -> Result<Shown, String> {
-    let sets = GlyphSets::named(SETS).expect("they are sets");
+/// The glyph sets a preview is drawn with.
+fn common() -> GlyphSets {
+    GlyphSets::named(SETS).expect("they are sets")
+}
+
+/// The preview of `skin`, drawn with `sets`.
+pub fn preview(skin: &Skin, sets: GlyphSets) -> Result<Shown, String> {
     let shown = show_busy(skin, SIZE, sets);
     match &shown.error {
         Some(why) => Err(format!("the preview of {}: {why}", skin.name)),
@@ -27,12 +31,14 @@ pub fn preview(skin: &Skin) -> Result<Shown, String> {
 }
 
 pub fn run(argv: &[String]) -> Result<ExitCode, String> {
-    if !argv.is_empty() {
-        return Err(USAGE.into());
-    }
+    let sets = match argv {
+        [] => common(),
+        [names] => GlyphSets::named(names).ok_or(USAGE)?,
+        _ => return Err(USAGE.into()),
+    };
     for name in SKINS {
         let skin = Skin::open(&repository().join("skins").join(name))?;
-        println!("{name}\n{}\x1b[0m", preview(&skin)?.cells);
+        println!("{name}\n{}\x1b[0m", preview(&skin, sets)?.cells);
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -47,7 +53,7 @@ mod tests {
     fn every_skin_has_a_preview_of_common_glyphs() {
         for name in SKINS {
             let skin = Skin::open(&repository().join("skins").join(name)).unwrap();
-            let cells = preview(&skin).unwrap().cells;
+            let cells = preview(&skin, common()).unwrap().cells;
             let text = strip_ansi(&cells).to_string();
             assert!(text.contains(|c: char| !c.is_whitespace()), "{name}");
             assert_eq!(text.lines().count(), SIZE.1, "{name}");
