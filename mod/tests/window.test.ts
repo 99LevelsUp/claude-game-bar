@@ -117,8 +117,9 @@ test('the tab that is shown is inverted, and a press shows another', async ($, o
   const pane = await $.ui.mount(PANE)
   const isInverted = async (title: string) => (await pane.find({ type: 'Text', text: ` ${title} ` }))?.props.inverse === true
   expect([await isInverted('Glyphs'), await isInverted('Settings')]).toEqual([false, true])
-  // The host inverts what the pointer is on; the grey is the mod's.
-  expect(JSON.stringify(await pane.find({ key: 'tab-glyphs' }))).toContain('"hover":{"scope":"tab-glyphs","color":"inactive"}')
+  // The host inverts a button under the pointer; the grey is the mod's, and the shown one is none.
+  expect(await pane.find({ key: 'tab-skin' })).toBeFalsy()
+  expect(JSON.stringify(await pane.find({ key: 'tab-glyphs-box' }))).toContain('"hover":{"color":"inactive"}')
   const pressed = pane.press({ key: 'tab-glyphs' })
   expect(await reply(host, child, windowWith(true))).toBe('settings glyphs')
   await pressed

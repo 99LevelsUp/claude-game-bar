@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the tab that is shown is inverted, the one under the pointer is inverted in grey. The tab `Skin` is
   now called `Settings`; the command stays `/game-bar settings skin`.
 - The samples of shapes, arrows and signs in the tab `Glyphs` have a space after each glyph, as many
-  terminals draw them wider than a cell and so over one another.
+  terminals draw them wider than a cell and so over one another. The sets are sorted: first the plain
+  ones for pictures, then the finer ones, and last the signs and emoji.
 
 ## [4.0.0-beta.5] - 2026-12-31
 

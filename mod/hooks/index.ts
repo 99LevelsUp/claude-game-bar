@@ -885,11 +885,15 @@ export const register: Register = on => {
     const button = (key: string, command: string, ...label: (string | RenderElement)[]) =>
       h(Button, { key, plain: true, onPress: () => press($, command) }, ...label) as RenderElement
     // As the host draws the titles of its panes: the one that is shown inverted, the one under the
-    // pointer inverted in grey. The host inverts what the pointer is on, so only the colour is ours.
+    // pointer inverted in grey, a space between them. The one that is shown is no button, which the
+    // host would invert once more under the pointer. It inverts the others there by itself, so only
+    // the colour is ours, by the Box: a Text in a button lights no hover.
     const titles = tabs.map(t => {
       const key = `tab-${t.name}`
-      const look = t.name === tab ? { inverse: true } : { hover: { scope: key, color: 'inactive' as const } }
-      return button(key, t.command, h(Text, look, ` ${t.title} `) as RenderElement)
+      const label = ` ${t.title} `
+      if (t.name === tab) return h(Text, { color: 'text', inverse: true }, label)
+      const onPress = () => press($, t.command)
+      return h(Box, { key: `${key}-box` }, h(Button, { key, plain: true, label, hover: { color: 'inactive' }, onPress }))
     })
     const width = Math.max(0, ...rows.map(r => r.name.length))
     const lines = rows.map(r => {
@@ -912,7 +916,7 @@ export const register: Register = on => {
     return h(
       Box,
       { flexDirection: 'column' },
-      h(Box, { flexDirection: 'row' }, ...titles),
+      h(Box, { flexDirection: 'row', gap: 1 }, ...titles),
       ...notes.flatMap(note => [h(Text, null, ' '), h(Text, { dimColor: true }, note)]),
       h(Text, null, ' '),
       ...lines,

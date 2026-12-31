@@ -43,9 +43,9 @@ const UNREADABLE: u32 = 2;
 const SAMPLES: [(&str, &str); 29] = [
     ("half", "▀▄▌▐▀▄▌▐"),
     ("eighths", "▁▂▃▄▅▆▇▉▊▋▌▍▎▏"),
+    ("shade", "░▒▓\u{1fb8c}\u{1fb8d}\u{1fb8e}\u{1fb8f}\u{1fb90}"),
     ("box", "┌─┬─┐╔═╦═╗╭─╮┏━┓"),
     ("braille", "⠁⠃⠇⡇⣇⣧⣷⣿"),
-    ("emoji", "🤖🧠🔥🎯💰🌓"),
     ("quadrant", "▖▗▘▝▙▛▜▟▚▞"),
     ("sextant", "🬀🬂🬎🬓🬦🬭🬹🬻"),
     (
@@ -53,21 +53,20 @@ const SAMPLES: [(&str, &str); 29] = [
         "\u{1cd48}\u{1cd96}\u{1cdbb}\u{1cdc0}\u{1cdcb}\u{1cdd3}\u{1cdd5}\u{1cde1}\u{1cde4}\u{1cde5}",
     ),
     ("wedge", "🬼🬽🬾🬿🭀🭇🭈🭉🭊🭋"),
+    ("triangle", "◢◣◥◤◢◤\u{1fb9a}\u{1fb9b}"),
+    ("diagonal", "╱╲╱╲╳╳"),
     (
         "line",
         "\u{1fb7d}\u{1fb76}\u{1fb76}\u{1fb7e}\u{1fb70}\u{1fb71}\u{1fb72}\u{1fb73}\u{1fb74}\u{1fb75}\u{1fb7c}\u{1fb7b}\u{1fb7b}\u{1fb7f}",
     ),
-    ("diagonal", "╱╲╱╲╳╳"),
     (
         "slant",
         "\u{1fba3}\u{1fba2}\u{1fba0}\u{1fba1}\u{1fbae}\u{1fbd0}\u{1fbd1}\u{1fbd2}\u{1fbd3}",
     ),
-    ("triangle", "◢◣◥◤◢◤\u{1fb9a}\u{1fb9b}"),
     (
         "circle",
         "\u{1fbee}\u{1fbed}\u{1fbe9}\u{1fbeb}\u{1fbef}\u{1fbec}\u{1fbe8}\u{1fbea}",
     ),
-    ("shade", "░▒▓\u{1fb8c}\u{1fb8d}\u{1fb8e}\u{1fb8f}\u{1fb90}"),
     (
         "separated",
         "\u{1cc21}\u{1cc22}\u{1cc26}\u{1cc29}\u{1cc2f}\u{1ce51}\u{1ce60}\u{1ce7a}\u{1ce8f}",
@@ -95,11 +94,12 @@ const SAMPLES: [(&str, &str); 29] = [
         "arrow_heavy",
         "⬀ ⬁ ⬂ ⬃ ⭠ ⭡ ⭢ ⭣ ⮌ ⮎ ⮐ ⮕ \u{1f800} \u{1f814} \u{1f850}",
     ),
+    ("number", "⁰ ⁴ ⁹ ⁺ ₀ ₁ ₉ ⅓ ⅔ ⅛ ⅞ Ⅰ Ⅳ Ⅹ ⅳ"),
+    ("enclosed", "① ② ③ ⑩ ⑳ ⑴ ⒈ Ⓐ Ⓑ ⓐ ⓑ ⓪ ⓵ ⓿"),
     ("symbol", "★ ☆ ☀ ☁ ☎ ☑ ☠ ☯ ♔ ♚ ♠ ♥ ♫ ⚅ ⚔"),
     ("dingbat", "✂ ✎ ✓ ✔ ✗ ✚ ✦ ✪ ✶ ❄ ❤ ❶ ➔ ➤ ➾"),
     ("technical", "⌂ ⌘ ⌥ ⌫ ⌨ ⎇ ⎈ ⎋ ⏎ ⏏ ⏱ ⏴ ⏸ ⏺ ⏾"),
-    ("enclosed", "① ② ③ ⑩ ⑳ ⑴ ⒈ Ⓐ Ⓑ ⓐ ⓑ ⓪ ⓵ ⓿"),
-    ("number", "⁰ ⁴ ⁹ ⁺ ₀ ₁ ₉ ⅓ ⅔ ⅛ ⅞ Ⅰ Ⅳ Ⅹ ⅳ"),
+    ("emoji", "🤖 🧠 🔥 🎯 💰 🌓"),
 ];
 
 /// What decides on the glyphs of a session.

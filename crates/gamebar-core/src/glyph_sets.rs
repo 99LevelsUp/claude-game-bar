@@ -6,27 +6,25 @@
 
 use crate::host::{Host, env_get};
 
-/// The sets there are: first those that nearly every terminal draws, half blocks, blocks in eighths
-/// of a cell, the lines of box drawing, braille and emoji; then those that the bar's own pictures
-/// are made of too, the blocks of 4, 6 and 8 parts and the slanted shapes; and last those that only
-/// skins draw, but for `sixteenth`, which a graph of octants uses.
+/// The sets there are, in the order in which the user is shown them: the plain ones that pictures,
+/// lines and graphs are made of, then the finer ones that fewer fonts have, and last the signs, with
+/// the emoji at the end.
 /// `docs/skins.md` says which characters each one has.
 const SETS: [&str; 29] = [
     "half",
     "eighths",
+    "shade",
     "box",
     "braille",
-    "emoji",
     "quadrant",
     "sextant",
     "octant",
     "wedge",
-    "line",
-    "diagonal",
-    "slant",
     "triangle",
+    "diagonal",
+    "line",
+    "slant",
     "circle",
-    "shade",
     "separated",
     "sixteenth",
     "large",
@@ -36,11 +34,12 @@ const SETS: [&str; 29] = [
     "arrow",
     "arrow_long",
     "arrow_heavy",
+    "number",
+    "enclosed",
     "symbol",
     "dingbat",
     "technical",
-    "enclosed",
-    "number",
+    "emoji",
 ];
 /// The most letters of a terminal's name.
 const LONGEST: usize = 40;

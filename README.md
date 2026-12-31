@@ -71,7 +71,7 @@ To write a skin, see [docs/skins.md](docs/skins.md).
 
 `/game-bar settings` opens the settings window. Its tab **Settings** is there when something can be set in the skin that is drawn: press a line to switch it on or off, or write into a field and press Enter. It holds for every session that draws the skin.
 
-The tab **Glyphs** is the same for every skin. It shows a sample of each set of glyphs that a skin may draw. All of them are on; switch off those that look wrong in your terminal, such as empty boxes or question marks. `quadrant`, `sextant`, `octant` and `wedge` make pictures such as the face of the `doom` skin much sharper; the sets below them, such as lines, slants and circles, are for skins that ask for them. A choice counts for every session in that terminal, within a second or two.
+The tab **Glyphs** is the same for every skin. It shows a sample of each set of glyphs that a skin may draw. All of them are on; switch off those that look wrong in your terminal, such as empty boxes or question marks. `quadrant`, `sextant`, `octant` and `wedge` make pictures such as the face of the `doom` skin much sharper; the others, such as lines, circles, arrows and symbols, are for skins that ask for them. A choice counts for every session in that terminal, within a second or two.
 
 The same by command. In fullscreen the window opens and shows the result; elsewhere the answer is text:
 
@@ -110,7 +110,7 @@ The family is then drawn as 👨👩👧 and takes the six columns the bar count
 |---|---|
 | `GAMEBAR_SKIN` | the skin of this session |
 | `GAMEBAR_MAX_ROWS` | the most rows the bar takes; the status line gives it at most 5 |
-| `GAMEBAR_GLYPHS` | the glyph sets of this session, instead of those chosen in `/game-bar settings`: some of `half,eighths,box,braille,emoji,quadrant,sextant,octant,wedge,line,diagonal,slant,triangle,circle,shade,separated,sixteenth,large,powerline,shape,shape_extended,arrow,arrow_long,arrow_heavy,symbol,dingbat,technical,enclosed,number` |
+| `GAMEBAR_GLYPHS` | the glyph sets of this session, instead of those chosen in `/game-bar settings`: some of `half,eighths,shade,box,braille,quadrant,sextant,octant,wedge,triangle,diagonal,line,slant,circle,separated,sixteenth,large,powerline,shape,shape_extended,arrow,arrow_long,arrow_heavy,number,enclosed,symbol,dingbat,technical,emoji` |
 | `GAMEBAR_JOINED_EMOJI` | `0` draws joined emoji apart, see above |
 
 ## Running from a checkout
