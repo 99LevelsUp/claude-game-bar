@@ -165,13 +165,14 @@ fn the_minimal_skin_is_one_line_at_every_size() {
 }
 
 #[test]
-fn what_is_not_known_is_left_out() {
+fn a_limit_that_is_not_known_is_left_out_but_the_context_never() {
     let mut s = Session::new();
     s.data = json!({ "session_id": "s", "model": { "display_name": "Opus 5.5" } });
     for rows in [1, 3] {
         let text = s.drawn(80, rows).join("\n");
         assert!(text.contains("Opus 5.5"), "{text}");
-        assert!(!text.contains(['🧠', '🕔', '📅']), "{text}");
+        assert!(!text.contains(['🕔', '📅']), "{text}");
+        assert!(text.contains("🧠") && text.contains(" -"), "{text}");
         assert!(!text.contains('%'), "{text}");
     }
 }

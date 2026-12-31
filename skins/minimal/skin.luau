@@ -38,31 +38,34 @@ end
 
 -- How much of `metric` is used, and beside it what `note` says.
 local function gauge(name, metric, note)
-	return metric.value
-		and row {
+	return row {
+		grow = 1,
+		max_ch_width = 30,
+		spacing = { ch_width = 1 },
+		whole(text { value = name, color = dim }),
+		bar {
+			value = metric,
+			fallback = 0,
+			colors = by_use,
+			track = "#8a8f9840",
 			grow = 1,
-			max_ch_width = 30,
-			spacing = { ch_width = 1 },
-			whole(text { value = name, color = dim }),
-			bar {
-				value = metric,
-				colors = by_use,
-				track = "#8a8f9840",
-				grow = 1,
-				min_ch_width = 2,
-				ch_height = 1,
-			},
-			note,
-		}
+			min_ch_width = 2,
+			ch_height = 1,
+		},
+		note,
+	}
 end
 
-local function percent(metric)
-	return whole(text { value = metric, colors = by_use })
+-- It is not known before the first answer of a session, and has its place all the same.
+local function context(name)
+	local used = metrics.context.used
+	return gauge(name, used, whole(text { value = used, colors = by_use, fallback = "-" }))
 end
 
--- When a limit starts anew, which says more than how much of it is used: that the bar shows.
-local function resets(metric)
-	return metric.value and whole(text { value = metric })
+-- Beside the bar is when it starts anew, which says more than how much of it is used. Who pays by use
+-- has no limits.
+local function limit(name, used, resets)
+	return used.value and gauge(name, used, resets.value and whole(text { value = resets }))
 end
 
 function surfaces.under(room)
@@ -73,9 +76,9 @@ function surfaces.under(room)
 	return row {
 		spacing = { ch_width = 2 },
 		model(),
-		gauge(mark("🧠", "ctx"), metrics.context.used, percent(metrics.context.used)),
-		gauge(mark("🕔", "5h"), limits.per5h, resets(limits.reset5h)),
-		gauge(mark("📅", "7d"), limits.per7d, resets(limits.reset7d)),
+		context(mark("🧠", "ctx")),
+		limit(mark("🕔", "5h"), limits.per5h, limits.reset5h),
+		limit(mark("📅", "7d"), limits.per7d, limits.reset7d),
 		folder(),
 	}
 end
