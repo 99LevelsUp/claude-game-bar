@@ -17,9 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   then the finer ones, and last the signs and emoji. The numbers in filled circles, `❶` to `➓`, belong
   to `enclosed` with the others, no longer to `dingbat`.
 - The skin `minimal` is one line at every size, with `🧠`, `🕔` and `📅` for the context and the two
-  limits. A limit has its reset beside the bar in place of the percentage. Where there is little room
+  limits and a moon for the effort level. A limit has its reset beside the bar in place of the
+  percentage. Where there is little room
   the skin shows those three alone; the model and the folder come with the width.
 - Skin `minecraft` 1.0.1: the experience is a thin line, as in the game, with the level in its middle.
+- The effort level is shown from the start of a new session, before its first prompt: that of the
+  environment or the settings, or else the model's own.
 - Days are written with two digits for the hours: `2d07h`, as `1h04m` has two for the minutes.
 
 ## [4.0.0-beta.5] - 2026-12-31

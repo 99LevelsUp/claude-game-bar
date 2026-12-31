@@ -273,6 +273,13 @@ fn the_effort_is_that_of_the_last_answer_until_the_session_tells_it() {
     h.append(TRANSCRIPT, &answer("high"));
     let v = r.collect(&mut h, &mut session.clone(), 104.0).unwrap();
     assert_eq!(told(&v), some("high"));
+    // The level a session starts with counts only while no answer is known.
+    session["effort"] = json!({ "start": "low" });
+    let v = r.collect(&mut h, &mut session.clone(), 104.5).unwrap();
+    assert_eq!(told(&v), some("high"));
+    let mut new = demanding(&["model.effort"]);
+    let v = new.collect(&mut MemHost::new(), &mut session.clone(), 104.5);
+    assert_eq!(told(&v.unwrap()), (Some("low".to_owned()), None));
     session["effort"] = json!({ "level": "max" });
     let v = r.collect(&mut h, &mut session, 105.0).unwrap();
     assert_eq!(told(&v), some("max"));

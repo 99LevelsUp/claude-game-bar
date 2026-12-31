@@ -149,7 +149,7 @@ fn the_minimal_skin_is_one_line_at_every_size() {
             assert!(text.contains(part), "{part} at {columns}x{rows}\n{text}");
         }
         // The folder gives way first, then the model, and nothing is cut.
-        assert_eq!(text.contains("Opus 5.5 high"), columns > 48, "{text}");
+        assert_eq!(text.contains("Opus 5.5 🌔"), columns > 48, "{text}");
         assert_eq!(text.contains("project"), columns > 58, "{text}");
         assert!(!text.contains('…'), "{text}");
     }
@@ -159,7 +159,7 @@ fn the_minimal_skin_is_one_line_at_every_size() {
 
     s.set("GAMEBAR_GLYPHS", "half");
     let text = s.drawn(80, 3).join("\n");
-    for word in ["ctx ", "5h ", "7d "] {
+    for word in ["Opus 5.5 high", "ctx ", "5h ", "7d "] {
         assert!(text.contains(word), "{text}");
     }
 }

@@ -15,6 +15,7 @@
 //! | `cost.total_cost_usd` | `usage().cost.usd` |
 //! | `cost.total_duration_ms` | the process's clock minus `usage().startedAt` |
 //! | `effort.level` | the `effort` of the main loop's `turn.step` |
+//! | `effort.start` | the level the session starts with ([`super::effort`]), not a field of Claude Code's |
 //! | `output_style.name` | the settings' `outputStyle` (`$.settings.read()`) |
 //!
 //! Every other field of the statusLine payload has no source under the mod and is left out,
@@ -26,6 +27,7 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
+use super::effort::{self, Saved};
 use super::lines::{SessionLine, ShimLine};
 
 /// What the mod has told the process of its session.
@@ -39,6 +41,7 @@ pub struct ModSession {
     /// `$.session.usage()`, whole.
     pub usage: Option<Value>,
     pub effort: Option<String>,
+    pub saved_efforts: Vec<Saved>,
     pub output_style: Option<String>,
     /// The forwarded variables the mod sees, over the process's own.
     pub env: HashMap<String, Option<String>>,
@@ -52,6 +55,7 @@ impl ModSession {
             ShimLine::Usage(u) => self.usage = Some(u.clone()),
             ShimLine::Env(env) => self.env.extend(env.clone()),
             ShimLine::Effort(level) => self.effort = level.clone(),
+            ShimLine::SavedEfforts(saved) => self.saved_efforts.clone_from(saved),
             ShimLine::OutputStyle(name) => self.output_style = name.clone(),
             _ => return false,
         }
@@ -105,6 +109,11 @@ pub fn compose(s: &ModSession, now_ms: i64) -> Option<Value> {
     }
     if let Some(level) = &s.effort {
         p.insert("effort".into(), json!({ "level": level }));
+    } else if let Some(model) = &s.model {
+        let env = s.env.get("CLAUDE_CODE_EFFORT_LEVEL").cloned().flatten();
+        if let Some(level) = effort::at_start(model, env.as_deref(), &s.saved_efforts) {
+            p.insert("effort".into(), json!({ "start": level }));
+        }
     }
     if let Some(name) = &s.output_style {
         p.insert("output_style".into(), json!({ "name": name }));
@@ -327,6 +336,27 @@ mod tests {
             ..ModSession::default()
         };
         assert_eq!(compose(&s, 0), Some(json!({ "session_id": "s" })));
+    }
+
+    #[test]
+    fn the_effort_is_the_one_at_the_start_until_a_request_tells_it() {
+        let mut s = ModSession {
+            id: Some("s".into()),
+            model: Some("claude-opus-5-5".into()),
+            ..ModSession::default()
+        };
+        let mut told = |line: &str| {
+            s.apply(&ShimLine::decode(line).unwrap());
+            compose(&s, 0).unwrap()["effort"].clone()
+        };
+        let saved = r#"{"type":"savedEfforts","sources":[
+            {"source":"local","level":7,"models":null},
+            {"source":"user","level":"high","models":{"claude-opus-5-5":"low"}}]}"#;
+        assert_eq!(told(saved), json!({ "start": "low" }));
+        let env = r#"{"type":"env","env":{"CLAUDE_CODE_EFFORT_LEVEL":"max"}}"#;
+        assert_eq!(told(env), json!({ "start": "max" }));
+        let step = r#"{"type":"effort","level":"high"}"#;
+        assert_eq!(told(step), json!({ "level": "high" }));
     }
 
     #[test]

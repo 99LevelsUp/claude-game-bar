@@ -25,7 +25,8 @@ It forwards the session's events to the child as `event` lines named like Claude
 events: `SessionStart` when a child starts; `PreToolUse`, then `PostToolUse` or
 `PostToolUseFailure`, `TaskCreated` and `TaskCompleted` from `tool.call`; `SubagentStart` from
 `agent.spawn`; `SubagentStop`, `Stop` or `StopFailure` from `turn.complete`. The effort comes from
-the main loop's `turn.step`. The events are made from the mod's own events and never from classic
+the main loop's `turn.step`; until the first one the child works it out from what the settings say
+(`savedEfforts`). The events are made from the mod's own events and never from classic
 hooks, which an organization's required plugin can keep from a user's mod. Each event is sent
 without waiting, and a hook calls `next` once and returns its answer untouched, so a call never
 waits on the bar.

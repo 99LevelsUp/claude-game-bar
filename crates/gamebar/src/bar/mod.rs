@@ -34,6 +34,7 @@
 //! is left to the process's end.
 
 mod command;
+pub mod effort;
 pub mod events;
 mod gh;
 mod git;

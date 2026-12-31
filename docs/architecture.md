@@ -62,7 +62,7 @@ docs/                 this file, plans, ideation, measurements, the old backlog'
 Code mod holds. The mod and the process speak one JSON object per line on the process's stdin and
 stdout (`crates/gamebar/src/bar/lines.rs`, whose header comment shows every line): the mod sends
 `hello` with the protocol version and how often a render of this session hung, the status line's `site` (columns and rows), the `session`, its
-`usage`, the settings it sees (`env`, `effort`, `outputStyle`), `event` lines and a `command` line for
+`usage`, the settings it sees (`env`, `effort`, `savedEfforts`, `outputStyle`), `event` lines and a `command` line for
 what the user wrote after `/game-bar`; the process sends `hello`, `frame` (the text and the size it
 was drawn for), `keepalive`, `notice`, `warning`, `error`, `restart`, `chosen` (another skin is drawn
 now), `reply` (the answer to a command), `result` (what came of it later) and `window` (what the settings
@@ -114,7 +114,8 @@ from for 30 days is removed, at most once a day; the current version stays.
   refused permission is a failed call too: it cannot be told apart), TaskCreated and
   TaskCompleted; `agent.spawn` gives SubagentStart, a subagent's `turn.complete` SubagentStop, the
   main loop's Stop or, on an error, StopFailure; each child gets SessionStart at its start. The
-  effort comes from the main loop's `turn.step`, the output style from the settings. Each event
+  effort comes from the main loop's `turn.step` and before the first one from the settings
+  (`crates/gamebar/src/bar/effort.rs`), the output style from the settings. Each event
   becomes a line of the session's journal, cut down to what the fold reads
   (`crates/gamebar/src/bar/events.rs`), and the render folds the journal into the session's state:
   the last reaction, tool activity, running subagents, tasks and errors.

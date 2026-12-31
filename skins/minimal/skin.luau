@@ -13,13 +13,16 @@ local function whole(element)
 	return element
 end
 
-local function model()
+-- The more the model thinks, the fuller the moon.
+local efforts = { low = "🌒", medium = "🌓", high = "🌔", xhigh = "🌕", max = "🌞" }
+
+local function model(has_emoji)
 	-- Its width is another one with another name.
 	local _ = { metrics.model.name.value, metrics.model.effort.value }
 	return whole(text {
 		spans = {
 			{ value = metrics.model.name },
-			{ value = metrics.model.effort, format = " {value}", color = dim },
+			{ value = metrics.model.effort, map = has_emoji and efforts or nil, format = " {value}", color = dim },
 		},
 		priority = MODEL,
 	})
@@ -75,7 +78,7 @@ function surfaces.under(room)
 	end
 	return row {
 		spacing = { ch_width = 2 },
-		model(),
+		model(room.glyphs.emoji),
 		context(mark("🧠", "ctx")),
 		limit(mark("🕔", "5h"), limits.per5h, limits.reset5h),
 		limit(mark("📅", "7d"), limits.per7d, limits.reset7d),
