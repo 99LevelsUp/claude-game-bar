@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The settings window is titled `GameBar`, and its tabs look like those of Claude Code's own windows:
   the tab that is shown is inverted, the one under the pointer is inverted in grey. The tab `Skin` is
   now called `Settings`; the command stays `/game-bar settings skin`.
+- The samples of shapes, arrows and signs in the tab `Glyphs` have a space after each glyph, as many
+  terminals draw them wider than a cell and so over one another.
 
 ## [4.0.0-beta.5] - 2026-12-31
 

@@ -38,7 +38,8 @@ const VALUE: usize = 200;
 /// the middle of saving at a single one.
 const UNREADABLE: u32 = 2;
 
-/// Some glyphs of each set that are used, as neighbours, so that gaps between them show.
+/// Some glyphs of each set that are used. Those that make pictures and lines are neighbours, so that
+/// gaps between them show; the signs stand apart, for many fonts draw them wider than a cell.
 const SAMPLES: [(&str, &str); 29] = [
     ("half", "▀▄▌▐▀▄▌▐"),
     ("eighths", "▁▂▃▄▅▆▇▉▊▋▌▍▎▏"),
@@ -83,22 +84,22 @@ const SAMPLES: [(&str, &str); 29] = [
         "powerline",
         "\u{e0b0}\u{e0b1}\u{e0b2}\u{e0b3}\u{e0b4}\u{e0b5}\u{e0b6}\u{e0b7}\u{e0b8}\u{e0ba}\u{e0bc}\u{e0be}",
     ),
-    ("shape", "■□▣▲△▼◆◇◈○◎●◐◑◔◕⬒⬖⬟⬢"),
+    ("shape", "■ □ ▣ ▲ ▼ ◆ ◇ ◈ ○ ◎ ● ◐ ◔ ⬒ ⬢"),
     (
         "shape_extended",
-        "\u{1f780}\u{1f782}\u{1f784}\u{1f78a}\u{1f796}\u{1f7a1}\u{1f7b2}\u{1f7c6}\u{1f7d0}",
+        "\u{1f780} \u{1f782} \u{1f784} \u{1f78a} \u{1f796} \u{1f7a1} \u{1f7b2} \u{1f7c6} \u{1f7d0}",
     ),
-    ("arrow", "←↑→↓↖↗↘↙↰↱↶↷↺↻⇄⇐⇒⇠⇢⇦⇨"),
-    ("arrow_long", "⟰⟱⟲⟳⟵⟶⟸⟹⟿⤙⤚⤳⤶⤷⤹⤺⥀⥁⥢⥤"),
+    ("arrow", "← ↑ → ↓ ↖ ↗ ↙ ↰ ↱ ↶ ↺ ⇄ ⇒ ⇢ ⇨"),
+    ("arrow_long", "⟰ ⟱ ⟲ ⟳ ⟵ ⟶ ⟸ ⟹ ⟿ ⤙ ⤳ ⤶ ⤷ ⥀ ⥢"),
     (
         "arrow_heavy",
-        "⬀⬁⬂⬃⭠⭡⭢⭣⮌⮎⮐⮕\u{1f800}\u{1f802}\u{1f814}\u{1f816}\u{1f844}\u{1f846}\u{1f850}\u{1f852}\u{1f8a0}\u{1f8a1}",
+        "⬀ ⬁ ⬂ ⬃ ⭠ ⭡ ⭢ ⭣ ⮌ ⮎ ⮐ ⮕ \u{1f800} \u{1f814} \u{1f850}",
     ),
-    ("symbol", "★☆☀☁☂☎☑☒☠☢☯♔♚♠♣♥♦♪♫⚀⚅⚑⚔⚙⚠"),
-    ("dingbat", "✂✎✓✔✗✘✚✦✧✪✶✻❄❖❤❶❷➊➔➜➤➳➾"),
-    ("technical", "⌂⌘⌥⌫⌨⎇⎈⎋⏎⏏⏱⏴⏵⏸⏹⏺⏻⏾"),
-    ("enclosed", "①②③⑩⑳⑴⒈ⒶⒷⓐⓑ⓪⓵⓿"),
-    ("number", "⁰⁴⁹⁺⁻₀₁₉⅓⅔⅛⅜⅝⅞ⅠⅣⅩⅰⅳⅹ"),
+    ("symbol", "★ ☆ ☀ ☁ ☎ ☑ ☠ ☯ ♔ ♚ ♠ ♥ ♫ ⚅ ⚔"),
+    ("dingbat", "✂ ✎ ✓ ✔ ✗ ✚ ✦ ✪ ✶ ❄ ❤ ❶ ➔ ➤ ➾"),
+    ("technical", "⌂ ⌘ ⌥ ⌫ ⌨ ⎇ ⎈ ⎋ ⏎ ⏏ ⏱ ⏴ ⏸ ⏺ ⏾"),
+    ("enclosed", "① ② ③ ⑩ ⑳ ⑴ ⒈ Ⓐ Ⓑ ⓐ ⓑ ⓪ ⓵ ⓿"),
+    ("number", "⁰ ⁴ ⁹ ⁺ ₀ ₁ ₉ ⅓ ⅔ ⅛ ⅞ Ⅰ Ⅳ Ⅹ ⅳ"),
 ];
 
 /// What decides on the glyphs of a session.
@@ -341,7 +342,7 @@ impl Window {
         } = glyphs;
         let mut notes = vec![
             "Switch off each set that looks wrong here: empty boxes, question marks, or gaps in \
-             any but separated."
+             lines and pictures (separated has them on purpose)."
                 .to_owned(),
             match confirmed {
                 Some(_) => format!("This holds for every session in this terminal ({terminal})."),
@@ -545,7 +546,18 @@ mod tests {
                 }
                 _ => is_there(glyph),
             };
-            assert!(sample.chars().all(is_its_own), "{set}");
+            let glyphs = || sample.chars().filter(|glyph| *glyph != ' ');
+            assert!(glyphs().all(is_its_own), "{set}");
+            // From the shapes on they are signs, which a terminal may draw wider than a cell.
+            let is_sign = sampled
+                .iter()
+                .skip_while(|s| **s != "shape")
+                .any(|s| *s == set);
+            let all: Vec<String> = glyphs().map(String::from).collect();
+            let between = if is_sign { " " } else { "" };
+            assert_eq!(sample, all.join(between), "{set}");
+            // With the names of the sets that fits in a window of 50 columns.
+            assert!(vlen(sample) < 30, "{set}");
             // The bar counts one column for each and lets it through to the terminal.
             if set != "emoji" {
                 assert_eq!(vlen(sample), sample.chars().count(), "{set}");

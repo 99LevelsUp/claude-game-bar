@@ -38,6 +38,7 @@ test('the window shows what the bar says, and a press changes it', async ($, on)
   expect(await reply(host, child, windowWith(false))).toBe('settings')
   expect((await asked).text).toContain('in their window')
   expect([...host.panes]).toEqual(['settings'])
+  expect(host.titles.get('settings')).toBe('GameBar')
 
   const pane = await $.ui.mount(PANE)
   expect(await pane.find({ type: 'Text', text: /Check each set/ })).toBeTruthy()
@@ -116,6 +117,8 @@ test('the tab that is shown is inverted, and a press shows another', async ($, o
   const pane = await $.ui.mount(PANE)
   const isInverted = async (title: string) => (await pane.find({ type: 'Text', text: ` ${title} ` }))?.props.inverse === true
   expect([await isInverted('Glyphs'), await isInverted('Settings')]).toEqual([false, true])
+  // The host inverts what the pointer is on; the grey is the mod's.
+  expect(JSON.stringify(await pane.find({ key: 'tab-glyphs' }))).toContain('"hover":{"scope":"tab-glyphs","color":"inactive"}')
   const pressed = pane.press({ key: 'tab-glyphs' })
   expect(await reply(host, child, windowWith(true))).toBe('settings glyphs')
   await pressed
