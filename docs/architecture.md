@@ -132,7 +132,7 @@ from for 30 days is removed, at most once a day; the current version stays.
   the file-system monitor a repository's configuration may name.
 - What the settings window shows is made by `crates/gamebar/src/bar/window.rs`; the mod only draws it:
   lines with a switch, lines with a field, and lines to read. A new tab is another entry there and
-  another command. The tab `Skin` is made of the manifest of the skin that the session draws and of the
+  another command. The tab `Settings` is made of the manifest of the skin that the session draws and of the
   file with its variables; a skin draws nothing in the window itself.
 - `/game-bar …` is answered by a thread of its own (`crates/gamebar/src/bar/command.rs`), which
   changes the settings, a skin's variables and its data. What needs the network it hands to the

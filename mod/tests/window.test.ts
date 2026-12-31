@@ -63,7 +63,7 @@ const skinWindow = (title: string, skin = 'test') => ({
   tab: 'skin',
   tabs: [
     { name: 'glyphs', title: 'Glyphs', command: 'settings glyphs' },
-    { name: 'skin', title: 'Skin', command: 'settings skin' },
+    { name: 'skin', title: 'Settings', command: 'settings skin' },
   ],
   notes: ['The settings of the skin test.'],
   rows: [
@@ -107,24 +107,20 @@ test('a field sends what is written into it, and a line that is neither can only
   await ui.unmount()
 })
 
-test('the tab that is shown stands in a frame on a line as wide as the window', async ($, on) => {
+test('the tab that is shown is inverted, and a press shows another', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())
   const child = await greeted(host)
   child.say({ type: 'window', window: skinWindow('x') })
   await settle(host)
   const pane = await $.ui.mount(PANE)
-  expect(await pane.find({ type: 'Text', text: /^ {11}╭──────╮$/ })).toBeTruthy()
-  expect(await pane.find({ type: 'Text', text: /^─{11}╯ {6}╰─{31}$/ })).toBeTruthy()
+  const isInverted = async (title: string) => (await pane.find({ type: 'Text', text: ` ${title} ` }))?.props.inverse === true
+  expect([await isInverted('Glyphs'), await isInverted('Settings')]).toEqual([false, true])
   const pressed = pane.press({ key: 'tab-glyphs' })
   expect(await reply(host, child, windowWith(true))).toBe('settings glyphs')
   await pressed
-  expect(await pane.find({ type: 'Text', text: /^ ╭────────╮$/ })).toBeTruthy()
+  expect(await isInverted('Glyphs')).toBe(true)
   await pane.unmount()
-
-  const narrow = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 5 } })
-  expect(await narrow.find({ type: 'Text', text: /^─╯ {3}$/ })).toBeTruthy()
-  await narrow.unmount()
   await ui.unmount()
 })
 

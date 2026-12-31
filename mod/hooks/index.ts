@@ -818,7 +818,7 @@ async function run($: EngineInterface, args: string, isFullscreen: boolean): Pro
   const { text, hasWindow } = await ask($, args)
   // Outside fullscreen no click reaches a window, so the text with its commands says more.
   if (!hasWindow || !isFullscreen) return text
-  const opened = await attempt(() => $.ui.open({ id: PANE, title: 'game-bar settings' }))
+  const opened = await attempt(() => $.ui.open({ id: PANE, title: 'GameBar' }))
   if (opened?.isPlaced) return IS_OPEN
   await attempt(() => $.ui.close({ id: PANE }))
   return text
@@ -884,13 +884,12 @@ export const register: Register = on => {
     const { tab, tabs, notes, rows } = value.window
     const button = (key: string, command: string, ...label: (string | RenderElement)[]) =>
       h(Button, { key, plain: true, onPress: () => press($, command) }, ...label) as RenderElement
-    // The tab that is shown stands in a frame that is open to what is below it.
-    const edge = (left: string, middle: string, right: string, other: string) =>
-      tabs.map(t => (t.name === tab ? left + middle.repeat(t.title.length + 2) + right : other.repeat(t.title.length + 4))).join('')
-    const columns = Math.max(0, e.props.bodyColumns)
-    const titles = tabs.flatMap(t => {
-      const side = h(Text, null, t.name === tab ? '│' : ' ') as RenderElement
-      return [side, button(`tab-${t.name}`, t.command, h(Text, { bold: t.name === tab }, ` ${t.title} `) as RenderElement), side]
+    // As the host draws the titles of its panes: the one that is shown inverted, the one under the
+    // pointer inverted in grey. The host inverts what the pointer is on, so only the colour is ours.
+    const titles = tabs.map(t => {
+      const key = `tab-${t.name}`
+      const look = t.name === tab ? { inverse: true } : { hover: { scope: key, color: 'inactive' as const } }
+      return button(key, t.command, h(Text, look, ` ${t.title} `) as RenderElement)
     })
     const width = Math.max(0, ...rows.map(r => r.name.length))
     const lines = rows.map(r => {
@@ -913,9 +912,7 @@ export const register: Register = on => {
     return h(
       Box,
       { flexDirection: 'column' },
-      h(Text, null, ` ${edge('╭', '─', '╮', ' ')}`.slice(0, columns)),
-      h(Box, { flexDirection: 'row' }, h(Text, null, ' '), ...titles),
-      h(Text, null, `─${edge('╯', ' ', '╰', '─')}`.padEnd(columns, '─').slice(0, columns)),
+      h(Box, { flexDirection: 'row' }, ...titles),
       ...notes.flatMap(note => [h(Text, null, ' '), h(Text, { dimColor: true }, note)]),
       h(Text, null, ' '),
       ...lines,

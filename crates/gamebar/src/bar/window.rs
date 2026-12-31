@@ -298,7 +298,7 @@ pub struct Window {
 
 /// The tabs there are.
 fn tabs(has_skin: bool) -> Vec<Tab> {
-    let skin = has_skin.then_some((SKIN, "Skin"));
+    let skin = has_skin.then_some((SKIN, "Settings"));
     [(GLYPHS, "Glyphs")].into_iter().chain(skin).collect()
 }
 

@@ -69,7 +69,7 @@ To write a skin, see [docs/skins.md](docs/skins.md).
 
 ## Settings and finer pictures
 
-`/game-bar settings` opens the settings window. Its tab **Skin** is there when something can be set in the skin that is drawn: press a line to switch it on or off, or write into a field and press Enter. It holds for every session that draws the skin.
+`/game-bar settings` opens the settings window. Its tab **Settings** is there when something can be set in the skin that is drawn: press a line to switch it on or off, or write into a field and press Enter. It holds for every session that draws the skin.
 
 The tab **Glyphs** is the same for every skin. It shows a sample of each set of glyphs that a skin may draw. All of them are on; switch off those that look wrong in your terminal, such as empty boxes or question marks. `quadrant`, `sextant`, `octant` and `wedge` make pictures such as the face of the `doom` skin much sharper; the sets below them, such as lines, slants and circles, are for skins that ask for them. A choice counts for every session in that terminal, within a second or two.
 
