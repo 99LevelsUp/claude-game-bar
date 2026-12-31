@@ -13,6 +13,7 @@ use gamebar_core::metrics::value::MetricValue::{
     Count, Counts, Duration, Enum, Items, Money, Percent, Ratio, Series, Time,
 };
 use gamebar_core::metrics::value::{Item, MetricValue, Values};
+use gamebar_core::raster::pick::Picker;
 use gamebar_core::skin_manifest::Manifest;
 use gamebar_core::text::JoinedEmoji;
 
@@ -190,6 +191,17 @@ fn values(n: u32, without: Option<&str>) -> Values {
 
 /// What `skin` shows in a room of `width` times `height` cells, without the metric `without`.
 pub fn show(skin: &Skin, width: usize, height: usize, without: Option<&str>) -> Shown {
+    show_with(skin, width, height, without, GlyphSets::default())
+}
+
+/// The same with the glyph sets `glyphs` alone.
+pub fn show_with(
+    skin: &Skin,
+    width: usize,
+    height: usize,
+    without: Option<&str>,
+    glyphs: GlyphSets,
+) -> Shown {
     let script = match skin.load() {
         Ok(script) => script,
         Err(e) => return Shown::failed(e.message),
@@ -204,7 +216,7 @@ pub fn show(skin: &Skin, width: usize, height: usize, without: Option<&str>) -> 
             now: f64::from(n),
             values: Some(Rc::new(values(n, without))),
             surfaces: &[(Surface::Under, width, height)],
-            glyphs: GlyphSets::default(),
+            glyphs,
             joined: JoinedEmoji::default(),
         });
         let lines = script.layout(Surface::Under).into_iter();
@@ -229,10 +241,16 @@ pub fn show(skin: &Skin, width: usize, height: usize, without: Option<&str>) -> 
             ..Shown::default()
         };
     }
+    let mut picker = Picker::default();
+    picker.use_sets(glyphs);
     Shown {
         rects,
         all_rects,
-        cells: cells.lines().into_iter().map(line).collect(),
+        cells: cells
+            .lines_with(&mut picker)
+            .into_iter()
+            .map(line)
+            .collect(),
         error: None,
         all_errors,
     }
