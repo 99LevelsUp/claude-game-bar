@@ -311,7 +311,26 @@ fn what_is_not_known_is_not_shown_as_nothing_used() {
     let lines = &lines_after((80, 5), &[(Values::default(), 1)])[0];
     let status = strip_ansi(&lines[0]);
     assert!(!status.contains(['♥', '♡', '🍖', '🦴']), "{status}");
-    assert_eq!(strip_ansi(&lines[1]).trim(), "-");
+    assert_eq!(level(&lines[1]), ("-".into(), 0));
+}
+
+/// What stands in the middle of the line of experience, and how many of its cells are full.
+fn level(line: &str) -> (String, usize) {
+    let text = strip_ansi(line).replace('━', "").trim().to_owned();
+    let full = line
+        .split("\x1b[")
+        .filter_map(|part| part.strip_prefix("38;2;128;255;32m"));
+    (text, full.map(|part| part.matches('━').count()).sum())
+}
+
+#[test]
+fn the_experience_fills_its_line_from_end_to_end() {
+    // Of 73 columns the level takes 5.
+    for (used, full) in [(0.0, 0), (25.0, 17), (50.0, 34), (75.0, 51), (100.0, 68)] {
+        let week = ("limits.per7d", MetricValue::Percent(used));
+        let lines = &lines_after((80, 5), &[(session([week]), 1)])[0];
+        assert_eq!(level(&lines[1]), (format!("{used}"), full));
+    }
 }
 
 #[test]

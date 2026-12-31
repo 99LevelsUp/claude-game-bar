@@ -10,10 +10,17 @@ under 200x5
   anchor[2] grid[1] hud[1] status[1] meter 55,0 19x1
   anchor[2] grid[1] hud[1] status[2] meter 126,0 20x1
   anchor[2] grid[1] hud[2] level 55,1 91x1
-  anchor[2] grid[1] hud[2] level[1] grid 55,1 91x1
-  anchor[2] grid[1] hud[2] level[1] grid[1] bar 55,1 91x1
-  anchor[2] grid[1] hud[2] level[2] grid 55,1 91x1
-  anchor[2] grid[1] hud[2] level[2] grid[1] text 98,1 5x1
+  anchor[2] grid[1] hud[2] level[1] stack 55,1 43x1
+  anchor[2] grid[1] hud[2] level[1] stack[1] grid 55,1 43x1
+  anchor[2] grid[1] hud[2] level[1] stack[1] grid[1] text 55,1 43x1
+  anchor[2] grid[1] hud[2] level[1] stack[2] grid 55,1 43x1
+  anchor[2] grid[1] hud[2] level[1] stack[2] grid[1] meter 55,1 43x1
+  anchor[2] grid[1] hud[2] level[2] text 98,1 5x1
+  anchor[2] grid[1] hud[2] level[3] stack 103,1 43x1
+  anchor[2] grid[1] hud[2] level[3] stack[1] grid 103,1 43x1
+  anchor[2] grid[1] hud[2] level[3] stack[1] grid[1] text 103,1 43x1
+  anchor[2] grid[1] hud[2] level[3] stack[2] grid 103,1 43x1
+  anchor[2] grid[1] hud[2] level[3] stack[2] grid[1] meter 103,1 43x1
   anchor[2] grid[1] hud[3] hotbar 55,2 91x3
   anchor[2] grid[1] hud[3] hotbar[1] row 56,3 9x1
   anchor[2] grid[1] hud[3] hotbar[1] row[1] text 56,3 2x1

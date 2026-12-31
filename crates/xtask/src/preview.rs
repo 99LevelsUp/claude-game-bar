@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use gamebar_core::glyph_sets::GlyphSets;
 
-use crate::frames::{Shown, Skin, show_with};
+use crate::frames::{Shown, Skin, show_busy};
 use crate::golden::{SKINS, repository};
 
 /// The columns and lines of a preview.
@@ -19,7 +19,7 @@ const USAGE: &str = "usage: cargo xtask preview
 /// The preview of `skin`.
 pub fn preview(skin: &Skin) -> Result<Shown, String> {
     let sets = GlyphSets::named(SETS).expect("they are sets");
-    let shown = show_with(skin, SIZE.0, SIZE.1, None, sets);
+    let shown = show_busy(skin, SIZE, sets);
     match &shown.error {
         Some(why) => Err(format!("the preview of {}: {why}", skin.name)),
         None => Ok(shown),

@@ -19,6 +19,12 @@ use gamebar_core::text::JoinedEmoji;
 
 /// How many refreshes there are, a second apart. The histories and trends need more than one.
 const REFRESHES: u32 = 4;
+/// The tools of the seconds before them, for a skin that shows what a busy minute looked like.
+const BUSY: [f64; 60] = [
+    0., 1., 1., 2., 1., 0., 0., 1., 3., 4., 6., 4., 2., 1., 0., 0., 0., 1., 2., 2., 4., 8., 9., 6.,
+    3., 2., 1., 1., 0., 1., 2., 4., 3., 2., 1., 0., 0., 1., 1., 3., 5., 8., 5., 4., 2., 2., 1., 0.,
+    0., 1., 2., 4., 6., 8., 4., 3., 1., 1., 2., 3.,
+];
 
 /// What a skin says, as it may be printed.
 fn clean(text: &str) -> String {
@@ -191,14 +197,19 @@ fn values(n: u32, without: Option<&str>) -> Values {
 
 /// What `skin` shows in a room of `width` times `height` cells, without the metric `without`.
 pub fn show(skin: &Skin, width: usize, height: usize, without: Option<&str>) -> Shown {
-    show_with(skin, width, height, without, GlyphSets::default())
+    show_after(&[], skin, (width, height), without, GlyphSets::default())
 }
 
-/// The same with the glyph sets `glyphs` alone.
-pub fn show_with(
+/// What `skin` shows in a room of `size` after a busy minute, with the glyph sets `glyphs` alone.
+pub fn show_busy(skin: &Skin, size: (usize, usize), glyphs: GlyphSets) -> Shown {
+    show_after(&BUSY, skin, size, None, glyphs)
+}
+
+/// What `skin` shows after so many tools in each second of `before`.
+fn show_after(
+    before: &[f64],
     skin: &Skin,
-    width: usize,
-    height: usize,
+    (width, height): (usize, usize),
     without: Option<&str>,
     glyphs: GlyphSets,
 ) -> Shown {
@@ -211,10 +222,16 @@ pub fn show_with(
     let mut all_rects = String::new();
     let mut all_errors = Vec::new();
     let mut cells = Cells::new(width, height);
-    for n in 1..=REFRESHES {
+    let calm = (1..=REFRESHES).map(|n| (n, None));
+    let all = before.iter().map(|tools| (1, Some(*tools))).chain(calm);
+    for (now, (n, tools)) in (1..).zip(all) {
+        let mut values = values(n, without);
+        if let Some(tools) = tools {
+            values.insert("activity.tools", Count(tools));
+        }
         script.frame(&Frame {
-            now: f64::from(n),
-            values: Some(Rc::new(values(n, without))),
+            now: f64::from(now),
+            values: Some(Rc::new(values)),
             surfaces: &[(Surface::Under, width, height)],
             glyphs,
             joined: JoinedEmoji::default(),

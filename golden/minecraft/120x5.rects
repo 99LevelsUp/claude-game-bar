@@ -10,10 +10,17 @@ under 120x5
   anchor[2] grid[1] hud[1] status[1] meter 24,0 19x1
   anchor[2] grid[1] hud[1] status[2] meter 77,0 20x1
   anchor[2] grid[1] hud[2] level 24,1 73x1
-  anchor[2] grid[1] hud[2] level[1] grid 24,1 73x1
-  anchor[2] grid[1] hud[2] level[1] grid[1] bar 24,1 73x1
-  anchor[2] grid[1] hud[2] level[2] grid 24,1 73x1
-  anchor[2] grid[1] hud[2] level[2] grid[1] text 58,1 5x1
+  anchor[2] grid[1] hud[2] level[1] stack 24,1 34x1
+  anchor[2] grid[1] hud[2] level[1] stack[1] grid 24,1 34x1
+  anchor[2] grid[1] hud[2] level[1] stack[1] grid[1] text 24,1 34x1
+  anchor[2] grid[1] hud[2] level[1] stack[2] grid 24,1 34x1
+  anchor[2] grid[1] hud[2] level[1] stack[2] grid[1] meter 24,1 34x1
+  anchor[2] grid[1] hud[2] level[2] text 58,1 5x1
+  anchor[2] grid[1] hud[2] level[3] stack 63,1 34x1
+  anchor[2] grid[1] hud[2] level[3] stack[1] grid 63,1 34x1
+  anchor[2] grid[1] hud[2] level[3] stack[1] grid[1] text 63,1 34x1
+  anchor[2] grid[1] hud[2] level[3] stack[2] grid 63,1 34x1
+  anchor[2] grid[1] hud[2] level[3] stack[2] grid[1] meter 63,1 34x1
   anchor[2] grid[1] hud[3] hotbar 24,2 73x3
   anchor[2] grid[1] hud[3] hotbar[1] row 25,3 7x1, shrunk from 8 columns
   anchor[2] grid[1] hud[3] hotbar[1] row[1] text 25,3 2x1

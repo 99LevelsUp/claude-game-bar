@@ -6,11 +6,11 @@
 local chat = require("chat")
 
 local WHITE, GRAY, SLOT = "#ffffff", "#8b8b8b", "#262626"
-local HEART, FOOD, XP, XP_TRACK = "#ff3b3b", "#c68642", "#80ff20", "#1f3a12"
+local HEART, FOOD, XP, XP_TRACK = "#ff3b3b", "#c68642", "#80ff20", "#3f5f2a"
 
 local limits, git = metrics.limits, metrics.git
 
-local has_emoji = true
+local has_emoji, has_lines = true, true
 
 -- Turned round, a meter whose metric says how much is used is full up to how much is left.
 local function rest(x: number): number
@@ -145,18 +145,33 @@ local function status(): Element
 	}
 end
 
-local function level(): Element
+-- A line as thin as in the game, `width` cells of it, that is full when the limit is used up from
+-- `min` to `max` percent.
+local function line(width: number, min: number, max: number): Element
+	local glyph = if has_lines then "━" else "-"
 	return stack {
-		name = "level",
-		bar { value = limits.per7d, fallback = 0, color = XP, track = XP_TRACK },
-		text {
+		text { value = string.rep(glyph, width), color = XP_TRACK, max_ch_height = 1, ellipsis = "none" },
+		meter {
 			value = limits.per7d,
-			format = " {value} ",
-			fallback = " - ",
-			color = WHITE,
-			background = XP_TRACK,
-			align = "center",
+			fallback = 0,
+			min = min,
+			max = max,
+			count = width,
+			glyphs = { full = glyph, empty = " " },
+			color = XP,
 		},
+	}
+end
+
+-- The level stands in the middle of the line, which goes on behind it.
+local function level(width: number): Element
+	local number = 5
+	local left = (width - number) // 2
+	return row {
+		name = "level",
+		line(left, 0, 50),
+		text { value = limits.per7d, format = "{value}", fallback = "-", color = XP, align = "center", ch_width = number },
+		line(width - number - left, 50, 100),
 	}
 end
 
@@ -190,7 +205,7 @@ local function slot_width(columns: number): number
 end
 
 function surfaces.under(room: Room): Element?
-	has_emoji = room.glyphs.emoji == true
+	has_emoji, has_lines = room.glyphs.emoji == true, room.glyphs.box == true
 	local rows = room.ch_height
 	if rows < 2 then
 		chat.is_shown = false
@@ -204,7 +219,7 @@ function surfaces.under(room: Room): Element?
 		ch_width = hud_width,
 		align = "center",
 		status(),
-		level(),
+		level(hud_width),
 		if rows > 2 then hotbar(count, width, rows > 4) else nil,
 	}
 	chat.is_shown = (room.ch_width - hud_width) // 2 >= CHAT
