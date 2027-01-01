@@ -22,6 +22,17 @@ const MINIMAL_PREVIEW: &str = include_str!("minimal.preview.json");
 const WRONG: usize = 5;
 const WHY: usize = 300;
 
+/// Where a skin stands in the list: that of the bar first, the others by name and source, and last
+/// the one that is there for checking the bar. So no line moves when another one is chosen.
+fn place(name: &str, source: &str) -> (u8, String, String) {
+    let group = match name {
+        MINIMAL => 0,
+        "test" => 2,
+        _ => 1,
+    };
+    (group, name.into(), source.into())
+}
+
 /// The tab with the skins of the user directory `dir`. `own` is the skin that the session's own
 /// variable names.
 pub fn window(dir: &Path, settings: &Settings, own: Option<&str>, tabs: Vec<Tab>) -> Window {
@@ -30,7 +41,6 @@ pub fn window(dir: &Path, settings: &Settings, own: Option<&str>, tabs: Vec<Tab>
     let offers = known_offers(dir);
     let official = official();
     let chosen = settings.skin.as_deref().unwrap_or(MINIMAL);
-    // By name and source, so that no line moves when another one is chosen.
     let mut rows = BTreeMap::new();
     let minimal = Row {
         name: MINIMAL.into(),
@@ -42,7 +52,7 @@ pub fn window(dir: &Path, settings: &Settings, own: Option<&str>, tabs: Vec<Tab>
             .ok()
             .and_then(|value| Preview::of(&value)),
     };
-    rows.insert((MINIMAL.to_owned(), String::new()), minimal);
+    rows.insert(place(MINIMAL, ""), minimal);
     let from = |source: &str| (source != official.as_str()).then(|| format!("from {source}"));
     for skin in &skins {
         let (name, version) = (&skin.manifest.name, &skin.manifest.version);
@@ -74,7 +84,7 @@ pub fn window(dir: &Path, settings: &Settings, own: Option<&str>, tabs: Vec<Tab>
             actions,
             preview: source.and_then(|source| previews.of(source, name)),
         };
-        rows.insert((name.clone(), String::new()), row);
+        rows.insert(place(name, ""), row);
     }
     let is_there = |name: &str| skins.iter().any(|skin| skin.manifest.name == name);
     let mut is_chosen_there = chosen == MINIMAL || is_there(chosen);
@@ -101,7 +111,7 @@ pub fn window(dir: &Path, settings: &Settings, own: Option<&str>, tabs: Vec<Tab>
                 actions: Vec::new(),
                 preview: previews.of(source.as_str(), name),
             };
-            rows.insert((name.clone(), source.to_string()), row);
+            rows.insert(place(name, source.as_str()), row);
         }
     }
 

@@ -19,7 +19,7 @@ fn user() -> User {
     let user = User::new();
     for (source, names) in [
         (official().as_str(), ["doom", "test"]),
-        (ANOTHER, ["doom", "other"]),
+        (ANOTHER, ["doom", "zoo"]),
     ] {
         let of = |name: &str| skin(name, "1.0.0", source, vec![]);
         let archives = names.map(of);
@@ -75,19 +75,19 @@ fn the_official_skins_are_listed_and_choosing_one_downloads_it() {
     let window = session.ask_window("settings").unwrap();
     assert_eq!(window["tab"], "skins");
     let expected = [
-        is(&of("doom"), false, &[]),
         is("skin use minimal", true, &[]),
+        is(&of("doom"), false, &[]),
         is(&of("test"), false, &[]),
     ];
     // The names come first, and the previews as soon as they are there.
     let mut window = shows(&session, &expected);
-    if window["rows"][0]["preview"].is_null() {
+    if window["rows"][1]["preview"].is_null() {
         window = shows(&session, &expected);
     }
-    let preview = &window["rows"][0]["preview"];
+    let preview = &window["rows"][1]["preview"];
     assert_eq!(preview[0][0][0], format!("{from} doom"));
     assert_eq!(preview[0][0][1], "ff0000");
-    assert!(window["rows"][1]["preview"][0][0][0].is_string());
+    assert!(window["rows"][0]["preview"][0][0][0].is_string());
     let packages = |r: &String| r.contains(".tar.gz");
     assert!(!user.server.requests().iter().any(packages));
     assert!(settings::read(&user.dir()).unwrap().sources.is_empty());
@@ -95,12 +95,12 @@ fn the_official_skins_are_listed_and_choosing_one_downloads_it() {
     session.ask_all(&of("doom"));
     assert!(session.result().contains("doom is the skin now"));
     let expected = [
-        is("skin use doom", true, &[]),
         is("skin use minimal", false, &[]),
+        is("skin use doom", true, &[]),
         is(&of("test"), false, &[]),
     ];
     let window = shows(&session, &expected);
-    assert!(window["rows"][0]["preview"].is_array());
+    assert!(window["rows"][1]["preview"].is_array());
     assert_eq!(settings::read(&user.dir()).unwrap().sources, [official()]);
 
     // Another one is chosen: this one can be deleted, and is offered again then.
@@ -109,13 +109,13 @@ fn the_official_skins_are_listed_and_choosing_one_downloads_it() {
     session.ask("use minimal");
     let window = session.ask_window("settings skins").unwrap();
     assert_eq!(
-        rows(&window)[0],
+        rows(&window)[1],
         is("skin use doom", false, &["skin delete doom"])
     );
     assert!(session.ask("delete doom").contains("doom is deleted"));
     assert!(!user.dir().join("skins/doom@1.0.0").exists());
     let window = session.ask_window("settings").unwrap();
-    assert_eq!(rows(&window)[0], is(&of("doom"), false, &[]));
+    assert_eq!(rows(&window)[1], is(&of("doom"), false, &[]));
     // Nobody was asked again meanwhile.
     assert_eq!(previews(&user), 2);
 
@@ -131,29 +131,29 @@ fn a_skin_of_another_source_stands_beside_one_of_its_name() {
     user.add_source(ANOTHER);
     user.own("test", "mine", "");
     let from = official();
-    let mut session = user.session_with(&[("GAMEBAR_SKIN", "other")], true);
+    let mut session = user.session_with(&[("GAMEBAR_SKIN", "zoo")], true);
     assert!(session.shows(ANOTHER), "the session draws what it names");
     session.ask_window("settings").unwrap();
     // The own skin hides the one that is offered, and the skin of this session has no cross.
     let window = shows(
         &session,
         &[
+            is("skin use minimal", true, &[]),
             is(&format!("skin use {from}/doom"), false, &[]),
             is(&format!("skin use {ANOTHER}/doom"), false, &[]),
-            is("skin use minimal", true, &[]),
-            is("skin use other", false, &[]),
+            is("skin use zoo", false, &[]),
             is("skin use test", false, &[]),
         ],
     );
     assert!(
         window["notes"]
             .to_string()
-            .contains("GAMEBAR_SKIN names other")
+            .contains("GAMEBAR_SKIN names zoo")
     );
-    assert!(window["rows"][1]["sample"].to_string().contains(ANOTHER));
+    assert!(window["rows"][2]["sample"].to_string().contains(ANOTHER));
     assert!(window["rows"][4]["preview"].is_null());
     for (name, why) in [
-        ("other", "GAMEBAR_SKIN names other"),
+        ("zoo", "GAMEBAR_SKIN names zoo"),
         ("test", "your own skin"),
         ("minimal", "a part of the bar"),
         ("gone", "gone"),
@@ -162,7 +162,7 @@ fn a_skin_of_another_source_stands_beside_one_of_its_name() {
         assert!(answer.contains(why), "{answer}");
     }
     assert!(user.dir().join("skins/test/skin.luau").exists());
-    assert!(user.dir().join("skins/other@1.0.0").exists());
+    assert!(user.dir().join("skins/zoo@1.0.0").exists());
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn a_preview_that_is_not_what_was_published_is_left_out() {
         rows.is_some_and(|rows| rows.len() == 3 && rows[2]["preview"].is_array())
     };
     let window = session.line(LONG, has_test).unwrap()["window"].clone();
-    assert!(window["rows"][0]["preview"].is_null());
+    assert!(window["rows"][1]["preview"].is_null());
 }
 
 #[test]
