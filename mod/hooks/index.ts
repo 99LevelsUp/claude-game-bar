@@ -13,7 +13,7 @@ import type { GameBarFrame, GameBarLink, GameBarRun, GameBarView, GameBarWindow 
 import { findBinary, installCommand } from './install'
 
 /** The plugin's version, as `.claude-plugin/plugin.json` names it. */
-const VERSION = '4.0.0-beta.5'
+const VERSION = '4.0.0'
 /** The line protocol this shim speaks. */
 const PROTOCOL = 1
 
