@@ -339,10 +339,11 @@ local function low(room: Room): Element?
 		gauges(room),
 		graph {
 			values = wave,
-			mode = "line",
+			mode = "area",
 			style = "braille",
 			min = -1,
 			max = 1,
+			base = 0,
 			min_ch_width = 9,
 			ch_height = 3,
 			grow = 1,

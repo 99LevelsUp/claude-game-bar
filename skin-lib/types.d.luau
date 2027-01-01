@@ -304,6 +304,10 @@ export type Graph = {
 	style: ("block" | "braille" | "octant")?,
 	min: Amount?,
 	max: Amount?,
+	--- What bars and an area are filled from, up to the larger numbers and down to the smaller
+	--- ones. Without it that is the bottom. What hangs from above in blocks ends within a cell only
+	--- over a background and with a colour of its own.
+	base: Amount?,
 	--- What is drawn in a gap.
 	fallback: number?,
 	--- From 0..1 to 0..1, and always the same for the same number.

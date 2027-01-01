@@ -153,6 +153,61 @@ fn over_a_background_the_least_number_is_that_alone() {
 }
 
 #[test]
+fn bars_and_an_area_are_filled_from_the_base() {
+    let of = |look: &str, height: usize| {
+        let tree = format!("graph {{ values = {{ 2, 4, -4, -2 }}, base = 0, {look} }}");
+        drawn(&tree, 4, height)
+    };
+    // The range goes as far as the numbers do, and the base lies in the middle of it.
+    assert_eq!(of("mode = 'bars'", 2), "▄█\n  ██\n");
+    assert_eq!(of("mode = 'area', style = 'braille'", 2), "  ⣼\n   ⡟\n");
+    let ground = "mode = 'bars', color = '#040506', background = '#010203'";
+    // Over a known ground the part that hangs from above is as exact as the one that stands.
+    let on = of(ground, 2);
+    assert_eq!(on, "▄█\n  █▄\n");
+    // A base within a cell: half of it up and half of it down.
+    let on = of(ground, 1);
+    assert_eq!(on, "─▄▄─\n");
+}
+
+#[test]
+fn a_base_widens_the_range_and_is_none_of_a_line() {
+    // Above the base alone: the same as from the bottom.
+    let of = |look: &str| drawn(&format!("graph {{ mode = 'bars', {look} }}"), 3, 1);
+    assert_eq!(
+        of("values = { 1, 4, 8 }, base = 0"),
+        of("values = { 1, 4, 8 }")
+    );
+    // All of them below it.
+    let tree = "graph { mode = 'bars', values = { 4, 8 }, min = 0, base = 8 }";
+    assert_eq!(drawn(tree, 2, 2), "█\n\n");
+    let further = "graph { mode = 'bars', values = { 4, 8 }, base = 16 }";
+    assert_eq!(drawn(further, 2, 2), "██\n█\n");
+    let skin = Skin::showing("graph { mode = 'line', values = { 1 }, base = 0 }");
+    skin.frame_on(&[(Surface::Under, 3, 1)], values(&[]));
+    assert!(
+        skin.error().contains("base: a line is not filled"),
+        "{}",
+        skin.error()
+    );
+}
+
+#[test]
+fn a_cell_takes_the_colour_of_the_number_further_from_the_base() {
+    for (values, color) in [("1, -9", 1), ("-9, 1", 1), ("9, -1", 2)] {
+        let tree = format!(
+            "graph {{ values = {{ {values} }}, base = 0, min = -9, max = 9,
+                colors = {{ [-9] = '#010101', [0] = '#020202' }} }}"
+        );
+        let line = shown(&tree, 1, 1, &[]).ansi(1, 1).remove(0);
+        assert!(
+            line.contains(&format!("38;2;{color};{color};{color}m")),
+            "{line:?}"
+        );
+    }
+}
+
+#[test]
 fn a_history_moves_with_the_time() {
     let tree = "graph { mode = 'bars', values = history(metrics.system.cpu, 4), ch_width = 4 }";
     let skin = Skin::showing(tree);

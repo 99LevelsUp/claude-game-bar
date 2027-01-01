@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each with a small preview. A press chooses one, and only then is it downloaded. The skins of this
   repository are always in the list. `[x]`, or `/game-bar skin delete <skin>`, deletes a downloaded
   skin that is not in use.
+- A `graph` has a `base`: bars and an area are filled from that number, up to the larger ones and down
+  to the smaller ones, not from the bottom.
 
 ### Changed
 
