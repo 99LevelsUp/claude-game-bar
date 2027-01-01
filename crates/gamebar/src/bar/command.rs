@@ -23,16 +23,16 @@ use gamebar_core::text::JoinedEmoji;
 use semver::Version;
 
 use super::Out;
-use super::keeper::{Errand, Keeper, Then};
+use super::keeper::{Errand, Keeper, Task, Then};
 use super::lines::BarLine;
 use super::show::MINIMAL;
-use super::window::{GLYPHS, SKIN, Window, Windows};
+use super::window::{GLYPHS, SKIN, SKINS, Seen, Window, Windows};
 use crate::fsx::real_dir;
 use crate::lock::FileLock;
 use crate::settings::{self, Settings};
 use crate::skins::folder::{Downloaded, SkinFolder, downloaded, downloaded_as, find, is_own, list};
-use crate::skins::source::Source;
-use crate::skins::store::{Basis, known_offers, note_use, turn};
+use crate::skins::source::{Source, official, with_official};
+use crate::skins::store::{self, Basis, known_offers, note_use, turn};
 use crate::skins::update::waiting_for;
 use crate::skins::{data_folder, dev};
 use crate::vars_store::{self, VarsStore};
@@ -53,7 +53,7 @@ const TRIES: usize = 20;
 const PAUSE: Duration = Duration::from_millis(50);
 
 const USAGE: &str = "\
-/game-bar settings [glyphs|skin]
+/game-bar settings [skins|glyphs|skin]
 /game-bar settings glyphs on|off <set>...
 /game-bar settings glyphs reset
 /game-bar settings skin <variable> <value>
@@ -68,9 +68,12 @@ const USAGE: &str = "\
 /game-bar skin unpin <skin>
 /game-bar skin params [<skin>]
 /game-bar skin set <skin> <variable> <value>
+/game-bar skin delete <skin>
 /game-bar skin forget <skin>
 /game-bar skin dev <skin>
 /game-bar skin debug";
+
+const INERT: &str = "nothing is downloaded here, as GAMEBAR_INERT is set";
 
 /// A command, and what the session that it was given in knows.
 pub struct Asked {
@@ -87,6 +90,14 @@ pub struct Asked {
 }
 
 impl Asked {
+    fn seen(&self) -> Seen<'_> {
+        Seen {
+            terminal: &self.terminal,
+            has_own_glyphs: self.has_own_glyphs,
+            own: self.own.as_deref(),
+        }
+    }
+
     /// What stands after the first `words` words, as it was written, with its spaces.
     fn after(&self, words: usize) -> &str {
         let mut rest = self.args.trim();
@@ -206,8 +217,19 @@ impl Commands {
                 let window = window(&one, &windows);
                 let has_window = matches!(window, Some(Ok(_)));
                 let answer = match window {
-                    Some(window) => window.map(|window| window.lines()),
-                    None => desk.answer(&one),
+                    Some(window) => window.map(|window| {
+                        if window.tab == SKINS {
+                            desk.keeper.send(Task::LookAt(one.user_dir.clone()));
+                        }
+                        window.lines()
+                    }),
+                    None => {
+                        let answer = desk.answer(&one);
+                        // At once, for it may have been a press in the window. What is wrong with the
+                        // settings is in the answer.
+                        let _ = windows.tell(&one.user_dir, &one.seen());
+                        answer
+                    }
                 };
                 let text = &clean(&answer.unwrap_or_else(|why| vec![why]));
                 let id = one.id;
@@ -240,7 +262,8 @@ impl Commands {
 fn window(asked: &Asked, windows: &Windows) -> Option<Result<Window, String>> {
     let words: Vec<&str> = asked.args.split_whitespace().collect();
     let done = match words.as_slice() {
-        ["settings"] | ["settings", GLYPHS] => windows.open(GLYPHS),
+        ["settings"] | ["settings", SKINS] => windows.open(SKINS),
+        ["settings", GLYPHS] => windows.open(GLYPHS),
         ["settings", GLYPHS, "reset"] => {
             settings::choose_glyphs(&asked.user_dir, &asked.terminal, |_| Ok(None))
                 .and_then(|()| windows.open(GLYPHS))
@@ -257,7 +280,7 @@ fn window(asked: &Asked, windows: &Windows) -> Option<Result<Window, String>> {
         }
         _ => return None,
     };
-    Some(done.and_then(|()| windows.tell(&asked.user_dir, &asked.terminal, asked.has_own_glyphs)))
+    Some(done.and_then(|()| windows.tell(&asked.user_dir, &asked.seen())))
 }
 
 /// Sets `variable` of the skin that is drawn to what stands after it. As `<skin>/<variable>` it is
@@ -298,7 +321,7 @@ fn switch_glyphs(asked: &Asked, names: &[&str], is_on: bool) -> Result<(), Strin
     })
 }
 
-/// The names of the skins that there are, and of those that the user's sources offer.
+/// The names of the skins that there are, and of those that the sources offer.
 fn names(user_dir: &Path, settings: &Settings) -> BTreeSet<String> {
     let there = list(user_dir).0.into_iter().map(|s| s.manifest.name);
     let mut names: BTreeSet<String> = there.collect();
@@ -306,8 +329,22 @@ fn names(user_dir: &Path, settings: &Settings) -> BTreeSet<String> {
     names.insert(MINIMAL.into());
     let offers = known_offers(user_dir);
     let of = |s: &Source| offers.get(s.as_str()).into_iter().flat_map(BTreeMap::keys);
-    names.extend(settings.sources.iter().flat_map(of).cloned());
+    let sources = with_official(&settings.sources);
+    names.extend(sources.iter().flat_map(of).cloned());
     names
+}
+
+/// The official source, when it is none of the user's and is the only one known to have the skin
+/// `name`.
+fn only_official(user_dir: &Path, settings: &Settings, name: &str) -> Option<Source> {
+    let offers = known_offers(user_dir);
+    let has = |source: &Source| {
+        let of = offers.get(source.as_str());
+        of.is_some_and(|skins| skins.contains_key(name))
+    };
+    let official = official();
+    let is_it = has(&official) && !settings.sources.iter().any(has);
+    is_it.then_some(official)
 }
 
 /// `why`, with the skins that there are.
@@ -490,6 +527,7 @@ impl Desk {
             ["params", name] => params(dir, &settings, name),
             ["set", name, variable, _, ..] => set(dir, &settings, name, variable, asked.after(4)),
             ["dev", name] => self.dev(asked, &settings, name),
+            ["delete", name] => delete(dir, &settings, name, own),
             ["forget", name] => forget(dir, &settings, name),
             _ => usage(),
         }
@@ -500,7 +538,7 @@ impl Desk {
         if self.keeper.ask(dir, errand) {
             say(now)
         } else {
-            Err("nothing is downloaded here, as GAMEBAR_INERT is set".into())
+            Err(INERT.into())
         }
     }
 
@@ -532,7 +570,7 @@ impl Desk {
         let minimal = format!("{} {MINIMAL}, a part of the bar", mark(MINIMAL));
         lines.insert((MINIMAL.into(), String::new()), minimal);
         let offers = known_offers(dir);
-        for source in &settings.sources {
+        for source in with_official(&settings.sources) {
             for (name, version) in offers.get(source.as_str()).into_iter().flatten() {
                 let is_it = |s: &SkinFolder| {
                     let from = s.marker.as_ref().map(|m| m.source.as_str());
@@ -588,7 +626,7 @@ impl Desk {
             return Err(format!("{name:?} is not the name of a skin"));
         }
         if let Some(source) = &source {
-            if !settings.sources.contains(source) {
+            if !settings.sources.contains(source) && *source != official() {
                 return Err(format!(
                     "{source} is no source of yours; /game-bar skin add {source}"
                 ));
@@ -616,6 +654,19 @@ impl Desk {
             said.extend(waiting_for(dir, settings, &there));
             return Ok(said);
         }
+        let source = source.or_else(|| only_official(dir, settings, name));
+        let settings = &match &source {
+            // Its skins are always listed, so choosing one makes it a source.
+            Some(source) if !settings.sources.contains(source) => {
+                if !self.keeper.is_there() {
+                    return Err(INERT.into());
+                }
+                self.choices.choose(&held, Matter::Source(source.clone()));
+                settings::add_source(dir, source)?;
+                settings::read(dir)?
+            }
+            _ => settings.clone(),
+        };
         if settings.sources.is_empty() {
             let why = format!("there is no skin {name:?}");
             return Err(with_names(&why, dir, settings));
@@ -847,6 +898,21 @@ fn set(dir: &Path, settings: &Settings, name: &str, variable: &str, text: &str) 
     let value = value.map_err(|why| format!("{variable} stays as it is: {why}"))?;
     save(dir, name, &Key::from(variable), &value)?;
     say(format!("{variable} of {name} is {} now", value.write()))
+}
+
+/// Deletes the downloaded skin `name`; `own` is what the session's own variable names.
+fn delete(dir: &Path, settings: &Settings, name: &str, own: Option<&str>) -> Lines {
+    if name == MINIMAL {
+        return Err(format!("{MINIMAL} is a part of the bar"));
+    }
+    not_own(dir, settings, name)?;
+    if own == Some(name) {
+        return Err(format!(
+            "GAMEBAR_SKIN names {name} here, so this session draws it"
+        ));
+    }
+    store::delete(dir, name)?;
+    say(format!("{name} is deleted; what is set in it stays"))
 }
 
 /// Deletes the data folder of the skin `name`, whether that is there or not.

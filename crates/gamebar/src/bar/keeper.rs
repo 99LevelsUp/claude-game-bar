@@ -20,7 +20,7 @@ use super::lines::BarLine;
 use crate::settings::{self, Settings, SettingsFile};
 use crate::skins::download::Server;
 use crate::skins::folder::{Downloaded, downloaded, is_own};
-use crate::skins::source::{Offer, Source, newer, newest};
+use crate::skins::source::{Offer, Source, newer, newest, with_official};
 use crate::skins::store::{Basis, How, Outcome, Over, Store, known_offers, turn};
 use crate::skins::update::{self, Wish};
 
@@ -70,6 +70,8 @@ pub enum Errand {
 pub enum Task {
     /// The user's directory is known; nothing looks for updates before this one.
     Start(PathBuf),
+    /// Somebody looks at the list of the skins: the sources are asked what they have.
+    LookAt(PathBuf),
     /// A skin that is asked for is missing.
     Fetch(String),
     Asked(PathBuf, Box<Errand>),
@@ -113,10 +115,15 @@ impl Keeper {
         }
     }
 
+    /// Whether anything is downloaded here.
+    pub fn is_there(&self) -> bool {
+        self.0.is_some()
+    }
+
     /// Has `errand` done for the user directory `dir`; false when nothing is downloaded here.
     pub fn ask(&self, dir: &Path, errand: Errand) -> bool {
         self.send(Task::Asked(dir.into(), Box::new(errand)));
-        self.0.is_some()
+        self.is_there()
     }
 }
 
@@ -135,6 +142,12 @@ fn run(open: impl Fn(PathBuf) -> Work, tasks: &Receiver<Task>) {
                 if let Some(work) = &mut work {
                     work.fetch(&name);
                 }
+            }
+            Ok(Task::LookAt(dir)) => {
+                let work = work.get_or_insert_with(|| open(dir));
+                let sources = with_official(&work.settings().sources);
+                // The window finds by itself what is new.
+                work.store.look_at(&sources, work.now());
             }
             Ok(Task::Asked(dir, errand)) => {
                 // A session that draws nothing can be asked too.

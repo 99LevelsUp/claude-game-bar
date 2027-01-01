@@ -1,5 +1,5 @@
 name = "test"
-version = "1.1.0"
+version = "1.2.0"
 description = "Every element, property and metric at once. For checking the bar, not for looking at it."
 contract = 1
 

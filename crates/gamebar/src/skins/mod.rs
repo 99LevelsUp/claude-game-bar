@@ -4,6 +4,7 @@
 pub mod dev;
 pub mod download;
 pub mod folder;
+pub mod preview;
 pub mod source;
 pub mod store;
 pub mod unpack;

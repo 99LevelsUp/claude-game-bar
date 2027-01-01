@@ -108,6 +108,49 @@ test('a field sends what is written into it, and a line that is neither can only
   await ui.unmount()
 })
 
+test('one of several is chosen by a press, shows how it looks, and has buttons of its own', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  const child = await greeted(host)
+  const pane = await $.ui.mount(PANE)
+  const skins = (chosen: string) => ({
+    tab: 'skins',
+    tabs: [{ name: 'skins', title: 'Skins', command: 'settings skins' }],
+    notes: [],
+    rows: [
+      {
+        name: 'doom 1.2.1',
+        sample: '',
+        isChosen: chosen === 'doom',
+        command: 'skin use doom',
+        actions: chosen === 'doom' ? [] : [{ label: '[x]', command: 'skin delete doom' }],
+        preview: [[['HEALTH', 'ff0000', '202020'], ['▆', null, null]]] as GameBarWindow['rows'][number]['preview'],
+      },
+      // Another one of that name.
+      { name: 'doom 2.0.0', sample: 'from a/skins', isChosen: false, command: 'skin use a/skins/doom' },
+    ],
+  })
+  child.say({ type: 'window', window: skins('minimal') })
+  await settle(host)
+  expect((await pane.find({ key: 'skin use doom' }))?.text).toContain('( ) doom 1.2.1')
+  expect((await pane.find({ key: 'skin use a/skins/doom' }))?.text).toContain('( ) doom 2.0.0')
+  expect(await pane.find({ type: 'Text', text: /from a\/skins/ })).toBeTruthy()
+  const health = await pane.find({ type: 'Text', text: /^HEALTH$/ })
+  expect([health?.props.color, health?.props.backgroundColor]).toEqual(['#ff0000', '#202020'])
+
+  const deleted = pane.press({ key: 'skin delete doom' })
+  expect(await reply(host, child, 'doom is deleted')).toBe('skin delete doom')
+  await deleted
+  expect(host.toasts.at(-1)?.text).toBe('doom is deleted')
+  const chosen = pane.press({ key: 'skin use doom' })
+  expect(await reply(host, child, skins('doom'))).toBe('skin use doom')
+  await chosen
+  expect((await pane.find({ key: 'skin use doom' }))?.text).toContain('(•) doom 1.2.1')
+  expect(await pane.find({ key: 'skin delete doom' })).toBeFalsy()
+  await pane.unmount()
+  await ui.unmount()
+})
+
 test('the tab that is shown is inverted, and a press shows another', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())

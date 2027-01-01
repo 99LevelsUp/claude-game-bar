@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The settings window opens with a tab `Skins`: the skins you have and those that can be downloaded,
+  each with a small preview. A press chooses one, and only then is it downloaded. The skins of this
+  repository are always in the list. `[x]`, or `/game-bar skin delete <skin>`, deletes a downloaded
+  skin that is not in use.
+
 ### Changed
 
 - The settings window is titled `GameBar`, and its tabs look like those of Claude Code's own windows:

@@ -7,6 +7,7 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 use gamebar_core::cells::printable;
 use gamebar_core::glyph_sets::GlyphSets;
@@ -18,20 +19,26 @@ use serde_json::{Value, json};
 
 use super::Out;
 use super::lines::BarLine;
-use crate::settings;
+use super::skins_tab;
+use crate::settings::{self, Settings};
 use crate::skins::data_folder;
+use crate::skins::preview::Preview;
+use crate::skins::store::changed;
 use crate::vars_store::VarsStore;
 
 /// A tab: the name that a command has, and the title.
-type Tab = (&'static str, &'static str);
+pub type Tab = (&'static str, &'static str);
+/// The tab with the skins to choose from, which is shown first.
+pub const SKINS: &str = "skins";
 pub const GLYPHS: &str = "glyphs";
 /// The tab of the skin that is drawn, which is there only when something can be set in it.
 pub const SKIN: &str = "skin";
 
 const NOTHING: &str = "the skin that is drawn has nothing to set";
 
-/// The most settings of a skin that the window shows, and characters of a description and a value.
-const ROWS: usize = 50;
+/// The most skins, or settings of a skin, that the window shows, and characters of a description and a
+/// value.
+pub const ROWS: usize = 50;
 const DESCRIPTION: usize = 300;
 const VALUE: usize = 200;
 /// From this many looks in a row on, a file counts as one that cannot be read: an editor may be in
@@ -170,9 +177,30 @@ impl Drawn {
     }
 }
 
+/// What decides on the list of the skins, but for what is in the folders of the user's own ones.
+#[derive(PartialEq)]
+struct Basis {
+    settings: Settings,
+    own: Option<String>,
+    has_skin: bool,
+    changed: [Option<SystemTime>; 3],
+}
+
+/// What the window needs to know of the session.
+pub struct Seen<'a> {
+    /// The name of its terminal.
+    pub terminal: &'a str,
+    /// Whether it names its glyph sets itself.
+    pub has_own_glyphs: bool,
+    /// The skin that it names itself.
+    pub own: Option<&'a str>,
+}
+
 /// What the window was last told, and what that is by.
 struct Told {
     tab: &'static str,
+    /// The last list of the skins: the disk is not read for it every second.
+    skins: Option<(Basis, Window)>,
     drawn: Option<Drawn>,
     glyphs: Option<Glyphs>,
     window: Option<Window>,
@@ -188,7 +216,8 @@ pub struct Windows {
 impl Windows {
     pub fn new(out: Out) -> Windows {
         let told = Told {
-            tab: GLYPHS,
+            tab: SKINS,
+            skins: None,
             drawn: None,
             glyphs: None,
             window: None,
@@ -214,8 +243,8 @@ impl Windows {
             skin: skin.clone(),
             file: None,
         });
-        if skin.is_none() {
-            told.tab = GLYPHS;
+        if skin.is_none() && told.tab == SKIN {
+            told.tab = SKINS;
         }
         true
     }
@@ -234,23 +263,42 @@ impl Windows {
             return Err(NOTHING.into());
         }
         told.tab = tab;
+        told.skins = None;
         Ok(())
     }
 
     /// Tells the window by the settings in `dir` as they are now, when that is another one than the
     /// last.
-    pub fn tell(&self, dir: &Path, terminal: &str, is_overruled: bool) -> Result<Window, String> {
+    pub fn tell(&self, dir: &Path, seen: &Seen) -> Result<Window, String> {
         // Held while the settings are read: of two threads, the later one tells the later state.
         let mut told = self.told();
+        let settings = settings::read(dir)?;
         let glyphs = Glyphs {
-            terminal: terminal.to_owned(),
-            confirmed: settings::read(dir)?.glyphs.get(terminal).copied(),
-            is_overruled,
+            terminal: seen.terminal.to_owned(),
+            confirmed: settings.glyphs.get(seen.terminal).copied(),
+            is_overruled: seen.has_own_glyphs,
         };
-        let is_skin = told.tab == SKIN;
+        let (tab, has_skin) = (told.tab, told.drawn.is_some());
         let window = match &mut told.drawn {
-            Some(drawn) if is_skin => drawn.window(dir),
-            drawn => Window::glyphs(&glyphs, drawn.is_some()),
+            Some(drawn) if tab == SKIN => drawn.window(dir),
+            _ if tab == GLYPHS => Window::glyphs(&glyphs, has_skin),
+            _ => {
+                let basis = Basis {
+                    settings,
+                    own: seen.own.map(str::to_owned),
+                    has_skin,
+                    changed: changed(dir),
+                };
+                match &told.skins {
+                    Some((old, window)) if *old == basis => window.clone(),
+                    _ => {
+                        let tabs = tabs(has_skin);
+                        let window = skins_tab::window(dir, &basis.settings, seen.own, tabs);
+                        told.skins = Some((basis, window.clone()));
+                        window
+                    }
+                }
+            }
         };
         told.glyphs = Some(glyphs);
         if told.window.as_ref() != Some(&window) {
@@ -274,10 +322,20 @@ impl Windows {
 pub enum Control {
     /// Its command switches it, on or off as it is not now.
     Switch(bool),
+    /// Its command chooses it among the others; this one is or is not chosen now.
+    Choice(bool),
     /// Its command takes what is written into the field, which holds this now.
     Field(String),
     /// Not in the window.
     Fixed,
+}
+
+/// Something else that can be done with a line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Action {
+    pub label: String,
+    /// What to write after `/game-bar` to do it.
+    pub command: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -287,6 +345,9 @@ pub struct Row {
     pub control: Control,
     /// What to write after `/game-bar` to change it.
     pub command: String,
+    pub actions: Vec<Action>,
+    /// How it looks.
+    pub preview: Option<Preview>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -303,11 +364,12 @@ pub struct Window {
 /// The tabs there are.
 fn tabs(has_skin: bool) -> Vec<Tab> {
     let skin = has_skin.then_some((SKIN, "Settings"));
-    [(GLYPHS, "Glyphs")].into_iter().chain(skin).collect()
+    let all = [(SKINS, "Skins"), (GLYPHS, "Glyphs")];
+    all.into_iter().chain(skin).collect()
 }
 
 /// `text` of a skin as one line that may be shown, with at most `most` characters.
-fn shown(text: &str, most: usize) -> String {
+pub fn shown(text: &str, most: usize) -> String {
     let text = text.replace(char::is_whitespace, " ");
     let text = printable(&text, JoinedEmoji::Together);
     if text.chars().count() <= most {
@@ -369,6 +431,8 @@ impl Window {
                 sample: sample.into(),
                 control: Control::Switch(is_on),
                 command: format!("settings {GLYPHS} {then} {name}"),
+                actions: Vec::new(),
+                preview: None,
             }
         };
         Window {
@@ -426,6 +490,8 @@ impl Window {
                 sample,
                 control,
                 command,
+                actions: Vec::new(),
+                preview: None,
             }
         };
         Window {
@@ -448,8 +514,16 @@ impl Window {
             });
             match &row.control {
                 Control::Switch(is_on) => line["isOn"] = json!(is_on),
+                Control::Choice(is_chosen) => line["isChosen"] = json!(is_chosen),
                 Control::Field(text) => line["value"] = json!(text),
                 Control::Fixed => {}
+            }
+            if !row.actions.is_empty() {
+                let action = |a: &Action| json!({ "label": a.label, "command": a.command });
+                line["actions"] = row.actions.iter().map(action).collect();
+            }
+            if let Some(preview) = &row.preview {
+                line["preview"] = preview.lines_value();
             }
             line
         };
@@ -474,6 +548,11 @@ impl Window {
             Control::Switch(is_on) => {
                 let mark = if *is_on { 'x' } else { ' ' };
                 format!("[{mark}] {name:<width$} {sample}")
+            }
+            Control::Choice(is_chosen) => {
+                let mark = if *is_chosen { '•' } else { ' ' };
+                let line = format!("({mark}) {name:<width$} {sample}");
+                line.trim_end().into()
             }
             Control::Field(text) => format!("{name} = {text}: {sample}"),
             Control::Fixed => format!("{name}: {sample}"),

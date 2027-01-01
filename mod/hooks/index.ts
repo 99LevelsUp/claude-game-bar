@@ -9,7 +9,7 @@
 // or as the settings window, whose content is the child's too.
 import type { Child, EngineInterface, Register, RenderElement, Timer } from 'claude-code'
 
-import type { GameBarFrame, GameBarLink, GameBarView, GameBarWindow } from '../types'
+import type { GameBarFrame, GameBarLink, GameBarRun, GameBarView, GameBarWindow } from '../types'
 import { findBinary, installCommand } from './install'
 
 /** The plugin's version, as `.claude-plugin/plugin.json` names it. */
@@ -928,7 +928,22 @@ export const register: Register = on => {
       return h(Box, { key: `${key}-box` }, h(Button, { key, plain: true, label, hover: { color: 'inactive' }, onPress }))
     })
     const width = Math.max(0, ...rows.map(r => r.name.length))
+    const colour = (hex: string | null) => (hex === null ? undefined : `#${hex}`)
+    const run = ([text, color, background]: GameBarRun) =>
+      h(Text, { color: colour(color), backgroundColor: colour(background) }, text)
     const lines = rows.map(r => {
+      if (r.isChosen !== undefined) {
+        // By its command: two sources may have a skin of one name.
+        const choose = button(r.command, r.command, `(${r.isChosen ? '•' : ' '}) ${r.name}`)
+        const sample = h(Box, { flexGrow: 1 }, h(Text, { dimColor: true, wrap: 'truncate-end' }, `  ${r.sample}`))
+        const actions = (r.actions ?? []).map(a => button(a.command, a.command, a.label))
+        return h(
+          Box,
+          { flexDirection: 'column', marginBottom: 1 },
+          h(Box, { flexDirection: 'row' }, choose, sample, ...actions),
+          ...(r.preview ?? []).map(line => h(Text, { wrap: 'truncate-end' }, ...line.map(run))),
+        )
+      }
       const key = `${tab}-${r.name}`
       const name = r.name.padEnd(width)
       if (r.value === undefined) {

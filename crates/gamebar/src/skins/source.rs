@@ -5,9 +5,12 @@
 //!
 //! ```json
 //! { "schema": 1, "skins": [
-//!   { "name": "doom", "version": "1.0.0", "contract": 1, "sha256": "…" }
+//!   { "name": "doom", "version": "1.0.0", "contract": 1, "sha256": "…", "preview": "…" }
 //! ] }
 //! ```
+//!
+//! `preview` is the digest of the file with the version's preview ([`super::preview`]), for a source
+//! that has one.
 //!
 //! The release is a prerelease or an ordinary one; which release is the latest does not matter, so
 //! a repository can publish other things as well. An index with anything wrong in it counts as a
@@ -21,6 +24,8 @@ use gamebar_core::skin_manifest::{is_name, version_of};
 use semver::Version;
 use serde_json::Value;
 
+use crate::install::verify::REPOSITORY;
+
 /// The tag of the release that has the skins.
 pub const TAG: &str = "skins";
 /// The largest index.
@@ -30,6 +35,11 @@ const ENTRIES: usize = 1000;
 pub const SCHEMA: u64 = 1;
 /// The file with the index.
 pub const INDEX_FILE: &str = "skins.json";
+
+/// The file of a preview.
+pub fn preview_file(name: &str, version: &Version) -> String {
+    format!("{name}-{version}.preview.json")
+}
 
 /// The file of a package.
 pub fn package_file(name: &str, version: &Version) -> String {
@@ -70,6 +80,17 @@ impl Source {
     }
 }
 
+/// The repository of this bar, whose skins are always offered.
+pub fn official() -> Source {
+    Source::parse(REPOSITORY).expect("it is a repository")
+}
+
+/// `sources` and the official one, when that is not among them.
+pub fn with_official(sources: &[Source]) -> Vec<Source> {
+    let official = Some(official()).filter(|own| !sources.contains(own));
+    sources.iter().cloned().chain(official).collect()
+}
+
 impl fmt::Display for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -84,6 +105,8 @@ pub struct Offer {
     pub version: Version,
     pub contract: i64,
     pub sha256: String,
+    /// The digest of its preview.
+    pub preview: Option<String>,
 }
 
 impl Offer {
@@ -94,6 +117,10 @@ impl Offer {
 
     pub fn path(&self) -> String {
         self.source.path(&package_file(&self.name, &self.version))
+    }
+
+    pub fn preview_path(&self) -> String {
+        self.source.path(&preview_file(&self.name, &self.version))
     }
 }
 
@@ -110,6 +137,8 @@ fn offer(source: &Source, entry: &Value) -> Option<Offer> {
         version: version_of(text("version")?)?,
         contract: entry.get("contract")?.as_i64()?,
         sha256: text("sha256").filter(|s| is_sha256(s))?.to_owned(),
+        // A skin can be used without one.
+        preview: text("preview").filter(|s| is_sha256(s)).map(str::to_owned),
     })
 }
 
@@ -239,6 +268,11 @@ mod tests {
         ] {
             let why = read(&[good.clone(), bad.clone()]).unwrap_err();
             assert_eq!(why, "its entry 2 is not right", "{bad}");
+        }
+        for (preview, is_there) in [(SHA, true), ("", false)] {
+            let with = good.replace("\"name\"", &format!("\"preview\":\"{preview}\",\"name\""));
+            let offer = read(&[with]).unwrap().remove(0);
+            assert_eq!(offer.preview.is_some(), is_there);
         }
         let twice = read(&[good.clone(), good.clone()]).unwrap_err();
         assert_eq!(twice, "it has doom@1.0.0 twice");

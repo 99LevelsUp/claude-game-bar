@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gamebar::skin_package::SkinPackage;
 use gamebar::skins::folder;
-use gamebar_core::cells::{Cells, printable};
+use gamebar_core::cells::{Cells, Run, printable};
 use gamebar_core::glyph_sets::GlyphSets;
 use gamebar_core::lua::{Frame, Package, Script, ScriptError, StepClock, Surface, Vars};
 use gamebar_core::metrics::catalogue::CATALOGUE;
@@ -40,6 +40,8 @@ pub struct Shown {
     pub all_rects: String,
     /// The lines as they go to the terminal.
     pub cells: String,
+    /// The same as runs of cells.
+    pub runs: Vec<Vec<Run>>,
     pub error: Option<String>,
     /// What failed in any refresh.
     pub all_errors: Vec<String>,
@@ -263,6 +265,7 @@ fn show_after(
     Shown {
         rects,
         all_rects,
+        runs: cells.runs_with(&mut picker),
         cells: cells
             .lines_with(&mut picker)
             .into_iter()

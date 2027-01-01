@@ -51,7 +51,7 @@ fn a_choice_counts_at_once_in_every_session_of_the_terminal_and_in_no_other() {
     }
     assert!(own.shows("plain+half"));
 
-    let window = one.ask_window("settings").unwrap();
+    let window = one.ask_window("settings glyphs").unwrap();
     assert_eq!(window["tab"], "glyphs");
     assert!(is_on(&window, "half") && is_on(&window, "octant"));
     let window = one.ask_window("settings glyphs off octant").unwrap();
@@ -77,7 +77,7 @@ fn a_choice_counts_at_once_in_every_session_of_the_terminal_and_in_no_other() {
         user.session_with(&[("TERM_PROGRAM", "ghostty")], false)
             .shows("fine+half")
     );
-    let window = own.ask_window("settings").unwrap();
+    let window = own.ask_window("settings glyphs").unwrap();
     assert!(window["notes"].to_string().contains("GAMEBAR_GLYPHS"));
     own.site(70);
     assert!(own.shows("plain+half"));
@@ -96,7 +96,7 @@ fn a_set_that_the_settings_do_not_name_is_on() {
     })
     .unwrap();
     let mut session = user.session_with(&[VSCODE], false);
-    let window = session.ask_window("settings").unwrap();
+    let window = session.ask_window("settings glyphs").unwrap();
     let rows = window["rows"].as_array().unwrap();
     let off = rows.iter().filter(|row| row["isOn"] == false);
     assert!(off.map(|row| &row["name"]).eq(["octant"]));
@@ -113,12 +113,13 @@ fn a_set_that_the_settings_do_not_name_is_on() {
 fn an_open_window_follows_a_change_from_elsewhere() {
     let user = user();
     let mut one = user.session_with(&[VSCODE], false);
-    let two = user.session_with(&[VSCODE], false);
+    let mut two = user.session_with(&[VSCODE], false);
+    let window = two.ask_window("settings glyphs").unwrap();
+    assert!(is_on(&window, "octant"));
     let shows = |is: bool| {
         let is_it = |l: &Value| l["type"] == "window" && is_on(&l["window"], "octant") == is;
         two.line(LONG, is_it).is_some()
     };
-    assert!(shows(true));
     one.ask_window("settings glyphs off octant").unwrap();
     assert!(shows(false));
     settings::choose_glyphs(&user.dir(), "vscode", |_| Ok(None)).unwrap();
@@ -186,7 +187,7 @@ fn what_cannot_be_chosen_changes_nothing() {
         );
         assert!(session.ask_window(args).is_none(), "{args}");
     }
-    let text = session.ask_all("settings");
+    let text = session.ask_all("settings glyphs");
     assert!(
         text.contains("[x] half") && text.contains("[x] octant"),
         "{text}"
@@ -224,13 +225,13 @@ fn the_skin_that_is_drawn_has_a_tab_when_it_has_settings() {
     let mut session = user.session_with(&[VSCODE], false);
     // The first window there is has it: the window is told after the skin is chosen.
     let window = session.line(LONG, |l| l["type"] == "window").unwrap()["window"].clone();
-    assert_eq!(tabs(&window), ["glyphs", "skin"]);
-    assert_eq!(window["tab"], "glyphs");
+    assert_eq!(tabs(&window), ["skins", "glyphs", "skin"]);
+    assert_eq!(window["tab"], "skins");
     let window = session.ask_window("settings skin").unwrap();
     assert_eq!(window["tab"], "skin");
     let first = session.ask_window("settings").unwrap();
-    assert_eq!(first["tab"], "glyphs");
-    assert_eq!(tabs(&first), ["glyphs", "skin"]);
+    assert_eq!(first["tab"], "skins");
+    assert_eq!(tabs(&first), ["skins", "glyphs", "skin"]);
     session.ask_window("settings skin").unwrap();
     // Nothing changes, so nothing is told, though it looks every second.
     let is_window = |l: &Value| l["type"] == "window";
@@ -240,7 +241,7 @@ fn the_skin_that_is_drawn_has_a_tab_when_it_has_settings() {
 
     // The other skin has nothing to set: the tab is gone, and nobody can open it.
     session.ask("use mine");
-    assert_eq!(has_tabs(&session, &["glyphs"])["tab"], "glyphs");
+    assert_eq!(has_tabs(&session, &["skins", "glyphs"])["tab"], "skins");
     assert!(session.ask_window("settings skin").is_none());
     let why = session.ask_all("settings skin wide true");
     assert!(why.contains("has nothing to set"), "{why}");
@@ -252,7 +253,7 @@ fn the_skin_that_is_drawn_has_a_tab_when_it_has_settings() {
         "[vars.wide]\ntype = 'boolean'\ndescription = 'x'\n",
     );
     session.ask("use third");
-    has_tabs(&session, &["glyphs", "skin"]);
+    has_tabs(&session, &["skins", "glyphs", "skin"]);
     let why = session.ask_all("settings skin set/wide true");
     assert!(why.contains("set is not drawn any more"), "{why}");
     for skin in ["set", "third"] {
@@ -263,10 +264,13 @@ fn the_skin_that_is_drawn_has_a_tab_when_it_has_settings() {
         );
     }
     session.ask("use mine");
-    has_tabs(&session, &["glyphs"]);
+    has_tabs(&session, &["skins", "glyphs"]);
 
     session.ask("use set");
-    assert_eq!(has_tabs(&session, &["glyphs", "skin"])["tab"], "glyphs");
+    assert_eq!(
+        has_tabs(&session, &["skins", "glyphs", "skin"])["tab"],
+        "skins"
+    );
 }
 
 #[test]
@@ -274,7 +278,7 @@ fn the_tab_is_of_the_skin_that_the_session_draws() {
     let user = user_with_settings();
     // Its own variable names one that is not there, so the one in the settings is drawn.
     let mut session = user.session_with(&[VSCODE, ("GAMEBAR_SKIN", "gone")], false);
-    has_tabs(&session, &["glyphs", "skin"]);
+    has_tabs(&session, &["skins", "glyphs", "skin"]);
     let window = session.ask_window("settings skin").unwrap();
     assert!(window["notes"].to_string().contains("the skin set 0.1.0"));
     let mut other = user.session_with(&[VSCODE, ("GAMEBAR_SKIN", "mine")], false);
@@ -293,7 +297,7 @@ fn a_setting_that_the_skin_fails_by_can_be_taken_back() {
     fs::write(user.dir().join("skins/set/skin.luau"), script).unwrap();
     let mut session = user.session_with(&[VSCODE], false);
     assert!(session.shows("narrow"));
-    has_tabs(&session, &["glyphs", "skin"]);
+    has_tabs(&session, &["skins", "glyphs", "skin"]);
     session.ask_window("settings skin set/wide true").unwrap();
     let has = |l: &Value| {
         l["text"]
@@ -315,7 +319,7 @@ fn a_setting_that_the_skin_fails_by_can_be_taken_back() {
 fn a_file_that_cannot_be_read_is_told() {
     let user = user_with_settings();
     let mut session = user.session_with(&[VSCODE], false);
-    has_tabs(&session, &["glyphs", "skin"]);
+    has_tabs(&session, &["skins", "glyphs", "skin"]);
     let note = "cannot be read now";
     let window = session.ask_window("settings skin title mine").unwrap();
     assert!(!window["notes"].to_string().contains(note));
@@ -341,8 +345,8 @@ fn a_setting_of_the_skin_counts_at_once_and_the_tab_follows_it() {
     let user = user_with_settings();
     let mut one = user.session_with(&[VSCODE], false);
     let mut two = user.session_with(&[VSCODE], false);
-    has_tabs(&one, &["glyphs", "skin"]);
-    has_tabs(&two, &["glyphs", "skin"]);
+    has_tabs(&one, &["skins", "glyphs", "skin"]);
+    has_tabs(&two, &["skins", "glyphs", "skin"]);
     two.ask_window("settings skin").unwrap();
 
     let window = one.ask_window("settings skin wide true").unwrap();

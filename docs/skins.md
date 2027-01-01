@@ -283,7 +283,10 @@ cargo xtask skins <the index as it is, or a new file> <folder>
 ```
 
 Run in a checkout of this repository, it packs every skin of `skins/` whose version the index does not
-have yet; `.github/workflows/skins.yml` shows how the release is made of that. A version that was
+have yet, and draws its preview, which the settings window shows before anybody downloads the skin: what the
+skin makes of 48 columns and 3 lines with made-up data and the glyphs that common terminals have.
+Empty lines at the end are left out. `cargo xtask preview` prints the previews.
+`.github/workflows/skins.yml` shows how the release is made of that. A version that was
 published never changes: a bar that has seen it refuses another package under the same version. A user
 adds the source with `/game-bar skin add <owner>/<repository>`.
 

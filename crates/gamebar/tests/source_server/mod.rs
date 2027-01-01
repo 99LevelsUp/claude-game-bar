@@ -94,6 +94,32 @@ impl SourceServer {
         self.index(source, &json!({ "schema": 1, "skins": entries }));
     }
 
+    /// Offers them each with a preview that shows `text` and the skin's name.
+    pub fn offer_with_previews(
+        &self,
+        source: &str,
+        text: &str,
+        skins: &[(&str, &str, i64, &[u8])],
+    ) {
+        self.offer(source, skins);
+        let entry = |(name, version, contract, archive): &(&str, &str, i64, &[u8])| {
+            let line = json!([[format!("{text} {name}"), "ff0000", null]]);
+            let preview = json!({ "schema": 1, "lines": [line] }).to_string();
+            let file = format!("{name}-{version}.preview.json");
+            let path = format!("/{source}/releases/download/skins/{file}");
+            self.serve(&path, preview.as_bytes());
+            json!({
+                "name": name,
+                "version": version,
+                "contract": contract,
+                "sha256": sha256_of(archive),
+                "preview": sha256_of(preview.as_bytes()),
+            })
+        };
+        let entries: Vec<Value> = skins.iter().map(entry).collect();
+        self.index(source, &json!({ "schema": 1, "skins": entries }));
+    }
+
     pub fn index(&self, source: &str, index: &Value) {
         let path = format!("/{source}/releases/download/skins/skins.json");
         self.serve(&path, index.to_string().as_bytes());

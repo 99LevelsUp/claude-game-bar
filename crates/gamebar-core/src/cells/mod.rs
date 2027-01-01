@@ -22,6 +22,7 @@ use crate::raster::tile::Tile;
 use crate::text::{JOINER, JoinedEmoji, chain_len, joined_len};
 
 pub use color::{Gradient, Rgb, Rgba};
+pub use emit::Run;
 
 /// The address of a hyperlink.
 #[derive(Clone, Debug, PartialEq, Eq)]

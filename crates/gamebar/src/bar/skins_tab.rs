@@ -1,0 +1,130 @@
+//! The tab of the settings window with every skin there is: those on the disk and those that the
+//! sources offer, the official one among them whether the user has it or not.
+//!
+//! It is made of what is on the disk. What the sources have and how that looks is asked for when the
+//! window is opened ([`crate::skins::store::Store::look_at`]), and nothing else is downloaded before a
+//! skin is chosen.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use super::show::MINIMAL;
+use super::window::{Action, Control, ROWS, Row, SKINS, Tab, Window, shown};
+use crate::settings::Settings;
+use crate::skins::folder::{SkinFolder, is_own, list};
+use crate::skins::preview::Preview;
+use crate::skins::source::{official, with_official};
+use crate::skins::store::{Previews, known_offers};
+
+/// How the skin that is a part of the bar looks, as `cargo xtask preview write` draws it.
+const MINIMAL_PREVIEW: &str = include_str!("minimal.preview.json");
+/// The most skins on the disk that the window says something is wrong with.
+const WRONG: usize = 5;
+const WHY: usize = 300;
+
+/// The tab with the skins of the user directory `dir`. `own` is the skin that the session's own
+/// variable names.
+pub fn window(dir: &Path, settings: &Settings, own: Option<&str>, tabs: Vec<Tab>) -> Window {
+    let (skins, wrong) = list(dir);
+    let previews = Previews::read(dir);
+    let offers = known_offers(dir);
+    let official = official();
+    let chosen = settings.skin.as_deref().unwrap_or(MINIMAL);
+    // By name and source, so that no line moves when another one is chosen.
+    let mut rows = BTreeMap::new();
+    let minimal = Row {
+        name: MINIMAL.into(),
+        sample: "built in".into(),
+        control: Control::Choice(chosen == MINIMAL),
+        command: format!("skin use {MINIMAL}"),
+        actions: Vec::new(),
+        preview: serde_json::from_str(MINIMAL_PREVIEW)
+            .ok()
+            .and_then(|value| Preview::of(&value)),
+    };
+    rows.insert((MINIMAL.to_owned(), String::new()), minimal);
+    let from = |source: &str| (source != official.as_str()).then(|| format!("from {source}"));
+    for skin in &skins {
+        let (name, version) = (&skin.manifest.name, &skin.manifest.version);
+        let is_chosen = name == chosen;
+        let mut actions = Vec::new();
+        let sample = match &skin.marker {
+            None => "your own".into(),
+            Some(marker) => {
+                if !is_chosen && own != Some(name) {
+                    actions.push(Action {
+                        label: "[x]".into(),
+                        command: format!("skin delete {name}"),
+                    });
+                }
+                let pinned = settings
+                    .pins
+                    .contains_key(name)
+                    .then(|| "pinned".to_owned());
+                let said = from(&marker.source).into_iter().chain(pinned);
+                said.collect::<Vec<_>>().join(", ")
+            }
+        };
+        let source = skin.marker.as_ref().map(|marker| marker.source.as_str());
+        let row = Row {
+            name: format!("{name} {version}"),
+            sample,
+            control: Control::Choice(is_chosen),
+            command: format!("skin use {name}"),
+            actions,
+            preview: source.and_then(|source| previews.of(source, name)),
+        };
+        rows.insert((name.clone(), String::new()), row);
+    }
+    let is_there = |name: &str| skins.iter().any(|skin| skin.manifest.name == name);
+    let mut is_chosen_there = chosen == MINIMAL || is_there(chosen);
+    for source in with_official(&settings.sources) {
+        for (name, version) in offers.get(source.as_str()).into_iter().flatten() {
+            let is_it = |skin: &SkinFolder| {
+                let from = skin.marker.as_ref().map(|marker| marker.source.as_str());
+                skin.manifest.name == *name && from == Some(source.as_str())
+            };
+            // One with the name of the bar's or of an own skin would not be drawn.
+            if name == MINIMAL || is_own(dir, name) || skins.iter().any(is_it) {
+                continue;
+            }
+            // It is on its way, or could not be downloaded.
+            let is_chosen = name == chosen && !is_chosen_there;
+            is_chosen_there |= is_chosen;
+            let said = from(source.as_str()).into_iter();
+            let said = said.chain(["downloads when chosen".to_owned()]);
+            let row = Row {
+                name: format!("{name} {version}"),
+                sample: said.collect::<Vec<_>>().join(", "),
+                control: Control::Choice(is_chosen),
+                command: format!("skin use {source}/{name}"),
+                actions: Vec::new(),
+                preview: previews.of(source.as_str(), name),
+            };
+            rows.insert((name.clone(), source.to_string()), row);
+        }
+    }
+
+    let mut notes = vec!["Press a skin to draw it in every session.".to_owned()];
+    if let Some(own) = own {
+        notes.push(format!(
+            "GAMEBAR_SKIN names {} in this session, so it draws that one whatever is chosen here.",
+            shown(own, WHY)
+        ));
+    }
+    if !offers.contains_key(official.as_str()) {
+        notes.push("The skins that can be downloaded are not known yet.".into());
+    }
+    notes.extend(wrong.iter().take(WRONG).map(|why| shown(why, WHY)));
+    if rows.len() > ROWS {
+        let more = rows.len() - ROWS;
+        notes.push(format!("And {more} more: /game-bar skin list"));
+    }
+    Window {
+        tab: SKINS,
+        tabs,
+        notes,
+        rows: rows.into_values().take(ROWS).collect(),
+        change: "skin use <skin>".into(),
+    }
+}
