@@ -26,7 +26,7 @@ fn common() -> GlyphSets {
 }
 
 /// The preview of `skin`, drawn with `sets`.
-pub fn preview(skin: &Skin, sets: GlyphSets) -> Result<Shown, String> {
+fn preview(skin: &Skin, sets: GlyphSets) -> Result<Shown, String> {
     let shown = show_busy(skin, SIZE, sets);
     match &shown.error {
         Some(why) => Err(format!("the preview of {}: {why}", skin.name)),

@@ -45,10 +45,12 @@ pub fn at_start(id: &str, env: Option<&str>, saved: &[Saved]) -> Option<String> 
     if version < first {
         return None;
     }
-    match env.map(str::trim) {
-        Some("auto" | "unset") => return None,
-        Some(level) if known(level).is_some() => return known(level),
-        _ => {}
+    let env = env.map(str::trim);
+    if matches!(env, Some("auto" | "unset")) {
+        return None;
+    }
+    if let Some(level) = env.and_then(known) {
+        return Some(level);
     }
     let is_new = version >= new;
     for one in saved {

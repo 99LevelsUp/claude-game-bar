@@ -232,11 +232,20 @@ pub fn changed(user_dir: &Path) -> [Option<SystemTime>; 3] {
     ]
 }
 
+/// The newest version of each skin in `offers`, by name.
+fn newest_of_each(offers: &[Offer]) -> impl Iterator<Item = &Offer> {
+    let names: BTreeSet<&str> = offers.iter().map(|o| o.name.as_str()).collect();
+    names.into_iter().filter_map(|n| newest(offers, n).ok())
+}
+
+/// Why nothing can be done with the skins folder while something is installed into it.
+pub const BUSY: &str = "another session is installing a skin; try it again";
+
 /// Deletes the downloaded skin `name`, unless it is the one that is chosen. What is set in it stays.
 pub fn delete(user_dir: &Path, name: &str) -> Result<(), String> {
     let skins = skins_dir(user_dir);
     let _lock = lock(&skins, Duration::from_secs(1)).map_err(|e| match e.kind() {
-        io::ErrorKind::TimedOut => "another session is installing a skin; try it again".into(),
+        io::ErrorKind::TimedOut => BUSY.into(),
         _ => format!("the skins folder: {e}"),
     })?;
     let mut gone = Vec::new();
@@ -440,9 +449,7 @@ impl Store {
     /// Notes what `source` has. The caller has the turn.
     fn remember(&self, source: &Source, offers: &[Offer]) {
         let old = record(&self.at(OFFERS)).unwrap_or_default();
-        let names: BTreeSet<&str> = offers.iter().map(|o| o.name.as_str()).collect();
-        let best = names.into_iter().filter_map(|n| newest(offers, n).ok());
-        let best = best.map(|o| (o.name.clone(), json!(o.version.to_string())));
+        let best = newest_of_each(offers).map(|o| (o.name.clone(), json!(o.version.to_string())));
         let mut new = old.clone();
         new.insert(source.to_string(), Value::Object(best.collect()));
         if new != old {
@@ -471,10 +478,8 @@ impl Store {
             let Ok(offers) = self.offers_of_any(source, after(now, start), false) else {
                 continue;
             };
-            let names: BTreeSet<&str> = offers.iter().map(|o| o.name.as_str()).collect();
-            let newest = names.into_iter().filter_map(|n| newest(&offers, n).ok());
             let mut previews = Map::new();
-            for offer in newest.take(MOST_PREVIEWS) {
+            for offer in newest_of_each(&offers).take(MOST_PREVIEWS) {
                 let Some(sha256) = &offer.preview else {
                     continue;
                 };
@@ -498,7 +503,8 @@ impl Store {
             let mut all = record(&self.at(PREVIEWS)).unwrap_or_default();
             let (mut asked, mut there) = (part(&all, "asked"), part(&all, "previews"));
             asked.insert(source.to_string(), json!(now));
-            there.retain(|key, _| !key.starts_with(&preview_key(source.as_str(), "")));
+            let of_source = preview_key(source.as_str(), "");
+            there.retain(|key, _| !key.starts_with(&of_source));
             there.extend(previews);
             all.insert("asked".into(), Value::Object(asked));
             all.insert("previews".into(), Value::Object(there));

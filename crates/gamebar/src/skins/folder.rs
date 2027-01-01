@@ -116,6 +116,14 @@ pub struct SkinFolder {
     pub marker: Option<Marker>,
 }
 
+impl SkinFolder {
+    /// Whether it is the skin `name` that was downloaded from `source`.
+    pub fn is_from(&self, name: &str, source: &str) -> bool {
+        let from = self.marker.as_ref().map(|marker| marker.source.as_str());
+        self.manifest.name == name && from == Some(source)
+    }
+}
+
 pub fn skins_dir(user_dir: &Path) -> PathBuf {
     user_dir.join("skins")
 }

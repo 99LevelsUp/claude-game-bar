@@ -101,12 +101,14 @@ fn from_base(at: f64, base: f64, steps: usize, is_least_shown: bool) -> (usize, 
     if top != base_step {
         return (top.min(base_step), top.max(base_step));
     }
+    if at == base && !is_least_shown {
+        return (base_step, base_step);
+    }
     // What is only little is seen.
-    let is_up = at > base || (at == base && is_least_shown);
-    match base_step {
-        _ if at == base && !is_least_shown => (base_step, base_step),
-        step if (is_up && step < steps) || step == 0 => (step, step + 1),
-        step => (step - 1, step),
+    if (at >= base && base_step < steps) || base_step == 0 {
+        (base_step, base_step + 1)
+    } else {
+        (base_step - 1, base_step)
     }
 }
 
@@ -356,11 +358,11 @@ impl Graph {
             return;
         }
         let samples = self.samples(room, level.fallback, context);
-        let base = self.base.as_ref().map(|base| base.number(context));
-        if base == Some(None) {
-            return;
-        }
-        let base = base.flatten();
+        let base = match self.base.as_ref().map(|base| base.number(context)) {
+            // Its metric is absent.
+            Some(None) => return,
+            base => base.flatten(),
+        };
         let (min, max) = self.natural(&samples);
         let natural = base.map_or((min, max), |base| (min.min(base), max.max(base)));
         let Some(range) = level.range(context, natural) else {

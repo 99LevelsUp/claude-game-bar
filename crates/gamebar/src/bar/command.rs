@@ -572,11 +572,7 @@ impl Desk {
         let offers = known_offers(dir);
         for source in with_official(&settings.sources) {
             for (name, version) in offers.get(source.as_str()).into_iter().flatten() {
-                let is_it = |s: &SkinFolder| {
-                    let from = s.marker.as_ref().map(|m| m.source.as_str());
-                    s.manifest.name == *name && from == Some(source.as_str())
-                };
-                if !skins.iter().any(is_it) {
+                if !skins.iter().any(|s| s.is_from(name, source.as_str())) {
                     let line = format!("  {name} {version}, from {source}, not installed");
                     lines.insert((name.clone(), source.to_string()), line);
                 }

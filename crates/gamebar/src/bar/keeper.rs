@@ -21,7 +21,7 @@ use crate::settings::{self, Settings, SettingsFile};
 use crate::skins::download::Server;
 use crate::skins::folder::{Downloaded, downloaded, is_own};
 use crate::skins::source::{Offer, Source, newer, newest, with_official};
-use crate::skins::store::{Basis, How, Outcome, Over, Store, known_offers, turn};
+use crate::skins::store::{BUSY, Basis, How, Outcome, Over, Store, known_offers, turn};
 use crate::skins::update::{self, Wish};
 
 /// How often it asks whether the daily look is due.
@@ -197,7 +197,7 @@ impl Work {
                 let source = offer.source.as_str();
                 Err(update::ask(&offer.folder(), source, &large, command))
             }
-            Outcome::Busy => Err("another session is installing a skin; try it again".into()),
+            Outcome::Busy => Err(BUSY.into()),
             Outcome::Changed(why) => Err(format!("{} is not installed: {why}", offer.folder())),
             Outcome::Held(why) | Outcome::Failed(why) => Err(why),
             Outcome::Inert => Err("nothing is downloaded here".into()),

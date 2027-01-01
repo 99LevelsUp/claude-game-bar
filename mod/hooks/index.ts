@@ -289,8 +289,9 @@ async function sendSavedEfforts($: EngineInterface) {
   const b = bar
   if (!b || effort !== undefined) return
   const sources: Record<string, unknown>[] = []
-  for (const source of EFFORT_SOURCES) {
-    const settings = (await attempt(() => $.settings.read({ source }))) as
+  const all = await Promise.all(EFFORT_SOURCES.map(source => attempt(() => $.settings.read({ source }))))
+  for (const [i, source] of EFFORT_SOURCES.entries()) {
+    const settings = all[i] as
       | { effortLevel?: unknown; modelSettings?: Record<string, { effortLevel?: unknown } | null> | null }
       | undefined
     const models: Record<string, unknown> = {}

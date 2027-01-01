@@ -90,10 +90,7 @@ pub fn window(dir: &Path, settings: &Settings, own: Option<&str>, tabs: Vec<Tab>
     let mut is_chosen_there = chosen == MINIMAL || is_there(chosen);
     for source in with_official(&settings.sources) {
         for (name, version) in offers.get(source.as_str()).into_iter().flatten() {
-            let is_it = |skin: &SkinFolder| {
-                let from = skin.marker.as_ref().map(|marker| marker.source.as_str());
-                skin.manifest.name == *name && from == Some(source.as_str())
-            };
+            let is_it = |skin: &SkinFolder| skin.is_from(name, source.as_str());
             // One with the name of the bar's or of an own skin would not be drawn.
             if name == MINIMAL || is_own(dir, name) || skins.iter().any(is_it) {
                 continue;
