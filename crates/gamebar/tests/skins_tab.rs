@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use gamebar::settings;
 use gamebar::skins::source::{Source, official};
-use gamebar::skins::store::{Previews, Store};
+use gamebar::skins::store::{Previews, Store, turn};
 use serde_json::{Value, json};
 use session::{LONG, Session, User};
 use source_server::{Reply, asset, skin};
@@ -202,16 +202,56 @@ fn preview_of(name: &str) -> String {
 #[test]
 fn a_chosen_skin_does_not_wait_for_the_previews() {
     let user = user();
-    let slow = Reply::Slow(Duration::from_secs(8), Arc::new(Vec::new()));
+    let slow = Reply::Slow(Duration::from_secs(14), Arc::new(Vec::new()));
     user.server.reply(&preview_of("doom"), slow);
     let mut session = user.session();
     session.ask_window("settings").unwrap();
     let is_offered = |l: &Value| l["window"]["rows"].as_array().is_some_and(|r| r.len() == 3);
     session.line(LONG, is_offered).unwrap();
+    while previews(&user) == 0 {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     session.ask_all(&format!("skin use {}/test", official()));
-    let result = session.line(Duration::from_secs(6), |l| l["type"] == "result");
+    let result = session.line(Duration::from_secs(8), |l| l["type"] == "result");
     let text = result.expect("it waited")["text"].to_string();
     assert!(text.contains("test is the skin now"), "{text}");
+}
+
+#[test]
+fn a_source_added_during_a_look_is_asked_after_it() {
+    let user = user();
+    let slow = Reply::Slow(Duration::from_secs(3), Arc::new(Vec::new()));
+    user.server.reply(&preview_of("doom"), slow);
+    let mut session = user.session();
+    session.ask_window("settings").unwrap();
+    while previews(&user) == 0 {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    user.add_source(ANOTHER);
+    session.ask_window("settings").unwrap();
+    let has_zoo = |l: &Value| {
+        let rows = l["window"]["rows"].as_array();
+        let mut rows = rows.into_iter().flatten();
+        rows.any(|row| row["name"] == "zoo 1.0.0" && row["preview"].is_array())
+    };
+    assert!(session.line(LONG, has_zoo).is_some());
+}
+
+#[test]
+fn choosing_does_not_bring_back_a_source_that_was_just_removed() {
+    let user = user();
+    user.add_source(ANOTHER);
+    let mut session = user.session();
+    let held = turn(&user.dir()).unwrap();
+    let args = format!("skin use {ANOTHER}/zoo");
+    session.send(json!({ "type": "command", "id": 99, "args": args }));
+    std::thread::sleep(Duration::from_millis(500));
+    settings::remove_source(&user.dir(), &Source::parse(ANOTHER).unwrap()).unwrap();
+    drop(held);
+    let reply = session.line(LONG, |l| l["type"] == "reply").unwrap();
+    let text = reply["text"].to_string();
+    assert!(text.contains("is no source of yours"), "{text}");
+    assert!(settings::read(&user.dir()).unwrap().sources.is_empty());
 }
 
 #[test]
@@ -245,14 +285,14 @@ fn a_source_is_asked_each_hour_and_sooner_for_what_is_missing() {
     // Only the index, for the previews are the same.
     assert_eq!(look(NOW + 61 * MINUTE), 1);
 
-    // New ones, of which one cannot be had: the old one stays, and is asked for again soon.
+    // New ones, of which one cannot be had: it is asked for again soon.
     server.offer_with_previews(from.as_str(), "second", &all);
     let path = preview_of("doom");
     server.serve(&path, b"");
     server.reply(&path, Reply::HangUp);
     let later = NOW + 122 * MINUTE;
     look(later);
-    assert_eq!(has("doom").unwrap(), first);
+    assert!(has("doom").is_none());
     let second = has("test").unwrap();
     assert_ne!(second, first);
     assert_eq!(look(later + 9 * MINUTE), 0);

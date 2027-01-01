@@ -9,7 +9,6 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use gamebar_core::skin_manifest::version_of;
@@ -71,8 +70,6 @@ pub enum Errand {
 pub enum Task {
     /// The user's directory is known; nothing looks for updates before this one.
     Start(PathBuf),
-    /// Somebody looks at the list of the skins: the sources are asked what they have.
-    LookAt(PathBuf),
     /// A skin that is asked for is missing.
     Fetch(String),
     Asked(PathBuf, Box<Errand>),
@@ -80,7 +77,11 @@ pub enum Task {
 
 /// The way to the thread. Without a server there is none, and nothing is done.
 #[derive(Clone)]
-pub struct Keeper(Option<Sender<Task>>);
+pub struct Keeper {
+    tasks: Option<Sender<Task>>,
+    /// The user directories whose list of skins somebody looks at.
+    looks: Option<Sender<PathBuf>>,
+}
 
 struct Work {
     store: Store,
@@ -93,8 +94,18 @@ struct Work {
 impl Keeper {
     pub fn start(server: Option<Server>, clock: fn() -> f64, again: Again, out: Out) -> Keeper {
         let Some(server) = server else {
-            return Keeper(None);
+            return Keeper {
+                tasks: None,
+                looks: None,
+            };
         };
+        // The list has a thread of its own: a skin that is chosen meanwhile does not wait for the
+        // previews of a slow server.
+        let (looks, to_look) = channel();
+        let theirs = server.clone();
+        let looking = std::thread::Builder::new()
+            .name("gamebar-previews".into())
+            .spawn(move || look_at(&theirs, clock, &to_look));
         let (tasks, to_do) = channel();
         let open = move |dir: PathBuf| Work {
             store: Store::new(dir.clone(), server.clone(), false),
@@ -106,19 +117,29 @@ impl Keeper {
         let started = std::thread::Builder::new()
             .name("gamebar-skins".into())
             .spawn(move || run(open, &to_do));
-        Keeper(started.is_ok().then_some(tasks))
+        Keeper {
+            tasks: started.is_ok().then_some(tasks),
+            looks: looking.is_ok().then_some(looks),
+        }
     }
 
     pub fn send(&self, task: Task) {
-        if let Some(tasks) = &self.0 {
+        if let Some(tasks) = &self.tasks {
             // A thread that is gone does nothing more, and the bar draws on.
             let _ = tasks.send(task);
         }
     }
 
+    /// Somebody looks at the list of the skins: the sources are asked what they have.
+    pub fn look_at(&self, dir: &Path) {
+        if let Some(looks) = &self.looks {
+            let _ = looks.send(dir.into());
+        }
+    }
+
     /// Whether anything is downloaded here.
     pub fn is_there(&self) -> bool {
-        self.0.is_some()
+        self.tasks.is_some()
     }
 
     /// Has `errand` done for the user directory `dir`; false when nothing is downloaded here.
@@ -128,11 +149,27 @@ impl Keeper {
     }
 }
 
+/// Asks the sources, as they are by then, for each look. One look does for all that waited.
+fn look_at(server: &Server, clock: fn() -> f64, looks: &Receiver<PathBuf>) {
+    while let Ok(dir) = looks.recv() {
+        let dir = looks.try_iter().last().unwrap_or(dir);
+        let mut settings = SettingsFile::new(dir.clone());
+        // What is wrong with the file, the session says when it draws.
+        settings.look();
+        let sources = with_official(&settings.settings().sources);
+        Store::new(dir, server.clone(), false).look_at(&sources, millis(clock));
+    }
+}
+
+/// The time of `clock` in milliseconds.
+fn millis(clock: fn() -> f64) -> i64 {
+    (clock() * 1000.0) as i64
+}
+
 fn run(open: impl Fn(PathBuf) -> Work, tasks: &Receiver<Task>) {
     let mut work: Option<Work> = None;
     // When it looks next. Other tasks do not put that off.
     let mut next: Option<Instant> = None;
-    let mut looking: Option<JoinHandle<()>> = None;
     loop {
         let wait = next.map_or(LOOK, |at| at.saturating_duration_since(Instant::now()));
         match tasks.recv_timeout(wait) {
@@ -143,17 +180,6 @@ fn run(open: impl Fn(PathBuf) -> Work, tasks: &Receiver<Task>) {
             Ok(Task::Fetch(name)) => {
                 if let Some(work) = &mut work {
                     work.fetch(&name);
-                }
-            }
-            Ok(Task::LookAt(dir)) => {
-                let work = work.get_or_insert_with(|| open(dir));
-                let sources = with_official(&work.settings().sources);
-                let (store, now) = (work.store.clone(), work.now());
-                // Beside the other tasks: a skin that is chosen meanwhile does not wait for the
-                // previews of a slow server.
-                if looking.as_ref().is_none_or(JoinHandle::is_finished) {
-                    let look = std::thread::Builder::new().name("gamebar-previews".into());
-                    looking = look.spawn(move || store.look_at(&sources, now)).ok();
                 }
             }
             Ok(Task::Asked(dir, errand)) => {
@@ -176,7 +202,7 @@ fn run(open: impl Fn(PathBuf) -> Work, tasks: &Receiver<Task>) {
 
 impl Work {
     fn now(&self) -> i64 {
-        ((self.clock)() * 1000.0) as i64
+        millis(self.clock)
     }
 
     fn settings(&mut self) -> Settings {

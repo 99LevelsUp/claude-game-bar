@@ -52,6 +52,8 @@ const SHOWN: Duration = Duration::from_secs(3600);
 const MOST_PREVIEWS: usize = 50;
 /// After this time a look asks a source for no more previews.
 const LOOKING: Duration = Duration::from_secs(60);
+/// The longest wait for one preview.
+const PREVIEW_WAIT: Duration = Duration::from_secs(15);
 /// The time of use is noted no more often than this.
 const NOTED: Duration = Duration::from_secs(24 * 3600);
 /// The largest of the store's own files.
@@ -461,7 +463,7 @@ impl Store {
     }
 
     /// Asks each of `sources` at `now` for its skins and their previews, unless that was done a short
-    /// while ago. A skin whose preview cannot be had is shown without one, or with the one it had.
+    /// while ago. A skin whose preview cannot be had is shown without one.
     pub fn look_at(&self, sources: &[Source], now: i64) {
         let old = record(&self.at(PREVIEWS)).unwrap_or_default();
         let part = |map: &Map<String, Value>, key: &str| {
@@ -488,16 +490,14 @@ impl Store {
                     continue;
                 };
                 let key = preview_key(source.as_str(), &offer.name);
-                let old = there.get(&key);
-                let known = old.filter(|p| p["sha256"] == json!(sha256));
+                let known = there.get(&key).filter(|p| p["sha256"] == json!(sha256));
                 let preview = known.cloned().or_else(|| {
                     let path = offer.preview_path();
                     let is_late = began.elapsed() > LOOKING;
-                    let got = (!is_late).then(|| self.server.get(&path, preview::MOST).ok());
-                    let Some(bytes) = got.flatten() else {
-                        is_whole = false;
-                        return old.cloned();
-                    };
+                    let get = || self.server.get_within(&path, preview::MOST, PREVIEW_WAIT);
+                    let got = (!is_late).then(get).and_then(Result::ok);
+                    is_whole &= got.is_some();
+                    let bytes = got?;
                     let value = serde_json::from_slice(&bytes).ok();
                     let value: Value = value.filter(|_| sha256_of(&bytes) == *sha256)?;
                     let preview = Preview::of(&value)?.value();

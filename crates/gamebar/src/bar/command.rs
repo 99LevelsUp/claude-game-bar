@@ -23,7 +23,7 @@ use gamebar_core::text::JoinedEmoji;
 use semver::Version;
 
 use super::Out;
-use super::keeper::{Errand, Keeper, Task, Then};
+use super::keeper::{Errand, Keeper, Then};
 use super::lines::BarLine;
 use super::show::MINIMAL;
 use super::window::{GLYPHS, SKIN, SKINS, Seen, Window, Windows};
@@ -219,7 +219,7 @@ impl Commands {
                 let answer = match window {
                     Some(window) => window.map(|window| {
                         if window.tab == SKINS {
-                            desk.keeper.send(Task::LookAt(one.user_dir.clone()));
+                            desk.keeper.look_at(&one.user_dir);
                         }
                         window.lines()
                     }),
@@ -622,11 +622,7 @@ impl Desk {
             return Err(format!("{name:?} is not the name of a skin"));
         }
         if let Some(source) = &source {
-            if !settings.sources.contains(source) && *source != official() {
-                return Err(format!(
-                    "{source} is no source of yours; /game-bar skin add {source}"
-                ));
-            }
+            offering(settings, source)?;
             if is_own(dir, name) || name == MINIMAL {
                 return Err(format!(
                     "{name} from {source} would not be drawn: your own skin or the bar's of that name \
@@ -641,6 +637,10 @@ impl Desk {
         }
         let held = turn(dir)?;
         let settings = &settings::read(dir)?;
+        if let Some(source) = &source {
+            // Another session may have removed it meanwhile.
+            offering(settings, source)?;
+        }
         let there = downloaded_as(dir, name).filter(|d| {
             let is_from = |s: &Source| s.as_str() == d.marker.source;
             source.as_ref().is_none_or(is_from)
@@ -652,7 +652,7 @@ impl Desk {
         }
         let source = source.or_else(|| only_official(dir, settings, name));
         let settings = &match &source {
-            // Its skins are always listed, so choosing one makes it a source.
+            // The skins of the official one are always listed, so choosing one makes it a source.
             Some(source) if !settings.sources.contains(source) => {
                 if !self.keeper.is_there() {
                     return Err(INERT.into());
@@ -894,6 +894,16 @@ fn set(dir: &Path, settings: &Settings, name: &str, variable: &str, text: &str) 
     let value = value.map_err(|why| format!("{variable} stays as it is: {why}"))?;
     save(dir, name, &Key::from(variable), &value)?;
     say(format!("{variable} of {name} is {} now", value.write()))
+}
+
+/// Whether the user can choose what `source` offers; the error is why not.
+fn offering(settings: &Settings, source: &Source) -> Result<(), String> {
+    if settings.sources.contains(source) || *source == official() {
+        return Ok(());
+    }
+    Err(format!(
+        "{source} is no source of yours; /game-bar skin add {source}"
+    ))
 }
 
 /// Deletes the downloaded skin `name`; `own` is what the session's own variable names.
