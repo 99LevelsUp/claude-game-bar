@@ -5,7 +5,7 @@ mod source_server;
 
 use std::fs;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gamebar::settings;
 use gamebar::skins::source::{Source, official};
@@ -66,6 +66,15 @@ fn previews(user: &User) -> usize {
         .iter()
         .filter(|r| r.contains(".preview.json"))
         .count()
+}
+
+/// Waits until the bar has asked for the first preview.
+fn wait_for_a_preview(user: &User) {
+    let end = Instant::now() + LONG;
+    while previews(user) == 0 {
+        assert!(Instant::now() < end, "only {:?}", user.server.requests());
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
@@ -208,9 +217,7 @@ fn a_chosen_skin_does_not_wait_for_the_previews() {
     session.ask_window("settings").unwrap();
     let is_offered = |l: &Value| l["window"]["rows"].as_array().is_some_and(|r| r.len() == 3);
     session.line(LONG, is_offered).unwrap();
-    while previews(&user) == 0 {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_for_a_preview(&user);
     session.ask_all(&format!("skin use {}/test", official()));
     let result = session.line(Duration::from_secs(8), |l| l["type"] == "result");
     let text = result.expect("it waited")["text"].to_string();
@@ -224,9 +231,7 @@ fn a_source_added_during_a_look_is_asked_after_it() {
     user.server.reply(&preview_of("doom"), slow);
     let mut session = user.session();
     session.ask_window("settings").unwrap();
-    while previews(&user) == 0 {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_for_a_preview(&user);
     user.add_source(ANOTHER);
     session.ask_window("settings").unwrap();
     let has_zoo = |l: &Value| {
