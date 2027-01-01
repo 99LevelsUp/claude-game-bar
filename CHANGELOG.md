@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0] - 2027-01-01
+
+The first release of version 4. It is a new program, which the entry of 4.0.0-beta.1 describes; below
+is what changed since 4.0.0-beta.5.
+
 ### Added
 
 - The settings window opens with a tab `Skins`: the skins you have and those that can be downloaded,
