@@ -277,9 +277,10 @@ end
 local PINK, ORANGE, YELLOW, GREEN = "#ff5fa2", "#ff9f43", "#ffd93d", "#5fdc7a"
 local CYAN, BLUE, VIOLET = "#3dd6d0", "#5aa9ff", "#b57bff"
 
+-- Ends with a whole wave, which is as wide as the graph in the preview: nine cells of two dots.
 local wave = {}
 for i = 1, 400 do
-	wave[i] = 6.5 + 4 * math.sin(i / 2.6) + 1.5 * math.sin(i / 1.1)
+	wave[i] = math.sin((i - 400.5) / 18 * 2 * math.pi)
 end
 
 local function gauges(room: Room): Element
@@ -338,15 +339,15 @@ local function low(room: Room): Element?
 		gauges(room),
 		graph {
 			values = wave,
-			mode = "area",
+			mode = "line",
 			style = "braille",
-			min = 0,
-			max = 12,
+			min = -1,
+			max = 1,
 			min_ch_width = 9,
 			ch_height = 3,
 			grow = 1,
 			priority = 3,
-			colors = { [0] = BLUE, [4] = CYAN, [6] = GREEN, [8] = YELLOW, [10] = PINK },
+			colors = { [-1] = BLUE, [-0.6] = CYAN, [-0.2] = GREEN, [0.2] = YELLOW, [0.6] = PINK },
 		},
 		columns {
 			values = { 3, 6, 8, 5, 2, 7, 4 },
