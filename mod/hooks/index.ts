@@ -937,11 +937,13 @@ export const register: Register = on => {
         const choose = button(r.command, r.command, `(${r.isChosen ? '•' : ' '}) ${r.name}`)
         const sample = h(Box, { flexGrow: 1 }, h(Text, { dimColor: true, wrap: 'truncate-end' }, `  ${r.sample}`))
         const actions = (r.actions ?? []).map(a => button(a.command, a.command, a.label))
+        const preview = (r.preview ?? []).map(line => h(Text, { wrap: 'truncate-end' }, ...line.map(run)))
         return h(
           Box,
           { flexDirection: 'column', marginBottom: 1 },
           h(Box, { flexDirection: 'row' }, choose, sample, ...actions),
-          ...(r.preview ?? []).map(line => h(Text, { wrap: 'truncate-end' }, ...line.map(run))),
+          // Below the name, so that the buttons before the names stand out.
+          h(Box, { key: `${r.command}-preview`, flexDirection: 'column', marginLeft: 4 }, ...preview),
         )
       }
       const key = `${tab}-${r.name}`
@@ -976,7 +978,7 @@ export const register: Register = on => {
       $.command.register({
         name: 'game-bar',
         description: "The bar's settings and its skins",
-        argumentHint: 'settings, skin list|use|next|add|remove|update|pin|unpin|params|set|forget|dev|debug',
+        argumentHint: 'settings, skin list|use|next|delete|add|remove|update|pin|unpin|params|set|forget|dev|debug',
         immediate: true,
       }),
     )

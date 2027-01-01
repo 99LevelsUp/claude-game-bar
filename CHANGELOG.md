@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   percentage. Where there is little room
   the skin shows those three alone; the model and the folder come with the width.
 - Skin `minecraft` 1.0.1: the experience is a thin line, as in the game, with the level in its middle.
+- Skin `doom` 1.2.2: nothing lies behind the face, where there was a black box.
 - The effort level is shown from the start of a new session, before its first prompt: that of the
   environment or the settings, or else the model's own.
 - Days are written with two digits for the hours: `2d07h`, as `1h04m` has two for the minutes.

@@ -105,7 +105,7 @@ pub fn window(dir: &Path, settings: &Settings, own: Option<&str>, tabs: Vec<Tab>
         }
     }
 
-    let mut notes = vec!["Press a skin to draw it in every session.".to_owned()];
+    let mut notes = vec!["Select a skin to draw it in every session.".to_owned()];
     if let Some(own) = own {
         notes.push(format!(
             "GAMEBAR_SKIN names {} in this session, so it draws that one whatever is chosen here.",

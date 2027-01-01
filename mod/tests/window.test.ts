@@ -137,6 +137,7 @@ test('one of several is chosen by a press, shows how it looks, and has buttons o
   expect(await pane.find({ type: 'Text', text: /from a\/skins/ })).toBeTruthy()
   const health = await pane.find({ type: 'Text', text: /^HEALTH$/ })
   expect([health?.props.color, health?.props.backgroundColor]).toEqual(['#ff0000', '#202020'])
+  expect((await pane.find({ key: 'skin use doom-preview' }))?.props.marginLeft).toBe('(•) '.length)
 
   const deleted = pane.press({ key: 'skin delete doom' })
   expect(await reply(host, child, 'doom is deleted')).toBe('skin delete doom')
