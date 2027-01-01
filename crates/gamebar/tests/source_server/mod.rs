@@ -55,7 +55,9 @@ impl SourceServer {
                     break;
                 }
                 if let Ok(stream) = stream {
-                    answer(stream, &theirs);
+                    // A slow answer holds up no other one.
+                    let theirs = theirs.clone();
+                    std::thread::spawn(move || answer(stream, &theirs));
                 }
             }
         });

@@ -10,9 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The settings window opens with a tab `Skins`: the skins you have and those that can be downloaded,
-  each with a small preview. A press chooses one, and only then is it downloaded. The skins of this
+  with small previews. A press chooses one, and only then is it downloaded. The skins of this
   repository are always in the list. `[x]`, or `/game-bar skin delete <skin>`, deletes a downloaded
-  skin that is not in use.
+  skin that is not chosen.
 - A `graph` has a `base`: bars and an area are filled from that number, up to the larger ones and down
   to the smaller ones, not from the bottom.
 
@@ -32,7 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Skin `minecraft` 1.0.1: the experience is a thin line, as in the game, with the level in its middle.
 - Skin `doom` 1.2.2: nothing lies behind the face, where there was a black box.
 - The effort level is shown from the start of a new session, before its first prompt: that of the
-  environment or the settings, or else the model's own.
+  environment or the settings, or else the model's own. One given with `--effort` is known only from
+  that prompt on.
 - Days are written with two digits for the hours: `2d07h`, as `1h04m` has two for the minutes.
 
 ## [4.0.0-beta.5] - 2026-12-31

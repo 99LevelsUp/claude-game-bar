@@ -90,6 +90,8 @@ mod tests {
             assert!(!text.contains(is_rare), "{name}: {text}");
             let file = serde_json::from_str(&file(&skin).unwrap()).unwrap();
             let runs = Preview::of(&file).unwrap();
+            let seen = text.trim_end().lines().count();
+            assert_eq!(runs.lines().len(), seen, "{name}");
             for (line, runs) in text.lines().zip(runs.lines()) {
                 let of_runs: String = runs.iter().map(|run| run.text.as_str()).collect();
                 assert_eq!(line, of_runs, "{name}");

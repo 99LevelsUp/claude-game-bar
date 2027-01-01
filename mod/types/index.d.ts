@@ -37,7 +37,7 @@ export type GameBarRow = {
   sample: string
   /** Whether the switch is on; only a switch has it. */
   isOn?: boolean
-  /** Whether it is the one that is chosen; only one of several has it. */
+  /** Whether it is the one that is chosen; only a line that is one of several to choose from has it. */
   isChosen?: boolean
   /** What the field holds; only a field has it. */
   value?: string

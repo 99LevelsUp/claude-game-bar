@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use gamebar_core::skin_manifest::version_of;
@@ -131,6 +132,7 @@ fn run(open: impl Fn(PathBuf) -> Work, tasks: &Receiver<Task>) {
     let mut work: Option<Work> = None;
     // When it looks next. Other tasks do not put that off.
     let mut next: Option<Instant> = None;
+    let mut looking: Option<JoinHandle<()>> = None;
     loop {
         let wait = next.map_or(LOOK, |at| at.saturating_duration_since(Instant::now()));
         match tasks.recv_timeout(wait) {
@@ -146,8 +148,13 @@ fn run(open: impl Fn(PathBuf) -> Work, tasks: &Receiver<Task>) {
             Ok(Task::LookAt(dir)) => {
                 let work = work.get_or_insert_with(|| open(dir));
                 let sources = with_official(&work.settings().sources);
-                // The window finds by itself what is new.
-                work.store.look_at(&sources, work.now());
+                let (store, now) = (work.store.clone(), work.now());
+                // Beside the other tasks: a skin that is chosen meanwhile does not wait for the
+                // previews of a slow server.
+                if looking.as_ref().is_none_or(JoinHandle::is_finished) {
+                    let look = std::thread::Builder::new().name("gamebar-previews".into());
+                    looking = look.spawn(move || store.look_at(&sources, now)).ok();
+                }
             }
             Ok(Task::Asked(dir, errand)) => {
                 // A session that draws nothing can be asked too.

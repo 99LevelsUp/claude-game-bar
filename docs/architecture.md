@@ -132,13 +132,15 @@ from for 30 days is removed, at most once a day; the current version stays.
   stays; it goes after a second failure in a row or three times its frequency. Git is run without
   the file-system monitor a repository's configuration may name.
 - What the settings window shows is made by `crates/gamebar/src/bar/window.rs`; the mod only draws it:
-  lines with a switch, lines with a field, and lines to read. A new tab is another entry there and
+  lines with a switch, lines of which one is chosen, with a preview and what else can be done, lines
+  with a field, and lines to read. A new tab is another entry there and
   another command. The tab `Settings` is made of the manifest of the skin that the session draws and of the
   file with its variables; a skin draws nothing in the window itself.
 - The tab `Skins` (`crates/gamebar/src/bar/skins_tab.rs`) is made of what is on the disk, and read
   again only when the settings or the files of the skins folder change. When the window is opened,
-  the thread that downloads asks each source for its index, at most once an hour, and for the previews
-  of its newest versions. These are in `skins/.previews.json`. No package is downloaded for the list.
+  a thread of its own asks each source for its index and for the previews of its newest versions that
+  are not there: again after an hour, or after ten minutes when a preview could not be had. These are
+  in `skins/.previews.json`. No package is downloaded for the list.
 - `/game-bar …` is answered by a thread of its own (`crates/gamebar/src/bar/command.rs`), which
   changes the settings, a skin's variables and its data. What needs the network it hands to the
   thread that downloads and updates skins (`crates/gamebar/src/bar/keeper.rs`), answers at once that

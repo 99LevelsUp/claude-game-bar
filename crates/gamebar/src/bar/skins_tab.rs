@@ -54,7 +54,8 @@ pub fn window(dir: &Path, settings: &Settings, own: Option<&str>, tabs: Vec<Tab>
     };
     rows.insert(place(MINIMAL, ""), minimal);
     let from = |source: &str| (source != official.as_str()).then(|| format!("from {source}"));
-    for skin in &skins {
+    // The bar draws its own skin of that name, whatever lies in the folder.
+    for skin in skins.iter().filter(|skin| skin.manifest.name != MINIMAL) {
         let (name, version) = (&skin.manifest.name, &skin.manifest.version);
         let is_chosen = name == chosen;
         let mut actions = Vec::new();
@@ -98,7 +99,10 @@ pub fn window(dir: &Path, settings: &Settings, own: Option<&str>, tabs: Vec<Tab>
             // It is on its way, or could not be downloaded.
             let is_chosen = name == chosen && !is_chosen_there;
             is_chosen_there |= is_chosen;
+            let pin = settings.pins.get(name);
+            let version = pin.map_or_else(|| version.to_string(), |pin| shown(pin, WHY));
             let said = from(source.as_str()).into_iter();
+            let said = said.chain(pin.map(|_| "pinned".to_owned()));
             let said = said.chain(["downloads when chosen".to_owned()]);
             let row = Row {
                 name: format!("{name} {version}"),
@@ -115,12 +119,14 @@ pub fn window(dir: &Path, settings: &Settings, own: Option<&str>, tabs: Vec<Tab>
     let mut notes = vec!["Select a skin to draw it in every session.".to_owned()];
     if let Some(own) = own {
         notes.push(format!(
-            "GAMEBAR_SKIN names {} in this session, so it draws that one whatever is chosen here.",
+            "GAMEBAR_SKIN names {} in this session, which goes before what is chosen here.",
             shown(own, WHY)
         ));
     }
-    if !offers.contains_key(official.as_str()) {
-        notes.push("The skins that can be downloaded are not known yet.".into());
+    for source in with_official(&settings.sources) {
+        if !offers.contains_key(source.as_str()) {
+            notes.push(format!("What {source} has is not known yet."));
+        }
     }
     notes.extend(wrong.iter().take(WRONG).map(|why| shown(why, WHY)));
     if rows.len() > ROWS {

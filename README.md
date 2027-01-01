@@ -70,7 +70,7 @@ To write a skin, see [docs/skins.md](docs/skins.md).
 
 ## Settings and finer pictures
 
-`/game-bar settings` opens the settings window. Its tab **Skins** lists the skins you have and those that can be downloaded, each with a small preview: press one to draw it in every session. A skin is downloaded only when you choose it. The skins of this repository are always in the list, and choosing one adds the repository as a source. `[x]` deletes a downloaded skin that is not in use; what you set in it stays.
+`/game-bar settings` opens the settings window. Its tab **Skins** lists the skins you have and those that can be downloaded, with a small preview where there is one: press one to draw it in every session. A skin is downloaded only when you choose it. The skins of this repository are in the list even when it is no source of yours; downloading one adds it. `[x]` deletes a downloaded skin that is neither chosen nor drawn by this session; what you set in it stays.
 
 The tab **Settings** is there when something can be set in the skin that is drawn: press a line to switch it on or off, or write into a field and press Enter. It holds for every session that draws the skin.
 

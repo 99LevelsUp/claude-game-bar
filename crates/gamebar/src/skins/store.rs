@@ -50,6 +50,8 @@ pub const KEPT: Duration = Duration::from_secs(30 * 24 * 3600);
 const SHOWN: Duration = Duration::from_secs(3600);
 /// The most previews of a source.
 const MOST_PREVIEWS: usize = 50;
+/// After this time a look asks a source for no more previews.
+const LOOKING: Duration = Duration::from_secs(60);
 /// The time of use is noted no more often than this.
 const NOTED: Duration = Duration::from_secs(24 * 3600);
 /// The largest of the store's own files.
@@ -459,7 +461,7 @@ impl Store {
     }
 
     /// Asks each of `sources` at `now` for its skins and their previews, unless that was done a short
-    /// while ago. A skin whose preview cannot be had is shown without one.
+    /// while ago. A skin whose preview cannot be had is shown without one, or with the one it had.
     pub fn look_at(&self, sources: &[Source], now: i64) {
         let old = record(&self.at(PREVIEWS)).unwrap_or_default();
         let part = |map: &Map<String, Value>, key: &str| {
@@ -475,18 +477,27 @@ impl Store {
             if at.is_some_and(is_new) {
                 continue;
             }
-            let Ok(offers) = self.offers_of_any(source, after(now, start), false) else {
+            let Ok(offers) = self.offers_of_any(source, after(now, start), true) else {
                 continue;
             };
             let mut previews = Map::new();
+            let began = Instant::now();
+            let mut is_whole = true;
             for offer in newest_of_each(&offers).take(MOST_PREVIEWS) {
                 let Some(sha256) = &offer.preview else {
                     continue;
                 };
                 let key = preview_key(source.as_str(), &offer.name);
-                let known = there.get(&key).filter(|p| p["sha256"] == json!(sha256));
+                let old = there.get(&key);
+                let known = old.filter(|p| p["sha256"] == json!(sha256));
                 let preview = known.cloned().or_else(|| {
-                    let bytes = self.server.get(&offer.preview_path(), preview::MOST).ok()?;
+                    let path = offer.preview_path();
+                    let is_late = began.elapsed() > LOOKING;
+                    let got = (!is_late).then(|| self.server.get(&path, preview::MOST).ok());
+                    let Some(bytes) = got.flatten() else {
+                        is_whole = false;
+                        return old.cloned();
+                    };
                     let value = serde_json::from_slice(&bytes).ok();
                     let value: Value = value.filter(|_| sha256_of(&bytes) == *sha256)?;
                     let preview = Preview::of(&value)?.value();
@@ -502,7 +513,10 @@ impl Store {
             // As it is by now: another session may have asked another source.
             let mut all = record(&self.at(PREVIEWS)).unwrap_or_default();
             let (mut asked, mut there) = (part(&all, "asked"), part(&all, "previews"));
-            asked.insert(source.to_string(), json!(now));
+            // What is missing is asked for again sooner.
+            let again = if is_whole { SHOWN } else { RETRY };
+            let at = now - (SHOWN - again).as_millis() as i64;
+            asked.insert(source.to_string(), json!(at));
             let of_source = preview_key(source.as_str(), "");
             there.retain(|key, _| !key.starts_with(&of_source));
             there.extend(previews);

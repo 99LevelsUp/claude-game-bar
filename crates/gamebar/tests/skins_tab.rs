@@ -4,13 +4,15 @@ mod session;
 mod source_server;
 
 use std::fs;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gamebar::settings;
-use gamebar::skins::source::official;
-use serde_json::Value;
+use gamebar::skins::source::{Source, official};
+use gamebar::skins::store::{Previews, Store};
+use serde_json::{Value, json};
 use session::{LONG, Session, User};
-use source_server::{asset, skin};
+use source_server::{Reply, asset, skin};
 
 const ANOTHER: &str = "a/skins";
 
@@ -112,7 +114,11 @@ fn the_official_skins_are_listed_and_choosing_one_downloads_it() {
         rows(&window)[1],
         is("skin use doom", false, &["skin delete doom"])
     );
+    let set = user.dir().join("skin-data/doom/vars.luau");
+    fs::create_dir_all(set.parent().unwrap()).unwrap();
+    fs::write(&set, "return {}").unwrap();
     assert!(session.ask("delete doom").contains("doom is deleted"));
+    assert!(set.exists());
     assert!(!user.dir().join("skins/doom@1.0.0").exists());
     let window = session.ask_window("settings").unwrap();
     assert_eq!(rows(&window)[1], is(&of("doom"), false, &[]));
@@ -163,6 +169,13 @@ fn a_skin_of_another_source_stands_beside_one_of_its_name() {
     }
     assert!(user.dir().join("skins/test/skin.luau").exists());
     assert!(user.dir().join("skins/zoo@1.0.0").exists());
+
+    // One of them is downloaded; that of the other source is still offered.
+    session.ask_all(&format!("skin use {from}/doom"));
+    session.result();
+    let rows = rows(&session.ask_window("settings").unwrap());
+    assert_eq!(rows[1], is("skin use doom", true, &[]));
+    assert_eq!(rows[2], is(&format!("skin use {ANOTHER}/doom"), false, &[]));
 }
 
 #[test]
@@ -180,6 +193,108 @@ fn a_preview_that_is_not_what_was_published_is_left_out() {
     };
     let window = session.line(LONG, has_test).unwrap()["window"].clone();
     assert!(window["rows"][1]["preview"].is_null());
+}
+
+fn preview_of(name: &str) -> String {
+    asset(official().as_str(), name, "1.0.0").replace(".tar.gz", ".preview.json")
+}
+
+#[test]
+fn a_chosen_skin_does_not_wait_for_the_previews() {
+    let user = user();
+    let slow = Reply::Slow(Duration::from_secs(8), Arc::new(Vec::new()));
+    user.server.reply(&preview_of("doom"), slow);
+    let mut session = user.session();
+    session.ask_window("settings").unwrap();
+    let is_offered = |l: &Value| l["window"]["rows"].as_array().is_some_and(|r| r.len() == 3);
+    session.line(LONG, is_offered).unwrap();
+    session.ask_all(&format!("skin use {}/test", official()));
+    let result = session.line(Duration::from_secs(6), |l| l["type"] == "result");
+    let text = result.expect("it waited")["text"].to_string();
+    assert!(text.contains("test is the skin now"), "{text}");
+}
+
+#[test]
+fn a_source_is_asked_each_hour_and_sooner_for_what_is_missing() {
+    const NOW: i64 = 1_800_000_000_000;
+    const MINUTE: i64 = 60_000;
+    let user = user();
+    let (from, server) = (official(), &user.server);
+    let store = Store::new(user.dir(), server.server(), false);
+    let look = |at: i64| {
+        let before = server.requests().len();
+        store.look_at(&[official()], at);
+        server.requests().len() - before
+    };
+    let has = |name: &str| Previews::read(&user.dir()).of(from.as_str(), name);
+
+    // No network: the next look asks again.
+    let index = format!("/{from}/releases/download/skins/skins.json");
+    server.reply(&index, Reply::HangUp);
+    look(NOW);
+    assert!(has("doom").is_none());
+    let of = |name: &str| skin(name, "1.0.0", "a", vec![]);
+    let (doom, test) = (of("doom"), of("test"));
+    let all: [(&str, &str, i64, &[u8]); 2] =
+        [("doom", "1.0.0", 1, &doom), ("test", "1.0.0", 1, &test)];
+    server.offer_with_previews(from.as_str(), "first", &all);
+    assert_eq!(look(NOW + 1), 3);
+    let first = has("doom").unwrap();
+
+    assert_eq!(look(NOW + 59 * MINUTE), 0);
+    // Only the index, for the previews are the same.
+    assert_eq!(look(NOW + 61 * MINUTE), 1);
+
+    // New ones, of which one cannot be had: the old one stays, and is asked for again soon.
+    server.offer_with_previews(from.as_str(), "second", &all);
+    let path = preview_of("doom");
+    server.serve(&path, b"");
+    server.reply(&path, Reply::HangUp);
+    let later = NOW + 122 * MINUTE;
+    look(later);
+    assert_eq!(has("doom").unwrap(), first);
+    let second = has("test").unwrap();
+    assert_ne!(second, first);
+    assert_eq!(look(later + 9 * MINUTE), 0);
+    server.offer_with_previews(from.as_str(), "second", &all);
+    assert_eq!(look(later + 11 * MINUTE), 2);
+    assert_ne!(has("doom").unwrap(), first);
+
+    // A look at another source leaves them alone.
+    let another = Source::parse(ANOTHER).unwrap();
+    store.look_at(&[another], later);
+    assert!(Previews::read(&user.dir()).of(ANOTHER, "zoo").is_some());
+    assert!(has("doom").is_some());
+}
+
+#[test]
+fn what_is_listed_is_what_a_press_gets() {
+    let user = user();
+    user.own("minimal", "mine", "");
+    fs::write(
+        user.dir().join("settings.toml"),
+        "sources = ['a/skins', 'a/gone']\n[pins]\ndoom = '0.9.0'\n",
+    )
+    .unwrap();
+    let store = Store::new(user.dir(), user.server.server(), false);
+    store.look_at(&[official()], 1_800_000_000_000);
+    let mut session = user.session_with(&[], false);
+    let window = session.ask_window("settings").unwrap();
+    assert_eq!(window["rows"][0]["sample"], "built in");
+    assert!(window["rows"][0]["preview"].is_array());
+    assert_eq!(window["rows"][1]["name"], "doom 0.9.0");
+    assert_eq!(
+        window["rows"][1]["sample"],
+        json!("pinned, downloads when chosen")
+    );
+    let notes = window["notes"].to_string();
+    for source in ["a/skins", "a/gone"] {
+        assert!(
+            notes.contains(&format!("What {source} has is not known yet")),
+            "{notes}"
+        );
+    }
+    assert!(!notes.contains(official().as_str()), "{notes}");
 }
 
 #[test]
