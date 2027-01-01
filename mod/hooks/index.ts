@@ -9,7 +9,7 @@
 // or as the settings window, whose content is the child's too.
 import type { Child, EngineInterface, Register, RenderElement, Timer } from 'claude-code'
 
-import type { GameBarFrame, GameBarLink, GameBarView, GameBarWindow } from '../types'
+import type { GameBarFrame, GameBarLink, GameBarRun, GameBarView, GameBarWindow } from '../types'
 import { findBinary, installCommand } from './install'
 
 /** The plugin's version, as `.claude-plugin/plugin.json` names it. */
@@ -127,6 +127,9 @@ let permissionMode: string | undefined
 /** The settings' default permission mode as last read: a change to it is taken. */
 let settingsMode: string | undefined
 let outputStyle: string | null | undefined
+let sentEfforts = ''
+/** Where a level of effort may be saved, the source that goes first at the front. */
+const EFFORT_SOURCES = ['policy', 'flag', 'local', 'project', 'user'] as const
 let viewChain: Promise<void> = Promise.resolve()
 /** The commands that wait for an answer, by the number they were sent with. */
 const asked = new Map<number, { bar: Bar; answer: (answer: Answer) => void }>()
@@ -205,6 +208,7 @@ async function envLine($: EngineInterface): Promise<Record<string, unknown>> {
     SSH_TTY: $.env.get('SSH_TTY'),
     CLAUDE_CONFIG_DIR: $.env.get('CLAUDE_CONFIG_DIR'),
     CLAUDE_CODE_TASK_LIST_ID: $.env.get('CLAUDE_CODE_TASK_LIST_ID'),
+    CLAUDE_CODE_EFFORT_LEVEL: $.env.get('CLAUDE_CODE_EFFORT_LEVEL'),
   }
   const env: Record<string, string | null> = {}
   const values = await Promise.all(Object.values(reads).map(read => read.catch(() => undefined)))
@@ -270,9 +274,37 @@ async function greet($: EngineInterface, b: Bar) {
   await sendUsage($)
   if (effort !== undefined) send($, b, { type: 'effort', level: effort })
   outputStyle = undefined
+  sentEfforts = ''
+  await sendSavedEfforts($)
   await readSettings($)
   // Each child starts its session's bar afresh, as at the session's start.
   forward($, 'SessionStart', {})
+}
+
+/**
+ * Sends what each source of settings says of the effort, the one that goes first at the front. No
+ * request has told the level at a session's start, and the bar works it out from these.
+ */
+async function sendSavedEfforts($: EngineInterface) {
+  const b = bar
+  if (!b || effort !== undefined) return
+  const sources: Record<string, unknown>[] = []
+  const all = await Promise.all(EFFORT_SOURCES.map(source => attempt(() => $.settings.read({ source }))))
+  for (const [i, source] of EFFORT_SOURCES.entries()) {
+    const settings = all[i] as
+      | { effortLevel?: unknown; modelSettings?: Record<string, { effortLevel?: unknown } | null> | null }
+      | undefined
+    const models: Record<string, unknown> = {}
+    for (const [model, own] of Object.entries(settings?.modelSettings ?? {})) {
+      if (typeof own?.effortLevel === 'string') models[model] = own.effortLevel
+    }
+    const level = settings?.effortLevel
+    if (typeof level === 'string' || Object.keys(models).length > 0) sources.push({ source, level, models })
+  }
+  const text = JSON.stringify(sources)
+  if (bar !== b || text === sentEfforts) return
+  sentEfforts = text
+  send($, b, { type: 'savedEfforts', sources })
 }
 
 /**
@@ -778,6 +810,7 @@ async function slowTick($: EngineInterface) {
   await sendUsage($)
   await sendSession($)
   await sendEnv($)
+  await sendSavedEfforts($)
   await readSettings($)
 }
 
@@ -818,7 +851,7 @@ async function run($: EngineInterface, args: string, isFullscreen: boolean): Pro
   const { text, hasWindow } = await ask($, args)
   // Outside fullscreen no click reaches a window, so the text with its commands says more.
   if (!hasWindow || !isFullscreen) return text
-  const opened = await attempt(() => $.ui.open({ id: PANE, title: 'game-bar settings' }))
+  const opened = await attempt(() => $.ui.open({ id: PANE, title: 'GameBar' }))
   if (opened?.isPlaced) return IS_OPEN
   await attempt(() => $.ui.close({ id: PANE }))
   return text
@@ -884,16 +917,36 @@ export const register: Register = on => {
     const { tab, tabs, notes, rows } = value.window
     const button = (key: string, command: string, ...label: (string | RenderElement)[]) =>
       h(Button, { key, plain: true, onPress: () => press($, command) }, ...label) as RenderElement
-    // The tab that is shown stands in a frame that is open to what is below it.
-    const edge = (left: string, middle: string, right: string, other: string) =>
-      tabs.map(t => (t.name === tab ? left + middle.repeat(t.title.length + 2) + right : other.repeat(t.title.length + 4))).join('')
-    const columns = Math.max(0, e.props.bodyColumns)
-    const titles = tabs.flatMap(t => {
-      const side = h(Text, null, t.name === tab ? '│' : ' ') as RenderElement
-      return [side, button(`tab-${t.name}`, t.command, h(Text, { bold: t.name === tab }, ` ${t.title} `) as RenderElement), side]
+    // As the host draws the titles of its panes: the one that is shown inverted, the one under the
+    // pointer inverted in grey, a space between them. The one that is shown is no button, which the
+    // host would invert once more under the pointer. It inverts the others there by itself, so only
+    // the colour is ours, by the Box: a Text in a button lights no hover.
+    const titles = tabs.map(t => {
+      const key = `tab-${t.name}`
+      const label = ` ${t.title} `
+      if (t.name === tab) return h(Text, { color: 'text', inverse: true }, label)
+      const onPress = () => press($, t.command)
+      return h(Box, { key: `${key}-box` }, h(Button, { key, plain: true, label, hover: { color: 'inactive' }, onPress }))
     })
     const width = Math.max(0, ...rows.map(r => r.name.length))
+    const colour = (hex: string | null) => (hex === null ? undefined : `#${hex}`)
+    const run = ([text, color, background]: GameBarRun) =>
+      h(Text, { color: colour(color), backgroundColor: colour(background) }, text)
     const lines = rows.map(r => {
+      if (r.isChosen !== undefined) {
+        // By its command: two sources may have a skin of one name.
+        const choose = button(r.command, r.command, `(${r.isChosen ? '•' : ' '}) ${r.name}`)
+        const sample = h(Box, { flexGrow: 1 }, h(Text, { dimColor: true, wrap: 'truncate-end' }, `  ${r.sample}`))
+        const actions = (r.actions ?? []).map(a => button(a.command, a.command, a.label))
+        const preview = (r.preview ?? []).map(line => h(Text, { wrap: 'truncate-end' }, ...line.map(run)))
+        return h(
+          Box,
+          { flexDirection: 'column', marginBottom: 1 },
+          h(Box, { flexDirection: 'row' }, choose, sample, ...actions),
+          // Below the name, so that the buttons before the names stand out.
+          h(Box, { key: `${r.command}-preview`, flexDirection: 'column', marginLeft: 4 }, ...preview),
+        )
+      }
       const key = `${tab}-${r.name}`
       const name = r.name.padEnd(width)
       if (r.value === undefined) {
@@ -913,9 +966,7 @@ export const register: Register = on => {
     return h(
       Box,
       { flexDirection: 'column' },
-      h(Text, null, ` ${edge('╭', '─', '╮', ' ')}`.slice(0, columns)),
-      h(Box, { flexDirection: 'row' }, h(Text, null, ' '), ...titles),
-      h(Text, null, `─${edge('╯', ' ', '╰', '─')}`.padEnd(columns, '─').slice(0, columns)),
+      h(Box, { flexDirection: 'row', gap: 1 }, ...titles),
       ...notes.flatMap(note => [h(Text, null, ' '), h(Text, { dimColor: true }, note)]),
       h(Text, null, ' '),
       ...lines,
@@ -928,7 +979,7 @@ export const register: Register = on => {
       $.command.register({
         name: 'game-bar',
         description: "The bar's settings and its skins",
-        argumentHint: 'settings, skin list|use|next|add|remove|update|pin|unpin|params|set|forget|dev|debug',
+        argumentHint: 'settings, skin list|use|next|delete|add|remove|update|pin|unpin|params|set|forget|dev|debug',
         immediate: true,
       }),
     )

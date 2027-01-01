@@ -20,8 +20,8 @@ use super::lines::BarLine;
 use crate::settings::{self, Settings, SettingsFile};
 use crate::skins::download::Server;
 use crate::skins::folder::{Downloaded, downloaded, is_own};
-use crate::skins::source::{Offer, Source, newer, newest};
-use crate::skins::store::{Basis, How, Outcome, Over, Store, known_offers, turn};
+use crate::skins::source::{Offer, Source, newer, newest, with_official};
+use crate::skins::store::{BUSY, Basis, How, Outcome, Over, Store, known_offers, turn};
 use crate::skins::update::{self, Wish};
 
 /// How often it asks whether the daily look is due.
@@ -77,7 +77,11 @@ pub enum Task {
 
 /// The way to the thread. Without a server there is none, and nothing is done.
 #[derive(Clone)]
-pub struct Keeper(Option<Sender<Task>>);
+pub struct Keeper {
+    tasks: Option<Sender<Task>>,
+    /// The user directories whose list of skins somebody looks at.
+    looks: Option<Sender<PathBuf>>,
+}
 
 struct Work {
     store: Store,
@@ -90,8 +94,18 @@ struct Work {
 impl Keeper {
     pub fn start(server: Option<Server>, clock: fn() -> f64, again: Again, out: Out) -> Keeper {
         let Some(server) = server else {
-            return Keeper(None);
+            return Keeper {
+                tasks: None,
+                looks: None,
+            };
         };
+        // The list has a thread of its own: a skin that is chosen meanwhile does not wait for the
+        // previews of a slow server.
+        let (looks, to_look) = channel();
+        let theirs = server.clone();
+        let looking = std::thread::Builder::new()
+            .name("gamebar-previews".into())
+            .spawn(move || look_at(&theirs, clock, &to_look));
         let (tasks, to_do) = channel();
         let open = move |dir: PathBuf| Work {
             store: Store::new(dir.clone(), server.clone(), false),
@@ -103,21 +117,53 @@ impl Keeper {
         let started = std::thread::Builder::new()
             .name("gamebar-skins".into())
             .spawn(move || run(open, &to_do));
-        Keeper(started.is_ok().then_some(tasks))
+        Keeper {
+            tasks: started.is_ok().then_some(tasks),
+            looks: looking.is_ok().then_some(looks),
+        }
     }
 
     pub fn send(&self, task: Task) {
-        if let Some(tasks) = &self.0 {
+        if let Some(tasks) = &self.tasks {
             // A thread that is gone does nothing more, and the bar draws on.
             let _ = tasks.send(task);
         }
     }
 
+    /// Somebody looks at the list of the skins: the sources are asked what they have.
+    pub fn look_at(&self, dir: &Path) {
+        if let Some(looks) = &self.looks {
+            let _ = looks.send(dir.into());
+        }
+    }
+
+    /// Whether anything is downloaded here.
+    pub fn is_there(&self) -> bool {
+        self.tasks.is_some()
+    }
+
     /// Has `errand` done for the user directory `dir`; false when nothing is downloaded here.
     pub fn ask(&self, dir: &Path, errand: Errand) -> bool {
         self.send(Task::Asked(dir.into(), Box::new(errand)));
-        self.0.is_some()
+        self.is_there()
     }
+}
+
+/// Asks the sources, as they are by then, for each look. One look does for all that waited.
+fn look_at(server: &Server, clock: fn() -> f64, looks: &Receiver<PathBuf>) {
+    while let Ok(dir) = looks.recv() {
+        let dir = looks.try_iter().last().unwrap_or(dir);
+        let mut settings = SettingsFile::new(dir.clone());
+        // What is wrong with the file, the session says when it draws.
+        settings.look();
+        let sources = with_official(&settings.settings().sources);
+        Store::new(dir, server.clone(), false).look_at(&sources, millis(clock));
+    }
+}
+
+/// The time of `clock` in milliseconds.
+fn millis(clock: fn() -> f64) -> i64 {
+    (clock() * 1000.0) as i64
 }
 
 fn run(open: impl Fn(PathBuf) -> Work, tasks: &Receiver<Task>) {
@@ -156,7 +202,7 @@ fn run(open: impl Fn(PathBuf) -> Work, tasks: &Receiver<Task>) {
 
 impl Work {
     fn now(&self) -> i64 {
-        ((self.clock)() * 1000.0) as i64
+        millis(self.clock)
     }
 
     fn settings(&mut self) -> Settings {
@@ -184,7 +230,7 @@ impl Work {
                 let source = offer.source.as_str();
                 Err(update::ask(&offer.folder(), source, &large, command))
             }
-            Outcome::Busy => Err("another session is installing a skin; try it again".into()),
+            Outcome::Busy => Err(BUSY.into()),
             Outcome::Changed(why) => Err(format!("{} is not installed: {why}", offer.folder())),
             Outcome::Held(why) | Outcome::Failed(why) => Err(why),
             Outcome::Inert => Err("nothing is downloaded here".into()),

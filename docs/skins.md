@@ -103,22 +103,23 @@ colours at most, one of the glyph and one behind it, whatever lies on top of wha
 No program can ask a terminal which characters its font has, so every set counts as there until the
 user switches it off in `/game-bar settings`. The room of a surface function has the answer:
 `room.glyphs.circle` is true where circles may be drawn. Always have something plainer for the others.
-The elements and the images do that by themselves with the first nine sets, and a graph of octants
-with `sixteenth` too.
+The elements and the images do that by themselves with `half`, `eighths`, `box`, `braille`, `quadrant`,
+`sextant`, `octant`, `wedge` and `emoji`, and a graph of octants with `sixteenth` too.
 
 | Set | Characters |
 |---|---|
 | `half`, `eighths` | `▀▄▌▐`, `▁`–`█` and `▉`–`▏` |
-| `box` | the lines of box drawing with the round corners, U+2500–U+2570 |
-| `braille`, `emoji` | U+2800–U+28FF; emoji |
-| `quadrant`, `sextant`, `octant` | blocks of 4, 6 and 8 parts |
-| `wedge` | cells cut by a slanted edge, U+1FB3C–U+1FB6F |
-| `line` | thin lines at each eighth of a cell and corners of them, U+1FB70–U+1FB7F |
-| `diagonal` | `╱╲╳` |
-| `slant` | shorter and longer slanted lines, U+1FBA0–U+1FBAE and U+1FBD0–U+1FBDF |
-| `triangle` | `◢◣◤◥`, and U+1FB9A and U+1FB9B |
-| `circle` | halves and quarters of a disc, U+1FBE8–U+1FBEF |
 | `shade` | `░▒▓` and half cells of shade, U+1FB8C–U+1FB90 |
+| `box` | the lines of box drawing with the round corners, U+2500–U+2570 |
+| `braille` | U+2800–U+28FF |
+| `quadrant` | blocks of 4 parts |
+| `sextant`, `octant` | blocks of 6 and 8 parts |
+| `wedge` | cells cut by a slanted edge, U+1FB3C–U+1FB6F |
+| `triangle` | `◢◣◤◥`, and U+1FB9A and U+1FB9B |
+| `diagonal` | `╱╲╳` |
+| `line` | thin lines at each eighth of a cell and corners of them, U+1FB70–U+1FB7F |
+| `slant` | shorter and longer slanted lines, U+1FBA0–U+1FBAE and U+1FBD0–U+1FBDF |
+| `circle` | halves and quarters of a disc, U+1FBE8–U+1FBEF |
 | `separated` | blocks of 4 and 6 parts with gaps, U+1CC21–U+1CC2F and U+1CE51–U+1CE8F |
 | `sixteenth` | a sixteenth of a cell, and longer pieces at its edges, U+1CE90–U+1CEAF; a graph of octants draws a single dot with it, and without it as two |
 | `large` | pieces of letters that are several cells high, U+1CE1A–U+1CE50 |
@@ -128,17 +129,18 @@ with `sixteenth` too.
 | `arrow` | `←↑→↓` and the others of U+2190–U+21FF |
 | `arrow_long` | long, curved and double ones such as `⟶⤳⥁`, U+27F0–U+27FF and U+2900–U+297F |
 | `arrow_heavy` | triangle-headed and wide ones such as `⭢⮕`, the arrows of U+2B00–U+2BB8 and U+1F800–U+1F8B1 |
-| `symbol` | stars, weather, chess, cards, dice, notes and signs such as `★☁♚♠⚅♪⚙`, U+2600–U+26FF |
-| `dingbat` | ticks, crosses, stars, filled numbers and ornate arrows such as `✔✘✦❶➤`, U+2700–U+27BF |
-| `technical` | keys and the signs of a player such as `⌘⏎⏵⏸⏻`, U+2300–U+23FF |
-| `enclosed` | numbers and letters in circles and brackets such as `①Ⓐ`, U+2460–U+24FF |
 | `number` | raised and lowered digits, fractions and Roman numerals such as `⁴₁⅛Ⅳ`, U+2070–U+209C and U+2150–U+218B |
+| `enclosed` | numbers and letters in circles, filled ones too, and in brackets such as `①❶Ⓐ⑴`, U+2460–U+24FF and U+2776–U+2793 |
+| `symbol` | stars, weather, chess, cards, dice, notes and signs such as `★☁♚♠⚅♪⚙`, U+2600–U+26FF |
+| `dingbat` | ticks, crosses, stars and ornate arrows such as `✔✘✦➤`, U+2700–U+27BF without the numbers of `enclosed` |
+| `technical` | keys and the signs of a player such as `⌘⏎⏵⏸⏻`, U+2300–U+23FF |
+| `emoji` | emoji, the coloured pictures |
 
 The bar counts two columns for those of them that are emoji by themselves, such as `⚡✅⏩⬛`, and one
 for the others. Coloured circles and squares such as `🟠🟩` are emoji.
 
-Nearly every terminal draws the first five. Images are made of `half`, `eighths`, `quadrant`,
-`sextant`, `octant` and `wedge` alone.
+Nearly every terminal draws `half`, `eighths`, `box`, `braille` and `emoji`. Images are made of `half`,
+`eighths`, `quadrant`, `sextant`, `octant` and `wedge` alone.
 
 ## Images
 
@@ -221,7 +223,7 @@ function, or every run starts another one.
 `vars` is one table for the skin's settings and its own data. The settings are those that the manifest
 declares, each with a type (`string`, `number`, `boolean` or `table`), a description and, if you like, a
 default; the user sees them with `/game-bar skin params` and changes them with `/game-bar skin set`, or in
-the tab **Skin** of `/game-bar settings`: a boolean is a switch there, anything else a field. That
+the tab **Settings** of `/game-bar settings`: a boolean is a switch there, anything else a field. That
 tab has the first 50 settings, and a value of over 200 characters, or one with
 characters that a line cannot show, is changed by command only. The
 description stands beside it, so make it one short sentence. Any other key is yours. Write into the table like into any other:
@@ -281,7 +283,10 @@ cargo xtask skins <the index as it is, or a new file> <folder>
 ```
 
 Run in a checkout of this repository, it packs every skin of `skins/` whose version the index does not
-have yet; `.github/workflows/skins.yml` shows how the release is made of that. A version that was
+have yet, and draws its preview, which the settings window shows before anybody downloads the skin: what the
+skin makes of 48 columns and 3 lines with made-up data and the glyphs that common terminals have.
+Empty lines at the end are left out. `cargo xtask preview` prints the previews.
+`.github/workflows/skins.yml` shows how the release is made of that. A version that was
 published never changes: a bar that has seen it refuses another package under the same version. A user
 adds the source with `/game-bar skin add <owner>/<repository>`.
 

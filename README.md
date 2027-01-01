@@ -59,6 +59,7 @@ In the chat of a session:
 | `/game-bar skin update [<skin>]`, `update auto on\|off` | updates now, or says whether skins update by themselves once a day |
 | `/game-bar skin pin <skin> [<version>]`, `unpin <skin>` | keeps a skin at a version, or lets it update again |
 | `/game-bar skin params [<skin>]`, `set <skin> <variable> <value>` | shows what can be set in a skin, and sets it |
+| `/game-bar skin delete <skin>` | deletes a downloaded skin from the disk; what you set in it stays |
 | `/game-bar skin forget <skin>` | deletes what a skin keeps, your settings of it included |
 | `/game-bar skin dev <skin>` | copies a downloaded skin to one of your own |
 | `/game-bar skin debug` | what the skin drew where, how long it took and what is wrong |
@@ -69,14 +70,17 @@ To write a skin, see [docs/skins.md](docs/skins.md).
 
 ## Settings and finer pictures
 
-`/game-bar settings` opens the settings window. Its tab **Skin** is there when something can be set in the skin that is drawn: press a line to switch it on or off, or write into a field and press Enter. It holds for every session that draws the skin.
+`/game-bar settings` opens the settings window. Its tab **Skins** lists the skins you have and those that can be downloaded, with a small preview where there is one: press one to draw it in every session. A skin is downloaded only when you choose it. The skins of this repository are in the list even when it is no source of yours; downloading one adds it. `[x]` deletes a downloaded skin that is neither chosen nor drawn by this session; what you set in it stays.
 
-The tab **Glyphs** is the same for every skin. It shows a sample of each set of glyphs that a skin may draw. All of them are on; switch off those that look wrong in your terminal, such as empty boxes or question marks. `quadrant`, `sextant`, `octant` and `wedge` make pictures such as the face of the `doom` skin much sharper; the sets below them, such as lines, slants and circles, are for skins that ask for them. A choice counts for every session in that terminal, within a second or two.
+The tab **Settings** is there when something can be set in the skin that is drawn: press a line to switch it on or off, or write into a field and press Enter. It holds for every session that draws the skin.
+
+The tab **Glyphs** is the same for every skin. It shows a sample of each set of glyphs that a skin may draw. All of them are on; switch off those that look wrong in your terminal, such as empty boxes or question marks. `quadrant`, `sextant`, `octant` and `wedge` make pictures such as the face of the `doom` skin much sharper; the others, such as lines, circles, arrows and symbols, are for skins that ask for them. A choice counts for every session in that terminal, within a second or two.
 
 The same by command. In fullscreen the window opens and shows the result; elsewhere the answer is text:
 
 | Command | What it does |
 |---|---|
+| `/game-bar settings` | shows the skins; outside fullscreen as text |
 | `/game-bar settings glyphs` | shows the sets; outside fullscreen as text |
 | `/game-bar settings glyphs on\|off <set>...` | switches sets on or off, for example `off octant wedge` |
 | `/game-bar settings glyphs reset` | forgets what you chose for this terminal |
@@ -110,7 +114,7 @@ The family is then drawn as 👨👩👧 and takes the six columns the bar count
 |---|---|
 | `GAMEBAR_SKIN` | the skin of this session |
 | `GAMEBAR_MAX_ROWS` | the most rows the bar takes; the status line gives it at most 5 |
-| `GAMEBAR_GLYPHS` | the glyph sets of this session, instead of those chosen in `/game-bar settings`: some of `half,eighths,box,braille,emoji,quadrant,sextant,octant,wedge,line,diagonal,slant,triangle,circle,shade,separated,sixteenth,large,powerline,shape,shape_extended,arrow,arrow_long,arrow_heavy,symbol,dingbat,technical,enclosed,number` |
+| `GAMEBAR_GLYPHS` | the glyph sets of this session, instead of those chosen in `/game-bar settings`: some of `half,eighths,shade,box,braille,quadrant,sextant,octant,wedge,triangle,diagonal,line,slant,circle,separated,sixteenth,large,powerline,shape,shape_extended,arrow,arrow_long,arrow_heavy,number,enclosed,symbol,dingbat,technical,emoji` |
 | `GAMEBAR_JOINED_EMOJI` | `0` draws joined emoji apart, see above |
 
 ## Running from a checkout

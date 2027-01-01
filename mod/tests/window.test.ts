@@ -38,6 +38,7 @@ test('the window shows what the bar says, and a press changes it', async ($, on)
   expect(await reply(host, child, windowWith(false))).toBe('settings')
   expect((await asked).text).toContain('in their window')
   expect([...host.panes]).toEqual(['settings'])
+  expect(host.titles.get('settings')).toBe('GameBar')
 
   const pane = await $.ui.mount(PANE)
   expect(await pane.find({ type: 'Text', text: /Check each set/ })).toBeTruthy()
@@ -63,7 +64,7 @@ const skinWindow = (title: string, skin = 'test') => ({
   tab: 'skin',
   tabs: [
     { name: 'glyphs', title: 'Glyphs', command: 'settings glyphs' },
-    { name: 'skin', title: 'Skin', command: 'settings skin' },
+    { name: 'skin', title: 'Settings', command: 'settings skin' },
   ],
   notes: ['The settings of the skin test.'],
   rows: [
@@ -107,24 +108,67 @@ test('a field sends what is written into it, and a line that is neither can only
   await ui.unmount()
 })
 
-test('the tab that is shown stands in a frame on a line as wide as the window', async ($, on) => {
+test('one of several is chosen by a press, shows how it looks, and has buttons of its own', async ($, on) => {
+  const host = fakeHost(on)
+  const ui = await $.ui.mount(statusLine())
+  const child = await greeted(host)
+  const pane = await $.ui.mount(PANE)
+  const skins = (chosen: string) => ({
+    tab: 'skins',
+    tabs: [{ name: 'skins', title: 'Skins', command: 'settings skins' }],
+    notes: [],
+    rows: [
+      {
+        name: 'doom 1.2.1',
+        sample: '',
+        isChosen: chosen === 'doom',
+        command: 'skin use doom',
+        actions: chosen === 'doom' ? [] : [{ label: '[x]', command: 'skin delete doom' }],
+        preview: [[['HEALTH', 'ff0000', '202020'], ['▆', null, null]]] as GameBarWindow['rows'][number]['preview'],
+      },
+      // Another one of that name.
+      { name: 'doom 2.0.0', sample: 'from a/skins', isChosen: false, command: 'skin use a/skins/doom' },
+    ],
+  })
+  child.say({ type: 'window', window: skins('minimal') })
+  await settle(host)
+  expect((await pane.find({ key: 'skin use doom' }))?.text).toContain('( ) doom 1.2.1')
+  expect((await pane.find({ key: 'skin use a/skins/doom' }))?.text).toContain('( ) doom 2.0.0')
+  expect(await pane.find({ type: 'Text', text: /from a\/skins/ })).toBeTruthy()
+  const health = await pane.find({ type: 'Text', text: /^HEALTH$/ })
+  expect([health?.props.color, health?.props.backgroundColor]).toEqual(['#ff0000', '#202020'])
+  expect((await pane.find({ key: 'skin use doom-preview' }))?.props.marginLeft).toBe('(•) '.length)
+
+  const deleted = pane.press({ key: 'skin delete doom' })
+  expect(await reply(host, child, 'doom is deleted')).toBe('skin delete doom')
+  await deleted
+  expect(host.toasts.at(-1)?.text).toBe('doom is deleted')
+  const chosen = pane.press({ key: 'skin use doom' })
+  expect(await reply(host, child, skins('doom'))).toBe('skin use doom')
+  await chosen
+  expect((await pane.find({ key: 'skin use doom' }))?.text).toContain('(•) doom 1.2.1')
+  expect(await pane.find({ key: 'skin delete doom' })).toBeFalsy()
+  await pane.unmount()
+  await ui.unmount()
+})
+
+test('the tab that is shown is inverted, and a press shows another', async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())
   const child = await greeted(host)
   child.say({ type: 'window', window: skinWindow('x') })
   await settle(host)
   const pane = await $.ui.mount(PANE)
-  expect(await pane.find({ type: 'Text', text: /^ {11}╭──────╮$/ })).toBeTruthy()
-  expect(await pane.find({ type: 'Text', text: /^─{11}╯ {6}╰─{31}$/ })).toBeTruthy()
+  const isInverted = async (title: string) => (await pane.find({ type: 'Text', text: ` ${title} ` }))?.props.inverse === true
+  expect([await isInverted('Glyphs'), await isInverted('Settings')]).toEqual([false, true])
+  // The host inverts a button under the pointer; the grey is the mod's, and the shown one is none.
+  expect(await pane.find({ key: 'tab-skin' })).toBeFalsy()
+  expect(JSON.stringify(await pane.find({ key: 'tab-glyphs-box' }))).toContain('"hover":{"color":"inactive"}')
   const pressed = pane.press({ key: 'tab-glyphs' })
   expect(await reply(host, child, windowWith(true))).toBe('settings glyphs')
   await pressed
-  expect(await pane.find({ type: 'Text', text: /^ ╭────────╮$/ })).toBeTruthy()
+  expect(await isInverted('Glyphs')).toBe(true)
   await pane.unmount()
-
-  const narrow = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 5 } })
-  expect(await narrow.find({ type: 'Text', text: /^─╯ {3}$/ })).toBeTruthy()
-  await narrow.unmount()
   await ui.unmount()
 })
 

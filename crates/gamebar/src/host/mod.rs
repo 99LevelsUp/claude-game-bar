@@ -45,6 +45,7 @@ pub const FORWARDED_ENV: &[&str] = &[
     "SSH_TTY",
     "CLAUDE_CONFIG_DIR",
     "CLAUDE_CODE_TASK_LIST_ID",
+    "CLAUDE_CODE_EFFORT_LEVEL",
 ];
 
 /// This process's environment as a map. A variable whose name or value is not valid Unicode is

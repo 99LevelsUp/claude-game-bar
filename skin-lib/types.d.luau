@@ -42,19 +42,18 @@ export type Room = {
 	glyphs: {
 		half: boolean?,
 		eighths: boolean?,
+		shade: boolean?,
 		box: boolean?,
 		braille: boolean?,
-		emoji: boolean?,
 		quadrant: boolean?,
 		sextant: boolean?,
 		octant: boolean?,
 		wedge: boolean?,
-		line: boolean?,
-		diagonal: boolean?,
-		slant: boolean?,
 		triangle: boolean?,
+		diagonal: boolean?,
+		line: boolean?,
+		slant: boolean?,
 		circle: boolean?,
-		shade: boolean?,
 		separated: boolean?,
 		sixteenth: boolean?,
 		large: boolean?,
@@ -64,11 +63,12 @@ export type Room = {
 		arrow: boolean?,
 		arrow_long: boolean?,
 		arrow_heavy: boolean?,
+		number: boolean?,
+		enclosed: boolean?,
 		symbol: boolean?,
 		dingbat: boolean?,
 		technical: boolean?,
-		enclosed: boolean?,
-		number: boolean?,
+		emoji: boolean?,
 	},
 }
 --- What a grid holds: elements, and functions that are given the size of their cell, whose column
@@ -276,8 +276,9 @@ export type Graph = {
 	name: string?,
 	align: Align?,
 	valign: Align?,
-	--- What lies behind the graph. Over it bars and an area draw nothing for the least number;
-	--- without it they draw their lowest step, or there would be nothing to see.
+	--- What lies behind the graph. Over it bars and an area draw nothing for the number that they
+	--- are filled from, the least one or `base`; without it they draw their lowest step, or there
+	--- would be nothing to see.
 	background: Color?,
 	color: Color?,
 	link: string?,
@@ -304,6 +305,10 @@ export type Graph = {
 	style: ("block" | "braille" | "octant")?,
 	min: Amount?,
 	max: Amount?,
+	--- What bars and an area are filled from, up to the larger numbers and down to the smaller
+	--- ones. Without it that is the bottom. What hangs from above in blocks ends within a cell only
+	--- over a background and with a colour of its own.
+	base: Amount?,
 	--- What is drawn in a gap.
 	fallback: number?,
 	--- From 0..1 to 0..1, and always the same for the same number.

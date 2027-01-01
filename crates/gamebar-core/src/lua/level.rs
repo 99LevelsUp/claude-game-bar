@@ -258,7 +258,52 @@ pub fn within((low, high): (usize, usize), i: usize, size: usize) -> (usize, usi
 }
 
 const LEFT: [&str; 9] = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█"];
-pub const LOWER: [&str; 9] = ["", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+const LOWER: [&str; 9] = ["", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+
+/// What marks a place in a cell: thin, thick and without the glyph set `box`.
+type Needles = [&'static str; 3];
+
+fn needle(needles: Needles, is_thick: bool, glyphs: GlyphSets) -> &'static str {
+    needles[if glyphs.has("box") {
+        usize::from(is_thick)
+    } else {
+        2
+    }]
+}
+
+const ACROSS: Needles = ["─", "━", "-"];
+
+/// Draws the eighths `from..to` of a cell, of which `partial` has the glyphs from its start on.
+fn draw_eighths(
+    (x, y): (usize, usize),
+    (from, to): (usize, usize),
+    (partial, needles): ([&str; 9], Needles),
+    ink: &Ink,
+    glyphs: GlyphSets,
+    cells: &mut Cells,
+) {
+    let glyph = match (from, to) {
+        _ if from == to => return,
+        (0, to) => partial[to],
+        // Only a left or lower part of a cell can be drawn: here it is the empty one.
+        (from, 8) if cells.draw_around(x, y, partial[from], ink) => return,
+        (from, 8) if from <= 4 => partial[8],
+        (_, 8) => return,
+        _ => needle(needles, to - from > 2, glyphs),
+    };
+    cells.draw(x, y, glyph, ink);
+}
+
+/// Draws the eighths `from..to` of a cell, counted from its bottom.
+pub fn draw_upright(
+    at: (usize, usize),
+    part: (usize, usize),
+    ink: &Ink,
+    glyphs: GlyphSets,
+    cells: &mut Cells,
+) {
+    draw_eighths(at, part, (LOWER, ACROSS), ink, glyphs, cells);
+}
 
 impl Level {
     /// Takes in one property; those of all elements are not among them.
@@ -446,11 +491,10 @@ impl Level {
         }
         let is_vertical = self.is_vertical();
         let (length, across, partial, needles) = if is_vertical {
-            (rect.height, rect.width, LOWER, ["─", "━", "-"])
+            (rect.height, rect.width, LOWER, ACROSS)
         } else {
             (rect.width, rect.height, LEFT, ["│", "┃", "|"])
         };
-        let needle = |is_thick| needles[if glyphs.has("box") { is_thick } else { 2 }];
         if length == 0 {
             return;
         }
@@ -466,7 +510,7 @@ impl Level {
             (0..length, shown.start - rect.y..shown.end - rect.y)
         };
         for i in along {
-            let (from, to) = within(ends, i, 8);
+            let part = within(ends, i, 8);
             let ink = ink(i, length);
             for j in across.clone() {
                 let (x, y) = if is_vertical {
@@ -474,17 +518,11 @@ impl Level {
                 } else {
                     (rect.x + i, rect.y + j)
                 };
-                let glyph = match (from, to) {
-                    _ if mark == Some(i) => needle(0),
-                    _ if from == to => continue,
-                    (0, to) => partial[to],
-                    // Only a left or lower part of a cell can be drawn: here it is the empty one.
-                    (from, 8) if cells.draw_around(x, y, partial[from], &ink) => continue,
-                    (from, 8) if from <= 4 => partial[8],
-                    (_, 8) => continue,
-                    _ => needle(usize::from(to - from > 2)),
-                };
-                cells.draw(x, y, glyph, &ink);
+                if mark == Some(i) {
+                    cells.draw(x, y, needle(needles, false, glyphs), &ink);
+                } else {
+                    draw_eighths((x, y), part, (partial, needles), &ink, glyphs, cells);
+                }
             }
         }
     }

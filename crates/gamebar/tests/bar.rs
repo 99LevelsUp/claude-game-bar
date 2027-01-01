@@ -487,13 +487,13 @@ fn a_session_draws_its_skin_within_the_width() {
         let (_, f) = line_where(&b.lines, Duration::from_secs(10), |v| {
             v["type"] == "frame"
                 && v["columns"] == columns
-                && v["text"].as_str().is_some_and(|t| t.contains("30%"))
+                && v["text"].as_str().is_some_and(|t| t.contains("🕔"))
         })
         .expect("no frame with the usage");
         strip_ansi(f["text"].as_str().unwrap())
     };
     let wide = text(&b, 80);
-    assert_eq!(wide.lines().count(), 2, "{wide}");
+    assert_eq!(wide.lines().count(), 1, "{wide}");
     assert!(wide.contains("Opus 5.5") && wide.contains("40%"), "{wide}");
     b.send(&json!({ "type": "site", "columns": 36, "maxRows": 3 }));
     let narrow = text(&b, 36);

@@ -28,16 +28,25 @@ export type GameBarView = {
   notice: string | null
 }
 
-/** One line of the settings window: a switch, a field to write into, or neither. */
+/** Some cells that look the same: their text, its colour and the one behind it, null for the host's own. */
+export type GameBarRun = [text: string, color: string | null, background: string | null]
+
+/** One line of the settings window: a switch, one of several to choose from, a field to write into, or neither. */
 export type GameBarRow = {
   name: string
   sample: string
   /** Whether the switch is on; only a switch has it. */
   isOn?: boolean
+  /** Whether it is the one that is chosen; only a line that is one of several to choose from has it. */
+  isChosen?: boolean
   /** What the field holds; only a field has it. */
   value?: string
   /** What to ask the bar to change it, as after `/game-bar`; what a field holds goes after it. */
   command: string
+  /** What else can be done with it. */
+  actions?: { label: string; command: string }[]
+  /** How it looks: lines of runs. */
+  preview?: GameBarRun[][]
 }
 
 /** What the settings window shows, as the bar said it last. */

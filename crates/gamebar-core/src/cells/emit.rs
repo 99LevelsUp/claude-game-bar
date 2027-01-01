@@ -6,9 +6,19 @@
 
 use std::fmt::Write;
 
-use super::{Cells, Link, Rgb, Shown};
+use super::{Cell, Cells, Link, Rgb, Shown};
 use crate::ansi::RESET;
 use crate::raster::pick::Picker;
+
+/// Neighbouring cells of one line that look the same.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub text: String,
+    /// None for the terminal's own text colour.
+    pub color: Option<Rgb>,
+    /// None for what lies beneath.
+    pub background: Option<Rgb>,
+}
 
 /// What the terminal was last told.
 #[derive(Default)]
@@ -58,6 +68,39 @@ impl Cells {
     /// The lines with the glyphs that every terminal has.
     pub fn lines(&self) -> Vec<String> {
         self.lines_with(&mut Picker::default())
+    }
+
+    /// The lines of the frame as runs of cells, without their links.
+    pub fn runs_with(&self, picker: &mut Picker) -> Vec<Vec<Run>> {
+        let line = |cells: &[Cell]| {
+            let mut runs: Vec<Run> = Vec::new();
+            for cell in cells {
+                let (text, color, background) = match &cell.shown {
+                    Shown::Rest => continue,
+                    Shown::Picture(parts) => {
+                        let picked = picker.pick(parts.get(), cell.ground);
+                        (picked.glyph.into(), picked.color, picked.background)
+                    }
+                    Shown::Glyph { text, color, .. } => (text.to_string(), *color, cell.ground),
+                    Shown::Nothing => (" ".into(), None, cell.ground),
+                };
+                match runs.last_mut() {
+                    // The colour of a space is not seen.
+                    Some(run)
+                        if run.background == background && (text == " " || run.color == color) =>
+                    {
+                        run.text.push_str(&text);
+                    }
+                    _ => runs.push(Run {
+                        text,
+                        color,
+                        background,
+                    }),
+                }
+            }
+            runs
+        };
+        self.cells.chunks(self.width.max(1)).map(line).collect()
     }
 
     fn line(&self, y: usize, picker: &mut Picker) -> String {

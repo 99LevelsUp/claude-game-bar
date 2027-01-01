@@ -16,6 +16,7 @@
 //!  "cost": {"usd": 3.27}}}
 //! {"type": "env", "env": {"GAMEBAR_SKIN": "doom", "GAMEBAR_GLYPHS": null}}
 //! {"type": "effort", "level": "high"}
+//! {"type": "savedEfforts", "sources": [{"source": "user", "level": "high", "models": {"claude-opus-5-5": "low"}}]}
 //! {"type": "outputStyle", "name": "default"}
 //! {"type": "event", "name": "PreToolUse", "ev": {"tool_name": "Edit", "agent_id": "a1"}}
 //! {"type": "command", "id": 1, "args": "skin use doom"}
@@ -24,7 +25,8 @@
 //! Each field of `session` is optional, and one that is present replaces the one held (`repo`
 //! may be null). `usage` is `$.session.usage()` as the mod gets it, whole. In `env` a null value
 //! unsets the variable; names outside the forwarded list are dropped. `effort` and `outputStyle`
-//! take null to clear. `event` is a Claude Code hook event, its input as the mod projects it
+//! take null to clear. `savedEfforts` is what the settings say of the effort, the source that goes
+//! first at the front ([`super::effort`]). `event` is a Claude Code hook event, its input as the mod projects it
 //! (`tool_name`, `tool_input` and the ids); the process keeps only what the fold reads.
 //! `command` is what the user wrote after `/game-bar`, with a number that the answer has too.
 //!
@@ -60,6 +62,7 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
+use super::effort::Saved;
 use super::render::DrawnFrame;
 use super::window::Window;
 use crate::host::FORWARDED_ENV;
@@ -93,6 +96,7 @@ pub enum ShimLine {
     /// The forwarded variables the mod sees; None unsets one.
     Env(HashMap<String, Option<String>>),
     Effort(Option<String>),
+    SavedEfforts(Vec<Saved>),
     OutputStyle(Option<String>),
     /// A hook event: its name and its input.
     Event {
@@ -156,6 +160,7 @@ impl ShimLine {
             },
             "env" => decode_env(obj.get("env")).map(ShimLine::Env),
             "effort" => optional_text(&obj, "level").map(ShimLine::Effort),
+            "savedEfforts" => Ok(ShimLine::SavedEfforts(decode_saved(obj.get("sources")))),
             "outputStyle" => optional_text(&obj, "name").map(ShimLine::OutputStyle),
             "event" => decode_event(&obj),
             "command" => Ok(ShimLine::Command {
@@ -207,6 +212,21 @@ fn decode_session(obj: &Map<String, Value>) -> Result<SessionLine, String> {
         model: text_field(obj, "model")?,
         remote,
     })
+}
+
+/// What is not a level in the user's settings is left out, not an error of the mod.
+fn decode_saved(sources: Option<&Value>) -> Vec<Saved> {
+    let sources = sources.and_then(Value::as_array).into_iter().flatten();
+    let saved = sources.map(|one| {
+        let models = one["models"].as_object().into_iter().flatten();
+        let models = models.filter_map(|(m, level)| Some((m.clone(), level.as_str()?.to_owned())));
+        Saved {
+            source: one["source"].as_str().unwrap_or_default().to_owned(),
+            level: one["level"].as_str().map(str::to_owned),
+            models: models.collect(),
+        }
+    });
+    saved.collect()
 }
 
 fn decode_event(obj: &Map<String, Value>) -> Result<ShimLine, String> {

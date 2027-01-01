@@ -376,7 +376,7 @@ local function around(rows: number, before: Panels, after: Panels): Element
 	return anchor {
 		spacing = { ch_width = 1 },
 		left = side(rows, "end", before),
-		center = grid { fill = "#000000", valign = "stretch", padding = { ch_width = 1 }, face },
+		center = grid { valign = "stretch", padding = { ch_width = 1 }, face },
 		right = side(rows, "start", after),
 	}
 end

@@ -8,6 +8,8 @@
 //! - `.retry.json` says until when a download that failed is not tried again by itself, and why;
 //! - `.offers.json` has the skins that each source had when it was last asked, so that they can be
 //!   listed without asking;
+//! - `.previews.json` has the preview of each of those skins, by its source and name, and when each
+//!   source was asked for them;
 //! - `.update.json` is the daily look's ([`super::update`]), with a lock of its own beside it;
 //! - `.tmp-<16 hexadecimal digits>/` is a folder on its way in or out. Only the holder of the lock
 //!   has any, so whoever takes the lock removes those that are left.
@@ -27,6 +29,7 @@ use serde_json::{Map, Value, json};
 
 use super::download::{PACKAGE, Server, sha256_of};
 use super::folder::{self, Downloaded, MARKER, Marker, downloaded, skins_dir};
+use super::preview::{self, Preview};
 use super::source::{INDEX, Offer, Source, newest, offers};
 use super::unpack::{Size, measure, unpack};
 use crate::files::{rename, unguessable, write_atomic};
@@ -43,6 +46,14 @@ pub const ASK: Size = Size {
 pub const RETRY: Duration = Duration::from_secs(10 * 60);
 /// How long a downloaded skin that nobody uses is kept.
 pub const KEPT: Duration = Duration::from_secs(30 * 24 * 3600);
+/// How long the skins that a source has are shown before it is asked again.
+const SHOWN: Duration = Duration::from_secs(3600);
+/// The most previews of a source.
+const MOST_PREVIEWS: usize = 50;
+/// After this time a look asks a source for no more previews.
+const LOOKING: Duration = Duration::from_secs(60);
+/// The longest wait for one preview.
+const PREVIEW_WAIT: Duration = Duration::from_secs(15);
 /// The time of use is noted no more often than this.
 const NOTED: Duration = Duration::from_secs(24 * 3600);
 /// The largest of the store's own files.
@@ -56,6 +67,7 @@ const TURN: &str = ".turn";
 const HASHES: &str = ".hashes.json";
 const RETRIES: &str = ".retry.json";
 const OFFERS: &str = ".offers.json";
+const PREVIEWS: &str = ".previews.json";
 const TMP: &str = ".tmp-";
 
 /// A package that is so large that the user has to agree to it.
@@ -192,6 +204,75 @@ pub fn known_offers(user_dir: &Path) -> BTreeMap<String, BTreeMap<String, Versio
     all.into_iter().filter_map(skins).collect()
 }
 
+fn preview_key(source: &str, name: &str) -> String {
+    format!("{source} {name}")
+}
+
+/// The previews that were downloaded.
+pub struct Previews(Map<String, Value>);
+
+impl Previews {
+    pub fn read(user_dir: &Path) -> Previews {
+        let all = record(&skins_dir(user_dir).join(PREVIEWS)).unwrap_or_default();
+        let previews = all.get("previews").and_then(Value::as_object);
+        Previews(previews.cloned().unwrap_or_default())
+    }
+
+    /// The preview of the newest version of the skin `name` that `source` had.
+    pub fn of(&self, source: &str, name: &str) -> Option<Preview> {
+        Preview::of(self.0.get(&preview_key(source, name))?.get("preview")?)
+    }
+}
+
+/// When the files last changed that say which skins there are. While none did, a list of them is as it
+/// was, but for what the user changed in an own skin.
+pub fn changed(user_dir: &Path) -> [Option<SystemTime>; 3] {
+    let skins = skins_dir(user_dir);
+    let at = |path: PathBuf| fs::metadata(path).and_then(|m| m.modified()).ok();
+    [
+        at(skins.clone()),
+        at(skins.join(OFFERS)),
+        at(skins.join(PREVIEWS)),
+    ]
+}
+
+/// The newest version of each skin in `offers`, by name.
+fn newest_of_each(offers: &[Offer]) -> impl Iterator<Item = &Offer> {
+    let names: BTreeSet<&str> = offers.iter().map(|o| o.name.as_str()).collect();
+    names.into_iter().filter_map(|n| newest(offers, n).ok())
+}
+
+/// Why nothing can be done with the skins folder while something is installed into it.
+pub const BUSY: &str = "another session is installing a skin; try it again";
+
+/// Deletes the downloaded skin `name`, unless it is the one that is chosen. What is set in it stays.
+pub fn delete(user_dir: &Path, name: &str) -> Result<(), String> {
+    let skins = skins_dir(user_dir);
+    let _lock = lock(&skins, Duration::from_secs(1)).map_err(|e| match e.kind() {
+        io::ErrorKind::TimedOut => BUSY.into(),
+        _ => format!("the skins folder: {e}"),
+    })?;
+    let mut gone = Vec::new();
+    let moved = {
+        let _turn = turn(user_dir)?;
+        if settings::read(user_dir)?.skin.as_deref() == Some(name) {
+            return Err(format!("{name} is the skin now; choose another one first"));
+        }
+        let mut all = downloaded(user_dir).into_iter().filter(|d| d.name == name);
+        all.try_for_each(|skin| {
+            let aside = tmp(&skins);
+            fs::rename(&skin.path, &aside)?;
+            gone.push(aside);
+            Ok::<(), io::Error>(())
+        })
+    };
+    // That can take long, so nobody else waits for it. What is left goes with the next lock.
+    for folder in gone {
+        let _ = fs::remove_dir_all(folder);
+    }
+    moved.map_err(|e| format!("{name} is not deleted: {e}"))
+}
+
 /// The time now, when it was `now` at `start`.
 pub(super) fn after(now: i64, start: Instant) -> i64 {
     now.saturating_add(start.elapsed().as_millis() as i64)
@@ -224,7 +305,15 @@ pub fn turn(user_dir: &Path) -> Result<FileLock, String> {
 
 /// Whether `name` in the skins folder is the bar's own, and no skin.
 pub fn is_its_own(name: &str) -> bool {
-    let files = [LOCK, TURN, HASHES, RETRIES, OFFERS, super::update::FILE];
+    let files = [
+        LOCK,
+        TURN,
+        HASHES,
+        RETRIES,
+        OFFERS,
+        PREVIEWS,
+        super::update::FILE,
+    ];
     // A dot comes before what is added to the name for a lock, or while the file is written.
     let is_of = |file: &str| {
         name.strip_prefix(file)
@@ -364,14 +453,77 @@ impl Store {
     /// Notes what `source` has. The caller has the turn.
     fn remember(&self, source: &Source, offers: &[Offer]) {
         let old = record(&self.at(OFFERS)).unwrap_or_default();
-        let names: BTreeSet<&str> = offers.iter().map(|o| o.name.as_str()).collect();
-        let best = names.into_iter().filter_map(|n| newest(offers, n).ok());
-        let best = best.map(|o| (o.name.clone(), json!(o.version.to_string())));
+        let best = newest_of_each(offers).map(|o| (o.name.clone(), json!(o.version.to_string())));
         let mut new = old.clone();
         new.insert(source.to_string(), Value::Object(best.collect()));
         if new != old {
             // Without it the list lacks what is not installed.
             let _ = write_record(&self.at(OFFERS), new);
+        }
+    }
+
+    /// Asks each of `sources` at `now` for its skins and their previews, unless that was done a short
+    /// while ago. A skin whose preview cannot be had is shown without one.
+    pub fn look_at(&self, sources: &[Source], now: i64) {
+        let old = record(&self.at(PREVIEWS)).unwrap_or_default();
+        let part = |map: &Map<String, Value>, key: &str| {
+            let part = map.get(key).and_then(Value::as_object);
+            part.cloned().unwrap_or_default()
+        };
+        let (asked, there) = (part(&old, "asked"), part(&old, "previews"));
+        let start = Instant::now();
+        for source in sources {
+            let at = asked.get(source.as_str()).and_then(Value::as_i64);
+            // A time from after now was noted before the clock was set back.
+            let is_new = |at: i64| (0..SHOWN.as_millis() as i64).contains(&now.saturating_sub(at));
+            if at.is_some_and(is_new) {
+                continue;
+            }
+            let Ok(offers) = self.offers_of_any(source, after(now, start), true) else {
+                continue;
+            };
+            let mut previews = Map::new();
+            let began = Instant::now();
+            let mut is_whole = true;
+            for offer in newest_of_each(&offers).take(MOST_PREVIEWS) {
+                let Some(sha256) = &offer.preview else {
+                    continue;
+                };
+                let key = preview_key(source.as_str(), &offer.name);
+                let known = there.get(&key).filter(|p| p["sha256"] == json!(sha256));
+                let preview = known.cloned().or_else(|| {
+                    let path = offer.preview_path();
+                    let is_late = began.elapsed() > LOOKING;
+                    let get = || self.server.get_within(&path, preview::MOST, PREVIEW_WAIT);
+                    let got = (!is_late).then(get).and_then(Result::ok);
+                    is_whole &= got.is_some();
+                    let bytes = got?;
+                    let value = serde_json::from_slice(&bytes).ok();
+                    let value: Value = value.filter(|_| sha256_of(&bytes) == *sha256)?;
+                    let preview = Preview::of(&value)?.value();
+                    Some(json!({ "sha256": sha256, "preview": preview }))
+                });
+                if let Some(preview) = preview {
+                    previews.insert(key, preview);
+                }
+            }
+            let Ok(_turn) = turn(&self.user_dir) else {
+                continue;
+            };
+            // As it is by now: another session may have asked another source.
+            let mut all = record(&self.at(PREVIEWS)).unwrap_or_default();
+            let (mut asked, mut there) = (part(&all, "asked"), part(&all, "previews"));
+            // What is missing is asked for again sooner.
+            let again = if is_whole { SHOWN } else { RETRY };
+            let at = now - (SHOWN - again).as_millis() as i64;
+            asked.insert(source.to_string(), json!(at));
+            let of_source = preview_key(source.as_str(), "");
+            there.retain(|key, _| !key.starts_with(&of_source));
+            there.extend(previews);
+            all.insert("asked".into(), Value::Object(asked));
+            all.insert("previews".into(), Value::Object(there));
+            // What cannot be noted is asked for again.
+            let _ = write_record(&self.at(PREVIEWS), all);
         }
     }
 

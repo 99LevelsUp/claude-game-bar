@@ -38,6 +38,22 @@ test('the output style comes from the settings, once per change, and again to a 
   await ui.unmount()
 })
 
+test('the saved effort levels are sent by source, once per change', async ($, on) => {
+  const host = fakeHost(on)
+  Object.assign(host.settings, { effortLevel: 'high', modelSettings: { 'claude-opus-5-5': { effortLevel: 'low' }, other: {} } })
+  host.sources.project = { effortLevel: 'max' }
+  const ui = await $.ui.mount(statusLine())
+  await settle(host)
+  host.child().hello()
+  const user = { source: 'user', level: 'high', models: { 'claude-opus-5-5': 'low' } }
+  const sent = () => host.child().sent.filter(l => l.type === 'savedEfforts').map(l => l.sources)
+  expect(sent()).toEqual([[{ source: 'project', level: 'max', models: {} }, user]])
+  host.sources = {}
+  await passAlive(host, 32)
+  expect(sent().slice(1)).toEqual([[user]])
+  await ui.unmount()
+})
+
 test("a new session id ends the old child's input and starts a child for the new id", async ($, on) => {
   const host = fakeHost(on)
   const ui = await $.ui.mount(statusLine())

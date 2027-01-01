@@ -39,6 +39,11 @@ impl Server {
     /// Downloads the file at `path`, which starts with a slash, of at most `most` bytes. The error
     /// says what went wrong.
     pub fn get(&self, path: &str, most: u64) -> Result<Vec<u8>, String> {
+        self.get_within(path, most, TOTAL_TIMEOUT)
+    }
+
+    /// The same for a file that is not worth waiting longer for than `time`.
+    pub fn get_within(&self, path: &str, most: u64, time: Duration) -> Result<Vec<u8>, String> {
         let describe = |e| match e {
             ureq::Error::StatusCode(code) => format!("the server answered {code}"),
             ureq::Error::BodyExceedsLimit(_) => {
@@ -47,7 +52,7 @@ impl Server {
             other => format!("the download failed: {other}"),
         };
         let url = format!("{}{path}", self.base);
-        let mut response = self.agent().get(url).call().map_err(describe)?;
+        let mut response = self.agent(time).get(url).call().map_err(describe)?;
         response
             .body_mut()
             .with_config()
@@ -56,7 +61,7 @@ impl Server {
             .map_err(describe)
     }
 
-    fn agent(&self) -> ureq::Agent {
+    fn agent(&self, time: Duration) -> ureq::Agent {
         // rustls marks its ring provider deprecated for lacking post-quantum key exchange. A
         // package's authenticity rests on its SHA-256, not on TLS, and ring needs only a C compiler
         // per target where aws-lc-rs needs CMake as well.
@@ -72,7 +77,7 @@ impl Server {
             .https_only(self.base.starts_with("https://"))
             .max_redirects(REDIRECTS)
             .timeout_connect(Some(CONNECT_TIMEOUT))
-            .timeout_global(Some(TOTAL_TIMEOUT))
+            .timeout_global(Some(time))
             .user_agent(concat!("claude-game-bar/", env!("CARGO_PKG_VERSION")))
             .build()
             .new_agent()
@@ -90,11 +95,11 @@ mod tests {
 
     #[test]
     fn nothing_leaves_https() {
-        let agent = Server::github().agent();
+        let agent = Server::github().agent(TOTAL_TIMEOUT);
         // The library looks at the address of every redirect as at the first one.
         assert!(agent.config().https_only());
         assert_eq!(agent.config().max_redirects(), REDIRECTS);
-        let why = Server::github().agent().get("http://127.0.0.1:9/").call();
+        let why = agent.get("http://127.0.0.1:9/").call();
         assert!(matches!(why, Err(ureq::Error::RequireHttpsOnly(_))));
     }
 }

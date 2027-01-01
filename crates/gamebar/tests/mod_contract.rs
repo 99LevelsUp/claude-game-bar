@@ -101,6 +101,7 @@ fn the_mod_forwards_the_settings_the_binary_reads() {
         "SSH_TTY",
         "CLAUDE_CONFIG_DIR",
         "CLAUDE_CODE_TASK_LIST_ID",
+        "CLAUDE_CODE_EFFORT_LEVEL",
     ]);
     let binary: BTreeSet<&str> = FORWARDED_ENV.iter().copied().collect();
     assert_eq!(binary, settings, "the per-session settings, no others");

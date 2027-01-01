@@ -8,10 +8,10 @@ use super::{LOCKED, Setup, claude, say};
 use crate::bar::version::binary_name;
 use crate::identity::BIN_DIR;
 use crate::install::folders::place;
-use crate::install::verify::{REPOSITORY, released};
+use crate::install::verify::released;
 use crate::install::{InstallLock, ensure_owner_only};
 use crate::settings;
-use crate::skins::source::Source;
+use crate::skins::source::official;
 
 /// Answers whether all of it was done; an error says why it stopped before a version was placed.
 pub fn install(setup: &Setup, out: &mut dyn Write) -> Result<bool, String> {
@@ -40,7 +40,7 @@ pub fn install(setup: &Setup, out: &mut dyn Write) -> Result<bool, String> {
         &format!("claude-game-bar {version} is in {}", exe.display()),
     );
 
-    let source = Source::parse(REPOSITORY).ok_or("the bar's repository is no source")?;
+    let source = official();
     let added = settings::add_source(&setup.user_dir, &source);
     match &added {
         Ok(()) => say(

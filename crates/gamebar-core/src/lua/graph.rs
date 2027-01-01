@@ -2,7 +2,7 @@
 
 use super::element::{Context, Prop, Source};
 use super::layout::Rect;
-use super::level::{LOWER, Level, within};
+use super::level::{Level, draw_upright, within};
 use crate::cells::{Cells, Ink, Link, Rgba};
 use crate::glyph_sets::GlyphSets;
 use crate::metrics::value::{Kind, MetricValue};
@@ -20,7 +20,7 @@ enum Series {
 enum Mode {
     /// A bar for each number.
     Bars,
-    /// Filled from the bottom up.
+    /// Filled from the bottom or from `base`.
     #[default]
     Area,
     /// Its upper edge alone.
@@ -55,6 +55,8 @@ pub struct Graph {
     values: Option<Series>,
     mode: Mode,
     style: Option<Style>,
+    /// From which number bars and an area are filled; None for the bottom.
+    base: Option<Source>,
     bar_width: usize,
 }
 
@@ -64,6 +66,7 @@ impl Default for Graph {
             values: None,
             mode: Mode::default(),
             style: None,
+            base: None,
             bar_width: 1,
         }
     }
@@ -87,6 +90,25 @@ fn stroke(before: Option<usize>, top: usize) -> (usize, usize) {
         Some(b) if b < top => (b, top),
         Some(b) if b > top => (top - 1, b - 1),
         _ => (top - 1, top),
+    }
+}
+
+/// The steps of `steps` that a number fills from the base on, where both lie from 0 to 1. Unless
+/// `is_least_shown`, a number that is the base itself fills none.
+fn from_base(at: f64, base: f64, steps: usize, is_least_shown: bool) -> (usize, usize) {
+    let of = |at: f64| (at * steps as f64).round() as usize;
+    let (top, base_step) = (of(at), of(base));
+    if top != base_step {
+        return (top.min(base_step), top.max(base_step));
+    }
+    if at == base && !is_least_shown {
+        return (base_step, base_step);
+    }
+    // What is only little is seen.
+    if (at >= base && base_step < steps) || base_step == 0 {
+        (base_step, base_step + 1)
+    } else {
+        (base_step - 1, base_step)
     }
 }
 
@@ -179,6 +201,7 @@ impl Graph {
                     _ => return Err(prop.is_not(what)),
                 });
             }
+            "base" => self.base = Some(prop.quantity()?),
             "bar_ch_width" => self.bar_width = prop.tracks()?,
             _ => return Err("there is no such property".into()),
         }
@@ -207,14 +230,18 @@ impl Graph {
         if self.mode == Mode::Line && self.style == Some(Style::Block) {
             return Err("style: a line has the style braille or octant".into());
         }
+        if self.mode == Mode::Line && self.base.is_some() {
+            return Err("base: a line is not filled".into());
+        }
         Ok(())
     }
 
     pub fn sources(&self) -> impl Iterator<Item = &Source> {
-        self.values.iter().filter_map(|values| match values {
+        let values = self.values.iter().filter_map(|values| match values {
             Series::Live(source) => Some(source),
             Series::Plain(_) => None,
-        })
+        });
+        values.chain(&self.base)
     }
 
     /// How it is drawn with the glyphs there are.
@@ -331,7 +358,14 @@ impl Graph {
             return;
         }
         let samples = self.samples(room, level.fallback, context);
-        let Some(range) = level.range(context, self.natural(&samples)) else {
+        let base = match self.base.as_ref().map(|base| base.number(context)) {
+            // Its metric is absent.
+            Some(None) => return,
+            base => base.flatten(),
+        };
+        let (min, max) = self.natural(&samples);
+        let natural = base.map_or((min, max), |base| (min.min(base), max.max(base)));
+        let Some(range) = level.range(context, natural) else {
             return;
         };
         let bottom = rect.y + rect.height;
@@ -342,6 +376,7 @@ impl Graph {
             _ => 1,
         };
         let has_corners = context.glyphs.has("sixteenth");
+        let base_at = base.map(|base| level.curve.at(base, range.0, range.1));
         let mut before = None;
         let filled: Vec<Option<(usize, usize)>> = samples
             .iter()
@@ -353,6 +388,10 @@ impl Graph {
                     Mode::Line => 1 + (at * (steps - 1) as f64).round() as usize,
                     _ => ((at * (steps / grain) as f64).round() as usize).max(least(at)) * grain,
                 };
+                if let Some((at, base)) = at.zip(base_at) {
+                    let (from, to) = from_base(at, base, steps / grain, !has_background);
+                    return Some((from * grain, to * grain));
+                }
                 let before = std::mem::replace(&mut before, at.map(top));
                 at.map(top).map(|top| match mode {
                     Mode::Line => stroke(before, top),
@@ -371,12 +410,17 @@ impl Graph {
             (0..rect.width).map(of).collect()
         };
         for (x, both) in columns {
-            let highest = both.iter().filter_map(|i| samples[*i]).reduce(f64::max);
-            let Some(highest) = highest else {
+            let both_samples = both.iter().filter_map(|i| samples[*i]);
+            // The one that fills more.
+            let most = both_samples.reduce(|a, b| {
+                let of = |n: f64| base.map_or(n, |base| (n - base).abs());
+                if of(b) > of(a) { b } else { a }
+            });
+            let Some(most) = most else {
                 continue;
             };
             let ink = Ink {
-                color: level.colors.at(highest).or(color),
+                color: level.colors.at(most).or(color),
                 link: link.cloned(),
                 ..Ink::default()
             };
@@ -388,8 +432,10 @@ impl Graph {
                 };
                 let glyph = match style {
                     Style::Block => {
-                        let to = filled[both[0]].map_or(0, |f| within(f, row, 8).1);
-                        LOWER[to].to_owned()
+                        let part = filled[both[0]].map_or((0, 0), |f| within(f, row, 8));
+                        let at = (rect.x + x, bottom - 1 - row);
+                        draw_upright(at, part, &ink, context.glyphs, cells);
+                        continue;
                     }
                     Style::Braille => match pattern(BRAILLE) {
                         0 => String::new(),
@@ -449,6 +495,19 @@ mod tests {
         assert_eq!(stroke(Some(3), 3), (2, 3));
         assert_eq!(stroke(Some(3), 7), (3, 7));
         assert_eq!(stroke(Some(7), 3), (2, 6));
+    }
+
+    #[test]
+    fn a_number_fills_from_the_base_to_either_side() {
+        let of = |at: f64| from_base(at, 0.5, 12, false);
+        assert_eq!([of(1.0), of(0.0)], [(6, 12), (0, 6)]);
+        // What is only little is seen, and the base itself where nothing else would be.
+        assert_eq!([of(0.51), of(0.49), of(0.5)], [(6, 7), (5, 6), (6, 6)]);
+        assert_eq!(from_base(0.5, 0.5, 12, true), (6, 7));
+        // At an end there is one side.
+        assert_eq!(from_base(1.0, 1.0, 12, true), (11, 12));
+        assert_eq!(from_base(0.0, 0.0, 12, true), (0, 1));
+        assert_eq!(from_base(0.999, 1.0, 12, false), (11, 12));
     }
 
     #[test]

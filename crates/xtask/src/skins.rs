@@ -1,7 +1,9 @@
 //! The skins of this repository as packages, for the release that other bars download them from.
 //!
 //! A version that the index has already is never packed again: what was once published under a
-//! version stays what it was. So a skin is published by raising the version in its manifest.
+//! version stays what it was. So a skin is published by raising the version in its manifest. Its
+//! preview lies beside the package ([`gamebar::skins::preview`]). A version that was published without
+//! one gets it later, while the files are still those of its package.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -14,17 +16,20 @@ use flate2::write::GzEncoder;
 use gamebar::bar::show::MINIMAL;
 use gamebar::skins::download::{PACKAGE, sha256_of};
 use gamebar::skins::folder;
-use gamebar::skins::source::{INDEX_FILE, Offer, SCHEMA, Source, offers, package_file};
+use gamebar::skins::source::{
+    INDEX_FILE, Offer, SCHEMA, Source, offers, package_file, preview_file,
+};
 use gamebar::skins::unpack::{measure, unpack};
 use serde_json::{Value, json};
 use tar::{Builder, EntryType, Header};
 
 use crate::frames::Skin;
 use crate::golden::repository;
+use crate::preview;
 
 const USAGE: &str = "usage: cargo xtask skins <index> <folder>
   packs into <folder> each skin whose version <index>, a skins.json, does not have, and writes
-  there the new index; without a file <index> there was none before";
+  there the previews and the new index; without a file <index> there was none before";
 
 /// Every file under `dir`, as its path from there with `/`, in the order of the paths.
 fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
@@ -130,7 +135,8 @@ fn check(bytes: &[u8], name: &str, at: &Path) -> Result<(), String> {
     checked
 }
 
-/// Packs the skins in `skins` that `index` lacks into `out`. Returns the names of the packages.
+/// Packs the skins in `skins` that `index` lacks into `out`, with their previews. Returns the names of
+/// the new files, but for the index.
 fn publish(skins: &Path, index: Option<&[u8]>, out: &Path) -> Result<Vec<String>, String> {
     let source = Source::parse("this/repository").expect("it is one");
     let empty = json!({ "schema": SCHEMA, "skins": [] });
@@ -157,23 +163,39 @@ fn publish(skins: &Path, index: Option<&[u8]>, out: &Path) -> Result<Vec<String>
         skin.load().map_err(|e| format!("{}: {e}", skin.name))?;
         let version = &skin.manifest.version;
         let is_it = |o: &Offer| o.name == skin.name && o.version == *version;
-        if old.iter().any(is_it) {
+        let at = old.iter().position(is_it);
+        if at.is_some_and(|at| old[at].preview.is_some()) {
             continue;
         }
         let bytes = pack(&dir)?;
+        let sha256 = sha256_of(&bytes);
+        if at.is_some_and(|at| old[at].sha256 != sha256) {
+            continue; // the files are another version's by now
+        }
+        let preview = preview::file(&skin)?;
+        let preview_name = preview_file(&skin.name, version);
+        let preview_sha256 = sha256_of(preview.as_bytes());
+        let all = index["skins"].as_array_mut().ok_or("the index: no list")?;
+        if let Some(at) = at {
+            all[at]["preview"] = json!(preview_sha256);
+            fs::write(out.join(&preview_name), preview).map_err(failed)?;
+            names.push(preview_name);
+            continue;
+        }
         check(&bytes, &skin.name, &out.join("checked"))
             .map_err(|why| format!("{}: {why}", skin.name))?;
         let name = package_file(&skin.name, version);
         fs::write(out.join(&name), &bytes).map_err(failed)?;
+        fs::write(out.join(&preview_name), preview).map_err(failed)?;
         let entry = json!({
             "name": skin.name,
             "version": version.to_string(),
             "contract": skin.manifest.contract,
-            "sha256": sha256_of(&bytes),
+            "sha256": sha256,
+            "preview": preview_sha256,
         });
-        let all = index["skins"].as_array_mut().ok_or("the index: no list")?;
         all.push(entry);
-        names.push(name);
+        names.extend([name, preview_name]);
     }
     let text = format!("{index:#}\n");
     offers(&source, text.as_bytes()).map_err(|why| format!("the new index: {why}"))?;
@@ -201,7 +223,7 @@ pub fn run(argv: &[String]) -> Result<ExitCode, String> {
 mod tests {
     use super::*;
 
-    const SCRIPT: &str = "surfaces.under = function() return nil end";
+    const SCRIPT: &str = "surfaces.under = function() return text { value = 'hi' } end";
 
     fn skin(skins: &Path, version: &str) {
         let dir = skins.join("mine");
@@ -218,7 +240,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (skins, out) = (tmp.path().join("skins"), tmp.path().join("out"));
         skin(&skins, "1.0.0");
-        assert_eq!(publish(&skins, None, &out).unwrap(), ["mine-1.0.0.tar.gz"]);
+        let files = ["mine-1.0.0.tar.gz", "mine-1.0.0.preview.json"];
+        assert_eq!(publish(&skins, None, &out).unwrap(), files);
         let first = fs::read(out.join("skins.json")).unwrap();
         let bytes = fs::read(out.join("mine-1.0.0.tar.gz")).unwrap();
         let source = Source::parse("a/b").unwrap();
@@ -243,11 +266,33 @@ mod tests {
         assert_eq!(fs::read(out.join("skins.json")).unwrap(), first);
         skin(&skins, "1.1.0");
         let names = publish(&skins, Some(&first), &out).unwrap();
-        assert_eq!(names, ["mine-1.1.0.tar.gz"]);
+        assert_eq!(names, ["mine-1.1.0.tar.gz", "mine-1.1.0.preview.json"]);
         let both = fs::read(out.join("skins.json")).unwrap();
         let both = offers(&source, &both).unwrap();
         assert_eq!(both[0], offer);
         assert_eq!(both[1].version.to_string(), "1.1.0");
+    }
+
+    #[test]
+    fn a_version_without_a_preview_gets_one_while_its_files_are_the_same() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (skins, out) = (tmp.path().join("skins"), tmp.path().join("out"));
+        skin(&skins, "1.0.0");
+        publish(&skins, None, &out).unwrap();
+        let index = fs::read(out.join("skins.json")).unwrap();
+        let mut without: Value = serde_json::from_slice(&index).unwrap();
+        let entry = without["skins"][0].as_object_mut().unwrap();
+        let sha256 = entry.remove("preview").unwrap();
+        let without = without.to_string();
+        let names = publish(&skins, Some(without.as_bytes()), &out).unwrap();
+        assert_eq!(names, ["mine-1.0.0.preview.json"]);
+        assert_eq!(fs::read(out.join("skins.json")).unwrap(), index);
+        let preview = fs::read(out.join(&names[0])).unwrap();
+        assert_eq!(json!(sha256_of(&preview)), sha256);
+
+        fs::write(skins.join("mine/more.txt"), "x").unwrap();
+        let names = publish(&skins, Some(without.as_bytes()), &out).unwrap();
+        assert!(names.is_empty(), "{names:?}");
     }
 
     #[test]

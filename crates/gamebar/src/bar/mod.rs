@@ -34,6 +34,7 @@
 //! is left to the process's end.
 
 mod command;
+pub mod effort;
 pub mod events;
 mod gh;
 mod git;
@@ -44,6 +45,7 @@ pub mod payload;
 pub mod render;
 pub mod shared;
 pub mod show;
+mod skins_tab;
 pub mod version;
 mod window;
 
@@ -84,7 +86,7 @@ use payload::ModSession;
 use render::{DrawnFrame, frame_text};
 use shared::{SharedSources, Tools, Wants};
 use show::Show;
-use window::Windows;
+use window::{Seen, Windows};
 
 /// The stack of the render thread. A skin nests its elements, and the default 2 MiB of a spawned
 /// thread leaves little room for walking them.
@@ -955,10 +957,13 @@ impl Bar {
         let base = Arc::clone(&self.config.base_env);
         let mut host = LiveHost::new(base, self.session_env());
         let dir = user_dir(&mut host);
-        let is_overruled = GlyphSets::own(&host).is_some();
-        self.windows
-            .tell(Path::new(&dir), &terminal(&host), is_overruled)
-            .is_ok()
+        let own = env_get(&host, "SKIN").filter(|name| !name.is_empty());
+        let seen = Seen {
+            terminal: &terminal(&host),
+            has_own_glyphs: GlyphSets::own(&host).is_some(),
+            own: own.as_deref(),
+        };
+        self.windows.tell(Path::new(&dir), &seen).is_ok()
     }
 
     /// Says, once for each terminal, that its glyphs can be chosen.
@@ -975,7 +980,7 @@ impl Bar {
         if is_first {
             self.warn_once(
                 "gamebar: if the bar shows empty boxes or question marks, this terminal lacks some \
-                 glyphs; switch those off in /game-bar settings"
+                 glyphs; switch those off in /game-bar settings glyphs"
                     .to_owned(),
             );
         }

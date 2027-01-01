@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The settings window opens with a tab `Skins`: the skins you have and those that can be downloaded,
+  with small previews. A press chooses one, and only then is it downloaded. The skins of this
+  repository are always in the list. `[x]`, or `/game-bar skin delete <skin>`, deletes a downloaded
+  skin that is not chosen.
+- A `graph` has a `base`: bars and an area are filled from that number, up to the larger ones and down
+  to the smaller ones, not from the bottom.
+
+### Changed
+
+- The settings window is titled `GameBar`, and its tabs look like those of Claude Code's own windows:
+  the tab that is shown is inverted, the one under the pointer is inverted in grey. The tab `Skin` is
+  now called `Settings`; the command stays `/game-bar settings skin`.
+- The samples in the tab `Glyphs` have a space after each glyph, as many terminals draw some of them
+  wider than a cell and so over one another. The sets are sorted: first the plain ones for pictures,
+  then the finer ones, and last the signs and emoji. The numbers in filled circles, `❶` to `➓`, belong
+  to `enclosed` with the others, no longer to `dingbat`.
+- The skin `minimal` is one line at every size, with `🧠`, `🕔` and `📅` for the context and the two
+  limits and a moon for the effort level. A limit has its reset beside the bar in place of the
+  percentage. Where there is little room
+  the skin shows those three alone; the model and the folder come with the width.
+- Skin `minecraft` 1.0.1: the experience is a thin line, as in the game, with the level in its middle.
+- Skin `doom` 1.2.2: nothing lies behind the face, where there was a black box.
+- The effort level is shown from the start of a new session, before its first prompt: that of the
+  environment or the settings, or else the model's own. One given with `--effort` is known only from
+  that prompt on.
+- Days are written with two digits for the hours: `2d07h`, as `1h04m` has two for the minutes.
+
 ## [4.0.0-beta.5] - 2026-12-31
 
 ### Added

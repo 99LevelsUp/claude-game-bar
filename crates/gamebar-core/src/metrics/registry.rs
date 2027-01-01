@@ -233,6 +233,11 @@ impl Registry {
         }
         shared::link_branch(&mut values, &data["workspace"]["repo"]);
         let god_until = self.read_transcript(host, &sid, transcript, &mut values, now);
+        // What a session starts with, until a request or an older answer tells the level.
+        if let Some(level) = data["effort"]["start"].as_str() {
+            let level = MetricValue::Enum(level.to_owned());
+            values.entry("model.effort").or_insert(level);
+        }
         let headroom = ratelimits::rate_health_value(host, data, shared_rates)?;
         put(
             &mut values,

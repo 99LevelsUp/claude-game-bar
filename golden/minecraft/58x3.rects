@@ -4,10 +4,17 @@ under 58x3
   hud[1] status[1] meter 0,0 19x1
   hud[1] status[2] meter 37,0 20x1
   hud[2] level 0,1 57x1
-  hud[2] level[1] grid 0,1 57x1
-  hud[2] level[1] grid[1] bar 0,1 57x1
-  hud[2] level[2] grid 0,1 57x1
-  hud[2] level[2] grid[1] text 26,1 5x1
+  hud[2] level[1] stack 0,1 26x1
+  hud[2] level[1] stack[1] grid 0,1 26x1
+  hud[2] level[1] stack[1] grid[1] text 0,1 26x1
+  hud[2] level[1] stack[2] grid 0,1 26x1
+  hud[2] level[1] stack[2] grid[1] meter 0,1 26x1
+  hud[2] level[2] text 26,1 5x1
+  hud[2] level[3] stack 31,1 26x1
+  hud[2] level[3] stack[1] grid 31,1 26x1
+  hud[2] level[3] stack[1] grid[1] text 31,1 26x1
+  hud[2] level[3] stack[2] grid 31,1 26x1
+  hud[2] level[3] stack[2] grid[1] meter 31,1 26x1
   hud[3] hotbar 0,2 57x1
   hud[3] hotbar[1] row 0,2 7x1, shrunk from 8 columns
   hud[3] hotbar[1] row[1] text 0,2 2x1

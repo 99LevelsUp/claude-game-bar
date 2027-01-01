@@ -7,6 +7,7 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 use gamebar_core::cells::printable;
 use gamebar_core::glyph_sets::GlyphSets;
@@ -18,87 +19,97 @@ use serde_json::{Value, json};
 
 use super::Out;
 use super::lines::BarLine;
-use crate::settings;
+use super::skins_tab;
+use crate::settings::{self, Settings};
 use crate::skins::data_folder;
+use crate::skins::preview::Preview;
+use crate::skins::store::changed;
 use crate::vars_store::VarsStore;
 
 /// A tab: the name that a command has, and the title.
-type Tab = (&'static str, &'static str);
+pub type Tab = (&'static str, &'static str);
+/// The tab with the skins to choose from, which is shown first.
+pub const SKINS: &str = "skins";
 pub const GLYPHS: &str = "glyphs";
 /// The tab of the skin that is drawn, which is there only when something can be set in it.
 pub const SKIN: &str = "skin";
 
 const NOTHING: &str = "the skin that is drawn has nothing to set";
 
-/// The most settings of a skin that the window shows, and characters of a description and a value.
-const ROWS: usize = 50;
+/// The most skins, or settings of a skin, that the window shows, and characters of a description and a
+/// value.
+pub const ROWS: usize = 50;
 const DESCRIPTION: usize = 300;
 const VALUE: usize = 200;
 /// From this many looks in a row on, a file counts as one that cannot be read: an editor may be in
 /// the middle of saving at a single one.
 const UNREADABLE: u32 = 2;
 
-/// Some glyphs of each set that are used, as neighbours, so that gaps between them show.
+/// Some glyphs of each set, apart from one another, for many fonts draw them wider than a cell. Only
+/// the lines of `box` join.
 const SAMPLES: [(&str, &str); 29] = [
-    ("half", "▀▄▌▐▀▄▌▐"),
-    ("eighths", "▁▂▃▄▅▆▇▉▊▋▌▍▎▏"),
-    ("box", "┌─┬─┐╔═╦═╗╭─╮┏━┓"),
-    ("braille", "⠁⠃⠇⡇⣇⣧⣷⣿"),
-    ("emoji", "🤖🧠🔥🎯💰🌓"),
-    ("quadrant", "▖▗▘▝▙▛▜▟▚▞"),
-    ("sextant", "🬀🬂🬎🬓🬦🬭🬹🬻"),
+    ("half", "▀ ▄ ▌ ▐"),
+    ("eighths", "▁ ▂ ▃ ▄ ▅ ▆ ▇ ▉ ▊ ▋ ▌ ▍ ▎ ▏"),
+    (
+        "shade",
+        "░ ▒ ▓ \u{1fb8c} \u{1fb8d} \u{1fb8e} \u{1fb8f} \u{1fb90}",
+    ),
+    ("box", "┌─┬─┐ ╔═╦═╗ ╭─╮ ┏━┓"),
+    ("braille", "⠁ ⠃ ⠇ ⡇ ⣇ ⣧ ⣷ ⣿"),
+    ("quadrant", "▖ ▗ ▘ ▝ ▙ ▛ ▜ ▟ ▚ ▞"),
+    ("sextant", "🬀 🬂 🬎 🬓 🬦 🬭 🬹 🬻"),
     (
         "octant",
-        "\u{1cd48}\u{1cd96}\u{1cdbb}\u{1cdc0}\u{1cdcb}\u{1cdd3}\u{1cdd5}\u{1cde1}\u{1cde4}\u{1cde5}",
+        "\u{1cd48} \u{1cd96} \u{1cdbb} \u{1cdc0} \u{1cdcb} \u{1cdd3} \u{1cdd5} \u{1cde1} \u{1cde4} \u{1cde5}",
     ),
-    ("wedge", "🬼🬽🬾🬿🭀🭇🭈🭉🭊🭋"),
+    ("wedge", "🬼 🬽 🬾 🬿 🭀 🭇 🭈 🭉 🭊 🭋"),
+    ("triangle", "◢ ◣ ◥ ◤ \u{1fb9a} \u{1fb9b}"),
+    ("diagonal", "╱ ╲ ╳"),
     (
         "line",
-        "\u{1fb7d}\u{1fb76}\u{1fb76}\u{1fb7e}\u{1fb70}\u{1fb71}\u{1fb72}\u{1fb73}\u{1fb74}\u{1fb75}\u{1fb7c}\u{1fb7b}\u{1fb7b}\u{1fb7f}",
+        "\u{1fb7d} \u{1fb76} \u{1fb7e} \u{1fb70} \u{1fb71} \u{1fb72} \u{1fb73} \u{1fb74} \u{1fb75} \u{1fb7c} \u{1fb7b} \u{1fb7f}",
     ),
-    ("diagonal", "╱╲╱╲╳╳"),
     (
         "slant",
-        "\u{1fba3}\u{1fba2}\u{1fba0}\u{1fba1}\u{1fbae}\u{1fbd0}\u{1fbd1}\u{1fbd2}\u{1fbd3}",
+        "\u{1fba3} \u{1fba2} \u{1fba0} \u{1fba1} \u{1fbae} \u{1fbd0} \u{1fbd1} \u{1fbd2} \u{1fbd3}",
     ),
-    ("triangle", "◢◣◥◤◢◤\u{1fb9a}\u{1fb9b}"),
     (
         "circle",
-        "\u{1fbee}\u{1fbed}\u{1fbe9}\u{1fbeb}\u{1fbef}\u{1fbec}\u{1fbe8}\u{1fbea}",
+        "\u{1fbee} \u{1fbed} \u{1fbe9} \u{1fbeb} \u{1fbef} \u{1fbec} \u{1fbe8} \u{1fbea}",
     ),
-    ("shade", "░▒▓\u{1fb8c}\u{1fb8d}\u{1fb8e}\u{1fb8f}\u{1fb90}"),
     (
         "separated",
-        "\u{1cc21}\u{1cc22}\u{1cc26}\u{1cc29}\u{1cc2f}\u{1ce51}\u{1ce60}\u{1ce7a}\u{1ce8f}",
+        "\u{1cc21} \u{1cc22} \u{1cc26} \u{1cc29} \u{1cc2f} \u{1ce51} \u{1ce60} \u{1ce7a} \u{1ce8f}",
     ),
     (
         "sixteenth",
-        "\u{1ce90}\u{1ce95}\u{1ce9a}\u{1ce9f}\u{1cea3}\u{1cea0}\u{1cea8}\u{1ceab}",
+        "\u{1ce90} \u{1ce95} \u{1ce9a} \u{1ce9f} \u{1cea3} \u{1cea0} \u{1cea8} \u{1ceab}",
     ),
     (
         "large",
-        "\u{1ce1a}\u{1ce1c}\u{1ce24}\u{1ce29}\u{1ce2f}\u{1ce32}\u{1ce33}\u{1ce3e}\u{1ce3c}\u{1ce43}",
+        "\u{1ce1a} \u{1ce1c} \u{1ce24} \u{1ce29} \u{1ce2f} \u{1ce32} \u{1ce33} \u{1ce3e} \u{1ce3c} \u{1ce43}",
     ),
     (
         "powerline",
-        "\u{e0b0}\u{e0b1}\u{e0b2}\u{e0b3}\u{e0b4}\u{e0b5}\u{e0b6}\u{e0b7}\u{e0b8}\u{e0ba}\u{e0bc}\u{e0be}",
+        "\u{e0b0} \u{e0b1} \u{e0b2} \u{e0b3} \u{e0b4} \u{e0b5} \u{e0b6} \u{e0b7} \u{e0b8} \u{e0ba} \u{e0bc} \u{e0be}",
     ),
-    ("shape", "■□▣▲△▼◆◇◈○◎●◐◑◔◕⬒⬖⬟⬢"),
+    ("shape", "■ □ ▣ ▲ ▼ ◆ ◇ ◈ ○ ◎ ● ◐ ◔ ⬒ ⬢"),
     (
         "shape_extended",
-        "\u{1f780}\u{1f782}\u{1f784}\u{1f78a}\u{1f796}\u{1f7a1}\u{1f7b2}\u{1f7c6}\u{1f7d0}",
+        "\u{1f780} \u{1f782} \u{1f784} \u{1f78a} \u{1f796} \u{1f7a1} \u{1f7b2} \u{1f7c6} \u{1f7d0}",
     ),
-    ("arrow", "←↑→↓↖↗↘↙↰↱↶↷↺↻⇄⇐⇒⇠⇢⇦⇨"),
-    ("arrow_long", "⟰⟱⟲⟳⟵⟶⟸⟹⟿⤙⤚⤳⤶⤷⤹⤺⥀⥁⥢⥤"),
+    ("arrow", "← ↑ → ↓ ↖ ↗ ↙ ↰ ↱ ↶ ↺ ⇄ ⇒ ⇢ ⇨"),
+    ("arrow_long", "⟰ ⟱ ⟲ ⟳ ⟵ ⟶ ⟸ ⟹ ⟿ ⤙ ⤳ ⤶ ⤷ ⥀ ⥢"),
     (
         "arrow_heavy",
-        "⬀⬁⬂⬃⭠⭡⭢⭣⮌⮎⮐⮕\u{1f800}\u{1f802}\u{1f814}\u{1f816}\u{1f844}\u{1f846}\u{1f850}\u{1f852}\u{1f8a0}\u{1f8a1}",
+        "⬀ ⬁ ⬂ ⬃ ⭠ ⭡ ⭢ ⭣ ⮌ ⮎ ⮐ ⮕ \u{1f800} \u{1f814} \u{1f850}",
     ),
-    ("symbol", "★☆☀☁☂☎☑☒☠☢☯♔♚♠♣♥♦♪♫⚀⚅⚑⚔⚙⚠"),
-    ("dingbat", "✂✎✓✔✗✘✚✦✧✪✶✻❄❖❤❶❷➊➔➜➤➳➾"),
-    ("technical", "⌂⌘⌥⌫⌨⎇⎈⎋⏎⏏⏱⏴⏵⏸⏹⏺⏻⏾"),
-    ("enclosed", "①②③⑩⑳⑴⒈ⒶⒷⓐⓑ⓪⓵⓿"),
-    ("number", "⁰⁴⁹⁺⁻₀₁₉⅓⅔⅛⅜⅝⅞ⅠⅣⅩⅰⅳⅹ"),
+    ("number", "⁰ ⁴ ⁹ ⁺ ₀ ₁ ₉ ⅓ ⅔ ⅛ ⅞ Ⅰ Ⅳ Ⅹ ⅳ"),
+    ("enclosed", "⓪ ① ② ⑩ ⑳ ⓿ ❶ ❷ ❿ ➀ ➊ ⑴ ⒈ Ⓐ ⓐ"),
+    ("symbol", "★ ☆ ☀ ☁ ☎ ☑ ☠ ☯ ♔ ♚ ♠ ♥ ♫ ⚅ ⚔"),
+    ("dingbat", "✂ ✎ ✓ ✔ ✗ ✘ ✚ ✦ ✪ ✶ ❄ ❤ ➔ ➤ ➾"),
+    ("technical", "⌂ ⌘ ⌥ ⌫ ⌨ ⎇ ⎈ ⎋ ⏎ ⏏ ⏱ ⏴ ⏸ ⏺ ⏾"),
+    ("emoji", "🤖 🧠 🔥 🎯 💰 🌓"),
 ];
 
 /// What decides on the glyphs of a session.
@@ -166,9 +177,30 @@ impl Drawn {
     }
 }
 
+/// What decides on the list of the skins, but for what is in the folders of the user's own ones.
+#[derive(PartialEq)]
+struct Basis {
+    settings: Settings,
+    own: Option<String>,
+    has_skin: bool,
+    changed: [Option<SystemTime>; 3],
+}
+
+/// What the window needs to know of the session.
+pub struct Seen<'a> {
+    /// The name of its terminal.
+    pub terminal: &'a str,
+    /// Whether it names its glyph sets itself.
+    pub has_own_glyphs: bool,
+    /// The skin that it names itself.
+    pub own: Option<&'a str>,
+}
+
 /// What the window was last told, and what that is by.
 struct Told {
     tab: &'static str,
+    /// The last list of the skins: the disk is not read for it every second.
+    skins: Option<(Basis, Window)>,
     drawn: Option<Drawn>,
     glyphs: Option<Glyphs>,
     window: Option<Window>,
@@ -184,7 +216,8 @@ pub struct Windows {
 impl Windows {
     pub fn new(out: Out) -> Windows {
         let told = Told {
-            tab: GLYPHS,
+            tab: SKINS,
+            skins: None,
             drawn: None,
             glyphs: None,
             window: None,
@@ -210,8 +243,8 @@ impl Windows {
             skin: skin.clone(),
             file: None,
         });
-        if skin.is_none() {
-            told.tab = GLYPHS;
+        if skin.is_none() && told.tab == SKIN {
+            told.tab = SKINS;
         }
         true
     }
@@ -230,23 +263,42 @@ impl Windows {
             return Err(NOTHING.into());
         }
         told.tab = tab;
+        told.skins = None;
         Ok(())
     }
 
     /// Tells the window by the settings in `dir` as they are now, when that is another one than the
     /// last.
-    pub fn tell(&self, dir: &Path, terminal: &str, is_overruled: bool) -> Result<Window, String> {
+    pub fn tell(&self, dir: &Path, seen: &Seen) -> Result<Window, String> {
         // Held while the settings are read: of two threads, the later one tells the later state.
         let mut told = self.told();
+        let settings = settings::read(dir)?;
         let glyphs = Glyphs {
-            terminal: terminal.to_owned(),
-            confirmed: settings::read(dir)?.glyphs.get(terminal).copied(),
-            is_overruled,
+            terminal: seen.terminal.to_owned(),
+            confirmed: settings.glyphs.get(seen.terminal).copied(),
+            is_overruled: seen.has_own_glyphs,
         };
-        let is_skin = told.tab == SKIN;
+        let (tab, has_skin) = (told.tab, told.drawn.is_some());
         let window = match &mut told.drawn {
-            Some(drawn) if is_skin => drawn.window(dir),
-            drawn => Window::glyphs(&glyphs, drawn.is_some()),
+            Some(drawn) if tab == SKIN => drawn.window(dir),
+            _ if tab == GLYPHS => Window::glyphs(&glyphs, has_skin),
+            _ => {
+                let basis = Basis {
+                    settings,
+                    own: seen.own.map(str::to_owned),
+                    has_skin,
+                    changed: changed(dir),
+                };
+                match &told.skins {
+                    Some((old, window)) if *old == basis => window.clone(),
+                    _ => {
+                        let tabs = tabs(has_skin);
+                        let window = skins_tab::window(dir, &basis.settings, seen.own, tabs);
+                        told.skins = Some((basis, window.clone()));
+                        window
+                    }
+                }
+            }
         };
         told.glyphs = Some(glyphs);
         if told.window.as_ref() != Some(&window) {
@@ -270,10 +322,20 @@ impl Windows {
 pub enum Control {
     /// Its command switches it, on or off as it is not now.
     Switch(bool),
+    /// Its command chooses it among the others; this one is or is not chosen now.
+    Choice(bool),
     /// Its command takes what is written into the field, which holds this now.
     Field(String),
     /// Not in the window.
     Fixed,
+}
+
+/// Something else that can be done with a line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Action {
+    pub label: String,
+    /// What to write after `/game-bar` to do it.
+    pub command: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -283,6 +345,9 @@ pub struct Row {
     pub control: Control,
     /// What to write after `/game-bar` to change it.
     pub command: String,
+    pub actions: Vec<Action>,
+    /// How it looks.
+    pub preview: Option<Preview>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -298,12 +363,13 @@ pub struct Window {
 
 /// The tabs there are.
 fn tabs(has_skin: bool) -> Vec<Tab> {
-    let skin = has_skin.then_some((SKIN, "Skin"));
-    [(GLYPHS, "Glyphs")].into_iter().chain(skin).collect()
+    let skin = has_skin.then_some((SKIN, "Settings"));
+    let all = [(SKINS, "Skins"), (GLYPHS, "Glyphs")];
+    all.into_iter().chain(skin).collect()
 }
 
 /// `text` of a skin as one line that may be shown, with at most `most` characters.
-fn shown(text: &str, most: usize) -> String {
+pub fn shown(text: &str, most: usize) -> String {
     let text = text.replace(char::is_whitespace, " ");
     let text = printable(&text, JoinedEmoji::Together);
     if text.chars().count() <= most {
@@ -340,8 +406,7 @@ impl Window {
             is_overruled,
         } = glyphs;
         let mut notes = vec![
-            "Switch off each set that looks wrong here: empty boxes, question marks, or gaps in \
-             any but separated."
+            "Switch off each set that looks wrong here, such as empty boxes or question marks."
                 .to_owned(),
             match confirmed {
                 Some(_) => format!("This holds for every session in this terminal ({terminal})."),
@@ -366,6 +431,8 @@ impl Window {
                 sample: sample.into(),
                 control: Control::Switch(is_on),
                 command: format!("settings {GLYPHS} {then} {name}"),
+                actions: Vec::new(),
+                preview: None,
             }
         };
         Window {
@@ -423,6 +490,8 @@ impl Window {
                 sample,
                 control,
                 command,
+                actions: Vec::new(),
+                preview: None,
             }
         };
         Window {
@@ -445,8 +514,16 @@ impl Window {
             });
             match &row.control {
                 Control::Switch(is_on) => line["isOn"] = json!(is_on),
+                Control::Choice(is_chosen) => line["isChosen"] = json!(is_chosen),
                 Control::Field(text) => line["value"] = json!(text),
                 Control::Fixed => {}
+            }
+            if !row.actions.is_empty() {
+                let action = |a: &Action| json!({ "label": a.label, "command": a.command });
+                line["actions"] = row.actions.iter().map(action).collect();
+            }
+            if let Some(preview) = &row.preview {
+                line["preview"] = preview.lines_value();
             }
             line
         };
@@ -472,6 +549,11 @@ impl Window {
                 let mark = if *is_on { 'x' } else { ' ' };
                 format!("[{mark}] {name:<width$} {sample}")
             }
+            Control::Choice(is_chosen) => {
+                let mark = if *is_chosen { '•' } else { ' ' };
+                let line = format!("({mark}) {name:<width$} {sample}");
+                line.trim_end().into()
+            }
             Control::Field(text) => format!("{name} = {text}: {sample}"),
             Control::Fixed => format!("{name}: {sample}"),
         };
@@ -486,6 +568,8 @@ impl Window {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use gamebar_core::raster::shapes::Shapes;
     use gamebar_core::skin_manifest::Manifest;
     use gamebar_core::text::vlen;
@@ -536,16 +620,31 @@ mod tests {
                         || ('\u{1f800}'..='\u{1f8b1}').contains(&glyph)
                 }
                 "symbol" => ('\u{2600}'..='\u{26ff}').contains(&glyph),
-                "dingbat" => ('\u{2700}'..='\u{27bf}').contains(&glyph),
+                "dingbat" => {
+                    ('\u{2700}'..='\u{27bf}').contains(&glyph)
+                        && !('\u{2776}'..='\u{2793}').contains(&glyph)
+                }
                 "technical" => ('\u{2300}'..='\u{23ff}').contains(&glyph),
-                "enclosed" => ('\u{2460}'..='\u{24ff}').contains(&glyph),
+                "enclosed" => {
+                    ('\u{2460}'..='\u{24ff}').contains(&glyph)
+                        || ('\u{2776}'..='\u{2793}').contains(&glyph)
+                }
                 "number" => {
                     ('\u{2070}'..='\u{209c}').contains(&glyph)
                         || ('\u{2150}'..='\u{218b}').contains(&glyph)
                 }
                 _ => is_there(glyph),
             };
-            assert!(sample.chars().all(is_its_own), "{set}");
+            let glyphs = || sample.chars().filter(|glyph| *glyph != ' ');
+            assert!(glyphs().all(is_its_own), "{set}");
+            if set != "box" {
+                let all: Vec<String> = glyphs().map(String::from).collect();
+                assert_eq!(sample, all.join(" "), "{set}");
+                let once: BTreeSet<&String> = all.iter().collect();
+                assert_eq!(once.len(), all.len(), "{set}");
+            }
+            // With the names of the sets that fits in a window of 50 columns.
+            assert!(vlen(sample) < 30, "{set}");
             // The bar counts one column for each and lets it through to the terminal.
             if set != "emoji" {
                 assert_eq!(vlen(sample), sample.chars().count(), "{set}");

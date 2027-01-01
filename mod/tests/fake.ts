@@ -140,6 +140,7 @@ export function fakeHost(on: On, init: { installed?: Placed[]; statusLine?: unkn
   const registered: { name: string; immediate?: true }[] = []
   const host = {
     panes: new Set<string>(),
+    titles: new Map<string, string | undefined>(),
     hasRoom: true,
     clock,
     /** The commands the plugin registered. */
@@ -265,6 +266,7 @@ export function fakeHost(on: On, init: { installed?: Placed[]; statusLine?: unkn
   })
   on('ui.open', ($, e) => {
     host.panes.add(e.id)
+    host.titles.set(e.id, e.title)
     return { value: host.hasRoom ? { isPlaced: true } : { isPlaced: false, reason: 'narrow' } } as never
   })
   on('ui.close', ($, e) => {

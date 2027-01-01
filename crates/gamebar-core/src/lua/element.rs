@@ -133,6 +133,7 @@ impl Kind {
             ],
             Kind::Graph => &[
                 ("bar_ch_width", Change::Size),
+                ("base", Change::Look),
                 ("colors", Change::Look),
                 ("fallback", Change::Look),
                 ("max", Change::Look),
